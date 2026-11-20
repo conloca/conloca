@@ -1,8 +1,9 @@
 import type { JsonValue } from '@conloca/mdx/render';
 import { Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { shiftedOffset } from '../../live/markdown-binding.js';
 import { containsMarkdownMarkers, type MdxComponentProp } from '../../mdx-components.js';
-import { useSelectedBlock, useTrackedDraft } from '../../selected-block.js';
+import { getSelectedBlock, isLiveEditing, useSelectedBlock } from '../../selected-block.js';
 import { HintForm } from '../forms/HintForm.js';
 import { normalizeFieldValue, propFieldHint } from './prop-field-hint.js';
 import { SearchableSelect } from './SearchableSelect.js';
@@ -41,7 +42,7 @@ export function JsxPropsPanel() {
     );
   }
 
-  const { descriptor, attrs, onPropChange, onRemove } = selected;
+  const { descriptor, attrs, onRemove } = selected;
   const props = descriptor.props?.filter((prop) => !prop.hidden) ?? [];
   // The name authors see in the menus, not the tag in the file.
   const title = descriptor.insert?.label ?? descriptor.name;
@@ -66,7 +67,8 @@ export function JsxPropsPanel() {
               key={prop.name}
               prop={prop}
               rawValue={attrs[prop.name]}
-              onChange={(next) => onPropChange(prop.name, next)}
+              // The selection now, which a key typed before the panel re-renders must reach (one held once its block went).
+              onChange={(next) => (getSelectedBlock() ?? selected).onPropChange(prop.name, next)}
             />
           ))}
         </div>
@@ -91,15 +93,14 @@ interface PropFieldProps {
 /**
  * One field in the side panel, type-discriminated by `prop.type`:
  *
- *   - `string`  with options → `<select>` (immediate commit)
- *   - `string`  without options → `<input type="text">` (commit on blur)
+ *   - `string`  with options → `<select>`
+ *   - `string`  without options → `<input type="text">`
  *   - `boolean` → `<input type="checkbox">`
- *   - `number`  → `<input type="number">` (commit on blur)
+ *   - `number`  → `<input type="number">`
  *
- * Text and number inputs commit on blur (not per-keystroke) because
- * each commit refocuses the editor's contenteditable — keystroke-
- * committing would steal focus after every character. Checkboxes and
- * selects commit immediately; their interactions are discrete.
+ * While co-editing, every field writes as it is typed (see `useWrittenDraft`), so teammates see it and no way out of the
+ * page drops it. Otherwise text and number inputs write once the field is left or on Enter, one undo step per visit;
+ * checkboxes and selects write at once, their interactions being discrete.
  */
 function PropField({ prop, rawValue, onChange }: PropFieldProps) {
   const display = prop.label ?? prop.name;
@@ -196,30 +197,116 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
   );
 }
 
+/** A text field's value and caret before a value from elsewhere replaces it. */
+interface KeptCaret {
+  field: HTMLInputElement | HTMLTextAreaElement;
+  value: string;
+  at: number;
+}
+
 /**
- * A list or object prop as `HintForm` fields, never JSON text. Edits stay in a local draft and commit
- * once focus leaves the field, or at once for discrete controls, so typing never refocuses the editor.
+ * A field's draft. While co-editing it is written as it is typed; otherwise `commit` writes it, once the field is left.
+ * `shownKey` identifies the value the block shows; `keyOf` gives the key a draft writes as, or `undefined` for a draft
+ * that is not a value yet. The block shows a write a render later, after the next key may be in the draft: such an echo
+ * leaves the draft alone, any other value shown (a teammate's, an undo) replaces it, the caret of the text field typed
+ * in staying by the text around it. `revert` puts back the value the field had when focused, or last committed.
  */
+function useWrittenDraft<D>(
+  shown: D,
+  shownKey: string,
+  keyOf: (draft: D) => string | undefined,
+  write: (draft: D) => void,
+) {
+  const [draft, setDraft] = useState(shown);
+  const sent = useRef<string[]>([]);
+  // Only a real edit commits: tabbing or clicking through the field leaves the value alone.
+  const edited = useRef(false);
+  const latest = useRef(shown);
+  latest.current = shown;
+  const atFocus = useRef(shown);
+  const caret = useRef<KeptCaret | null>(null);
+  // An input method's text is not the value until its composition ends: nothing is written or replaced before.
+  const composing = useRef(false);
+  const typed = useRef(shown);
+  useEffect(() => {
+    // The last of equal keys: with echoes coalesced, an earlier one would leave later sends queued as echoes.
+    const echo = sent.current.lastIndexOf(shownKey);
+    if (echo >= 0) {
+      sent.current.splice(0, echo + 1);
+      return;
+    }
+    // A value from elsewhere would end the composition; the composed text, written once it ends, goes over it.
+    if (composing.current) return;
+    sent.current = [];
+    edited.current = false;
+    const field = document.activeElement;
+    if (
+      isLiveEditing() &&
+      (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+      field.selectionStart !== null
+    )
+      caret.current = { field, value: field.value, at: field.selectionStart };
+    typed.current = latest.current;
+    setDraft(latest.current);
+  }, [shownKey]);
+  // Setting a field's value puts its caret at the end.
+  useLayoutEffect(() => {
+    const kept = caret.current;
+    caret.current = null;
+    if (!kept || document.activeElement !== kept.field || kept.field.value === kept.value) return;
+    const at = shiftedOffset(kept.value, kept.field.value, kept.at);
+    kept.field.setSelectionRange(at, at);
+  });
+  const send = (value: D) => {
+    const key = keyOf(value);
+    if (key === undefined || key === (sent.current[sent.current.length - 1] ?? shownKey)) return;
+    sent.current.push(key);
+    write(value);
+  };
+  const change = (next: D) => {
+    setDraft(next);
+    typed.current = next;
+    if (!isLiveEditing()) edited.current = true;
+    else if (!composing.current) send(next);
+  };
+  return {
+    draft,
+    change,
+    commit: (value: D = draft) => {
+      if (!edited.current) return;
+      edited.current = false;
+      atFocus.current = value;
+      send(value);
+    },
+    focus: () => {
+      atFocus.current = draft;
+    },
+    revert: () => change(atFocus.current),
+    /** Props for the element holding the field(s), to write an input method's text once its composition ends. */
+    composition: {
+      onCompositionStart: () => {
+        composing.current = true;
+      },
+      onCompositionEnd: () => {
+        composing.current = false;
+        if (isLiveEditing()) send(typed.current);
+      },
+    },
+  };
+}
+
+/** A list or object prop as `HintForm` fields, never JSON text. */
 function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
   const container = useRef<HTMLFieldSetElement>(null);
-  const [draft, setDraft] = useState<unknown>(rawValue);
-  // Only a real edit may write: tabbing or clicking through the field leaves the attribute alone.
-  const dirty = useRef(false);
-  const rawKey = JSON.stringify(rawValue ?? null);
-  useEffect(() => {
-    dirty.current = false;
-    setDraft(JSON.parse(rawKey));
-  }, [rawKey]);
-
-  const commit = (value: unknown) => {
-    if (!dirty.current) return;
-    dirty.current = false;
-    const normalized = normalizeFieldValue(prop, value);
-    // A cleared object removes the attribute; an empty list stays `[]`.
-    const next = prop.type === 'object' && Object.keys(normalized ?? {}).length === 0 ? null : normalized;
-    if (JSON.stringify(next) !== rawKey) onChange(next);
-  };
-  useTrackedDraft(() => commit(draft));
+  // A cleared object removes the attribute; an empty list stays `[]`.
+  const written = (normalized: JsonValue) =>
+    prop.type === 'object' && Object.keys(normalized ?? {}).length === 0 ? null : normalized;
+  const { draft, change, commit, composition } = useWrittenDraft<unknown>(
+    rawValue,
+    JSON.stringify(rawValue ?? null),
+    (value) => JSON.stringify(written(normalizeFieldValue(prop, value))),
+    (value) => onChange(written(normalizeFieldValue(prop, value))),
+  );
 
   // shortcut: checks only the top-level shape; a nested mismatch is still edited, upgrade if that shows up.
   const editable =
@@ -242,9 +329,11 @@ function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
     <fieldset
       ref={container}
       aria-label={prop.label ?? prop.name}
+      data-conloca-panel-prop={prop.name}
       className="conloca-jsx-props-panel__field m-0 min-w-0 border-0 p-0"
+      {...composition}
       onBlur={(e) => {
-        if (!(e.relatedTarget instanceof Node && container.current?.contains(e.relatedTarget))) commit(draft);
+        if (!(e.relatedTarget instanceof Node && container.current?.contains(e.relatedTarget))) commit();
       }}
     >
       <HintForm
@@ -252,8 +341,7 @@ function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
         values={{ [prop.name]: draft }}
         onChange={(values) => {
           const next = values[prop.name];
-          dirty.current = true;
-          setDraft(next);
+          change(next);
           // Typing commits on blur; any other control (Add item, Remove, switch, select) commits now.
           // A list length change is always discrete: Safari does not focus a clicked button.
           const lengthChanged = Array.isArray(next) && (!Array.isArray(draft) || next.length !== draft.length);
@@ -268,13 +356,7 @@ function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
   );
 }
 
-/**
- * Controlled text input with on-blur commit. Keeps a local draft so
- * typing doesn't trigger the mdast-update → Lexical-refocus path
- * mid-keystroke. Enter commits, Escape reverts. Resyncs when the
- * external `value` changes (eg the inline editor committed for the
- * same prop).
- */
+/** Text input. Enter commits the value as typed; Escape puts back the value it had when focused, or last committed. */
 function TextInput({
   value,
   onCommit,
@@ -286,34 +368,24 @@ function TextInput({
   placeholder?: string;
   ariaLabel?: string;
 }) {
-  const [draft, setDraft] = useState(value);
-  const committedRef = useRef(value);
-  useEffect(() => {
-    if (value !== committedRef.current) {
-      setDraft(value);
-      committedRef.current = value;
-    }
-  }, [value]);
-  const commit = () => {
-    if (draft !== committedRef.current) {
-      committedRef.current = draft;
-      onCommit(draft);
-    }
-  };
-  useTrackedDraft(commit);
+  const field = useWrittenDraft(value, value, (draft) => draft, onCommit);
   return (
     <input
       type="text"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      value={field.draft}
+      onChange={(e) => field.change(e.target.value)}
+      onFocus={field.focus}
+      onBlur={() => field.commit()}
+      {...field.composition}
       onKeyDown={(e) => {
+        // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          commit();
+          field.commit();
         } else if (e.key === 'Escape') {
           e.preventDefault();
-          setDraft(committedRef.current);
+          field.revert();
         }
       }}
       placeholder={placeholder}
@@ -322,10 +394,7 @@ function TextInput({
   );
 }
 
-/**
- * Number input with on-blur commit. Empty string → `null` (remove
- * attribute). Same focus-preservation rationale as `TextInput`.
- */
+/** Number input; empty removes the attribute, and a draft that is not a number yet writes nothing. */
 function NumberInput({
   value,
   onCommit,
@@ -336,39 +405,28 @@ function NumberInput({
   ariaLabel?: string;
 }) {
   const initial = value == null || Number.isNaN(value) ? '' : String(value);
-  const [draft, setDraft] = useState(initial);
-  const committedRef = useRef(initial);
-  useEffect(() => {
-    if (initial !== committedRef.current) {
-      setDraft(initial);
-      committedRef.current = initial;
-    }
-  }, [initial]);
-  const commit = () => {
-    if (draft === committedRef.current) return;
-    committedRef.current = draft;
-    if (draft === '') {
-      onCommit(null);
-      return;
-    }
-    const n = Number(draft);
-    if (!Number.isFinite(n)) return;
-    onCommit(n);
-  };
-  useTrackedDraft(commit);
+  const field = useWrittenDraft(
+    initial,
+    initial,
+    (draft) => (draft === '' ? '' : Number.isFinite(Number(draft)) ? String(Number(draft)) : undefined),
+    (draft) => onCommit(draft === '' ? null : Number(draft)),
+  );
   return (
     <input
       type="number"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      value={field.draft}
+      onChange={(e) => field.change(e.target.value)}
+      onFocus={field.focus}
+      onBlur={() => field.commit()}
+      {...field.composition}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          commit();
+          field.commit();
         } else if (e.key === 'Escape') {
           e.preventDefault();
-          setDraft(committedRef.current);
+          field.revert();
         }
       }}
       aria-label={ariaLabel}

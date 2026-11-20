@@ -61,6 +61,13 @@ export function caretAfterRemoteEdit(before: string, after: string, caret: Caret
   return { block: Math.max(0, afterCount - 1), offset: caret.offset };
 }
 
+/** Where a caret at `offset` in `before` sits in `after`: kept while the text before it is unchanged, else by the text after it. */
+export function shiftedOffset(before: string, after: string, offset: number): number {
+  if (after.startsWith(before.slice(0, offset))) return offset;
+  const tail = before.slice(offset);
+  return after.endsWith(tail) ? after.length - tail.length : Math.min(offset, after.length);
+}
+
 const SPACE = /\s/;
 const ENTITY = /&(?:#\d+|#x[\da-f]+|\w+);/iy;
 
@@ -292,6 +299,80 @@ export function writeEditorEdit(
   const before = Y.encodeStateVector(replica.doc);
   applyMarkdownEdit(replica.text, shadow, next, origin);
   Y.applyUpdate(text.doc, Y.encodeStateAsUpdate(replica.doc, before), origin);
+}
+
+/**
+ * Whether the component starting `at` chars into top-level block `block` of the replica (`blocks` long, as the editor
+ * shows it) is gone from the shared doc: its opening `<` was deleted there. Text equal to it put back in its place is
+ * another item, so this tells a component from a copy of it. No component at `at` is judged at the block's start;
+ * blocks not aligned with the editor's cannot be told apart, so they count as gone (held, never written astray).
+ */
+export function componentDeleted(
+  replica: EditorReplica,
+  text: Y.Text,
+  blocks: number,
+  block: number,
+  at: number,
+): boolean {
+  if (!text.doc) throw new Error('componentDeleted needs a Y.Text inside a Y.Doc');
+  const split = bodyOf(replica.text.toJSON());
+  const ranges = split && markdownBlockRanges(split.body);
+  if (!split || ranges?.length !== blocks) return true;
+  const start = split.start + ranges[block][0];
+  const index = split.body[ranges[block][0] + at] === '<' ? start + at : start;
+  const id = Y.createRelativePositionFromTypeIndex(replica.text, index).item;
+  return id !== null && Y.isDeleted(Y.createDeleteSetFromStructStore(text.doc.store), id);
+}
+
+/**
+ * Deletes, in one transaction tagged `origin`, the text `replica` wrote (at the clocks `written` accepts) that a change
+ * the replica has not taken yet stranded: on both sides, the nearest text the replica shows, past this replica's own
+ * text still there, is deleted in the shared doc. Yjs keeps keys typed concurrently with a delete of the text around
+ * them where that text was: a prop typed into a component a teammate removed before the removal arrived. Returns the
+ * text deleted.
+ */
+export function deleteStranded(
+  replica: EditorReplica,
+  text: Y.Text,
+  written: (clock: number) => boolean,
+  origin: symbol,
+): string {
+  const doc = text.doc;
+  if (!doc) throw new Error('deleteStranded needs a Y.Text inside a Y.Doc');
+  const client = replica.doc.clientID;
+  const shown = Y.createDeleteSetFromStructStore(replica.doc.store);
+  /**
+   * Whether, on one side, the nearest text the replica shows, past this replica's own text still there, is deleted in
+   * the shared doc. Text the replica deleted (what a key replaced) or never had (a teammate's) is passed over; deleted
+   * text counts whatever its content became once collected.
+   */
+  const cut = (from: Y.Item, side: 'left' | 'right'): boolean => {
+    for (let item = from[side]; item !== null; item = item[side]) {
+      const { client: by, clock } = item.id;
+      if (clock >= Y.getState(replica.doc.store, by) || Y.isDeleted(shown, item.id)) continue;
+      if (by === client && !item.deleted) continue;
+      return item.deleted;
+    }
+    return false;
+  };
+  // Back to front, so deleting one keeps the offsets of those before it.
+  const stranded: [index: number, length: number][] = [];
+  let taken = '';
+  let index = 0;
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Yjs gives a type's items, deleted ones too, only from here.
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || !item.countable) continue;
+    if (item.id.client === client && written(item.id.clock) && cut(item, 'left') && cut(item, 'right')) {
+      stranded.unshift([index, item.length]);
+      taken += item.content.getContent().join('');
+    }
+    index += item.length;
+  }
+  if (stranded.length > 0)
+    doc.transact(() => {
+      for (const [at, length] of stranded) text.delete(at, length);
+    }, origin);
+  return taken;
 }
 
 /**

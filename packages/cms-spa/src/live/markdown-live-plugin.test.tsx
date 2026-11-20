@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
   addNestedEditorChild$,
@@ -625,6 +625,433 @@ test('the side panel lets go of a component a teammate replaced with something e
   await waitFor(() => expect(live.queryByLabelText('title')).toBeNull());
 });
 
+// The editor puts an empty paragraph after a last component, which writes no block of the text: it is no misalignment.
+test("a side-panel field of the last component is written after a teammate's edit to its body", async () => {
+  const live = openLive('<Callout>\n\nHello\n\n</Callout>\n');
+  const title = await typeInPanel(live, 'Tip');
+  live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '));
+  await frames();
+  act(() => {
+    fireEvent.change(title, { target: { value: 'Tips' } });
+  });
+  await frames();
+  expect(live.text.toJSON()).toBe('<Callout title="Tips">\n\nHey Hello!\n\n</Callout>\n');
+  expect(live.queryByRole('alert')).toBeNull();
+});
+
+// The Callout's props with a field of every kind the side panel has.
+const PANEL_PROPS: MdxComponentProp[] = [
+  ...CALLOUT_PROPS,
+  { name: 'tone', type: 'string', options: ['info', 'warn', 'tip'].map((v) => ({ value: v, label: v })) },
+  { name: 'tags', type: 'list', of: { type: 'string' } },
+];
+// Each kind's field and the values typed into it, key by key; a list shows a field per item (the Callout has one).
+const PANEL_FIELDS = [
+  { name: 'text', selector: 'input[aria-label="title"]', keys: ['Tip', 'Tip {', 'Tip {x<'] },
+  { name: 'number', selector: 'input[aria-label="count"]', keys: ['7', '73', '734'] },
+  { name: 'object', selector: 'fieldset[aria-label="meta"] input', keys: ['ke', 'ke{', 'ke{x<'] },
+  { name: 'list', selector: 'fieldset[aria-label="tags"] input', keys: ['ab', 'ab{', 'ab{x<'] },
+  { name: 'select', selector: 'select[aria-label="tone"]', keys: ['info', 'warn', 'tip'] },
+];
+
+// Keys written into a component a teammate removed would land in the doc as stray text where it was, or in a copy of it.
+for (const { change, name: changeName } of [
+  { name: 'deletes', change: (shared: Y.Text) => shared.delete(0, shared.toJSON().indexOf('Other')) },
+  {
+    name: 'replaces with an identical one',
+    change: (shared: Y.Text) => {
+      const end = shared.toJSON().indexOf('Other');
+      const same = shared.toJSON().slice(0, end);
+      shared.delete(0, end);
+      shared.insert(0, same);
+    },
+  },
+]) {
+  for (const { name, selector, keys } of PANEL_FIELDS) {
+    test(`a side-panel ${name} field typed in a component a teammate ${changeName} writes no further key, and holds the text to copy`, async () => {
+      setMdxComponents([{ name: 'Callout', kind: 'flow', hasChildren: true, props: PANEL_PROPS }]);
+      const copied: string[] = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value: string) => void copied.push(value) },
+      });
+      try {
+        // A list shows a field per item: the Callout has one.
+        const live = openLive('<Callout tags={["a"]}>\n\nHello\n\n</Callout>\n\nOther\n');
+        const field = await panelField(live, selector);
+        const [first = '', ...rest] = keys;
+        act(() => {
+          field.focus();
+          fireEvent.change(field, { target: { value: first } });
+        });
+        expect(live.text.toJSON()).toContain(first);
+        live.teammate(change);
+        const left = live.text.toJSON();
+        for (const typed of rest) {
+          act(() => {
+            fireEvent.change(field, { target: { value: typed } });
+          });
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each key's hold shows before the next key
+          await frames();
+          expect(live.text.toJSON()).toBe(left);
+        }
+        const last = rest.at(-1) ?? '';
+        expect(field.isConnected).toBe(true);
+        expect(document.activeElement).toBe(field);
+        if (name !== 'select') expect(field.value).toBe(last);
+        await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Not saved'));
+        expect(live.getByRole('alert').textContent).toContain(last);
+        expect(hasHeldWork()).toBe(true);
+        act(() => field.blur());
+        await frames();
+        expect(live.text.toJSON()).toBe(left);
+        // Back on the page, the panel of the gone component closes; the notice stays, with the text to copy.
+        act(() => live.container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus());
+        await waitFor(() => expect(document.querySelector(selector)).toBeNull());
+        expect(live.getByRole('alert').textContent).toContain(last);
+        expect(hasHeldWork()).toBe(true);
+        await act(async () => {
+          fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
+        });
+        expect(copied.join()).toContain(last);
+        await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+        expect(hasHeldWork()).toBe(false);
+        live.unmount();
+        expect(live.text.toJSON()).toBe(left);
+      } finally {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    });
+  }
+}
+
+/**
+ * Opens `body` for this user, after a teammate removed its Callout with the side panel's Remove in their own editor on
+ * a copy of the same doc. As the doc channel batches each side's updates, the removal reaches this user's doc only when
+ * `deliver` runs, after what this user typed meanwhile, in one update with `also` (other teammates' edits made on
+ * `opened`, the doc as opened); `sync` then sends this user's writes to the teammate. `left` is the teammate's text
+ * after the removal.
+ */
+async function openBeforeTeammateRemove(body: string) {
+  const doc = new Y.Doc();
+  const text = doc.getText('body');
+  text.insert(0, body);
+  const opened = Y.encodeStateAsUpdate(doc);
+  const teammate = new Y.Doc();
+  Y.applyUpdate(teammate, opened);
+  const before = Y.encodeStateVector(teammate);
+  const theirs = render(<LiveEditor text={teammate.getText('body')} />);
+  const { body: theirBody } = await bodyWith(theirs.container, 'Hello');
+  act(() => {
+    fireEvent.mouseDown(theirBody);
+  });
+  const remove = await waitFor(() => theirs.getByRole('button', { name: 'Remove Callout' }));
+  act(() => {
+    fireEvent.click(remove);
+  });
+  await waitFor(() => expect(teammate.getText('body').toJSON()).not.toContain('Hello'));
+  const left = teammate.getText('body').toJSON();
+  theirs.unmount();
+  setSelectedBlock(null);
+  const removal = Y.encodeStateAsUpdate(teammate, before);
+  const view = render(<LiveEditor text={text} />);
+  return {
+    ...view,
+    text,
+    left,
+    opened,
+    theirs: teammate.getText('body'),
+    deliver: (...also: Uint8Array[]) => Y.applyUpdate(doc, Y.mergeUpdates([removal, ...also]), REMOTE),
+    sync: () => Y.applyUpdate(teammate, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(teammate))),
+  };
+}
+
+// The real order: keys typed after a teammate's Remove but before it arrives are in the doc already, and Yjs keeps keys
+// inserted concurrently into text a delete took out, so unless taken back they land as stray text where it was.
+for (const { name, selector, keys } of PANEL_FIELDS) {
+  test(`a side-panel ${name} field typed on before a teammate's Remove arrives leaves none of its keys in the page`, async () => {
+    setMdxComponents([{ name: 'Callout', kind: 'flow', hasChildren: true, props: PANEL_PROPS }]);
+    const live = await openBeforeTeammateRemove('<Callout tags={["a"]}>\n\nHello\n\n</Callout>\n\nOther\n');
+    const { body } = await bodyWith(live.container, 'Hello');
+    act(() => {
+      fireEvent.mouseDown(body);
+      body.focus();
+    });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>(selector);
+      if (!found) throw new Error(`no side-panel field ${selector}`);
+      return found;
+    });
+    const last = keys.at(-1) ?? '';
+    act(() => field.focus());
+    for (const typed of keys) {
+      act(() => {
+        fireEvent.change(field, { target: { value: typed } });
+      });
+    }
+    expect(live.text.toJSON()).toContain(name === 'select' ? `"${last}"` : last);
+    live.deliver();
+    await frames();
+    expect(live.text.toJSON()).toBe(live.left);
+    live.sync();
+    expect(live.theirs.toJSON()).toBe(live.left);
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Not saved'));
+    expect(live.getByRole('alert').textContent).toContain(last);
+    // Anywhere but a side-panel field (here the toolbar), the panel of the gone component closes; the notice stays.
+    act(() => live.getByLabelText('Bold').focus());
+    await waitFor(() => expect(document.querySelector(selector)).toBeNull());
+    expect(live.getByRole('alert').textContent).toContain(last);
+  });
+}
+
+test("a prop typed in place before a teammate's Remove arrives leaves none of its keys in the page", async () => {
+  const site = renderedBySite();
+  try {
+    const live = await openBeforeTeammateRemove(TITLED);
+    const title = await inlineTitle(live, 1);
+    for (const typed of ['Notes', 'Notes {', 'Notes {x<']) typeInPlace(title, typed);
+    expect(live.text.toJSON()).toContain('title="Notes {x<"');
+    live.deliver();
+    await frames();
+    expect(live.text.toJSON()).toBe(live.left);
+    typeInPlace(title, 'Notes {x<!');
+    await frames();
+    expect(live.text.toJSON()).toBe(live.left);
+    live.sync();
+    expect(live.theirs.toJSON()).toBe(live.left);
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Notes {x<!'));
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// Another teammate's key next to this user's, arriving with the Remove, is no text this user saw: it is passed over.
+test("a prop typed in place before a teammate's Remove arrives is taken back with another teammate's key next to it", async () => {
+  const site = renderedBySite();
+  try {
+    const live = await openBeforeTeammateRemove(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoteX');
+    const other = new Y.Doc();
+    Y.applyUpdate(other, live.opened);
+    const before = Y.encodeStateVector(other);
+    const theirs = other.getText('body');
+    theirs.insert(theirs.toJSON().indexOf('Note') + 'Note'.length, 'Y');
+    live.deliver(Y.encodeStateAsUpdate(other, before));
+    await frames();
+    // The other teammate's key is theirs to take back.
+    expect(live.text.toJSON()).toBe(`Y${live.left}`);
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// Undo puts back what a step erased: the erased value would come back where the component was.
+test("undo after a teammate's Remove took back a prop typed in place puts nothing back where it was", async () => {
+  const site = renderedBySite();
+  try {
+    const live = await openBeforeTeammateRemove(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Tip');
+    expect(live.text.toJSON()).toContain('title="Tip"');
+    live.deliver();
+    await frames();
+    act(() => title.blur());
+    await frames();
+    expect(live.text.toJSON()).toBe(live.left);
+    const root = getNearestEditorFromDOMNode(live.container.querySelector('[contenteditable="true"]'));
+    if (!root) throw new Error('no root editor');
+    act(() => void root.dispatchCommand(UNDO_COMMAND, undefined));
+    await frames();
+    expect(live.text.toJSON()).toBe(live.left);
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// With an earlier take-back's notice still up, a later take-back changes no notice: undo is let go all the same.
+test("undo after a second take-back, while the first one's notice is up, puts nothing back", async () => {
+  const live = openLive(
+    '<Callout title="Note">\n\nHello\n\n</Callout>\n\n<Callout title="Memo">\n\nWorld\n\n</Callout>\n\nOther\n',
+  );
+  const retitle = async (inBody: string, from: string, to: string) => {
+    const { body } = await bodyWith(live.container, inBody);
+    act(() => {
+      fireEvent.mouseDown(body);
+      body.focus();
+    });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="title"]');
+      if (found?.value !== from) throw new Error(`no side-panel title showing ${from}`);
+      return found;
+    });
+    act(() => {
+      field.focus();
+      fireEvent.change(field, { target: { value: to } });
+    });
+  };
+  await retitle('Hello', 'Note', 'Tip');
+  live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('<Callout title="Memo">')), { concurrent: true });
+  await frames();
+  await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Tip'));
+  await retitle('World', 'Memo', 'Pad');
+  // Left before the second removal arrives, so no field holds it: only the take-back sees it.
+  act(() => live.container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus());
+  live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')), { concurrent: true });
+  await frames();
+  expect(live.text.toJSON()).toBe('Other\n');
+  const root = getNearestEditorFromDOMNode(live.container.querySelector('[contenteditable="true"]'));
+  if (!root) throw new Error('no root editor');
+  act(() => void root.dispatchCommand(UNDO_COMMAND, undefined));
+  await frames();
+  expect(live.text.toJSON()).toBe('Other\n');
+});
+
+/** A teammate's replace in the Source view: the same text put over the component in one change. */
+function replaceWithSame(shared: Y.Text) {
+  const end = shared.toJSON().indexOf('Other');
+  const same = shared.toJSON().slice(0, end);
+  shared.delete(0, end);
+  shared.insert(0, same);
+}
+
+test("a side-panel field typed on before a teammate's same-text replace arrives leaves none of its keys in the page", async () => {
+  const live = openLive(BODY);
+  const { body } = await bodyWith(live.container, 'Hello');
+  act(() => {
+    fireEvent.mouseDown(body);
+    body.focus();
+  });
+  const field = await waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>('input[aria-label="title"]');
+    if (!found) throw new Error('no side-panel title field');
+    return found;
+  });
+  act(() => {
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Tip {x<' } });
+  });
+  expect(live.text.toJSON()).toContain('title="Tip {x<"');
+  live.teammate(replaceWithSame, { concurrent: true });
+  await frames();
+  expect(live.text.toJSON()).toBe(BODY);
+  await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Tip {x<'));
+});
+
+test("a prop typed in place before a teammate's same-text replace arrives leaves none of its keys in the page", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes {x<');
+    expect(live.text.toJSON()).toContain('title="Notes {x<"');
+    live.teammate(replaceWithSame, { concurrent: true });
+    await frames();
+    expect(live.text.toJSON()).toBe(TITLED);
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('s {x<'));
+    // The copy is another component: a further key is held, never written into it.
+    typeInPlace(title, 'Notes {x<!');
+    await frames();
+    expect(live.text.toJSON()).toBe(TITLED);
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Notes {x<!'));
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test("a side-panel key typed after a teammate's Remove arrives, before it shows, is taken back and held", async () => {
+  const live = await openBeforeTeammateRemove(BODY);
+  const { body } = await bodyWith(live.container, 'Hello');
+  act(() => {
+    fireEvent.mouseDown(body);
+    body.focus();
+  });
+  const field = await waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>('input[aria-label="title"]');
+    if (!found) throw new Error('no side-panel title field');
+    return found;
+  });
+  // With focus in the body, the change shows on the next frame: the key comes before.
+  act(() => {
+    live.deliver();
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Tip {x<' } });
+  });
+  expect(live.text.toJSON()).toBe(live.left);
+  await frames();
+  expect(live.text.toJSON()).toBe(live.left);
+  await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Tip {x<'));
+});
+
+// A key is taken back only when the text on both sides of it as typed went in a change not shown yet.
+test('a prop typed in place keeps a key whose text on both sides this user deleted', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoXte', 3);
+    typeInPlace(title, 'Xte', 1);
+    typeInPlace(title, 'X', 1);
+    expect(live.text.toJSON()).toContain('title="X"');
+    live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
+    await frames();
+    expect(live.text.toJSON()).toContain('title="X"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test('a prop typed in place keeps a key when a teammate who never saw it deletes the text on one side of it', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoteX');
+    live.teammate((shared) => shared.delete(shared.toJSON().indexOf('Note'), 'Note'.length), { concurrent: true });
+    await frames();
+    expect(live.text.toJSON()).toContain('title="X"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test('a key typed in the page, not in a prop, stays where a teammate who never saw it deleted the text around it', async () => {
+  const live = openLive(BODY);
+  const field = await panelField(live, 'input[aria-label="title"]');
+  act(() => {
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Tip' } });
+  });
+  const page = live.container.querySelector<HTMLElement>('[contenteditable="true"]');
+  const root = getNearestEditorFromDOMNode(page);
+  if (!page || !root) throw new Error('no root editor');
+  act(() => {
+    page.focus();
+    root.update(() => $getRoot().selectEnd().insertText('?'), { discrete: true });
+  });
+  expect(live.text.toJSON()).toContain('Other?');
+  live.teammate((shared) => shared.delete(shared.toJSON().indexOf('Other'), 'Other\n'.length), { concurrent: true });
+  await frames();
+  expect(live.text.toJSON()).toContain('?');
+  expect(live.text.toJSON()).toContain('title="Tip"');
+});
+
+// Nothing is left to take back keys whose editor closed before a teammate's Remove reached it: they stay where it was.
+test("keys typed before a teammate's Remove arrives stay as stray text when their editor closes before it arrives", async () => {
+  const site = renderedBySite();
+  try {
+    const live = await openBeforeTeammateRemove(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes {x<');
+    live.unmount();
+    live.deliver();
+    live.sync();
+    expect(live.theirs.toJSON()).toBe(`s {x<${live.left}`);
+  } finally {
+    site.mockRestore();
+  }
+});
+
 test('text typed in a table cell is kept when a teammate edits the same table', async () => {
   // Laid out as the editor writes it, so the cell's write changes only the cell.
   const live = openLive('| Name  | Note |\n| ----- | ---- |\n| a     | b    |\n');
@@ -1026,7 +1453,7 @@ function renderedBySite({ inFlightFor }: { inFlightFor?: string } = {}) {
 const TITLED = '<Callout title="Note">\n\nHello\n\n</Callout>\n\nOther\n';
 
 /** The block's inline title field, once the block shows the render for its place `index` in the page. */
-async function inlineTitle(live: Live, index: number): Promise<HTMLElement> {
+async function inlineTitle(live: { container: HTMLElement }, index: number): Promise<HTMLElement> {
   return waitFor(() => {
     const block = live.container.querySelector<HTMLElement>('.conloca-generic-block');
     const found = block?.querySelector<HTMLElement>('[data-conloca-prop="title"]');
@@ -1278,6 +1705,608 @@ test('an object field typed in the side panel is kept when a teammate edits the 
   expect(live.text.toJSON()).toContain('Hey Hello!');
 });
 
+/** The side panel's field for the selected Callout's `selector`, once the panel shows it. */
+async function panelField(live: Live, selector: string): Promise<HTMLInputElement> {
+  await typeInBody(live);
+  return waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>(selector);
+    if (!found) throw new Error(`no side-panel field ${selector}`);
+    return found;
+  });
+}
+
+// A page unload can end before what its teardown or pagehide writes leaves the editor's frame: it must be out already.
+for (const { name, selector, keys, written } of [
+  {
+    name: 'text',
+    selector: 'input[aria-label="title"]',
+    keys: ['T', 'Ti', 'Tip'],
+    written: (v: string) => `title="${v}"`,
+  },
+  { name: 'number', selector: 'input[aria-label="count"]', keys: ['7', '73'], written: (v: string) => `count={${v}}` },
+  {
+    name: 'object',
+    selector: 'fieldset[aria-label="meta"] input',
+    keys: ['ke', 'kep'],
+    written: (v: string) => `"${v}"`,
+  },
+]) {
+  test(`a side-panel ${name} field writes each key as it is typed, keeping its element and focus, so leaving the page with focus in it keeps the text`, async () => {
+    const live = openLive(BODY);
+    const field = await panelField(live, selector);
+    act(() => field.focus());
+    for (const typed of keys) {
+      act(() => {
+        fireEvent.change(field, { target: { value: typed } });
+      });
+      expect(live.text.toJSON()).toContain(written(typed));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each key's write shows before the next key
+      await frames();
+      expect(document.querySelector(selector)).toBe(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe(typed);
+    }
+    live.unmount();
+    expect(live.text.toJSON()).toContain(written(keys.at(-1) ?? ''));
+  });
+}
+
+test("a teammate's edit to the side-panel prop being typed merges with the typing, keeping the field's element, focus and caret", async () => {
+  const live = openLive(TITLED);
+  const field = await panelField(live, 'input[aria-label="title"]');
+  act(() => {
+    field.focus();
+    fireEvent.change(field, { target: { value: 'NoXte' } });
+    field.setSelectionRange(3, 3);
+  });
+  expect(live.text.toJSON()).toContain('title="NoXte"');
+  // Made before the teammate saw the typing: the doc merges both into the title.
+  live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Note'), 'My '), { concurrent: true });
+  await frames();
+  await waitFor(() => expect(field.value).toBe('My NoXte'));
+  expect(live.text.toJSON()).toContain('title="My NoXte"');
+  expect(document.querySelector('input[aria-label="title"]')).toBe(field);
+  expect(document.activeElement).toBe(field);
+  expect(field.selectionStart).toBe('My NoX'.length);
+  act(() => {
+    fireEvent.change(field, { target: { value: 'My NoXYte' } });
+  });
+  expect(live.text.toJSON()).toContain('title="My NoXYte"');
+});
+
+test("a side-panel field typed on after a teammate edits its block's body writes each key to that block", async () => {
+  const live = openLive(TITLED);
+  const field = await panelField(live, 'input[aria-label="title"]');
+  act(() => {
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Notes' } });
+  });
+  live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '));
+  await frames();
+  await waitFor(() => expect(live.container.textContent).toContain('Hey Hello!'));
+  act(() => {
+    fireEvent.change(field, { target: { value: 'Notes!' } });
+  });
+  expect(live.text.toJSON()).toContain('<Callout title="Notes!">');
+  expect(live.text.toJSON()).toContain('Hey Hello!');
+  expect(document.activeElement).toBe(field);
+});
+
+test('Escape in a side-panel text field puts back, and writes, the value it had when focused', async () => {
+  const live = openLive(TITLED);
+  const field = await panelField(live, 'input[aria-label="title"]');
+  act(() => {
+    field.focus();
+    fireEvent.change(field, { target: { value: 'Notes' } });
+  });
+  expect(live.text.toJSON()).toContain('title="Notes"');
+  act(() => {
+    fireEvent.keyDown(field, { key: 'Escape' });
+  });
+  await frames();
+  expect(field.value).toBe('Note');
+  expect(live.text.toJSON()).toContain('title="Note"');
+});
+
+/** Types `typed` into a prop edited in place as the browser does, the caret at `caret` (its end by default). */
+function typeInPlace(field: HTMLElement, typed: string, caret = typed.length) {
+  act(() => {
+    field.focus();
+    field.textContent = typed;
+    document.getSelection()?.collapse(field.firstChild, caret);
+    fireEvent.input(field);
+  });
+}
+
+test('a prop typed in place writes each key as it is typed, keeping its field, focus and caret, so leaving the page keeps it', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    // Down to a value too short to find in a render, and back: the field must stay the one typed in.
+    for (const typed of ['Not', 'No', 'Now']) {
+      typeInPlace(title, typed, typed.length - 1);
+      expect(live.text.toJSON()).toContain(`title="${typed}"`);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each key's render, if any, lands before the next key
+      await frames();
+      expect(title.isConnected).toBe(true);
+      expect(document.activeElement).toBe(title);
+      expect(title.textContent).toBe(typed);
+      expect(document.getSelection()?.anchorOffset).toBe(typed.length - 1);
+    }
+    live.unmount();
+    expect(live.text.toJSON()).toContain('title="Now"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test("a teammate's edit to the prop typed in place merges with the typing, keeping the field's element, focus and caret", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoXte', 3);
+    expect(live.text.toJSON()).toContain('title="NoXte"');
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Note'), 'My '), { concurrent: true });
+    await frames();
+    await waitFor(() => expect(title.textContent).toBe('My NoXte'));
+    expect(live.text.toJSON()).toContain('title="My NoXte"');
+    expect(title.isConnected).toBe(true);
+    expect(document.activeElement).toBe(title);
+    expect(document.getSelection()?.anchorOffset).toBe('My NoX'.length);
+    typeInPlace(title, 'My NoXYte', 'My NoXY'.length);
+    expect(live.text.toJSON()).toContain('title="My NoXYte"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test("a teammate's edit to the body of the component a prop is typed in place in keeps the field, its focus and caret, and shows once the field is left", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoXte', 3);
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '), { concurrent: true });
+    await frames();
+    expect(live.text.toJSON()).toContain('title="NoXte"');
+    expect(live.text.toJSON()).toContain('Hey Hello');
+    expect(title.isConnected).toBe(true);
+    expect(document.activeElement).toBe(title);
+    expect(document.getSelection()?.anchorOffset).toBe(3);
+    typeInPlace(title, 'NoXYte', 4);
+    expect(live.text.toJSON()).toContain('<Callout title="NoXYte">\n\nHey Hello');
+    act(() => title.blur());
+    await frames();
+    await waitFor(() => expect(live.container.textContent).toContain('Hey Hello'));
+    expect(live.text.toJSON()).toContain('<Callout title="NoXYte">\n\nHey Hello');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// The editor puts an empty paragraph after a last component, which writes no block of the text: it is no misalignment.
+test("a prop typed in place in the last component is written after a teammate's edit to its body", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive('<Callout title="Note">\n\nHello\n\n</Callout>\n');
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'NoXte', 3);
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '));
+    await frames();
+    typeInPlace(title, 'NoXYte', 4);
+    await frames();
+    expect(live.text.toJSON()).toBe('<Callout title="NoXYte">\n\nHey Hello\n\n</Callout>\n');
+    expect(live.queryByRole('alert')).toBeNull();
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// Keys written into a component a teammate removed would land in the doc as stray text where it was.
+for (const { name, change, left } of [
+  { name: 'deletes', change: (shared: Y.Text) => shared.delete(0, shared.toJSON().indexOf('Other')), left: 'Other\n' },
+  {
+    name: 'replaces',
+    change: (shared: Y.Text) => {
+      const end = shared.toJSON().indexOf('Other');
+      shared.delete(0, end);
+      shared.insert(0, 'Gone\n\n');
+    },
+    left: 'Gone\n\nOther\n',
+  },
+  {
+    name: 'replaces with another of its kind',
+    change: (shared: Y.Text) => {
+      shared.delete(0, shared.toJSON().indexOf('Other'));
+      shared.insert(0, '<Callout title="Tip">\n\nNew\n\n</Callout>\n\n');
+    },
+    left: '<Callout title="Tip">\n\nNew\n\n</Callout>\n\nOther\n',
+  },
+  // A whole-block rewrite (a source paste) that carries exactly the value typed so far is still another component.
+  {
+    name: 'replaces with one of its kind and the same value',
+    change: (shared: Y.Text) => {
+      shared.delete(0, shared.toJSON().indexOf('Other'));
+      shared.insert(0, '<Callout title="Notes">\n\nNew\n\n</Callout>\n\n');
+    },
+    left: '<Callout title="Notes">\n\nNew\n\n</Callout>\n\nOther\n',
+  },
+]) {
+  test(`a prop typed in place in a component a teammate ${name} writes no further key, and holds the text to copy`, async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => void copied.push(value) },
+    });
+    const site = renderedBySite();
+    try {
+      const live = openLive(TITLED);
+      const title = await inlineTitle(live, 1);
+      typeInPlace(title, 'Notes');
+      expect(live.text.toJSON()).toContain('title="Notes"');
+      live.teammate(change);
+      // A key typed before the change shows is not written into the gone component either.
+      typeInPlace(title, 'Notes {');
+      expect(live.text.toJSON()).toBe(left);
+      await frames();
+      typeInPlace(title, 'Notes {x<');
+      await frames();
+      expect(live.text.toJSON()).toBe(left);
+      expect(title.isConnected).toBe(true);
+      expect(document.activeElement).toBe(title);
+      expect(title.textContent).toBe('Notes {x<');
+      await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Not saved'));
+      expect(live.getByRole('alert').textContent).toContain('Notes {x<');
+      expect(hasHeldWork()).toBe(true);
+      act(() => title.blur());
+      await frames();
+      await waitFor(() => expect(live.container.textContent).not.toContain('Hello'));
+      expect(live.text.toJSON()).toBe(left);
+      await act(async () => {
+        fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
+      });
+      expect(copied).toEqual(['Notes {x<']);
+      await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+      expect(hasHeldWork()).toBe(false);
+      live.unmount();
+      expect(live.text.toJSON()).toBe(left);
+    } finally {
+      site.mockRestore();
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+}
+
+// The review's probe: a one-line rewrite with the title typed so far. Its items are new, so it is not the one typed in.
+test('a prop typed in place, after a teammate rewrites its component as one line with the same title, writes no key', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes');
+    live.teammate((shared) => {
+      shared.delete(0, shared.toJSON().indexOf('Other'));
+      shared.insert(0, '<Callout title="Notes">New</Callout>\n\n');
+    });
+    const left = live.text.toJSON();
+    expect(left).toBe('<Callout title="Notes">New</Callout>\n\nOther\n');
+    typeInPlace(title, 'Notes!?');
+    await frames();
+    typeInPlace(title, 'Notes!?{<');
+    await frames();
+    expect(live.text.toJSON()).toBe(left);
+    expect(title.textContent).toBe('Notes!?{<');
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Notes!?{<'));
+    expect(hasHeldWork()).toBe(true);
+    act(() => title.blur());
+    await frames();
+    expect(live.text.toJSON()).toBe(left);
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// Deleting the child typed in, or a sibling before it (which moves it): no key lands in the doc, in no child.
+for (const deleted of ['Seconds', 'First']) {
+  test(`a prop typed in place in a nested component, after a teammate deletes the child "${deleted}", writes no further key`, async () => {
+    setMdxComponents([
+      { name: 'Callout', kind: 'flow', hasChildren: true, import: { from: 'site' }, props: CALLOUT_PROPS },
+    ]);
+    type Tree = { props: { title?: string }; slotId: string; children?: Tree[] };
+    // Each child renders its title and slot in a region of its own, so its title is editable in place.
+    const site = spyOn(globalThis, 'fetch').mockImplementation(
+      Object.assign(
+        (_url: URL | RequestInfo, init?: RequestInit) => {
+          if (typeof init?.body !== 'string') throw new Error('the render request has no JSON body');
+          const { tree }: { tree: Tree } = JSON.parse(init.body);
+          const kids = (tree.children ?? [])
+            .map(
+              (kid) =>
+                `<div><p>${kid.props.title ?? ''}</p><conloca-slot data-slot-id="${kid.slotId}"></conloca-slot></div>`,
+            )
+            .join('');
+          return Promise.resolve(new Response(`<section>${kids}</section>`));
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    try {
+      const nested =
+        '<Callout>\n\n<Callout title="First">\n\nOne\n\n</Callout>\n\n<Callout title="Second">\n\nTwo\n\n</Callout>\n\n</Callout>\n\nOther\n';
+      const live = openLive(nested);
+      const title = await waitFor(() => {
+        const found = live.container.querySelector<HTMLElement>(
+          '[data-conloca-child-path] [data-conloca-prop="title"]',
+        );
+        const second = [...live.container.querySelectorAll<HTMLElement>('[data-conloca-prop="title"]')].find(
+          (el) => el.textContent === 'Second',
+        );
+        if (!found || !second) throw new Error('no inline child title');
+        return second;
+      });
+      typeInPlace(title, 'Seconds');
+      expect(live.text.toJSON()).toContain('title="Seconds"');
+      live.teammate((shared) => {
+        const doc = shared.toJSON();
+        const from = doc.indexOf(`<Callout title="${deleted}">`);
+        const end = doc.indexOf('</Callout>\n\n', from) + '</Callout>\n\n'.length;
+        shared.delete(from, end - from);
+      });
+      const left = live.text.toJSON();
+      expect(left).not.toContain(`title="${deleted}"`);
+      typeInPlace(title, 'Seconds {x<');
+      await frames();
+      expect(live.text.toJSON()).toBe(left);
+      expect(document.activeElement).toBe(title);
+      await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Seconds {x<'));
+      act(() => title.blur());
+      await frames();
+      expect(live.text.toJSON()).toBe(left);
+      // The sibling left in place keeps its own title.
+      expect(live.text.toJSON()).toContain(deleted === 'First' ? 'title="Seconds"' : 'title="First"');
+    } finally {
+      site.mockRestore();
+    }
+  });
+}
+
+test("a teammate's edit elsewhere on the page shows while a prop is typed in place in a block whose body a teammate changed", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes');
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '));
+    await frames();
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Other'), 'An '));
+    await frames();
+    await waitFor(() => expect(live.container.textContent).toContain('An Other'));
+    expect(title.isConnected).toBe(true);
+    expect(document.activeElement).toBe(title);
+    typeInPlace(title, 'Notes!');
+    expect(live.text.toJSON()).toBe('<Callout title="Notes!">\n\nHey Hello\n\n</Callout>\n\nAn Other\n');
+    act(() => title.blur());
+    await frames();
+    await waitFor(() => expect(live.container.textContent).toContain('Hey Hello'));
+    expect(live.text.toJSON()).toBe('<Callout title="Notes!">\n\nHey Hello\n\n</Callout>\n\nAn Other\n');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// An input method's text is not the value until it is picked; the Enter that picks it is the input method's own.
+for (const { name, open, type } of [
+  {
+    name: 'a side-panel field',
+    open: (live: Live) => panelField(live, 'input[aria-label="title"]'),
+    type: (field: HTMLElement, typed: string) =>
+      act(() => {
+        fireEvent.change(field, { target: { value: typed } });
+      }),
+  },
+  { name: 'a prop typed in place', open: (live: Live) => inlineTitle(live, 1), type: typeInPlace },
+]) {
+  test(`${name} typed with an input method is written once the composition ends, and Enter picking its text stays in the field`, async () => {
+    const site = renderedBySite();
+    try {
+      const live = openLive(TITLED);
+      const field = await open(live);
+      act(() => {
+        field.focus();
+        fireEvent.compositionStart(field);
+      });
+      type(field, 'Noteに');
+      expect(live.text.toJSON()).toContain('title="Note"');
+      act(() => {
+        fireEvent.keyDown(field, { key: 'Enter', isComposing: true, keyCode: 229 });
+      });
+      expect(document.activeElement).toBe(field);
+      expect(live.text.toJSON()).toContain('title="Note"');
+      // Escape closing the input method's candidates puts nothing back.
+      act(() => {
+        fireEvent.keyDown(field, { key: 'Escape', isComposing: true, keyCode: 229 });
+      });
+      expect(document.activeElement).toBe(field);
+      expect(field instanceof HTMLInputElement ? field.value : field.textContent).toBe('Noteに');
+      act(() => {
+        fireEvent.compositionEnd(field);
+      });
+      expect(live.text.toJSON()).toContain('title="Noteに"');
+      await frames();
+      expect(document.activeElement).toBe(field);
+    } finally {
+      site.mockRestore();
+    }
+  });
+}
+
+test("a space typed at the end of a prop typed in place, not written yet, stays when a teammate's edit to the prop shows", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    // What is written is trimmed: the doc has `Notes`, the field `Notes `.
+    typeInPlace(title, 'Notes ');
+    live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Note'), 'My '), { concurrent: true });
+    await frames();
+    await waitFor(() => expect(title.textContent).toBe('My Notes '));
+    expect(document.getSelection()?.anchorOffset).toBe('My Notes '.length);
+    typeInPlace(title, 'My Notes A');
+    expect(live.text.toJSON()).toContain('title="My Notes A"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test('a prop typed in place keeps its field element, focus and caret when a teammate insert above would re-render the component', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes', 2);
+    live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
+    await frames();
+    await waitFor(() => expect(live.container.textContent).toContain('Intro'));
+    await frames();
+    expect(title.isConnected).toBe(true);
+    expect(document.activeElement).toBe(title);
+    expect(title.textContent).toBe('Notes');
+    expect(document.getSelection()?.anchorOffset).toBe(2);
+    expect(live.text.toJSON()).toContain('title="Notes"');
+    // Leaving the field renders the component at its new place.
+    act(() => title.blur());
+    expect((await inlineTitle(live, 2)).textContent).toBe('Notes');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test('a prop typed in place keeps its field when the window loses focus and a teammate insert above would re-render it', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes', 2);
+    // The window losing focus: a blur that leaves the field the document's active element.
+    act(() => {
+      fireEvent.blur(title);
+    });
+    expect(document.activeElement).toBe(title);
+    live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
+    await frames();
+    await waitFor(() => expect(live.container.textContent).toContain('Intro'));
+    await frames();
+    expect(title.isConnected).toBe(true);
+    expect(title.textContent).toBe('Notes');
+    expect(live.text.toJSON()).toContain('title="Notes"');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// The keys typed after a teammate's change write to the block as it is now, not as it was when the field was focused.
+for (const { name, open, type } of [
+  {
+    name: 'a side-panel field',
+    open: (live: Live) => panelField(live, 'input[aria-label="title"]'),
+    type: (field: HTMLElement, typed: string) =>
+      act(() => {
+        field.focus();
+        fireEvent.change(field, { target: { value: typed } });
+      }),
+  },
+  { name: 'a prop typed in place', open: (live: Live) => inlineTitle(live, 1), type: typeInPlace },
+]) {
+  test(`${name} typed on after a teammate sets another prop of its block keeps that prop, with the field and focus`, async () => {
+    const site = renderedBySite();
+    try {
+      const live = openLive(TITLED);
+      const field = await open(live);
+      type(field, 'Notes');
+      live.teammate((shared) => shared.insert(shared.toJSON().indexOf('title='), 'count={3} '));
+      await frames();
+      type(field, 'Notes!');
+      expect(live.text.toJSON()).toContain('<Callout count={3} title="Notes!">');
+      expect(field.isConnected).toBe(true);
+      expect(document.activeElement).toBe(field);
+    } finally {
+      site.mockRestore();
+    }
+  });
+}
+
+test('Escape in a prop typed in place puts back, and writes, the value it had when focused', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes');
+    expect(live.text.toJSON()).toContain('title="Notes"');
+    act(() => {
+      fireEvent.keyDown(title, { key: 'Escape' });
+    });
+    await frames();
+    expect(live.text.toJSON()).toContain('title="Note"');
+    expect((await inlineTitle(live, 1)).textContent).toBe('Note');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+// Each key written as typed would otherwise be an undo step of its own once typing pauses past the merge window.
+for (const { name, field } of [
+  { name: 'a side-panel field', field: (live: Live) => panelField(live, 'input[aria-label="title"]') },
+  {
+    name: 'a prop typed in place',
+    field: async (live: Live) => {
+      const title = await inlineTitle(live, 1);
+      await typeInBody(live);
+      return title;
+    },
+  },
+]) {
+  test(`a visit to ${name} is one undo step however slowly it is typed, apart from the edit just before it`, async () => {
+    const site = renderedBySite();
+    // The clock stands still from the open, so the first key comes at once after the body edit; the next ones each
+    // come a second apart.
+    let now = Date.now();
+    setSystemTime(now);
+    try {
+      const live = openLive(TITLED);
+      const title = await field(live);
+      expect(live.text.toJSON()).toContain('Hello!');
+      const root = getNearestEditorFromDOMNode(live.container.querySelector('[contenteditable="true"]'));
+      if (!root) throw new Error('no root editor');
+      for (const typed of ['NoteX', 'NoteXY', 'NoteXYZ']) {
+        if (title instanceof HTMLInputElement)
+          act(() => {
+            title.focus();
+            fireEvent.change(title, { target: { value: typed } });
+          });
+        else typeInPlace(title, typed);
+        now += 1000;
+        setSystemTime(now);
+      }
+      expect(live.text.toJSON()).toContain('title="NoteXYZ"');
+      act(() => {
+        title.blur();
+        root.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      expect(live.text.toJSON()).toContain('title="Note"');
+      expect(live.text.toJSON()).toContain('Hello!');
+      act(() => {
+        root.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      expect(live.text.toJSON()).not.toContain('Hello!');
+    } finally {
+      setSystemTime();
+      site.mockRestore();
+    }
+  });
+}
+
 test('a component selected inside a body a teammate rebuilds leaves the side panel instead of staying bound to nothing', async () => {
   const live = openLive('<Callout>\n\nOuter\n\n<Callout title="Inner">\n\nHello\n\n</Callout>\n\n</Callout>\n');
   const { body } = await bodyWith(live.container, 'Hello');
@@ -1404,10 +2433,10 @@ describe('in a fragment, with a save check that passes', () => {
  * Opens BODY bound with save check `check`; `held` collects what the editor reports held; `realm` is the editor's;
  * `writes` counts the editor's writes to the shared text.
  */
-function openChecked(check: (markdown: string) => string | null) {
+function openChecked(check: (markdown: string) => string | null, body = BODY) {
   const doc = new Y.Doc();
   const text = doc.getText('body');
-  text.insert(0, BODY);
+  text.insert(0, body);
   let writes = 0;
   doc.on('afterTransaction', (transaction: Y.Transaction) => {
     if (transaction.origin === LOCAL_ORIGIN) writes++;
@@ -1474,6 +2503,50 @@ describe('in a fragment, an edit the save check refuses', () => {
     expect(live.held.at(-1)).toEqual([null, null]);
     await waitFor(() => expect(live.container.textContent).toContain('Intro'));
     expect(live.container.textContent).not.toContain('Not saved');
+  });
+
+  it('typed in a side-panel field is held with its reason, never written, and sent once it passes', async () => {
+    const live = openChecked((markdown) => (markdown.includes('title="Bad') ? 'no bad titles' : null));
+    const { body } = await bodyWith(live.container, 'Hello');
+    act(() => {
+      fireEvent.mouseDown(body);
+    });
+    const field = await waitFor(() => live.getByLabelText('title'));
+    act(() => {
+      field.focus();
+      fireEvent.change(field, { target: { value: 'Bad' } });
+    });
+    await waitFor(() => expect(live.container.textContent).toContain('Not saved: no bad titles'));
+    expect(live.text.toJSON()).toBe(BODY);
+    expect(live.held.at(-1)?.[1]).toContain('title="Bad"');
+    expect(field).toHaveValue('Bad');
+    expect(document.activeElement).toBe(field);
+    act(() => {
+      fireEvent.change(field, { target: { value: 'Good' } });
+    });
+    await waitFor(() => expect(live.text.toJSON()).toContain('<Callout title="Good">'));
+    expect(live.held.at(-1)).toEqual([null, null]);
+    await waitFor(() => expect(live.container.textContent).not.toContain('Not saved'));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('typed in place in a prop is held with its reason, never written, and sent once it passes', async () => {
+    const site = renderedBySite();
+    try {
+      const live = openChecked((markdown) => (markdown.includes('title="Bad') ? 'no bad titles' : null), TITLED);
+      const title = await inlineTitle(live, 1);
+      typeInPlace(title, 'Bad');
+      await waitFor(() => expect(live.container.textContent).toContain('Not saved: no bad titles'));
+      expect(live.text.toJSON()).toBe(TITLED);
+      expect(title.textContent).toBe('Bad');
+      expect(document.activeElement).toBe(title);
+      typeInPlace(title, 'Good');
+      await waitFor(() => expect(live.text.toJSON()).toContain('<Callout title="Good">'));
+      await waitFor(() => expect(live.container.textContent).not.toContain('Not saved'));
+      expect(document.activeElement).toBe(title);
+    } finally {
+      site.mockRestore();
+    }
   });
 
   it('a check that throws holds the edit and says so, rather than sending it unchecked', async () => {

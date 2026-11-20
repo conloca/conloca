@@ -35,6 +35,7 @@ import {
   $getRoot,
   $getSelection,
   $isElementNode,
+  $isParagraphNode,
   $isRangeSelection,
   $setSelection,
   COMMAND_PRIORITY_CRITICAL,
@@ -51,13 +52,17 @@ import { flushSync } from 'react-dom';
 import * as Y from 'yjs';
 import { notifyEditorDirtyChanged } from '../editor-flush.js';
 import { commitDrafts, getSelectedBlock, markLiveEditing, setSelectedBlock } from '../selected-block.js';
+import { getMdastAtPath, slotIdToPath } from '../utils/mdast-tree.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
 import {
   anchorCaret,
   type Caret,
   caretAfterRemoteEdit,
   caretAtAnchor,
+  componentDeleted,
   createEditorReplica,
+  deleteStranded,
+  shiftedOffset,
   syncEditorReplica,
   writeEditorEdit,
 } from './markdown-binding.js';
@@ -98,11 +103,38 @@ export function hasHeldWork(): boolean {
   return [...heldKeyLists].some((keys) => keys.length > 0) || [...heldFixes].some((holds) => holds());
 }
 
+/** The side panel's selection key once its component is gone: no block's, so no block republishes or clears it. */
+const HELD_PANEL = 'held';
+
+/** Whether a top-level block writes a block of the text: an empty paragraph (the one after a last component) does not. */
+function writesBlock(node: LexicalNode): boolean {
+  return !($isParagraphNode(node) && node.isEmpty());
+}
+
+type ComponentNode = LexicalNode & { getMdastNode(): MdastJsx; setMdastNode(next: MdastJsx): void };
+
 /** A component block, whose MDAST holds its body: only mdxeditor's `jsx` nodes have that type, and both methods. */
-function isComponentNode(
-  node: LexicalNode | null,
-): node is LexicalNode & { getMdastNode(): MdastJsx; setMdastNode(next: MdastJsx): void } {
+function isComponentNode(node: LexicalNode | null): node is ComponentNode {
   return node?.getType() === 'jsx';
+}
+
+/** A form field outside the editor and its toolbars and dialogs: the side panel's. */
+function isOutsideField(target: HTMLElement, root: HTMLElement): boolean {
+  return target.matches('input, textarea, select') && !root.contains(target) && !isPartOftheEditorUI(target, root);
+}
+
+/** A field a prop is typed in: the side panel's, or one in place in a component's preview. */
+function isPropField(target: HTMLElement, root: HTMLElement): boolean {
+  return isOutsideField(target, root) || (root.contains(target) && target.matches('[data-conloca-prop]'));
+}
+
+// Takes back keys a teammate's change stranded: sent like this editor's writes, but no undo step (undo would put them
+// back) and never shown as a teammate's change.
+const STRANDED_ORIGIN = Symbol('stranded-keys');
+
+/** A component's children as JSON minus source positions and parser data, which shift when the text above changes. */
+function positionless(children: MdastJsx['children']): string {
+  return JSON.stringify(children, (key, value) => (key === 'position' || key === 'data' ? undefined : value));
 }
 
 function writeBody(body: LexicalEditor): void {
@@ -219,13 +251,6 @@ function successors(beforeCount: number, afterCount: number, kept: Map<number, n
   return paired;
 }
 
-/** Where a caret at `offset` in `before` sits in `after`: kept while the text before it is unchanged, else by the text after it. */
-function shiftedOffset(before: string, after: string, offset: number): number {
-  if (after.startsWith(before.slice(0, offset))) return offset;
-  const tail = before.slice(offset);
-  return after.endsWith(tail) ? after.length - tail.length : Math.min(offset, after.length);
-}
-
 /**
  * The text `text` would hold after `undo`'s next step off `stack`, or null with nothing to step: the step runs on a copy
  * of the doc (its stack items name structs by ID, which the copy keeps), so nothing is written to the shared doc.
@@ -308,6 +333,8 @@ export function markdownLivePlugin(input: {
   const unplaced$ = Cell<string | null>(null);
   // Source text a teammate's change made stale before it was written: never written, held here to copy until let go.
   const stale$ = Cell<string | null>(null);
+  // A prop typed in place in a component a teammate's change removed: never written, held here to copy until let go.
+  const removed$ = Cell<string | null>(null);
   // What the host reads to show, in the same render that builds this plugin; the editor starts later.
   const opened = text.toJSON();
 
@@ -319,6 +346,8 @@ export function markdownLivePlugin(input: {
     const setUnplaced = usePublisher(unplaced$);
     const stale = useCellValue(stale$);
     const setStale = usePublisher(stale$);
+    const removed = useCellValue(removed$);
+    const setRemoved = usePublisher(removed$);
     // A hold that comes after another notice locked the editor leaves `notice$` as it is, so it is watched on its own.
     const heldNotice = useSyncExternalStore(held?.subscribe ?? noSubscribe, held?.notice ?? notHeld);
     const shown = notice ?? unsent;
@@ -372,6 +401,21 @@ export function markdownLivePlugin(input: {
               Copy text
             </button>
             <button type="button" className="px-3 py-1 border border-line rounded" onClick={() => setUnplaced(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {removed !== null && (
+          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
+            <span>Not saved: a teammate removed the component you were typing in. Your text: {removed}</span>
+            <button
+              type="button"
+              className="px-3 py-1 border border-line rounded"
+              onClick={() => void navigator.clipboard.writeText(removed).then(() => setRemoved(null))}
+            >
+              Copy text
+            </button>
+            <button type="button" className="px-3 py-1 border border-line rounded" onClick={() => setRemoved(null)}>
               Dismiss
             </button>
           </div>
@@ -466,7 +510,8 @@ export function markdownLivePlugin(input: {
         // the frames left to wait while no key waits for it.
         let pending: { key: string; at: { ordinal: number; caret: Caret; text: string }; frames: number } | null = null;
         let selected: number | null = null;
-        // A teammate change that would rebuild the block a toolbar or dialog acts on waits for that action to end.
+        // A teammate change that would rebuild the block a toolbar or dialog acts on waits for that action to end; the
+        // block a prop is typed in place in shows a change beyond its props once the field is left.
         let waitingForUi = false;
         // A toolbar button held down: its action applies on release, often with focus still in the body it acts on.
         let pressedUi = false;
@@ -494,9 +539,89 @@ export function markdownLivePlugin(input: {
           frame = 0;
           show();
         };
+        // The field a prop is typed in place in, once a teammate's change removed its component: until it is left, its
+        // text is held in `removed$` and nothing is written, as a key would land in the doc as stray text where it was.
+        let removedField: HTMLElement | null = null;
+        const holdsRemoved = () => realm.getValue(removed$) !== null;
+        heldFixes.add(holdsRemoved);
+        const stopRemoved = realm.sub(removed$, notifyEditorDirtyChanged);
+        // Cleared where a prop's text is taken back or held because its component went: undo would put back what this
+        // user erased in it, as stray text where the component was.
+        const undo = createLocalUndo(input.undoScope);
+        // Whether the side-panel field focused now wrote a key: one only visited is let go with its component instead.
+        let panelWrote = false;
+        // The side-panel field typed in, once a teammate's change removed or replaced its component (an identical copy
+        // too: told apart by its items in the doc): the panel stays with the field's text, held in `removed$` to copy as
+        // the in-place field's is, and its later keys are held there, never written.
+        const holdPanelIfGone = (root: HTMLElement) => {
+          const field = document.activeElement;
+          const selection = getSelectedBlock();
+          if (!panelWrote || !selection || selection.key === HELD_PANEL) return;
+          if (!(field instanceof HTMLElement) || !isOutsideField(field, root)) return;
+          const [top = '', path = ''] = selection.key.split(':');
+          const gone = editor.getEditorState().read(() => {
+            const children = $getRoot().getChildren().filter(writesBlock);
+            const i = children.findIndex((node) => node.getKey() === top);
+            const node = children[i] ?? null;
+            // Not a component of this editor's: it cannot be told apart, so it counts as gone (held, never astray).
+            if (!isComponentNode(node)) return true;
+            const mdast = node.getMdastNode();
+            const bound = getMdastAtPath(mdast, path ? path.split('.').map(Number) : []);
+            const at = (bound?.position?.start.offset ?? 0) - (mdast.position?.start.offset ?? 0);
+            return !bound || componentDeleted(replica, text, children.length, i, at);
+          });
+          if (!gone) return;
+          undo.clear();
+          const prop = field.closest('fieldset')?.getAttribute('data-conloca-panel-prop');
+          const value =
+            field instanceof HTMLInputElement ||
+            field instanceof HTMLSelectElement ||
+            field instanceof HTMLTextAreaElement
+              ? field.value
+              : '';
+          realm.pub(removed$, prop ? JSON.stringify(selection.attrs[prop] ?? null) : value);
+          setSelectedBlock({
+            ...selection,
+            key: HELD_PANEL,
+            onPropChange: (_name, next) =>
+              realm.pub(removed$, typeof next === 'string' ? next : JSON.stringify(next ?? null)),
+            onRemove: () => setSelectedBlock(null),
+          });
+        };
+        // The replica's clock ranges written while a prop was typed (in the side panel or in place), and what takes back
+        // those of its keys a change not shown yet stranded (see `deleteStranded`), holding them to copy: typed into a
+        // component a teammate removed before the removal arrived, they would stay as stray text where it was.
+        const propWrites: [from: number, to: number][] = [];
+        const takeBackStranded = () => {
+          if (propWrites.length === 0) return;
+          const taken = deleteStranded(
+            replica,
+            text,
+            (clock) => propWrites.some(([from, to]) => clock >= from && clock < to),
+            STRANDED_ORIGIN,
+          );
+          if (taken === '') return;
+          undo.clear();
+          // A prop typed in place whose keys went is held too: a copy a teammate put in its place is another component.
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            editor.getRootElement()?.contains(active) &&
+            active.matches('[data-conloca-prop]')
+          )
+            removedField = active;
+          if (realm.getValue(removed$) === null) realm.pub(removed$, taken);
+        };
         /** Sends a local edit, or holds it while it makes a passing body fail. */
         const takeEdit = (next: string) => {
           takes++;
+          const active = document.activeElement;
+          const root = editor.getRootElement();
+          if (active instanceof HTMLElement && root && isOutsideField(active, root)) panelWrote = true;
+          if (removedField) {
+            realm.pub(removed$, (removedField.textContent ?? '').trim());
+            return;
+          }
           const problem = check ? problemWith(next) : null;
           // Held while it fails, unless the check refused the text last sent too.
           if (problem !== null && (realm.getValue(unsent$) !== null || !refused(shadow))) {
@@ -504,8 +629,17 @@ export function markdownLivePlugin(input: {
             return;
           }
           if (next !== shadow) {
+            const from = Y.getState(replica.doc.store, replica.doc.clientID);
             writeEditorEdit(replica, text, shadow, next, LOCAL_ORIGIN);
             shadow = next;
+            if (active instanceof HTMLElement && root && isPropField(active, root)) {
+              const to = Y.getState(replica.doc.store, replica.doc.clientID);
+              const last = propWrites.length > 0 ? propWrites[propWrites.length - 1] : null;
+              if (last && last[1] === from) last[1] = to;
+              else propWrites.push([from, to]);
+              // A change already in the doc but not shown yet can have removed the component this key went into.
+              takeBackStranded();
+            }
           }
           releaseHold();
         };
@@ -745,6 +879,7 @@ export function markdownLivePlugin(input: {
           if (!root) return;
           const inBlock = root.contains(document.activeElement) && document.activeElement !== root;
           const busy = busyBlock(root);
+          holdPanelIfGone(root);
           // The caret is anchored in the replica's text, which is what the editor shows, before the remote change lands.
           const caret = inBlock
             ? null
@@ -762,9 +897,20 @@ export function markdownLivePlugin(input: {
           const blocks = editor.getEditorState().read(() =>
             $getRoot()
               .getChildren()
-              .map((node) => ({ key: node.getKey(), signature: $signature(node) })),
+              .map((node) => ({ key: node.getKey(), signature: $signature(node), inText: writesBlock(node) })),
           );
           const focusedBody = busy && !busy.ui ? getNearestEditorFromDOMNode(document.activeElement) : null;
+          // The block a prop is typed in place in.
+          const typedIn = inBlock && document.activeElement?.matches('[data-conloca-prop]') ? busy?.key : undefined;
+          const typedProp = document.activeElement?.getAttribute('data-conloca-prop');
+          // Where in that block the component whose prop it is sits: the block's own, or a child's (a region of its
+          // own preview; one around the editor belongs to another).
+          const region = document.activeElement?.closest('[data-conloca-child-path]');
+          const typedAt = slotIdToPath(
+            (region && editor.getElementByKey(typedIn ?? '')?.contains(region)
+              ? region.getAttribute('data-conloca-child-path')
+              : null) ?? 'root',
+          );
           const bodyCaret =
             focusedBody && focusedBody !== editor
               ? focusedBody.read(() => {
@@ -781,7 +927,7 @@ export function markdownLivePlugin(input: {
           if (inBlock) realm.pub(inFocus$, false);
           const rebuilt = new Map<string, string | null>();
           // SAFETY: widened on purpose; TS cannot see the assignment inside the `editor.update` closure.
-          let outcome = 'shown' as 'shown' | 'write' | 'wait';
+          let outcome = 'shown' as 'shown' | 'write' | 'wait' | 'hold';
           // setMarkdown rebuilds every block. Run inside one update, the update queued after its own still sees the
           // blocks it took out (Lexical drops them only once the update ends), and puts back each one the change left.
           editor.update(
@@ -795,16 +941,68 @@ export function markdownLivePlugin(input: {
                   fresh.map($signature),
                 );
                 const old = blocks.map(({ key }) => $getNodeByKey(key));
+                // The block a prop is typed in place in, changed in nothing but its props, keeps its node, and so the
+                // field typed in: it takes the new props instead.
+                const retaken: { keep: ComponentNode; mdast: MdastJsx; next: LexicalNode }[] = [];
+                // The component a prop is typed in place in went in the change (removed, or replaced by another).
+                let gone = false;
+                // That block, changed beyond its props but still there: the editor keeps showing it as it was, so the
+                // field typed in stays, while the rest of the page shows the change.
+                let typedHeld: { keep: LexicalNode; next: LexicalNode } | null = null;
                 for (const [i, j] of successors(blocks.length, fresh.length, kept)) {
                   const next = j === null ? undefined : fresh[j];
+                  const was = old[i] ?? null;
+                  if (
+                    blocks[i]?.key === typedIn &&
+                    next &&
+                    isComponentNode(was) &&
+                    isComponentNode(next) &&
+                    was.getMdastNode().name === next.getMdastNode().name &&
+                    positionless(was.getMdastNode().children) === positionless(next.getMdastNode().children)
+                  ) {
+                    retaken.push({ keep: was, mdast: next.getMdastNode(), next });
+                    continue;
+                  }
+                  if (blocks[i]?.key === typedIn) {
+                    const bound = isComponentNode(was) ? getMdastAtPath(was.getMdastNode(), typedAt) : null;
+                    const now = next && isComponentNode(next) ? getMdastAtPath(next.getMdastNode(), typedAt) : null;
+                    // The path can name a node that is no component (one moved in): it has no attributes.
+                    const typedValue = (node: MdastJsx | null) =>
+                      node?.attributes?.find((a) => a.type === 'mdxJsxAttribute' && a.name === typedProp)?.value;
+                    // One put in its place, even of the same kind, has its own value of the prop: all keys written so
+                    // far are in this one's. One with the same text is told apart by its items in the doc.
+                    if (
+                      !was ||
+                      !next ||
+                      (bound?.type !== 'mdxJsxFlowElement' && bound?.type !== 'mdxJsxTextElement') ||
+                      now?.name !== bound.name ||
+                      typedValue(now) !== typedValue(bound) ||
+                      componentDeleted(
+                        replica,
+                        text,
+                        blocks.filter((block) => block.inText).length,
+                        blocks.slice(0, i).filter((block) => block.inText).length,
+                        (bound.position?.start.offset ?? 0) -
+                          ((isComponentNode(was) && was.getMdastNode().position?.start.offset) || 0),
+                      )
+                    )
+                      gone = true;
+                    else if (!busy?.ui) {
+                      typedHeld = { keep: was, next };
+                      continue;
+                    }
+                  }
                   rebuilt.set(
                     blocks[i]?.key ?? '',
                     next && next.getType() === old[i]?.getType() ? next.getKey() : null,
                   );
                 }
                 if (busy && rebuilt.has(busy.key) && (busy.ui ? !afterUi : !written)) {
-                  // Rebuilding would drop the block's unwritten input or the target of a toolbar click: put all back.
-                  outcome = busy.ui ? 'wait' : 'write';
+                  // Rebuilding would drop the block's unwritten input, the target of a toolbar click, or the field a prop
+                  // is typed in place in, whose component went: put all back.
+                  outcome = busy.ui || busy.key === typedIn ? 'wait' : 'write';
+                  if (gone) undo.clear();
+                  if (gone && document.activeElement instanceof HTMLElement) removedField = document.activeElement;
                   $getRoot()
                     .clear()
                     .append(...old.filter((node) => node !== null));
@@ -813,6 +1011,14 @@ export function markdownLivePlugin(input: {
                 for (const [j, i] of kept) {
                   const keep = old[i];
                   if (keep) fresh[j]?.replace(keep);
+                }
+                for (const { keep, mdast, next } of retaken) {
+                  next.replace(keep);
+                  keep.setMdastNode(mdast);
+                }
+                if (typedHeld) {
+                  typedHeld.next.replace(typedHeld.keep);
+                  outcome = 'hold';
                 }
                 // A selection in a rebuilt block points at removed nodes, which Lexical's production build rejects.
                 const selection = $getSelection();
@@ -833,13 +1039,19 @@ export function markdownLivePlugin(input: {
           }
           if (outcome === 'wait') {
             waitingForUi = true;
+            if (removedField) realm.pub(removed$, (removedField.textContent ?? '').trim());
             return;
           }
-          // The replica follows what the editor shows; one that went ahead of a put-back editor would misplace its writes.
-          syncEditorReplica(replica, text);
-          if (settleImport(body)) {
-            shadow = body;
-            return;
+          // Held, the replica stays at the text the held block was typed against, which its writes merge into.
+          if (outcome === 'hold') waitingForUi = true;
+          else {
+            // The replica follows what the editor shows; one that went ahead of a put-back editor would misplace its
+            // writes.
+            syncEditorReplica(replica, text);
+            if (settleImport(body)) {
+              shadow = body;
+              return;
+            }
           }
           const before = shadow;
           shadow = realm.getValue(markdown$);
@@ -892,8 +1104,7 @@ export function markdownLivePlugin(input: {
         const leaveSelection = (event: FocusEvent) => {
           const root = editor.getRootElement();
           const target = event.target;
-          if (!root || !(target instanceof HTMLElement) || !target.matches('input, textarea, select')) return;
-          if (root.contains(target) || isPartOftheEditorUI(target, root)) return;
+          if (!root || !(target instanceof HTMLElement) || !isOutsideField(target, root)) return;
           editor.update(() => $setSelection(null), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
         };
         document.addEventListener('focusin', leaveSelection);
@@ -930,15 +1141,55 @@ export function markdownLivePlugin(input: {
         settleImport(shadow);
         const stopHeld = held?.subscribe(lockIfHeld);
         const observer = (_event: Y.YTextEvent, transaction: Y.Transaction) => {
-          if (transaction.origin !== LOCAL_ORIGIN) show();
+          if (transaction.origin === LOCAL_ORIGIN || transaction.origin === STRANDED_ORIGIN) return;
+          // Before anything shows it, so the editor never shows keys the change stranded.
+          if (!transaction.local) takeBackStranded();
+          const root = editor.getRootElement();
+          const active = document.activeElement;
+          // Typing a prop in place or in the side panel, a teammate's change shows before the next key, which must not be
+          // written into a component the change removed.
+          if (!transaction.local && active instanceof HTMLElement && root && isPropField(active, root)) {
+            cancelAnimationFrame(frame);
+            showRemote(false);
+          } else show();
         };
         text.observe(observer);
         // A change that came between the host reading the text and binding: the editor shows `opened`.
         if (text.toJSON() !== opened) show();
-        const undo = createLocalUndo(input.undoScope);
+        // A visit to a prop field (the side panel's, or a prop typed in place) is one undo step however slowly it is
+        // typed: its writes merge from its first key, apart from the edit before it, until focus leaves the field.
+        const capture = undo.captureTimeout;
+        let visiting: HTMLElement | null = null;
+        const visit = (event: FocusEvent) => {
+          // The window losing focus leaves the field focused: the visit goes on.
+          if (event.type === 'focusout' && document.activeElement === event.target) return;
+          const root = editor.getRootElement();
+          const to = event.type === 'focusin' ? event.target : event.relatedTarget;
+          const field = root && to instanceof HTMLElement && isPropField(to, root) ? to : null;
+          // A held side panel's component is gone: going anywhere but a side-panel field closes it; its text stays in
+          // the notice.
+          if (
+            to instanceof HTMLElement &&
+            !(root && isOutsideField(to, root)) &&
+            getSelectedBlock()?.key === HELD_PANEL
+          )
+            setSelectedBlock(null);
+          if (field === visiting) return;
+          visiting = field;
+          panelWrote = false;
+          if (field !== removedField) removedField = null;
+          undo.stopCapturing();
+          undo.captureTimeout = field ? Number.POSITIVE_INFINITY : capture;
+          if (!field && waitingForUi) {
+            waitingForUi = false;
+            show();
+          }
+        };
+        document.addEventListener('focusin', visit);
+        document.addEventListener('focusout', visit);
         // Read-only writes nothing, undo included; the editor's own history never runs either way.
         const unlessLocked = (step: () => void) => () => {
-          if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix) step();
+          if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix && !removedField) step();
           return true;
         };
         /**
@@ -1007,11 +1258,15 @@ export function markdownLivePlugin(input: {
           stopViewMode();
           stopStale();
           heldFixes.delete(holdsFix);
+          stopRemoved();
+          heldFixes.delete(holdsRemoved);
           cancelAnimationFrame(frame);
           frame = 0;
           document.removeEventListener('click', uiDone);
           document.removeEventListener('focusin', uiDone);
           document.removeEventListener('focusin', leaveSelection);
+          document.removeEventListener('focusin', visit);
+          document.removeEventListener('focusout', visit);
           document.removeEventListener('keydown', holdKey, true);
           document.removeEventListener('pointerdown', press);
           document.removeEventListener('pointerup', release);

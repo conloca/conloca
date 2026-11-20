@@ -1,5 +1,5 @@
 import type { JsonValue } from '@conloca/mdx/render';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MdxJsxComponentDescriptor } from './mdx-components.js';
 
 /**
@@ -127,8 +127,8 @@ export function useSelectedBlock(): SelectedBlock | null {
 }
 
 /**
- * Registers a field's commit while it may hold typed text that commits only when the field is left (the side panel's
- * fields, a block's inline prop fields, and its list-item fields off co-editing). The co-editing binding commits them
+ * Registers a field's commit while it may hold typed text that commits only when the field is left (a block's inline
+ * prop and list-item fields; while co-edited they also write as they are typed). The co-editing binding commits them
  * all before a teammate's change rebuilds the block they write to, and before the editor closes. `commit` must do
  * nothing when nothing is typed.
  * Returns the release.
@@ -148,16 +148,10 @@ export function commitDrafts(): void {
   for (const commit of getState().drafts ?? []) commit();
 }
 
-/** `trackDraft` for a React field: its latest `commit` stays tracked while it is mounted. */
-export function useTrackedDraft(commit: () => void): void {
-  const latest = useRef(commit);
-  latest.current = commit;
-  useEffect(() => trackDraft(() => latest.current()), []);
-}
-
 /**
- * Marks the editor as co-edited while its binding is open: list items then write as they are typed, so teammates see
- * it and no way out of the page drops it. Otherwise they write once the item is left, one undo step per visit.
+ * Marks the editor as co-edited while its binding is open: prop fields (the side panel's and those typed in place) and
+ * list items then write as they are typed, so teammates see it and no way out of the page drops it. Otherwise they
+ * write once the field is left, one undo step per visit.
  * Returns the release.
  */
 export function markLiveEditing(): () => void {

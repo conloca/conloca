@@ -5,6 +5,7 @@ import {
   applyMarkdownEdit,
   caretAfterRemoteEdit,
   caretAtAnchor,
+  componentDeleted,
   createEditorReplica,
   markdownBlockRanges,
   syncEditorReplica,
@@ -18,6 +19,33 @@ function textWith(raw: string): Y.Text {
   text.insert(0, raw);
   return text;
 }
+
+describe('componentDeleted', () => {
+  const page = '<Callout title="Notes">\n\nHi\n\n</Callout>\n\nOther\n';
+
+  it('keeps a component still in the doc', () => {
+    const text = textWith(page);
+    expect(componentDeleted(createEditorReplica(text), text, 2, 0, 0)).toBe(false);
+  });
+
+  it('tells a component from a same-text copy put in its place', () => {
+    const text = textWith(page);
+    const replica = createEditorReplica(text);
+    const end = page.indexOf('Other');
+    text.doc?.transact(() => {
+      text.delete(0, end);
+      text.insert(0, page.slice(0, end));
+    });
+    expect(text.toJSON()).toBe(page);
+    expect(componentDeleted(replica, text, 2, 0, 0)).toBe(true);
+  });
+
+  // Blocks that do not line up with the editor's cannot be told apart: counted gone, so the typing is held, not written.
+  it('counts a component gone when the replica has another number of blocks than the editor', () => {
+    const text = textWith(page);
+    expect(componentDeleted(createEditorReplica(text), text, 3, 0, 0)).toBe(true);
+  });
+});
 
 /** A two-column table between two paragraphs, its columns padded as the editor writes them. */
 function paddedTable(rows: string[][]): string {

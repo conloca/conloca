@@ -9,8 +9,9 @@ import {
 import { $getNodeByKey, getNearestEditorFromDOMNode } from 'lexical';
 import type * as Mdast from 'mdast';
 import type { MdxJsxFlowElement } from 'mdast-util-mdx-jsx';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { shiftedOffset } from '../../live/markdown-binding.js';
 import {
   containsMarkdownMarkers,
   isJsxDescriptor,
@@ -142,9 +143,11 @@ const SLOT_TAG = 'conloca-slot';
  * binding the wrong element when a value like "tip" coincides with body
  * text or a CSS class.
  *
- * Commits land on blur (or Enter), not on keystroke — committing per-key
- * would refire the render endpoint on every character and lose focus
- * each time the new HTML replaces the wrapper.
+ * Off co-editing, commits land on blur (or Enter), not on keystroke: one
+ * undo step per field visit. Co-edited, each key is written as it is
+ * typed, and `onTyping` holds back the renders that would take the field
+ * from under the caret; `current` finds in the block's node the one whose
+ * value of the prop a field typed in shows when another wrote it.
  *
  * No registry opt-in for now; the uniqueness + length guards make the
  * heuristic safe enough that "automatically inline-editable for components
@@ -155,6 +158,8 @@ function wireInlinePropEditors(
   wrap: HTMLElement,
   attrs: Record<string, unknown>,
   onPropChange: (propName: string, value: string) => void,
+  onTyping: (propName: string | null) => void,
+  current: (block: MdxJsxFlowElement) => MdxJsxFlowElement | null,
 ): void {
   for (const [propName, rawValue] of Object.entries(attrs)) {
     if (typeof rawValue !== 'string') continue;
@@ -231,7 +236,11 @@ function wireInlinePropEditors(
       target = span;
     }
 
-    bindInlinePropEditor(target, propName, onPropChange);
+    bindInlinePropEditor(target, propName, onPropChange, onTyping, (block) => {
+      const node = current(block);
+      const held = node ? readAttrs(node)[propName] : undefined;
+      return typeof held === 'string' ? held : undefined;
+    });
   }
 }
 
@@ -248,19 +257,44 @@ function trackDraftWhileFocused(field: HTMLElement, commit: () => void): void {
   field.addEventListener('blur', () => release?.());
 }
 
+/** Per field typed in place: shows the prop's value in the block's node, if another wrote it (a teammate, an undo). */
+const showCurrentValue = new WeakMap<HTMLElement, (block: MdxJsxFlowElement) => void>();
+
+/** Puts `value` in `field` in place of its trimmed text, the caret staying by the text around it. */
+function replaceKeepingCaret(field: HTMLElement, value: string): void {
+  const before = field.textContent ?? '';
+  const selection = field.ownerDocument.getSelection();
+  let at = before.length;
+  if (selection?.anchorNode && field.contains(selection.anchorNode)) {
+    const range = field.ownerDocument.createRange();
+    range.selectNodeContents(field);
+    range.setEnd(selection.anchorNode, selection.anchorOffset);
+    at = range.toString().length;
+  }
+  // What is written is trimmed: spaces typed at either end are not in it yet, so they stay.
+  const start = before.length - before.trimStart().length;
+  const after = before.slice(0, start) + value + before.slice(Math.max(start, before.trimEnd().length));
+  field.textContent = after;
+  selection?.collapse(field.firstChild ?? field, shiftedOffset(before, after, at));
+}
+
 /**
  * Attach the inline-prop event listeners to a target element. Pulled
  * out of `wireInlinePropEditors` so both the selector-driven path
  * (defaults like Aside's auto-derived "Note" title) and the text-match
  * path (explicit prop values that render as visible text) share the
  * same wiring code — contenteditable attribute, focus override against
- * stretched-link anchors, Enter/Escape semantics, and the blur commit
- * that flows back through `onPropChange`.
+ * stretched-link anchors, Enter/Escape semantics, and the commit that
+ * flows back through `onPropChange`. `onTyping` names the prop while it
+ * is typed in co-editing, `null` once the field is left; `shown` reads
+ * the prop's value in the block's node.
  */
 function bindInlinePropEditor(
   target: HTMLElement,
   propName: string,
   onPropChange: (propName: string, value: string) => void,
+  onTyping: (propName: string | null) => void,
+  shown: (block: MdxJsxFlowElement) => string | undefined,
 ): void {
   // `plaintext-only` keeps the contenteditable from accepting rich
   // formatting (bold, italic, pasted markup). String props are flat
@@ -274,6 +308,7 @@ function bindInlinePropEditor(
   target.classList.add('conloca-inline-prop');
 
   let committed = (target.textContent ?? '').trim();
+  let atFocus = committed;
   const commit = () => {
     const next = (target.textContent ?? '').trim();
     if (next !== committed) {
@@ -281,16 +316,51 @@ function bindInlinePropEditor(
       onPropChange(propName, next);
     }
   };
-  target.addEventListener('blur', commit);
+  target.addEventListener('focus', () => {
+    atFocus = (target.textContent ?? '').trim();
+  });
+  // An input method's text is not the value until its composition ends: nothing is written or replaced before.
+  let composing = false;
+  // Co-edited, it writes as it is typed, so teammates see it and no way out of the page drops it; otherwise once the
+  // field is left, one undo step per visit.
+  const typed = () => {
+    if (!isLiveEditing() || composing) return;
+    onTyping(propName);
+    commit();
+  };
+  target.addEventListener('input', typed);
+  target.addEventListener('compositionstart', () => {
+    composing = true;
+  });
+  target.addEventListener('compositionend', () => {
+    composing = false;
+    typed();
+  });
+  target.addEventListener('blur', () => {
+    // The window losing focus leaves the field focused, its caret where it was: no render takes the field.
+    if (isLiveEditing() && target.ownerDocument.activeElement === target) return;
+    commit();
+    onTyping(null);
+  });
   trackDraftWhileFocused(target, commit);
+  // Each write shows in the block before the next key (a discrete update, rendered at once), so a value other than the
+  // last one written is another's.
+  showCurrentValue.set(target, (block) => {
+    const value = shown(block);
+    if (!isLiveEditing() || composing || value === undefined || value === committed) return;
+    committed = value;
+    replaceKeepingCaret(target, value);
+  });
   target.addEventListener('keydown', (e: KeyboardEvent) => {
-    // Enter commits (string props are single-line); Escape reverts.
+    // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
+    if (e.isComposing || e.keyCode === 229) return;
+    // Enter leaves the field (string props are single-line); Escape puts back the value it had when focused.
     if (e.key === 'Enter') {
       e.preventDefault();
       target.blur();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      target.textContent = committed;
+      target.textContent = atFocus;
       target.blur();
     }
   });
@@ -646,11 +716,21 @@ function wireListItemEditors(
     li.addEventListener('focus', () => {
       atFocus = (li.textContent ?? '').trim();
     });
+    // An input method's text is not the item's until its composition ends: nothing is written before.
+    let composing = false;
     // Co-edited, it writes as it is typed, as a prop typed in place does.
-    li.addEventListener('input', () => {
-      if (!isLiveEditing()) return;
+    const typed = () => {
+      if (!isLiveEditing() || composing) return;
       onTyping(itemIndex);
       commit();
+    };
+    li.addEventListener('input', typed);
+    li.addEventListener('compositionstart', () => {
+      composing = true;
+    });
+    li.addEventListener('compositionend', () => {
+      composing = false;
+      typed();
     });
     li.addEventListener('blur', () => {
       commit();
@@ -658,6 +738,8 @@ function wireListItemEditors(
     });
     trackDraftWhileFocused(li, commit);
     li.addEventListener('keydown', (e) => {
+      // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         // Enter splits the list: commit current text, append a new
         // empty item below, focus it. Standard list-editor pattern
@@ -971,19 +1053,27 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
   previewBindingsRef.current.node = node;
   previewBindingsRef.current.updater = updater;
 
-  /** The list item typed in place in this block's preview while co-edited, until it is left. */
+  /** What is typed in place in this block's preview while co-edited (a prop, a list item), until its field is left. */
+  const [typingProp, setTypingProp] = useState<string | null>(null);
   const [typingItem, setTypingItem] = useState<number | null>(null);
   const requested = useRef<RenderRequest | null>(null);
+
+  // A prop typed in place shows the value the block now holds when another wrote it (a teammate, an undo).
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && wrapperRef.current?.contains(focused)) showCurrentValue.get(focused)?.(node);
+  }, [node]);
 
   // Fetch (or serve from cache) the rendered HTML on prop changes.
   useEffect(() => {
     if (!renderReq) return;
-    // The author's typing in a list item of the preview needs no render while they type: the item shows it, and a render
-    // would take the item from under the caret. Anything else changed still renders; leaving the item renders it.
+    // The author's typing in a field of the preview needs no render while they type: the field shows it, and a render
+    // would take the field from under the caret. A prop typed in place holds back every render of its block, which
+    // shows what changed meanwhile once the field is left; a list item holds back only the renders of its own text.
     if (
-      typingItem !== null &&
       requested.current &&
-      keyApartFrom(renderReq, typingItem) === keyApartFrom(requested.current, typingItem)
+      (typingProp !== null ||
+        (typingItem !== null && keyApartFrom(renderReq, typingItem) === keyApartFrom(requested.current, typingItem)))
     )
       return;
     requested.current = renderReq;
@@ -1001,7 +1091,7 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
     return () => {
       cancelled = true;
     };
-  }, [renderReq, typingItem]);
+  }, [renderReq, typingProp, typingItem]);
 
   // Imperatively swap the wrapper's inner HTML when the rendered
   // string changes, then locate every body slot in the SSR'd markup.
@@ -1019,10 +1109,11 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
     const wrap = wrapperRef.current;
     if (!wrap || html == null) return;
     const { attrs: currentAttrs, node: currentNode, updater: currentUpdater } = previewBindingsRef.current;
+    // Written to the node the block holds at the time: a prop typed in place writes on every key while co-edited, with
+    // no render, so no rewiring, in between.
     const currentOnPropChange = (propName: string, value: JsonValue | null | undefined) => {
-      currentUpdater({
-        attributes: writeAttribute(currentNode.attributes, propName, value) as typeof currentNode.attributes,
-      });
+      const { node: latest, updater: write } = previewBindingsRef.current;
+      write({ attributes: writeAttribute<MdxJsxFlowElement>(latest.attributes, propName, value) });
     };
     // The render-endpoint RESPONSE lands in the PRIVILEGED admin document here
     // (this fourth content-execution site can't be iframed — the portaled
@@ -1059,7 +1150,7 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
     // in place; the blur handler commits via `onPropChange`. Runs after
     // every prop change because the new HTML wipes prior contenteditable
     // attributes — re-wiring keeps inline editing alive across re-renders.
-    wireInlinePropEditors(wrap, currentAttrs, currentOnPropChange);
+    wireInlinePropEditors(wrap, currentAttrs, currentOnPropChange, setTypingProp, (block) => block);
     if (containerMode) {
       // Multiple slots — discover them all and key by slot-id so the
       // path resolution in `ContainerSlotEditor` can find the right
@@ -1099,14 +1190,19 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
         region.setAttribute('data-conloca-child-path', slotId);
         const childAttrs = readAttrs(childNode);
         const childOnPropChange = (propName: string, value: JsonValue | null | undefined) => {
+          const { node: latest, updater: write } = previewBindingsRef.current;
+          const child = getMdastAtPath(latest, childPath);
+          // A path gone stale (off co-editing, a structural edit before the next render) can name another node.
+          if (!child || child.type !== childNode.type || child.name !== childNode.name) return;
           const newChild = {
-            ...childNode,
-            attributes: writeAttribute(childNode.attributes, propName, value),
-          } as MdxJsxFlowElement;
-          const nextRoot = replaceMdastNodeAtPath(currentNode, childPath, newChild);
-          currentUpdater({ children: nextRoot.children as typeof currentNode.children });
+            ...child,
+            attributes: writeAttribute<MdxJsxFlowElement>(child.attributes, propName, value),
+          };
+          write({ children: replaceMdastNodeAtPath(latest, childPath, newChild).children });
         };
-        wireInlinePropEditors(region, childAttrs, childOnPropChange);
+        wireInlinePropEditors(region, childAttrs, childOnPropChange, setTypingProp, (block) =>
+          getMdastAtPath(block, childPath),
+        );
       }
     } else {
       // Not a JSX container (so `containerMode` is false). But the

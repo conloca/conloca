@@ -4,7 +4,7 @@ import type { LocalizedEntry } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import type { MDXEditorMethods } from '@mdxeditor/editor';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, getConfig, render, waitFor } from '@testing-library/react';
 import { createRef, type Ref } from 'react';
 import { CMSMDXEditor } from '../src/components/editor/CMSMDXEditor.js';
 import {
@@ -61,12 +61,41 @@ function renderEditor(markdown: string, ref?: Ref<MDXEditorMethods>) {
   );
 }
 
+/**
+ * Resolves once the `img`s in `container` satisfy `done`. It waits on the render itself, never on a clock: an image shows
+ * only after its preview resolves and its probe loads, which can take longer than a polling deadline on a busy runner.
+ * React renders outside `act` meanwhile, as in `waitFor`.
+ */
+function imagesShown(container: HTMLElement, done: (images: HTMLImageElement[]) => boolean): Promise<void> {
+  const shown = () => done([...container.querySelectorAll('img')]);
+  return getConfig().asyncWrapper(() => {
+    if (shown()) return Promise.resolve();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const observer = new MutationObserver(() => {
+      if (!shown()) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['src', 'class'],
+    });
+    return promise;
+  });
+}
+
+/** Resolves once the first `img` in `container` has a src `matches` accepts. */
+const firstImageShown = (container: HTMLElement, matches: (src: string) => boolean) =>
+  imagesShown(container, ([first]) => matches(first?.getAttribute('src') ?? ''));
+
 describe('an image in the MDX editor canvas', () => {
   test('shows the bytes the page loads through UIConfig.loadMedia, while the markdown keeps its /assets src', async () => {
     configureUI({ loadMedia });
     const ref = createRef<MDXEditorMethods>();
     const { container } = renderEditor('![Hero](/assets/media/hero.png)', ref);
-    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toStartWith('blob:'));
+    await firstImageShown(container, (src) => src.startsWith('blob:'));
     expect(loads).toEqual([{ route: 'repo', path: 'media/hero.png' }]);
     expect(ref.current?.getMarkdown()).toContain('](/assets/media/hero.png)');
   });
@@ -74,17 +103,15 @@ describe('an image in the MDX editor canvas', () => {
   test('shows the placeholder for an image from the repository that fails to load, as for a draft address', async () => {
     configureUI({ loadMedia: async () => Promise.reject(new Error('404')) });
     const { container } = renderEditor('![Hero](/assets/hero.png)\n\n![Upload](/api/v1/assets/serve/a.png)');
-    await waitFor(() =>
-      expect([...container.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual([
-        DRAFT_IMAGE_PLACEHOLDER,
-        DRAFT_IMAGE_PLACEHOLDER,
-      ]),
+    await imagesShown(
+      container,
+      (images) => images.length === 2 && images.every((img) => img.getAttribute('src') === DRAFT_IMAGE_PLACEHOLDER),
     );
   });
 
   test('keeps its canonical src without a loader', async () => {
     const { container } = renderEditor('![Hero](/assets/media/hero.png)');
-    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe('/assets/media/hero.png'));
+    await firstImageShown(container, (src) => src === '/assets/media/hero.png');
     expect(loads).toEqual([]);
   });
 });
@@ -148,7 +175,7 @@ describe('an image in an inline fragment', () => {
 
   test('keeps its stored src without a loader', async () => {
     const { container } = render(<MDXContent entry={fragmentEntry('![x](/assets/a.png)')} />);
-    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe('/assets/a.png'));
+    await firstImageShown(container, (src) => src === '/assets/a.png');
     expect(loads).toEqual([]);
   });
 
@@ -156,9 +183,9 @@ describe('an image in an inline fragment', () => {
     const { promise, resolve } = Promise.withResolvers<Blob>();
     configureUI({ loadMedia: () => promise });
     const { container } = render(<MDXContent entry={fragmentEntry('![x](/api/v1/assets/serve/draft-a.png)')} />);
-    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(DRAFT_IMAGE_PLACEHOLDER));
+    await firstImageShown(container, (src) => src === DRAFT_IMAGE_PLACEHOLDER);
     resolve(new Blob([PNG], { type: 'image/png' }));
-    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toStartWith('blob:'));
+    await firstImageShown(container, (src) => src.startsWith('blob:'));
   });
 
   test('hands a site img override the shown src', async () => {
@@ -170,7 +197,7 @@ describe('an image in an inline fragment', () => {
     setSiteRender({ vocabulary: defineFragmentComponents({ elements: { img: SiteImg } }) });
     configureUI({ loadMedia: () => Promise.withResolvers<Blob>().promise });
     const { container } = render(<MDXContent entry={fragmentEntry('![x](/assets/site-b.png)')} />);
-    await waitFor(() => expect(container.querySelector('img.site-img')).toBeTruthy());
+    await imagesShown(container, (images) => images.some((img) => img.classList.contains('site-img')));
     expect(seen).toContain(DRAFT_IMAGE_PLACEHOLDER);
     expect(seen).not.toContain('/assets/site-b.png');
   });

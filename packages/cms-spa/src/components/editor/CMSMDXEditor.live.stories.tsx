@@ -1049,6 +1049,91 @@ export const LivePanelPropKeepsFocus: Story = {
   },
 };
 
+/** The side panel's title field shows `shown`, written to the doc, with its element, focus and caret before `rest`. */
+async function panelTitleTyped(canvasElement: HTMLElement, title: HTMLInputElement, shown: string, rest: string) {
+  await waitFor(() => expect(solo.text.toJSON()).toContain(`<Callout title="${shown}">`));
+  // A teammate's change is in the doc at once, and shows a frame later.
+  await waitFor(() => expect(title.value).toBe(shown));
+  await expect(canvasElement.querySelector('input[aria-label="title"]')).toBe(title);
+  await expect(document.activeElement).toBe(title);
+  await expect(title.selectionStart).toBe(shown.length - rest.length);
+}
+
+/**
+ * Real keys typed mid-word in the side-panel title of the fixture's Callout: the doc has each key as it is typed, the
+ * field keeps its element, focus and caret, and a teammate's edit to the same title, arriving mid-typing from someone
+ * who had not seen the typing, merges into it with the caret kept by the text around it.
+ */
+export const LivePanelPropAsTyped: Story = {
+  // Lazily: `withCallout` is declared further down.
+  beforeEach: () => withCallout(),
+  render: () => <SoloWithPanel initial={'<Callout title="Note">\n\nCallout body\n\n</Callout>\n'} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await soloBody(canvasElement, 'Callout body'));
+    const title = await waitFor(() => {
+      const field = canvasElement.querySelector<HTMLInputElement>('input[aria-label="title"]');
+      if (!field) throw new Error('side panel not showing the Callout');
+      return field;
+    });
+    // Real keys: a key typed after focus left the field lands in the page, which simulated keys never show. The browser
+    // runner that sends them is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    await userEvent.click(title);
+    title.setSelectionRange('No'.length, 'No'.length);
+    await real.keyboard('X');
+    await panelTitleTyped(canvasElement, title, 'NoXte', 'te');
+    await real.keyboard('Y');
+    await panelTitleTyped(canvasElement, title, 'NoXYte', 'te');
+    soloTeammateEdit((text) => text.insert(text.toJSON().indexOf('Note'), 'My '));
+    await panelTitleTyped(canvasElement, title, 'My NoXYte', 'te');
+    await real.keyboard('Z');
+    await panelTitleTyped(canvasElement, title, 'My NoXYZte', 'te');
+  },
+};
+
+/**
+ * Real keys in the side-panel title of a Callout a teammate (who saw the typing) deletes: the field keeps its text and
+ * focus, no key reaches the doc, and the text is held in a notice to copy that stays once the panel closes.
+ */
+export const LivePanelPropComponentDeleted: Story = {
+  // Lazily: `withCallout` is declared further down.
+  beforeEach: () => withCallout(),
+  render: () => <SoloWithPanel initial={'<Callout title="Note">\n\nCallout body\n\n</Callout>\n\nOther\n'} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await soloBody(canvasElement, 'Callout body'));
+    const title = await waitFor(() => {
+      const field = canvasElement.querySelector<HTMLInputElement>('input[aria-label="title"]');
+      if (!field) throw new Error('side panel not showing the Callout');
+      return field;
+    });
+    // The browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    await userEvent.click(title);
+    title.setSelectionRange(title.value.length, title.value.length);
+    await real.keyboard('s');
+    await waitFor(() => expect(solo.text.toJSON()).toContain('<Callout title="Notes">'));
+    Y.applyUpdate(solo.remote, Y.encodeStateAsUpdate(solo.doc, Y.encodeStateVector(solo.remote)));
+    soloTeammateEdit((text) => text.delete(0, text.toJSON().indexOf('Other')));
+    // `{{` is a literal `{` to the keyboard runner.
+    await real.keyboard('{{<');
+    const alert = await waitFor(() => {
+      const found = canvasElement.querySelector<HTMLElement>('[role="alert"]');
+      if (!found?.textContent?.includes('Notes{<')) throw new Error('no notice holding the typed title');
+      return found;
+    });
+    await expect(alert.textContent).toContain('Not saved');
+    await expect(solo.text.toJSON()).toBe('Other\n');
+    await expect(document.activeElement).toBe(title);
+    await expect(title.value).toBe('Notes{<');
+    // Back on the page, the panel of the gone Callout closes; the notice stays with the text to copy.
+    solo.editor?.getRootElement()?.focus();
+    await waitFor(() => expect(canvasElement.querySelector('input[aria-label="title"]')).toBeNull());
+    await expect(alert.isConnected).toBe(true);
+    await expect(alert.querySelector('button')?.textContent).toBe('Copy text');
+    await expect(solo.text.toJSON()).toBe('Other\n');
+  },
+};
+
 /** A Callout rendered by the site, whose title is shown as text the author edits in place. */
 const withSiteCallout = () => {
   setMdxComponents([
@@ -1067,8 +1152,10 @@ const withSiteCallout = () => {
       // The editor asks for its renders by URL string.
       if (typeof input !== 'string' || !input.endsWith('/api/render') || typeof init?.body !== 'string')
         return realFetch(input, init);
-      const request: { tree: { props: { title?: string } } } = JSON.parse(init.body);
-      return new Response(`<p class="site-title">${request.tree.props.title ?? ''}</p><conloca-slot></conloca-slot>`);
+      const request: { tree: { props: { title?: string }; bodyHtml?: string } } = JSON.parse(init.body);
+      // A list body comes as its HTML, put in place of the slot.
+      const body = request.tree.bodyHtml ?? '<conloca-slot></conloca-slot>';
+      return new Response(`<p class="site-title">${request.tree.props.title ?? ''}</p>${body}`);
     },
     { preconnect: realFetch.preconnect },
   );
@@ -1079,7 +1166,10 @@ const withSiteCallout = () => {
   };
 };
 
-/** A prop typed in place keeps its field, focus and text, and is written once the field is left. */
+/**
+ * A prop typed in place is written as it is typed, keeping its field, focus and caret, also when a teammate's edit to
+ * the same prop arrives mid-typing.
+ */
 export const LiveTwoEditorsInlineProp: Story = {
   beforeEach: withSiteCallout,
   render: () => <TwoEditors initial={'<Callout title="Note">\n\nHello\n\n</Callout>\n'} />,
@@ -1089,17 +1179,131 @@ export const LiveTwoEditorsInlineProp: Story = {
       if (!found) throw new Error('no inline title in editor 0');
       return found;
     });
+    /** Where the caret is in the field, or null when it is not in it. */
+    const caret = () => {
+      const selection = document.getSelection();
+      return selection?.anchorNode && field.contains(selection.anchorNode) ? selection.anchorOffset : null;
+    };
     // Real keys: the simulated ones type into `contenteditable="true"` only, and the field is `plaintext-only`. The
     // browser runner that sends them is not in the static catalog build.
     const { userEvent: real } = await import('vitest/browser');
     await userEvent.click(field);
-    document.getSelection()?.collapse(field.firstChild, 'Note'.length);
-    await real.keyboard(' A');
+    document.getSelection()?.collapse(field.firstChild, 'No'.length);
+    await real.keyboard('X');
+    await waitFor(() => expect(peers[1].text.toJSON()).toContain('<Callout title="NoXte">'));
     await expect(document.activeElement).toBe(field);
-    await expect(field.textContent).toBe('Note A');
-    await expect(peers[1].text.toJSON()).toContain('<Callout title="Note">');
+    await expect(caret()).toBe('NoX'.length);
+    // The teammate puts "My " before the title as the user types on.
+    peers[1].text.insert(peers[1].text.toJSON().indexOf('NoXte'), 'My ');
+    await waitFor(() => expect(field.textContent).toBe('My NoXte'));
+    await expect(field.isConnected).toBe(true);
+    await expect(document.activeElement).toBe(field);
+    await expect(caret()).toBe('My NoX'.length);
+    await real.keyboard('Y');
+    await waitFor(() => expect(peers[1].text.toJSON()).toContain('<Callout title="My NoXYte">'));
+    await expect(field.textContent).toBe('My NoXYte');
+    await expect(caret()).toBe('My NoXY'.length);
     await real.keyboard('{Enter}');
-    await waitFor(() => expect(peers[1].text.toJSON()).toContain('<Callout title="Note A">'));
+    await expect(peers[1].text.toJSON()).toContain('<Callout title="My NoXYte">');
+  },
+};
+
+/**
+ * Composes `composed` into `field` as an input method does, `set` putting the text in: nothing is written before the
+ * composition ends, and the Enter that picks the text keeps focus in the field. `doc` reads the shared text.
+ */
+async function composeInto(
+  field: HTMLElement,
+  set: (text: string) => void,
+  composed: string,
+  doc: () => string,
+  written = `title="${composed}"`,
+) {
+  const before = doc();
+  field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+  set(composed);
+  field.dispatchEvent(
+    new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: composed }),
+  );
+  field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', isComposing: true, keyCode: 229 }));
+  const frame = Promise.withResolvers<number>();
+  requestAnimationFrame(frame.resolve);
+  await frame.promise;
+  await expect(doc()).toBe(before);
+  await expect(document.activeElement).toBe(field);
+  field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: composed }));
+  await waitFor(() => expect(doc()).toContain(written));
+  await expect(document.activeElement).toBe(field);
+}
+
+/** A prop typed in place with an input method is written once its text is picked, and stays focused through it. */
+export const LiveInlinePropComposition: Story = {
+  beforeEach: withSiteCallout,
+  render: () => <TwoEditors initial={'<Callout title="Note">\n\nHello\n\n</Callout>\n'} />,
+  play: async () => {
+    const field = await waitFor(() => {
+      const found = peers[0]?.editor?.getRootElement()?.querySelector<HTMLElement>('[data-conloca-prop="title"]');
+      if (!found) throw new Error('no inline title in editor 0');
+      return found;
+    });
+    await userEvent.click(field);
+    await composeInto(
+      field,
+      (composed) => {
+        field.textContent = composed;
+        document.getSelection()?.collapse(field.firstChild, composed.length);
+      },
+      'Noteに',
+      () => peers[1].text.toJSON(),
+    );
+  },
+};
+
+/** A list item typed in place with an input method is written once its text is picked; Enter picking it adds no item. */
+export const LiveListItemComposition: Story = {
+  beforeEach: withSiteCallout,
+  render: () => <TwoEditors initial={'<Callout title="Note">\n\n- First\n- Second\n\n</Callout>\n'} />,
+  play: async () => {
+    const item = await waitFor(() => {
+      const items = peers[0]?.editor?.getRootElement()?.querySelectorAll<HTMLElement>('li[data-conloca-listitem]');
+      const found = [...(items ?? [])].find((li) => li.textContent?.trim() === 'First');
+      if (!found) throw new Error('no editable list item in editor 0');
+      return found;
+    });
+    item.focus();
+    await composeInto(
+      item,
+      (composed) => {
+        item.textContent = composed;
+        document.getSelection()?.collapse(item.firstChild, composed.length);
+      },
+      'Firstに',
+      () => peers[1].text.toJSON(),
+      '- Firstに\n',
+    );
+  },
+};
+
+/** A side-panel field typed with an input method is written once its text is picked, and stays focused through it. */
+export const LivePanelPropComposition: Story = {
+  // Lazily: `withCallout` is declared further down.
+  beforeEach: () => withCallout(),
+  render: () => <SoloWithPanel initial={'<Callout title="Note">\n\nCallout body\n\n</Callout>\n'} />,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await soloBody(canvasElement, 'Callout body'));
+    const title = await waitFor(() => {
+      const field = canvasElement.querySelector<HTMLInputElement>('input[aria-label="title"]');
+      if (!field) throw new Error('side panel not showing the Callout');
+      return field;
+    });
+    await userEvent.click(title);
+    // React tracks an input's value through its setter; the prototype's writes past it, as typing does.
+    await composeInto(
+      title,
+      (composed) => Reflect.set(HTMLInputElement.prototype, 'value', composed, title),
+      'Noteに',
+      () => solo.text.toJSON(),
+    );
   },
 };
 

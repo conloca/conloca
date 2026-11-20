@@ -9,7 +9,7 @@ import { createRef } from 'react';
 import { CMSMDXEditor } from '../src/components/editor/CMSMDXEditor.js';
 import { JsxPropsPanel } from '../src/components/editor/JsxPropsPanel.js';
 import { type MdxComponentProp, setMdxComponents } from '../src/mdx-components.js';
-import { markLiveEditing, type SelectedBlock, setSelectedBlock } from '../src/selected-block.js';
+import { getSelectedBlock, markLiveEditing, type SelectedBlock, setSelectedBlock } from '../src/selected-block.js';
 import { readAttrs } from '../src/utils/mdast-tree.js';
 
 afterEach(() => {
@@ -164,20 +164,39 @@ test('scalar fields keep their controls', () => {
   expect(screen.getByRole('checkbox', { name: 'open' })).toBeTruthy();
 });
 
-test('while co-editing, a side-panel text field keeps its element and focus as it is typed and writes once it is left', () => {
+/** The selected block shows `title`, as it does a render after a write reaches it. */
+function blockShowsTitle(title: string) {
+  const selected = getSelectedBlock();
+  if (!selected) throw new Error('nothing selected');
+  act(() => setSelectedBlock({ ...selected, attrs: { title } }));
+}
+
+test('while co-editing, a side-panel text field writes each key as it is typed and keeps every key while the writes of the earlier keys come back', () => {
   const release = markLiveEditing();
   try {
     const { onPropChange } = select([{ name: 'title', type: 'string' }], { title: '' });
     const field = screen.getByLabelText('title');
+    if (!(field instanceof HTMLInputElement)) throw new Error('title is not an input');
     field.focus();
-    for (const typed of ['T', 'Ti', 'Tip']) {
-      fireEvent.change(field, { target: { value: typed } });
-      expect(screen.getByLabelText('title')).toBe(field);
-      expect(document.activeElement).toBe(field);
-    }
-    expect(onPropChange).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: 'T' } });
+    fireEvent.change(field, { target: { value: 'Ti' } });
+    expect(onPropChange.mock.calls).toEqual([
+      ['title', 'T'],
+      ['title', 'Ti'],
+    ]);
+    // The block shows the first key's write only after the second key is typed.
+    blockShowsTitle('T');
+    expect(field.value).toBe('Ti');
+    blockShowsTitle('Ti');
+    expect(field.value).toBe('Ti');
+    expect(screen.getByLabelText('title')).toBe(field);
+    expect(document.activeElement).toBe(field);
+    // A value this field did not write (a teammate's, an undo) replaces what it shows.
+    blockShowsTitle('Tip from Bo');
+    expect(field.value).toBe('Tip from Bo');
+    // Leaving the field writes nothing more: every key is out already.
     blurTo(field, screen.getByRole('button', { name: 'outside' }));
-    expect(onPropChange.mock.calls).toEqual([['title', 'Tip']]);
+    expect(onPropChange).toHaveBeenCalledTimes(2);
   } finally {
     release();
   }

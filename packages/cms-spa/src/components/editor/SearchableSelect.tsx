@@ -124,6 +124,8 @@ export function SearchableSelect({ options, value, onChange, placeholder, ariaLa
           setActiveIndex(0);
         }}
         onKeyDown={(e) => {
+          // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === 'ArrowDown') {
             e.preventDefault();
             if (!open) setOpen(true);
