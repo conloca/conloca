@@ -140,6 +140,8 @@
     "test": "nx run cms-spa:test --outputStyle=stream"
   },
   "dependencies": {
+    "@codemirror/state": "^6.4.0",
+    "@codemirror/view": "^6.23.0",
     "@conloca/content-api": "workspace:*",
     "@conloca/content-api-client": "workspace:*",
     "@conloca/mdx": "workspace:*",

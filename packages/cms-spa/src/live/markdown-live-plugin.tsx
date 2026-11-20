@@ -1,5 +1,7 @@
 /** Binds an MDXEditor to a shared doc's body text: local edits go out through an editor replica, remote ones come in. */
 
+import { Transaction } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import { parseMdx, splitEsm } from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
@@ -27,6 +29,7 @@ import {
   usePublisher,
   viewMode$,
 } from '@mdxeditor/editor';
+import { diffChars } from 'diff';
 import {
   $createParagraphNode,
   $createTextNode,
@@ -56,12 +59,14 @@ import { getMdastAtPath, slotIdToPath } from '../utils/mdast-tree.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
 import {
   anchorCaret,
+  applyMarkdownEdit,
   type Caret,
   caretAfterRemoteEdit,
   caretAtAnchor,
   componentDeleted,
   createEditorReplica,
   deleteStranded,
+  type EditorReplica,
   shiftedOffset,
   syncEditorReplica,
   writeEditorEdit,
@@ -275,6 +280,62 @@ function stepResult(text: Y.Text, undo: Y.UndoManager, stack: 'undoStack' | 'red
   } finally {
     copy.destroy();
   }
+}
+
+/** `shown` with the change from `from` to `to` made in it; `shown` holds `from`'s blocks, bar the editor's normalization. */
+function withChange(shown: string, from: string, to: string): string {
+  const doc = new Y.Doc();
+  try {
+    const scratch = doc.getText();
+    scratch.insert(0, shown);
+    applyMarkdownEdit(scratch, from, to, LOCAL_ORIGIN);
+    return scratch.toJSON();
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** The CodeMirror view the open Source or Diff view types into (the Diff view's right side), once it is mounted. */
+function sourceView(root: HTMLElement): EditorView | null {
+  const at = root
+    .closest('.mdxeditor-diff-source-wrapper')
+    ?.querySelector<HTMLElement>('.mdxeditor-source-editor, .mdxeditor-diff-editor .cm-merge-b');
+  return at ? EditorView.findFromDOM(at) : null;
+}
+
+/**
+ * The character diff's work budget: its work grows with the changed stretch's length times the edits in it, so a stretch
+ * with more edits than the budget allows for its length is taken as one replace.
+ */
+const CHAR_DIFF_WORK = 1_000_000;
+
+/** `view` shows `next` by changing only the characters that differ, so its caret, selection and scroll map through. */
+function showInView(view: EditorView, next: string): void {
+  const shown = view.state.doc.toString();
+  // What both start and end with is left alone, so one contiguous change costs a pass over the text.
+  const most = Math.min(shown.length, next.length);
+  let head = 0;
+  while (head < most && shown.charCodeAt(head) === next.charCodeAt(head)) head++;
+  let tail = 0;
+  while (tail < most - head && shown.charCodeAt(shown.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail))
+    tail++;
+  const was = shown.slice(head, shown.length - tail);
+  const now = next.slice(head, next.length - tail);
+  const changes: { from: number; to?: number; insert?: string }[] = [];
+  const parts = diffChars(was, now, { maxEditLength: Math.ceil(CHAR_DIFF_WORK / (was.length + now.length || 1)) });
+  if (!parts) changes.push({ from: head, to: head + was.length, insert: now });
+  else {
+    let at = head;
+    for (const part of parts) {
+      if (part.added) changes.push({ from: at, insert: part.value });
+      else {
+        if (part.removed) changes.push({ from: at, to: at + part.value.length });
+        at += part.value.length;
+      }
+    }
+  }
+  // A teammate's change: this user's undo never reverts it.
+  view.dispatch({ changes, annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)] });
 }
 
 /**
@@ -499,7 +560,25 @@ export function markdownLivePlugin(input: {
 
       function bind(editor: LexicalEditor): () => void {
         let shadow = realm.getValue(markdown$);
-        const replica = createEditorReplica(text);
+        let replica = createEditorReplica(text);
+        // While the Source or Diff view runs ahead of the rich-text editor (see `leaveBehind`), that editor's replica and
+        // text: an edit made in it (a side-panel field) is written from them, so Yjs merges it with what it does not show.
+        let behind: { replica: EditorReplica; shadow: string } | null = null;
+        /** Gives the Source view a replica of its own before it takes text the rich-text editor does not show. */
+        const leaveBehind = () => {
+          if (behind !== null) return;
+          behind = { replica, shadow };
+          replica = createEditorReplica(replica.text);
+        };
+        /** The rich-text editor shows what the Source view did: its replica takes the Source view's state back. */
+        const catchUp = () => {
+          if (behind === null) return;
+          const kept = behind.replica;
+          Y.applyUpdate(kept.doc, Y.encodeStateAsUpdate(replica.doc, Y.encodeStateVector(kept.doc)));
+          replica.doc.destroy();
+          replica = kept;
+          behind = null;
+        };
         const releaseLive = markLiveEditing();
         let frame = 0;
         let restoring = 0;
@@ -644,11 +723,29 @@ export function markdownLivePlugin(input: {
           releaseHold();
         };
 
+        // The editor's markdown while mdxeditor imports the Source text once more on the switch back (see
+        // `stopViewMode`): until that import lands, other markdown it puts out has an edit of the user's in it.
+        let reimported: string | null = null;
+        const stopMute = realm.sub(muteChange$, (muted) => {
+          if (!muted) reimported = null;
+        });
         // `muteChange$` set means the change is the editor showing a remote text, not the user typing.
         const stopMarkdown = realm.sub(markdown$, (next) => {
-          if (realm.getValue(muteChange$) || realm.getValue(notice$) !== null) return;
+          if (realm.getValue(notice$) !== null) return;
+          if (realm.getValue(muteChange$) && (reimported === null || next === reimported)) return;
           if (realm.getValue(initialMarkdownNormalize$)) {
             shadow = next;
+            return;
+          }
+          if (behind !== null) {
+            // Written from what the rich-text editor shows. The Source view is rebuilt from that editor's text: what is
+            // typed there and not written goes first, and the page its own replica took shows there in place next frame.
+            flushSource();
+            replica.doc.destroy();
+            ({ replica, shadow } = behind);
+            behind = null;
+            takeEdit(next);
+            show();
             return;
           }
           if (next === shadow && heldText === null) return;
@@ -670,6 +767,7 @@ export function markdownLivePlugin(input: {
           // Held, nothing writes; the text stays for a later write.
           if (realm.getValue(notice$) !== null || staleFix) return;
           source = null;
+          leaveBehind();
           // With a check, Source text passes it as any edit does: refused, it is held unsent with its reason shown.
           if (check) {
             takeEdit(next);
@@ -693,7 +791,7 @@ export function markdownLivePlugin(input: {
             if (parseMdx(next)) writeSource(next);
           }, SOURCE_WRITE_DELAY_MS);
         });
-        // A teammate's change made meanwhile shows on the switch back (see `showRemote`).
+        // The rich-text editor shows a teammate's change made meanwhile on the switch back (see `showRemote`).
         const stopViewMode = realm.sub(viewMode$, (mode) => {
           if (mode !== 'rich-text') return;
           if (staleFix) {
@@ -701,6 +799,19 @@ export function markdownLivePlugin(input: {
             source = null;
           }
           flushSource();
+          catchUp();
+          // On the switch, mdxeditor gives the rich-text editor the Source text in an update that lands later, not read
+          // as typing: an edit made before it lands would go unwritten. Given here at once, any edit is written.
+          const shown = realm.getValue(markdownSourceEditorValue$);
+          realm.pub(setMarkdown$, shown);
+          editor.update(() => {}, { discrete: true });
+          const shows = realm.getValue(markdown$);
+          // Shown as last sent: `shadow` takes the editor's form of it, as `apply` leaves it, so an edit writes only
+          // itself.
+          if (shown === shadow) shadow = shows;
+          // Where the editor's form differs from it, mdxeditor imports it once more: an edit made before that lands
+          // goes into it (see `stopMarkdown`).
+          if (shows.trim() !== shown.trim()) reimported = shows;
           show();
         });
         /** A body the editor cannot import opens the Source view, editable, to fix it in; nothing ever locks on it. */
@@ -855,11 +966,14 @@ export function markdownLivePlugin(input: {
             remotePending = true;
             return;
           }
-          // In the Source or Diff view, showing it would rebuild the view under the caret; it shows on the switch back.
           if (realm.getValue(viewMode$) !== 'rich-text') {
+            if (staleFix) return;
+            if (realm.getValue(fix$) === null) {
+              showInSource();
+              return;
+            }
             // Fixing a text the editor cannot read, a teammate's text shows here while nothing of this user's waits;
             // with a fix waiting, merging it into a page it was not typed against would garble both: it is said instead.
-            if (realm.getValue(fix$) === null || staleFix) return;
             if (source === null) apply(afterUi, false);
             else {
               staleFix = true;
@@ -873,10 +987,64 @@ export function markdownLivePlugin(input: {
           apply(afterUi, false);
         }
 
+        // The view a teammate's change waits on until its input method's composition ends, and what shows it then.
+        let afterCompose: { at: HTMLElement; run: () => void } | null = null;
+        /**
+         * Shows a teammate's change in the open Source or Diff view as a change to its text, never a rebuild, so the
+         * caret, selection, scroll and undo history stay. Source text not written yet is merged with it as a write would
+         * be, and the replica and `shadow` take it, so this user's next Source edit diffs against the text shown.
+         */
+        function showInSource() {
+          const root = editor.getRootElement();
+          const view = root && sourceView(root);
+          if (view?.composing) {
+            // A change to the view's text would end an input method's composition: it shows once that ends, with it.
+            if (afterCompose === null) {
+              const run = () => {
+                afterCompose = null;
+                show();
+              };
+              view.contentDOM.addEventListener('compositionend', run, { once: true });
+              afterCompose = { at: view.contentDOM, run };
+            }
+            return;
+          }
+          leaveBehind();
+          const sourceWaits = source !== null;
+          const shown = realm.getValue(markdownSourceEditorValue$);
+          const before = splitEsm(replica.text.toJSON()).body;
+          const after = splitEsm(text.toJSON()).body;
+          const was = shadow;
+          shadow = withChange(was, before, after);
+          let next = shadow;
+          if (shown !== was) {
+            // The user's text, merged in a copy of the replica as Yjs would merge its write, then mapped onto the view.
+            const mine = createEditorReplica(replica.text);
+            try {
+              applyMarkdownEdit(mine.text, was, shown, LOCAL_ORIGIN);
+              const typed = splitEsm(mine.text.toJSON()).body;
+              syncEditorReplica(mine, text);
+              next = withChange(shown, typed, splitEsm(mine.text.toJSON()).body);
+            } finally {
+              mine.doc.destroy();
+            }
+          }
+          syncEditorReplica(replica, text);
+          if (view && view.state.doc.toString() !== next) showInView(view, next);
+          // With no view mounted, the value the switch back to rich text shows still takes the change.
+          if (realm.getValue(markdownSourceEditorValue$) !== next) realm.pub(markdownSourceEditorValue$, next);
+          if (sourceWaits) return;
+          // The view's update reads as typing; nothing of this user's is in it.
+          clearTimeout(sourceTimer);
+          source = null;
+        }
+
         /** Shows the shared text. `written`: input in the block holding focus is written, so that block may be rebuilt. */
         function apply(afterUi: boolean, written: boolean) {
           const root = editor.getRootElement();
           if (!root) return;
+          // Fixing in the Source view, the editor shows the page from here on.
+          catchUp();
           const inBlock = root.contains(document.activeElement) && document.activeElement !== root;
           const busy = busyBlock(root);
           holdPanelIfGone(root);
@@ -1256,6 +1424,7 @@ export function markdownLivePlugin(input: {
           stopMarkdown();
           stopSource();
           stopViewMode();
+          stopMute();
           stopStale();
           heldFixes.delete(holdsFix);
           stopRemoved();
@@ -1280,6 +1449,8 @@ export function markdownLivePlugin(input: {
           stopRoot();
           input.onRootElement?.(null);
           replica.doc.destroy();
+          behind?.replica.doc.destroy();
+          afterCompose?.at.removeEventListener('compositionend', afterCompose.run);
           releaseLive();
         };
       }

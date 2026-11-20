@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import {
   createRootEditorSubscription$,
@@ -997,6 +998,90 @@ export const LiveTwoEditorsSourceView: Story = {
     await userEvent.keyboard(`{${MOD}>}{End}{/${MOD}} two`);
     await waitFor(() => expect(peers[1].text.toJSON()).toBe('one two\n'));
     await waitFor(() => expect(peers[1].editor?.getRootElement()?.textContent).toBe('one two'));
+  },
+};
+
+/**
+ * A teammate types in rich text while this user's Source view is open: it shows there in the same view with the caret
+ * moved along, this user's next key lands at that caret, and their undo takes back only their own keys.
+ */
+export const LiveTwoEditorsSourceViewFollowsTeammate: Story = {
+  render: () => <TwoEditors initial={'one\n\ntwo\n'} />,
+  play: async () => {
+    const own = await waitFor(() => {
+      const found = peers[1]?.editor?.getRootElement()?.closest<HTMLElement>('.mdxeditor');
+      if (!found) throw new Error('editor 1 not mounted');
+      return found;
+    });
+    const toggle = own.querySelector<HTMLElement>('[aria-label="Source mode"]');
+    if (!toggle) throw new Error('no Source mode toggle');
+    await userEvent.click(toggle);
+    const { content, view } = await waitFor(() => {
+      const found = own.querySelector<HTMLElement>('.cm-content');
+      const cm = found && EditorView.findFromDOM(found);
+      if (!found || !cm) throw new Error('Source view not shown');
+      return { content: found, view: cm };
+    });
+    await userEvent.click(content);
+    view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf('two') + 'two'.length } });
+    await userEvent.keyboard('B');
+    await waitFor(() => expect(peers[0].text.toJSON()).toBe('one\n\ntwoB\n'));
+    const caret = view.state.selection.main.head;
+
+    await focusPeer(0, { block: 0, offset: 3 });
+    await userEvent.keyboard('A');
+    // Both editors share this page: the teammate's caret, put back when this user's keys reach it, would take focus.
+    peers[0].editor?.update(() => $setSelection(null), { discrete: true });
+    await waitFor(() => expect(view.state.doc.toString()).toContain('oneA'));
+    await expect(content.isConnected).toBe(true);
+    await expect(view.state.selection.main.head).toBe(caret + 1);
+
+    view.focus();
+    await userEvent.keyboard('C');
+    await waitFor(() => expect(peers[0].text.toJSON()).toBe('oneA\n\ntwoBC\n'));
+    await userEvent.keyboard(`{${MOD}>}z{/${MOD}}`);
+    await userEvent.keyboard(`{${MOD}>}z{/${MOD}}`);
+    await waitFor(() => expect(peers[0].text.toJSON()).toBe('oneA\n\ntwo\n'));
+    await expect(peers[1].text.toJSON()).toBe('oneA\n\ntwo\n');
+  },
+};
+
+const TALL = `${Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n\n')}\n`;
+
+/** Lines a teammate adds above this user's scrolled Source view leave the same line at the top of it. */
+export const LiveTwoEditorsSourceViewKeepsScroll: Story = {
+  render: () => <TwoEditors initial={TALL} />,
+  play: async () => {
+    const own = await waitFor(() => {
+      const found = peers[1]?.editor?.getRootElement()?.closest<HTMLElement>('.mdxeditor');
+      if (!found) throw new Error('editor 1 not mounted');
+      return found;
+    });
+    const toggle = own.querySelector<HTMLElement>('[aria-label="Source mode"]');
+    if (!toggle) throw new Error('no Source mode toggle');
+    await userEvent.click(toggle);
+    const view = await waitFor(() => {
+      const found = own.querySelector<HTMLElement>('.cm-editor');
+      const cm = found && EditorView.findFromDOM(found);
+      if (!found || !cm) throw new Error('Source view not shown');
+      // A view shorter than its text, so it scrolls.
+      found.style.height = '150px';
+      return cm;
+    });
+    view.requestMeasure();
+    await nextFrame();
+    view.scrollDOM.scrollTop = Math.ceil(view.lineBlockAt(view.state.doc.line(59).from).top) + 1;
+    await nextFrame();
+    await nextFrame();
+    const topLine = () => view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).text;
+    const top = topLine();
+    await expect(top).toBe('line 30');
+
+    peers[0].text.insert(0, `${Array.from({ length: 20 }, (_, i) => `new ${i + 1}`).join('\n\n')}\n\n`);
+    await waitFor(() => expect(view.state.doc.toString()).toContain('new 20'));
+    await nextFrame();
+    await nextFrame();
+    await expect(topLine()).toBe(top);
   },
 };
 
