@@ -2,9 +2,11 @@ import { type ContentManifest, localesOf, pageStatusOf } from '@conloca/content-
 import type { PageNote } from '../../draft-tools.js';
 import type { Page } from '../../types.js';
 
-/** A page of the list, with the per-locale values needed to act on one locale of it. */
+/** A listed page, with locale-specific display values and version tags for whole-page deletion. */
 export interface ListedPage extends Page {
   etags: Record<string, string>;
+  /** Each locale's listed modification time; it vouches for a deferred ('') etag at delete time. */
+  localeModified: Record<string, string>;
   localeTitles: Record<string, string>;
   localePaths: Record<string, string>;
 }
@@ -23,6 +25,7 @@ function startPage(entry: ContentManifest): ListedPage | undefined {
     modified: new Date(first.modified),
     locales: locales.map((version) => version.locale),
     etags: {},
+    localeModified: {},
     localeTitles: {},
     localePaths: {},
   };
@@ -32,6 +35,7 @@ function startPage(entry: ContentManifest): ListedPage | undefined {
 function foldLocales(page: ListedPage, entry: ContentManifest, selectedLocale: string): void {
   for (const version of localesOf(entry)) {
     page.etags[version.locale] = version.etag;
+    page.localeModified[version.locale] = version.modified;
     page.localeTitles[version.locale] = version.meta.title || entry.id;
     page.localePaths[version.locale] = version.pathname || '/';
     // The list shows the most recent modification of any locale.

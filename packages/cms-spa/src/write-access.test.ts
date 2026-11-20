@@ -21,8 +21,13 @@ interface Transport {
 function stubbedClient(): { client: ContentAPIClient; transport: Transport } {
   const calls: string[] = [];
   const record = async (input: RequestInfo | URL): Promise<Response> => {
-    calls.push(String(input));
-    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    const url = input instanceof Request ? input.url : input.toString();
+    calls.push(url);
+    // `getContent` checks the wire shape of an entry; the other reads accept any JSON object.
+    const body = url.startsWith('/api/content/')
+      ? { id: 'page-1', type: 'puck', kind: 'page', collection: 'pages', locales: {} }
+      : {};
+    return Response.json(body);
   };
   // Bun's `typeof fetch` carries `preconnect`; the client never calls it, but
   // the shape has to be honest rather than asserted past.

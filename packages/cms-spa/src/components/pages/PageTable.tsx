@@ -7,7 +7,7 @@ interface PageTableProps {
   selectedLocale: string;
   isMultiLocale: boolean;
   onPreview: (path: string) => void;
-  onDelete: (pageId: string, locale?: string) => void;
+  onDelete: (pageId: string) => void;
   /** The host's notes for a page (draft tools); none when absent. */
   notesOf?: (page: Page) => string[];
 }

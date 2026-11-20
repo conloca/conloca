@@ -1,5 +1,7 @@
 import {
   type ContentManifest,
+  isRetryableReadFailure,
+  localesOf,
   type MDXHeading,
   metaString,
   pageReferenceOf,
@@ -8,12 +10,12 @@ import {
   useDataContext,
   useFragments,
   useLocalizedContent,
-  useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import type { FragmentOutlineComponent } from '@conloca/mdx/render';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { resolveAllData } from '@puckeditor/core';
+import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useDocChannel } from '../../live/doc-channel.js';
@@ -244,11 +246,24 @@ export function enhancePuckConfigWithFragments(
  * a dead end here strands the user on a full-screen editor route with
  * no navigation chrome.
  */
-function PageLoadFailure({ message }: { message?: string }) {
+function PageLoadFailure({
+  message,
+  onRetry,
+  retrying,
+}: {
+  message?: string;
+  onRetry?: () => void;
+  retrying?: boolean;
+}) {
   const navigate = useNavigate();
   return (
     <div className="flex flex-col items-center justify-center h-full gap-4">
       <div className="text-red-04 dark:text-red-08">Failed to load page: {message || 'Not found'}</div>
+      {onRetry && (
+        <button type="button" onClick={onRetry} disabled={retrying} className="underline disabled:opacity-50">
+          {retrying ? 'Trying again...' : 'Try again'}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => navigate('/pages')}
@@ -260,35 +275,95 @@ function PageLoadFailure({ message }: { message?: string }) {
   );
 }
 
+/** A page read that never answers must not leave the editor entry on "Loading..." with no way out. */
+const PAGE_ENTRY_DEADLINE_MS = 30_000;
+
+/**
+ * Whether this route's current read has passed the deadline. It runs only while a read is in flight
+ * (not while offline or on a failure screen), and every new read, or `restart`, gets a fresh one.
+ */
+function useEntryDeadline(editorKey: string, routeReady: boolean, isFetching: boolean) {
+  const reading = !routeReady && isFetching;
+  const [attempt, setAttempt] = useState(0);
+  const wait = `${editorKey}#${attempt}`;
+  const [expiredWait, setExpiredWait] = useState<string | null>(null);
+  useEffect(() => {
+    if (!reading) return undefined;
+    const timer = setTimeout(() => setExpiredWait(wait), PAGE_ENTRY_DEADLINE_MS);
+    return () => {
+      clearTimeout(timer);
+      setExpiredWait(null);
+    };
+  }, [reading, wait]);
+  return { expired: reading && expiredWait === wait, restart: () => setAttempt((count) => count + 1) };
+}
+
 export function PageEditorWrapper({ puckConfig }: PageEditorWrapperProps) {
   const { id } = useParams();
+  // An interrupted page navigation must not reuse the previous page's completed initialization.
+  return <PageEditorRoute key={id} puckConfig={puckConfig} />;
+}
+
+function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
+  const { id } = useParams();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   // Use the kind-level hook so dispatch works regardless of which locales
   // exist for the page (a previous `useLocalizedContent(id, 'en')` would
   // stall on the loading branch for any page that exists only in non-en
   // locales — the headline use case for `mdxPagesDefaultLocale`).
-  const { data: content, isLoading, isFetching, error, refetch } = useContent(id || '');
+  const {
+    data: content,
+    isLoading,
+    isFetching,
+    isFetchedAfterMount,
+    isPaused: refreshPaused,
+    error,
+    refetch,
+  } = useContent(id || '');
   const requestedLocale = searchParams.get('locale');
   const editorKey = `${id}:${requestedLocale ?? ''}`;
   const [readyRoute, setReadyRoute] = useState<{ key: string; locale: string } | null>(null);
   const readyRouteKey = readyRoute?.key;
+  const routeReady = readyRouteKey === editorKey;
+  const entryDeadline = useEntryDeadline(editorKey, routeReady, isFetching);
   const localeRefresh = useRef<{ key: string; request: ReturnType<typeof refetch> } | null>(null);
   const [settledLocaleRefresh, setSettledLocaleRefresh] = useState<ReturnType<typeof refetch> | null>(null);
+  const retryableFailure = isRetryableReadFailure(error);
+  const fatalRefreshError = !!error && !retryableFailure;
+  // A previous visit's recoverable error is not the result of this entry's refresh.
+  const currentRefreshFailed = retryableFailure && isFetchedAfterMount;
+  const refreshUnavailable = currentRefreshFailed || refreshPaused;
+  const requestedLocaleMissing = !!requestedLocale && !!content && !hasPageLocale(content.locales, requestedLocale);
 
   useEffect(() => {
-    if (readyRouteKey === editorKey || isLoading || !content || error) return undefined;
-    const requestedLocaleMissing =
-      requestedLocale &&
-      (!Object.prototype.hasOwnProperty.call(content.locales, requestedLocale) || !content.locales[requestedLocale]);
+    if (
+      readyRouteKey === editorKey ||
+      isLoading ||
+      !content ||
+      fatalRefreshError ||
+      (refreshUnavailable && requestedLocaleMissing)
+    )
+      return undefined;
     const refresh = localeRefresh.current;
     const refreshSettled = refresh?.key === editorKey && settledLocaleRefresh === refresh.request;
-    if (!requestedLocaleMissing || (refreshSettled && !isFetching)) {
+    const needsRefresh = !isFetchedAfterMount || requestedLocaleMissing;
+    if (!needsRefresh || (refreshSettled && !isFetching) || refreshUnavailable) {
       localeRefresh.current = null;
-      setReadyRoute({ key: editorKey, locale: initialPageLocale(content.locales, requestedLocale) });
+      const locale = initialPageLocale(content.locales, requestedLocale);
+      if (requestedLocale && requestedLocale !== locale) {
+        // Normalize before mounting the editor, so its route guard compares the language actually on screen.
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('locale', locale);
+        void navigate({ search: nextParams.toString() }, { replace: true });
+        return undefined;
+      }
+      setReadyRoute({ key: editorKey, locale });
       return undefined;
     }
 
-    // The cached manifest can still be fresh while the page list already knows a newer locale.
+    // Recheck cached locale choices on entry: the page list can know a newer translation than this cache.
     if (localeRefresh.current?.key !== editorKey) {
       localeRefresh.current = { key: editorKey, request: refetch({ cancelRefetch: false }) };
     }
@@ -302,51 +377,201 @@ export function PageEditorWrapper({ puckConfig }: PageEditorWrapperProps) {
     return () => {
       active = false;
     };
-  }, [content, editorKey, error, isFetching, isLoading, readyRouteKey, refetch, requestedLocale, settledLocaleRefresh]);
+  }, [
+    content,
+    editorKey,
+    fatalRefreshError,
+    isFetchedAfterMount,
+    isFetching,
+    isLoading,
+    navigate,
+    readyRouteKey,
+    refetch,
+    refreshUnavailable,
+    requestedLocale,
+    requestedLocaleMissing,
+    searchParams,
+    settledLocaleRefresh,
+  ]);
 
-  // Failure first: a failed load never produces content, so checking
-  // the loading state first would spin forever with no error and no
-  // way back (for example an entry the content API cannot serve).
-  if (error || (!isLoading && !content)) {
-    return <PageLoadFailure message={error?.message} />;
+  const retryManifest = () => {
+    void refetch({ cancelRefetch: false });
+  };
+  const retryEntry = () => {
+    entryDeadline.restart();
+    // Drop the read that never answered: without cached data a plain refetch would wait on it again.
+    void queryClient.cancelQueries({ queryKey: ['content', id], exact: true }).then(() => refetch());
+  };
+  // A failed refresh cannot decide that an uncached locale is absent. An already mounted
+  // editor keeps its draft; a known cached locale can open with an explicit stale-versions notice.
+  if (
+    shouldShowPageEntryFailure({
+      fatalRefreshError,
+      routeReady,
+      refreshUnavailable,
+      hasContent: !!content,
+      requestedLocaleMissing,
+      isLoading,
+      isFetching,
+    })
+  ) {
+    return (
+      <PageLoadFailure
+        message={refreshPaused ? 'Reconnect to load the latest page versions.' : error?.message}
+        onRetry={refreshPaused ? undefined : retryManifest}
+        retrying={isFetching}
+      />
+    );
+  }
+
+  if (entryDeadline.expired) {
+    return <PageLoadFailure message="The page took too long to load." onRetry={retryEntry} />;
   }
 
   if (isLoading || !content || readyRoute?.key !== editorKey) {
     return <div className="flex items-center justify-center h-full">Loading...</div>;
   }
 
-  if (content.type === 'mdx') {
-    return <MdxPageEditor key={editorKey} initialLocale={readyRoute.locale} />;
-  }
+  const pageLocales = Array.from(localesOf(content), (version) => version.locale);
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <CachedPageVersionsNotice
+        visible={refreshUnavailable}
+        paused={refreshPaused}
+        retrying={isFetching}
+        onRetry={retryManifest}
+      />
+      <div className="min-h-0 flex-1">
+        {content.type === 'mdx' ? (
+          <MdxPageEditor key={editorKey} initialLocale={readyRoute.locale} existingLocales={pageLocales} />
+        ) : (
+          <PuckPageEditorInner
+            key={editorKey}
+            puckConfig={puckConfig}
+            locale={readyRoute.locale}
+            availableLocales={pageLocales}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
 
-  return <PuckPageEditorInner key={editorKey} puckConfig={puckConfig} initialLocale={readyRoute.locale} />;
+function shouldShowPageEntryFailure({
+  fatalRefreshError,
+  routeReady,
+  refreshUnavailable,
+  hasContent,
+  requestedLocaleMissing,
+  isLoading,
+  isFetching,
+}: {
+  fatalRefreshError: boolean;
+  routeReady: boolean;
+  refreshUnavailable: boolean;
+  hasContent: boolean;
+  requestedLocaleMissing: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+}): boolean {
+  return (
+    fatalRefreshError ||
+    (!routeReady && refreshUnavailable && (!hasContent || requestedLocaleMissing)) ||
+    (!isLoading && !isFetching && !hasContent)
+  );
+}
+
+function CachedPageVersionsNotice({
+  visible,
+  paused,
+  retrying,
+  onRetry,
+}: {
+  visible: boolean;
+  paused: boolean;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  if (!visible) return null;
+  return (
+    <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-sm">
+      <span>
+        Showing cached page versions.{' '}
+        {paused ? 'Reconnect to check for changes.' : 'The latest versions could not be loaded.'}
+      </span>
+      {!paused && (
+        <button type="button" onClick={onRetry} disabled={retrying} className="shrink-0 underline disabled:opacity-50">
+          {retrying ? 'Trying again...' : 'Try again'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function hasPageLocale(locales: ContentManifest['locales'], locale: string): boolean {
+  // biome-ignore lint/suspicious/noPrototypeBuiltins: cms-spa's production library targets ES2020, before Object.hasOwn.
+  return Object.prototype.hasOwnProperty.call(locales, locale) && !!locales[locale];
 }
 
 /**
  * Open the requested locale when the page has it, otherwise English or its first
- * available locale. A locale with no variant fails the load before the switcher.
+ * available locale. Explicit links refresh a missing locale before falling back.
  */
 function initialPageLocale(locales: ContentManifest['locales'], requestedLocale: string | null): string {
-  if (requestedLocale && Object.prototype.hasOwnProperty.call(locales, requestedLocale) && locales[requestedLocale])
-    return requestedLocale;
+  if (requestedLocale && hasPageLocale(locales, requestedLocale)) return requestedLocale;
   if (locales.en) return 'en';
   return Object.keys(locales).find((locale) => locales[locale]) ?? 'en';
 }
 
-function PuckPageEditorInner({ puckConfig, initialLocale }: PageEditorWrapperProps & { initialLocale: string }) {
+function getPuckPageLoadScreen(
+  {
+    data: content,
+    error: localizedError,
+    isLoading: isLoadingContent,
+    isPaused,
+  }: ReturnType<typeof useLocalizedContent>,
+  { error: dataContextError, isLoading: isLoadingDataContext }: ReturnType<typeof useDataContext>,
+  isResolving: boolean,
+) {
+  // A manifest can name a real translation whose localized content has not been cached on this device.
+  if (!localizedError && isPaused && !content?.localized) {
+    return <PageLoadFailure message="Reconnect to load this page version." />;
+  }
+
+  // Failure first: a failed localized fetch (including a translation removed since the manifest load) never produces
+  // content, so the loading guard below would otherwise win forever.
+  // Guarded on !isLoadingContent so the normal first render (content
+  // still undefined) keeps showing the splash, not a flash of error.
+  if (localizedError || (!isLoadingContent && !content?.localized)) {
+    return <PageLoadFailure message={localizedError?.message} />;
+  }
+
+  // Blocks resolved without the data their route binds would show a page
+  // that differs from the published one without saying so.
+  if (dataContextError) {
+    return <PageLoadFailure message={dataContextError.message} />;
+  }
+
+  // Show loading while fetching or resolving.
+  if (isLoadingContent || isLoadingDataContext || isResolving) {
+    return <div className="flex items-center justify-center h-full">Loading...</div>;
+  }
+  return null;
+}
+
+function PuckPageEditorInner({
+  puckConfig,
+  locale: currentLocale,
+  availableLocales,
+}: PageEditorWrapperProps & { locale: string; availableLocales: string[] }) {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const updateContent = useUpdateLocalized();
 
-  // Mirrors FragmentEditor / MdxPageEditor: derive the locale list from the
-  // host's sites config and let the editor switch between them. It opens on
-  // a locale the page has (see initialPageLocale).
-  const [currentLocale, setCurrentLocale] = useState<string>(initialLocale);
-  const { data: sitesConfig } = useSitesConfig();
-  const availableLocales = sitesConfig?.globalLocales || ['en'];
-
   // Load page content for the active locale.
-  const { data: content, isLoading: isLoadingContent, error } = useLocalizedContent(id || '', currentLocale);
+  const contentQuery = useLocalizedContent(id || '', currentLocale);
+  const { data: content } = contentQuery;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
 
   // Load user-created fragments for config enhancement
@@ -359,11 +584,8 @@ function PuckPageEditorInner({ puckConfig, initialLocale }: PageEditorWrapperPro
   // Build the data context blocks resolve and render against (the page, and
   // what its route binds, e.g. BlogPostGrid's feed) from the site's routing
   // bindings, as the published page does.
-  const {
-    data: dataContext,
-    error: dataContextError,
-    isLoading: isLoadingDataContext,
-  } = useDataContext(page, getUIConfig().dataBindings);
+  const dataContextQuery = useDataContext(page, getUIConfig().dataBindings);
+  const { data: dataContext } = dataContextQuery;
 
   // Store current ETag for optimistic locking
   const [currentEtag, setCurrentEtag] = useState<string>('');
@@ -463,26 +685,12 @@ function PuckPageEditorInner({ puckConfig, initialLocale }: PageEditorWrapperPro
 
   const pageMetadata = useMemo(() => (content?.localized ? extractPageMetadata(content) : null), [content]);
 
-  // Failure first: a failed localized fetch (entry the backend can't
-  // serve, or a locale with no variant after a switch) never produces
-  // content, so the loading guard below would otherwise win forever.
-  // Guarded on !isLoadingContent so the normal first render (content
-  // still undefined) keeps showing the splash, not a flash of error.
-  if (error || (!isLoadingContent && !content?.localized)) {
-    return <PageLoadFailure message={error?.message} />;
-  }
+  const loadScreen = getPuckPageLoadScreen(contentQuery, dataContextQuery, isResolving);
+  if (loadScreen) return loadScreen;
   if (liveDoc.state === 'failed') {
     return <PageLoadFailure message={liveDoc.message} />;
   }
-
-  // Blocks resolved without the data their route binds would show a page
-  // that differs from the published one without saying so.
-  if (dataContextError) {
-    return <PageLoadFailure message={dataContextError.message} />;
-  }
-
-  // Show loading while fetching or resolving
-  if (isLoadingContent || isLoadingDataContext || isResolving || !resolvedPuckData) {
+  if (!resolvedPuckData) {
     return <div className="flex items-center justify-center h-full">Loading...</div>;
   }
 
@@ -514,7 +722,12 @@ function PuckPageEditorInner({ puckConfig, initialLocale }: PageEditorWrapperPro
         // and for every block's render, as `puck.metadata`
         metadata={dataContext ?? undefined}
         availableLocales={availableLocales}
-        onLocaleChange={setCurrentLocale}
+        onLocaleChange={(locale) => {
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.set('locale', locale);
+          // The route guard protects unsaved changes; replacing preserves the editor's previous Back behavior.
+          void navigate({ search: nextParams.toString() }, { replace: true });
+        }}
         onSave={async (newData, forceEtag) => {
           try {
             const result = await updateContent.mutateAsync({

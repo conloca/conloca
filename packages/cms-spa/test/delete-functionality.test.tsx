@@ -272,7 +272,7 @@ describe('Delete Functionality', () => {
   });
 
   describe('PageList Delete', () => {
-    it('offers whole-page and locale deletion in the actions menu', async () => {
+    it('offers one whole-page deletion action for a multilingual page', async () => {
       // Create test pages
       await testApi.createContent({
         type: 'puck',
@@ -307,7 +307,7 @@ describe('Delete Functionality', () => {
 
       fireEvent.keyDown(screen.getByRole('button', { name: /more actions/i }), { key: 'ArrowDown' });
       const actions = await screen.findAllByRole('menuitem');
-      expect(actions.map((action) => action.textContent)).toEqual(['Delete', 'Delete en version', 'Delete nl version']);
+      expect(actions.map((action) => action.textContent)).toEqual(['Delete']);
     });
 
     it('should allow deletion of entire page when only one locale exists', async () => {
@@ -428,7 +428,7 @@ describe('Delete Functionality', () => {
       },
     );
 
-    it('should allow deletion of specific locale when multiple exist', async () => {
+    it('deletes every language version after whole-page confirmation', async () => {
       // Create a page with multiple locales
       await testApi.createContent({
         type: 'puck',
@@ -466,27 +466,19 @@ describe('Delete Functionality', () => {
       });
 
       fireEvent.keyDown(screen.getByRole('button', { name: /more actions/i }), { key: 'ArrowDown' });
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete en version' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+      expect(screen.getByTestId('delete-confirm-message').textContent).toContain('entire page');
 
       // Confirm deletion
       const confirmButton = await screen.findByRole('button', { name: /confirm delete/i });
       fireEvent.click(confirmButton);
 
       await waitFor(() => {
-        const remainingPage = Array.from(testApi.listAllContent())[0];
-        expect(remainingPage ? Array.from(localesOf(remainingPage), (version) => version.locale) : []).toEqual(['nl']);
+        expect(Array.from(testApi.listAllContent())).toHaveLength(0);
         expect(screen.queryByTestId('delete-confirm-message')).toBeNull();
+        expect(screen.queryByText('Multi-locale Page')).toBeNull();
+        expect(screen.queryByText('Meertalige Pagina')).toBeNull();
       });
-      fireEvent.keyDown(screen.getByRole('button', { name: /more actions/i }), { key: 'ArrowDown' });
-      expect((await screen.findAllByRole('menuitem')).map((action) => action.textContent)).toEqual([
-        'Delete',
-        'Delete nl version',
-      ]);
-
-      // Page should still exist with one locale
-      const titles = ['Multi-locale Page', 'Meertalige Pagina'];
-      const hasTitle = titles.some((title) => screen.queryByText(title));
-      expect(hasTitle).toBe(true);
     });
   });
 });

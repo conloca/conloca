@@ -481,6 +481,14 @@ export function PageEditor({
   // FragmentEditor / MdxPageEditor — keeps unsaved-protection consistent
   // across the editor surface.
   const blocker = useUnsavedChangesGuard(isDirty, binding !== null);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
+  const navigationSaveAttempt = useRef(0);
+  React.useEffect(() => {
+    return () => {
+      navigationSaveAttempt.current += 1;
+    };
+  }, []);
 
   const {
     blockedReason: previewBlockedReason,
@@ -612,23 +620,40 @@ export function PageEditor({
 
       {/* In-app navigation guard. beforeunload handles reload / tab close
           inside useUnsavedChangesGuard. */}
-      {blocker.state === 'blocked' && (
+      {blocker.state === 'blocked' && !conflict && (
         <UnsavedChangesDialog
           live={binding !== null}
+          pending={saveState === 'saving'}
           onSave={async () => {
+            const attempt = ++navigationSaveAttempt.current;
+            const destination = blocker.location.key;
             const status = await handleSave();
+            const current = blockerRef.current;
+            // Cancel or a newer navigation owns the screen even if this save succeeds later.
+            if (
+              attempt !== navigationSaveAttempt.current ||
+              current.state !== 'blocked' ||
+              current.location.key !== destination
+            )
+              return;
             if (status === 'saved') {
-              blocker.proceed?.();
+              current.proceed();
             } else if (status === 'conflict') {
               // Conflict dialog took over; release the blocker so it
               // doesn't sit underneath the conflict modal.
-              blocker.reset?.();
+              current.reset();
             }
             // 'error' → keep the blocker so the user can retry or cancel;
             // matches FragmentEditor's behavior.
           }}
-          onDiscard={() => blocker.proceed?.()}
-          onCancel={() => blocker.reset?.()}
+          onDiscard={() => {
+            navigationSaveAttempt.current += 1;
+            blocker.proceed();
+          }}
+          onCancel={() => {
+            navigationSaveAttempt.current += 1;
+            blocker.reset();
+          }}
         />
       )}
 

@@ -71,21 +71,18 @@ export const ShowsHostNotes: Story = {
   },
 };
 
-export const DeleteOneLocale: Story = {
+export const DeleteWholePage: Story = {
   args: { page: { ...page, locales: ['en', 'nl'] }, selectedLocale: 'all', isMultiLocale: true },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getAllByTestId('locale-indicator').map((label) => label.textContent)).toEqual(['en', 'nl']);
+    await expect(canvas.getAllByRole('button')).toHaveLength(4);
     await userEvent.click(canvas.getByTestId('page-actions-home'));
     const body = within(document.body);
-    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      'Delete',
-      'Delete en version',
-      'Delete nl version',
-    ]);
-    await userEvent.click(body.getByRole('menuitem', { name: 'Delete nl version' }));
+    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Delete']);
+    await userEvent.click(body.getByRole('menuitem', { name: 'Delete' }));
     await expect(args.onDelete).toHaveBeenCalledTimes(1);
-    await expect(args.onDelete).toHaveBeenCalledWith('home', 'nl');
+    await expect(args.onDelete).toHaveBeenCalledWith('home');
     await expect(args.onPreview).not.toHaveBeenCalled();
     await expect(canvas.getByRole('button', { name: 'Home' })).toBeVisible();
   },

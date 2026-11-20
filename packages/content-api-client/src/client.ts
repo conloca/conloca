@@ -33,6 +33,28 @@ export interface ContentAPIClientOptions {
 }
 
 /**
+ * Checks only what the editor needs before it uses a complete read: the entry's id and its locale map. Meta is host
+ * frontmatter that the filesystem backend passes through unchecked (a missing title, a null description, a string
+ * `tags`), so a strict `ContentEntry` check would refuse pages that open fine.
+ */
+function contentEntryShape(value: unknown): ContentEntry {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('id' in value) ||
+    typeof value.id !== 'string' ||
+    !('locales' in value) ||
+    typeof value.locales !== 'object' ||
+    value.locales === null
+  ) {
+    throw new TypeError('Content response is not a content entry with an id and locales');
+  }
+  // SAFETY: the checks above prove the id and the locales object, the only fields every caller relies on here.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+  return value as ContentEntry;
+}
+
+/**
  * A write refused by a backend that bounds a page's size (413 naming the page as the limit) or its memory (503 with
  * Retry-After), as the write's failure reason; nothing was written, so the editor keeps the edits.
  */
@@ -130,15 +152,30 @@ export class ContentAPIClient {
 
   // Core content operations
   async getContent(id: string): Promise<ContentEntry | null> {
+    const url = `${this.baseUrl}/content/${id}`;
+    // Validate configuration before classifying a rejected fetch. Keep relative URLs unchanged for the browser.
+    void new URL(url, 'http://localhost');
     try {
-      const response = await this.fetch(`${this.baseUrl}/content/${id}`);
+      const response = await this.fetch(url).catch((error: unknown) => {
+        throw new APIClientError(error instanceof Error ? error.message : String(error), ErrorCodes.FETCH_ERROR, {
+          kind: 'network',
+        });
+      });
       if (response.status === 404) {
         return null;
       }
       if (!response.ok) {
-        throw new Error(`Failed to fetch content: ${response.statusText}`);
+        // Preserve the HTTP status so cached recovery cannot hide an access refusal.
+        throw new APIClientError(`Failed to fetch content: ${response.statusText}`, ErrorCodes.FETCH_ERROR, {
+          status: response.status,
+        });
       }
-      return (await response.json()) as ContentEntry;
+      const body = await response.text().catch((error: unknown) => {
+        throw new APIClientError(error instanceof Error ? error.message : String(error), ErrorCodes.FETCH_ERROR, {
+          kind: 'network',
+        });
+      });
+      return contentEntryShape(JSON.parse(body));
     } catch (error) {
       console.error('Error fetching content:', error);
       throw error;
@@ -561,6 +598,18 @@ export class APIClientError extends Error {
     super(message);
     this.name = 'APIClientError';
   }
+}
+
+/**
+ * A read that failed in transport or with a 5xx: the only failures after which a caller may keep a cached copy or
+ * wait for another read. A 401/403, a parse failure or any other error stays terminal.
+ */
+export function isRetryableReadFailure(error: unknown): error is APIClientError {
+  if (!(error instanceof APIClientError) || error.code !== ErrorCodes.FETCH_ERROR) return false;
+  const details: unknown = error.details;
+  if (!details || typeof details !== 'object') return false;
+  if ('kind' in details && details.kind === 'network') return true;
+  return 'status' in details && typeof details.status === 'number' && details.status >= 500 && details.status < 600;
 }
 
 // Custom error for stale writes

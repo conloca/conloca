@@ -404,14 +404,14 @@ export const RowClickOpensEditor: Story = {
   },
 };
 
-/** The eye opens preview through the parent app independently of the row and locale editor controls. */
+/** The eye opens preview through the parent app independently of the row editor entry. */
 export const EyeOpensPreviewNotEditor: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: PAGES }} />,
   beforeEach: parentOpensPreview,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await rowOf(canvasElement, 'vx-pricing');
-    await expect(canvas.getByTestId('edit-vx-pricing')).toBeVisible();
+    await expect(canvas.getByTestId('page-title-vx-pricing')).toBeVisible();
 
     const eye = canvas.getByRole('button', { name: 'Preview Pricing' });
     await expect(eye.contains(elementUnderCentreOf(eye))).toBe(true);
@@ -517,7 +517,7 @@ const TRANSLATED_ABOUT: ContentManifest = {
   },
 };
 
-/** A translated page keeps one row title and one preview eye beside a single locale editor control. */
+/** A translated page keeps one editor entry on its row and one independent preview eye. */
 export const TranslatedPageHasOneEye: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: [TRANSLATED_ABOUT, ...PAGES] }} />,
   beforeEach: parentOpensPreview,
@@ -526,7 +526,8 @@ export const TranslatedPageHasOneEye: Story = {
     const row = await rowOf(canvasElement, 'vx-about');
     await expect(within(row).getAllByTestId('locale-indicator')).toHaveLength(2);
     await expect(within(row).getAllByRole('button', { name: /^Preview / })).toHaveLength(1);
-    await expect(within(row).getAllByRole('button', { name: /^Edit$/ })).toHaveLength(1);
+    await expect(within(row).getAllByRole('button')).toHaveLength(4);
+    await expect(within(row).queryByRole('button', { name: /^Edit$/ })).not.toBeInTheDocument();
     await expect(within(row).getAllByRole('button', { name: 'About' })).toHaveLength(1);
     await userEvent.click(within(row).getByRole('button', { name: 'Preview About' }));
     await waitFor(() => expect(previewed).toEqual(['/about']));
@@ -664,20 +665,20 @@ export const CopyPathKeepsThePageList: Story = {
   },
 };
 
-/** A narrow row contains its editor and preview controls, and its menu exposes every locale safely. */
+/** A narrow row keeps its actions reachable and offers only whole-page deletion. */
 export const MobileTranslatedActionsFit: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: [TRANSLATED_ABOUT] }} />,
   beforeEach: parentOpensPreview,
   globals: { viewport: { value: 'mobile1', isRotated: false } },
   play: async ({ canvasElement }) => {
     const row = await rowOf(canvasElement, 'vx-about');
-    await expect(within(row).getByRole('button', { name: /^Edit$/ })).toBeVisible();
-    await expect(within(row).getByRole('button', { name: 'Choose locale for About' })).toBeVisible();
+    await expect(within(row).getAllByRole('button')).toHaveLength(4);
+    await expect(within(row).queryByRole('button', { name: /^Edit$/ })).not.toBeInTheDocument();
+    await expect(within(row).queryByRole('button', { name: /^Choose locale/ })).not.toBeInTheDocument();
     await assertMobileActionsFit(row, within(row).getByRole('button', { name: 'About' }));
     await userEvent.click(within(row).getByRole('button', { name: 'More actions for About' }));
     const body = within(document.body);
-    await expect(await body.findByRole('menuitem', { name: 'Delete en version' })).toBeVisible();
-    await expect(body.getByRole('menuitem', { name: 'Delete nl version' })).toBeVisible();
+    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Delete']);
     await expect(within(canvasElement).queryByTestId('editor-route')).toBeNull();
   },
 };
@@ -690,46 +691,66 @@ for (const entry of MULTILINGUAL_PAGES) {
   entry.locales.ru = { ...english, locale: 'ru', pathname: `/ru${english.pathname}`, etag: `${entry.id}.ru.1` };
 }
 
-/** The locale menu offers every language and opens the chosen version through the actual editor route. */
-export const LocaleActions: Story = {
+/** Adding languages does not add editing or deletion controls to a row. */
+export const ThreeLocalesKeepOneEditorEntry: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: MULTILINGUAL_PAGES }} />,
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByTestId('edit-locales-vx-home'));
-    const body = within(document.body);
-    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['en', 'rs', 'ru']);
-    await userEvent.click(body.getByRole('menuitem', { name: 'rs' }));
-    await expect(canvas.getByTestId('page-route')).toHaveTextContent('/pages/vx-home?locale=rs');
+    const row = await rowOf(canvasElement, 'vx-home');
+    await expect(
+      within(row)
+        .getAllByTestId('locale-indicator')
+        .map((item) => item.textContent),
+    ).toEqual(['en', 'rs', 'ru']);
+    await expect(within(row).getAllByRole('button')).toHaveLength(4);
+    await expect(within(row).queryByRole('button', { name: /^Edit$/ })).not.toBeInTheDocument();
+    await expect(within(row).queryByRole('button', { name: /^Choose locale/ })).not.toBeInTheDocument();
   },
 };
 
-/** The primary Edit control opens the first locale through the actual editor route. */
-export const PrimaryEditOpensFirstLocale: Story = {
+/**
+ * At phone width the three-locale row keeps its actions inside the viewport, and a title long enough to wrap keeps
+ * its 16px (`h-4 w-4`) page-type icon instead of squeezing it.
+ */
+export const ThreeLocalesKeepOneEditorEntryOnPhone: Story = {
+  ...ThreeLocalesKeepOneEditorEntry,
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+  play: async ({ canvasElement }) => {
+    const row = await rowOf(canvasElement, 'vx-home');
+    await expect(within(row).getAllByRole('button')).toHaveLength(4);
+    await assertMobileActionsFit(row, within(row).getByRole('button', { name: 'Home' }));
+    const launchRow = await rowOf(canvasElement, 'vx-launch');
+    const title = within(launchRow).getByTestId('page-title-vx-launch');
+    // The check only means something while the title is too long for one line.
+    await expect(title.getBoundingClientRect().height).toBeGreaterThan(
+      Number.parseFloat(getComputedStyle(title).lineHeight),
+    );
+    const icon = within(launchRow).getByLabelText('Puck page').getBoundingClientRect();
+    await expect({ width: icon.width, height: icon.height }).toEqual({ width: 16, height: 16 });
+  },
+};
+
+/** The row title opens the first locale through the actual editor route. */
+export const TitleOpensFirstLocale: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: MULTILINGUAL_PAGES }} />,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByTestId('edit-vx-home'));
+    await userEvent.click(await canvas.findByTestId('page-title-vx-home'));
     await expect(canvas.getByTestId('page-route')).toHaveTextContent('/pages/vx-home?locale=en');
     await expect(await canvas.findByTestId('editor-route')).toHaveTextContent('Editor for vx-home');
   },
 };
 
-/** Locale deletion preserves the page and its remaining versions. */
-export const DeleteLocaleKeepsOtherVersions: Story = {
+/** Cancelling whole-page deletion preserves all language versions. */
+export const CancelDeleteKeepsAllLocales: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: MULTILINGUAL_PAGES }} />,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await userEvent.click(await canvas.findByTestId('page-actions-vx-home'));
     const body = within(document.body);
-    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      'Delete',
-      'Delete en version',
-      'Delete rs version',
-      'Delete ru version',
-    ]);
-    await userEvent.click(body.getByRole('menuitem', { name: 'Delete rs version' }));
-    await expect(body.getByTestId('delete-confirm-message')).toHaveTextContent('rs version');
-    await userEvent.click(body.getByRole('button', { name: 'Confirm Delete' }));
+    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Delete']);
+    await userEvent.click(body.getByRole('menuitem', { name: 'Delete' }));
+    await expect(body.getByTestId('delete-confirm-message')).toHaveTextContent('entire page');
+    await userEvent.click(body.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(body.queryByTestId('delete-confirm-message')).toBeNull());
     const row = canvas.getByTestId('page-title-vx-home').closest('tr');
     if (!row) throw new Error('Home has no row');
@@ -738,12 +759,12 @@ export const DeleteLocaleKeepsOtherVersions: Story = {
         within(row)
           .getAllByTestId('locale-indicator')
           .map((item) => item.textContent),
-      ).toEqual(['en', 'ru']),
+      ).toEqual(['en', 'rs', 'ru']),
     );
   },
 };
 
-/** The leading Delete action removes all language versions after confirmation. */
+/** The single Delete action removes all language versions after confirmation. */
 export const DeleteAllLocales: Story = {
   ...DeleteAsksFirst,
   render: () => <PageListStory pages={{ kind: 'pages', items: MULTILINGUAL_PAGES }} />,

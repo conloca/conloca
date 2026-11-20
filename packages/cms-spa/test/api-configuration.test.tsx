@@ -58,17 +58,15 @@ describe('API Configuration', () => {
     const client = new ContentAPIClient({ baseUrl: '/__cms/api' });
 
     // Mock a successful response
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
         id: 'test-content',
         type: 'puck',
         kind: 'page',
         collection: 'pages',
         locales: {},
       }),
-    });
+    );
 
     // Make a test API call
     await client.getContent('test-content');

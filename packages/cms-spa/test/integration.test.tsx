@@ -908,16 +908,18 @@ describe('CMS Integration Tests', () => {
         const visibleLocales = screen.getAllByTestId('locale-indicator');
         expect(visibleLocales).toHaveLength(2); // Both en and nl for the multi-locale page only
 
-        // A filtered row keeps one editor title and every available locale in its split control.
+        // Filtering keeps one editor entry; languages are chosen inside the editor.
         const pageTitles = screen.queryAllByTestId(/^page-title-/);
         expect(pageTitles).toHaveLength(1);
         expect(screen.getByTestId(`page-title-${multiLocalePage.id}`)).toBeInTheDocument();
-        expect(screen.getByTestId(`edit-${multiLocalePage.id}`)).toBeInTheDocument();
-        expect(screen.getByTestId(`edit-locales-${multiLocalePage.id}`)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Choose locale/ })).not.toBeInTheDocument();
+        expect(screen.getByTestId(`preview-${multiLocalePage.id}`)).toBeInTheDocument();
+        expect(screen.getByTestId(`page-actions-${multiLocalePage.id}`)).toBeInTheDocument();
 
         // The English-only page and its controls are absent from the filtered list.
         expect(screen.queryByTestId(`page-title-${englishOnlyPage.id}`)).not.toBeInTheDocument();
-        expect(screen.queryByTestId(`edit-${englishOnlyPage.id}`)).not.toBeInTheDocument();
+        expect(screen.queryByTestId(`page-actions-${englishOnlyPage.id}`)).not.toBeInTheDocument();
       });
 
       // Test passes - locale filtering works correctly

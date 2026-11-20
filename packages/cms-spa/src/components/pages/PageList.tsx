@@ -1,7 +1,7 @@
-import { contentEtag, useDeleteContent, useSitePages } from '@conloca/content-api-client';
+import { contentEtag, getContentAPIClient, useDeleteContent, useSitePages } from '@conloca/content-api-client';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, Loader2, Plus, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { PageNote } from '../../draft-tools.js';
 import { useErrorModal, usePageConversion, useSiteBaseUrl } from '../../hooks/index.js';
 import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
@@ -39,6 +39,33 @@ function usePageNotes(): PageNote[] {
   return data ?? NO_NOTES;
 }
 
+/**
+ * The snapshot the server checks every locale file against. The listing defers the etag of a large imported file
+ * (''), so those come from a fresh read, which must show the same locales and versions the list did: an etag the
+ * list deferred is vouched for only by an unchanged modification time. A deferred locale the read leaves out is a
+ * file no read can parse (a large import broken after its indexed head); it keeps its '' and the server's check of
+ * the locked files decides, so such a page can still be deleted.
+ */
+const deleteSnapshot = async (
+  id: string,
+  listed: Record<string, string>,
+  listedModified: Record<string, string>,
+): Promise<string | null> => {
+  if (!Object.values(listed).includes('')) return contentEtag(listed);
+  const fresh = await getContentAPIClient().getContent(id);
+  if (!fresh) return null;
+  const listedLocales = Object.keys(listed);
+  const sameVersions =
+    Object.keys(fresh.locales).every((locale) => locale in listed) &&
+    listedLocales.every((locale) => {
+      const version = fresh.locales[locale];
+      if (!version) return listed[locale] === '';
+      return listed[locale] === '' ? version.modified === listedModified[locale] : listed[locale] === version.etag;
+    });
+  if (!sameVersions) return null;
+  return contentEtag(Object.fromEntries(listedLocales.map((locale) => [locale, fresh.locales[locale]?.etag ?? ''])));
+};
+
 interface PageListProps {
   selectedSite?: string;
   selectedLocale?: string;
@@ -56,9 +83,13 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
     isOpen: boolean;
     pageId: string;
     pageTitle: string;
-    locale?: string;
-    etag: string;
-  }>({ isOpen: false, pageId: '', pageTitle: '', etag: '' });
+    etags: Record<string, string>;
+  }>({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
+  // The listed modification times of the page in the dialog; they vouch for its deferred ('') etags.
+  const deleteModified = useRef<Record<string, string>>({});
+  // Each confirm is one attempt; Cancel or a new dialog makes an in-flight pre-delete read stale.
+  const deleteAttempt = useRef(0);
+  const [deleteReading, setDeleteReading] = useState(false);
 
   const { showError, showStaleWriteError, errorModalProps } = useErrorModal();
   const { buildUrl } = useSiteBaseUrl();
@@ -137,54 +168,60 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
     setShowCreateDialog(true);
   };
 
-  const handleDeletePage = (pageId: string, locale?: string) => {
+  const handleDeletePage = (pageId: string) => {
     const page = pages.find((p) => p.id === pageId);
     if (!page) return;
 
-    // Deleting the last locale must use the whole-page endpoint.
-    const localeToDelete = page.locales.length > 1 ? locale : undefined;
-    // Empty strings are valid deferred etags.
-    if (!localeToDelete && page.locales.some((pageLocale) => typeof page.etags[pageLocale] !== 'string')) {
+    // Whole-page deletion checks every observed language version. Empty strings are deferred etags, resolved on confirm.
+    if (page.locales.some((pageLocale) => typeof page.etags[pageLocale] !== 'string')) {
       showError('Reload this page before deleting it so all language versions can be checked.', undefined, [
         { label: 'Reload', onClick: () => window.location.reload(), variant: 'primary' },
       ]);
       return;
     }
-    const etag = localeToDelete ? page.etags[localeToDelete] || '' : contentEtag(page.etags);
-
+    deleteModified.current = page.localeModified;
     setDeleteDialog({
       isOpen: true,
       pageId,
       pageTitle: page.title,
-      locale: localeToDelete,
-      etag,
+      etags: page.etags,
     });
   };
 
+  const closeDeleteDialog = () => {
+    deleteAttempt.current += 1;
+    setDeleteReading(false);
+    setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
+  };
+
   const handleConfirmDelete = async () => {
-    if (!deleteDialog.pageId) return;
+    if (!deleteDialog.pageId || deleteReading) return;
+    const attempt = ++deleteAttempt.current;
 
     try {
-      const result = await (deleteDialog.locale
-        ? deleteContent.mutateAsync({
-            // Delete only the requested locale.
-            id: deleteDialog.pageId,
-            locale: deleteDialog.locale,
-            etag: deleteDialog.etag,
-          })
-        : deleteContent.mutateAsync({
-            // Omitting the locale deletes the entire page.
-            id: deleteDialog.pageId,
-            etag: deleteDialog.etag,
-          }));
+      setDeleteReading(true);
+      const etag = await deleteSnapshot(deleteDialog.pageId, deleteDialog.etags, deleteModified.current).finally(() => {
+        if (attempt === deleteAttempt.current) setDeleteReading(false);
+      });
+      if (attempt !== deleteAttempt.current) return;
+      if (etag === null) {
+        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
+        showStaleWriteError();
+        return;
+      }
+      const result = await deleteContent.mutateAsync({
+        // Omitting the locale deletes the entire page.
+        id: deleteDialog.pageId,
+        etag,
+      });
 
       if (result.success) {
-        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etag: '' });
+        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
       } else {
         // Handle delete failure
         const errorMessage = contentFailureMessage(result, 'Failed to delete page');
         console.error('Delete failed:', errorMessage);
-        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etag: '' });
+        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
         if (isStaleWrite(result)) {
           showStaleWriteError(result.error);
         } else {
@@ -192,8 +229,9 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
         }
       }
     } catch (error) {
+      if (attempt !== deleteAttempt.current) return;
       console.error('Failed to delete page:', error);
-      setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etag: '' });
+      setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
       showError('Failed to delete page. Please try again.', error);
     }
   };
@@ -316,15 +354,12 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
       <DeleteConfirmDialog
         isOpen={deleteDialog.isOpen}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etag: '' })}
+        onCancel={closeDeleteDialog}
         title="Delete Page"
-        message={
-          deleteDialog.locale
-            ? `Are you sure you want to delete the ${deleteDialog.locale} version of this page?`
-            : 'Are you sure you want to delete this entire page?'
-        }
+        message="Are you sure you want to delete this entire page?"
         itemName={deleteDialog.pageTitle}
         isDeleting={deleteContent.isPending}
+        confirmDisabled={deleteReading}
       />
 
       {/* Error Modal */}

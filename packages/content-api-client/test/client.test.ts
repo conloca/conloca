@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { ContentEntry, CreateContentInput, CreateResult, UpdateLocaleInput } from '@conloca/content-api';
-import { ContentAPIClient, StaleWriteError } from '../src/client.js';
+import { APIClientError, ContentAPIClient, isRetryableReadFailure, StaleWriteError } from '../src/client.js';
 
 /** A refusal as the backend answers one, its `details` naming the limit it hit. */
 function refusal(status: number, details: { limit: string } | undefined, headers: Record<string, string> = {}) {
@@ -61,6 +61,100 @@ describe('ContentAPIClient', () => {
       const result = await client.getContent('non-existent');
 
       expect(result).toBeNull();
+    });
+
+    it.each([401, 403, 500, 503])(
+      'preserves HTTP %s so callers can distinguish access refusals from retries',
+      async (status) => {
+        fetchMock.mockResolvedValueOnce(new Response('Request failed', { status }));
+        const failure = await client.getContent('test-id').catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(APIClientError);
+        expect(failure).toMatchObject({
+          code: 'FETCH_ERROR',
+          details: { status },
+          message: expect.stringContaining('Failed to fetch content:'),
+        });
+      },
+    );
+
+    it('marks a rejected fetch as a network failure for cached recovery', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const result = await client.getContent('test-id').catch((error: unknown) => error);
+      expect(result).toBeInstanceOf(APIClientError);
+      expect(result).toMatchObject({
+        message: 'Failed to fetch',
+        code: 'FETCH_ERROR',
+        details: { kind: 'network' },
+      });
+    });
+
+    it('marks a stream lost after successful headers as a network failure for cached recovery', async () => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError('Content stream lost'));
+        },
+      });
+      fetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }));
+      const failure = await client.getContent('test-id').catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(APIClientError);
+      expect(failure).toMatchObject({
+        code: 'FETCH_ERROR',
+        message: expect.stringContaining('Content stream lost'),
+        details: { kind: 'network' },
+      });
+    });
+
+    it('does not classify malformed JSON as a network failure', async () => {
+      fetchMock.mockResolvedValueOnce(new Response('not json', { status: 200 }));
+      const failure = await client.getContent('test-id').catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(SyntaxError);
+      expect(failure).not.toBeInstanceOf(APIClientError);
+    });
+
+    it.each([
+      null,
+      { id: 'test-id', type: 'puck', kind: 'page', collection: 'pages', locales: null },
+      { id: 7, type: 'puck', kind: 'page', collection: 'pages', locales: {} },
+    ])('rejects an invalid content response shape without classifying it as a network failure: %j', async (body) => {
+      fetchMock.mockResolvedValueOnce(Response.json(body));
+      const failure = await client.getContent('test-id').catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(APIClientError);
+    });
+
+    it('returns an entry whose frontmatter meta is not the declared ContentMeta shape', async () => {
+      const entry = {
+        id: 'test-id',
+        type: 'mdx',
+        kind: 'page',
+        collection: 'pages',
+        locales: { en: { pathname: '/about', meta: { description: null, tags: 'news', author: { name: 'Jane' } } } },
+      };
+      fetchMock.mockResolvedValueOnce(Response.json(entry));
+      const returned: unknown = await client.getContent('test-id');
+      expect(returned).toEqual(entry);
+    });
+
+    it.each([
+      [{ kind: 'network' }, true],
+      [{ status: 503 }, true],
+      [{ status: 403 }, false],
+      [{ status: 401 }, false],
+      [undefined, false],
+    ] as const)('treats a FETCH_ERROR read with details %j as retryable: %p', (details, retryable) => {
+      expect(isRetryableReadFailure(new APIClientError('read failed', 'FETCH_ERROR', details))).toBe(retryable);
+    });
+
+    it('does not treat a plain error as a retryable read failure', () => {
+      expect(isRetryableReadFailure(new TypeError('Failed to fetch'))).toBe(false);
+    });
+
+    it('rejects a malformed base URL before attempting transport', async () => {
+      const invalidClient = new ContentAPIClient({ baseUrl: 'http://[' });
+      const failure = await invalidClient.getContent('test-id').catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(TypeError);
+      expect(failure).not.toBeInstanceOf(APIClientError);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('should throw on other errors', async () => {

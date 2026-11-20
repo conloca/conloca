@@ -185,6 +185,26 @@ describe('errors that cross the channel', () => {
     expect(channel instanceof RpcError && channel.code).toBe('rate_limited');
   });
 
+  test.each([401, 403, 500, 503])('a manifest HTTP %s error keeps its status for cached-editor recovery', (status) => {
+    const error = roundTrip(new APIClientError('Failed to fetch content', ErrorCodes.FETCH_ERROR, { status }));
+    expect(error).toBeInstanceOf(APIClientError);
+    expect(error).toMatchObject({
+      message: 'Failed to fetch content',
+      code: ErrorCodes.FETCH_ERROR,
+      details: { status },
+    });
+  });
+
+  test('an explicit network failure keeps its transport identity across the editor boundary', () => {
+    const error = roundTrip(new APIClientError('Failed to fetch', ErrorCodes.FETCH_ERROR, { kind: 'network' }));
+    expect(error).toBeInstanceOf(APIClientError);
+    expect(error).toMatchObject({
+      message: 'Failed to fetch',
+      code: ErrorCodes.FETCH_ERROR,
+      details: { kind: 'network' },
+    });
+  });
+
   test('any other error becomes a plain Error with the same name and message; a thrown string becomes an Error', () => {
     const typeError = roundTrip(new TypeError('Bad input'));
     expect(typeError.constructor).toBe(Error);

@@ -4,7 +4,6 @@ import { dirname, join, resolve } from 'node:path';
 import matter from 'gray-matter';
 import sortKeys from 'sort-keys';
 import type { ContentAPI } from './content-api.interface.js';
-import { localeEtags, matchesContentEtag } from './content-etag.js';
 import { filterContentWithIndexes } from './content-filters.js';
 import { ContentIndex, duplicateIdMessage, type IndexProblem, unknownSiteMessage } from './content-index.js';
 import {
@@ -96,6 +95,12 @@ import {
   withFileLock,
   withFileLocks,
 } from './utils/file-lock.js';
+import {
+  type LockedLocaleFile,
+  lockedEtagRefusal,
+  lockedPathsRefusal,
+  reindexedRefusal,
+} from './whole-content-delete.js';
 import { xxh64 } from './xxhash.js';
 
 interface ReindexResult {
@@ -2631,7 +2636,7 @@ export class FileSystemContentAPI implements ContentAPI {
     const manifest = this.contentIndex.getManifest(id);
     const paths = manifest ? Array.from(localesOf(manifest), (lv) => this.getFilePath(manifest, lv)) : [];
     try {
-      return await withFileLocks(paths, (lock) => this.deleteContentLocked(id, etag, lock), this.lockOptions());
+      return await withFileLocks(paths, (lock) => this.deleteContentLocked(id, etag, lock, paths), this.lockOptions());
     } catch (error) {
       return { success: false, error: ensureError(error) };
     }
@@ -2680,7 +2685,21 @@ export class FileSystemContentAPI implements ContentAPI {
     return removed.kind === 'removed';
   }
 
-  private async deleteContentLocked(id: string, etag: string, lock: HeldLock): Promise<DeleteResult> {
+  /** The locale files of `manifest` a whole-content delete locks, reads and removes. */
+  private lockedLocaleFiles(manifest: ContentManifest): LockedLocaleFile[] {
+    return Array.from(localesOf(manifest), (version) => ({
+      locale: version.locale,
+      etag: version.etag,
+      path: this.getFilePath(manifest, version),
+    }));
+  }
+
+  private async deleteContentLocked(
+    id: string,
+    etag: string,
+    lock: HeldLock,
+    lockedPaths: readonly string[],
+  ): Promise<DeleteResult> {
     // Get manifest for this ID
     const manifest = this.contentIndex.getManifest(id);
     if (!manifest) {
@@ -2691,40 +2710,19 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
-    // Capture the complete set under the locks; never enumerate new locales after the precondition check.
-    const localeVersions = Array.from(localesOf(manifest));
-    const checked = matchesContentEtag(etag, localeEtags(manifest));
-    if (!checked.matches) {
-      return {
-        success: false,
-        reason: 'stale_write',
-        currentEtag: checked.currentEtag,
-        error: new Error('Content locale versions changed'),
-      };
-    }
+    // Capture paths and index validators before any read can yield to a watcher.
+    const files = this.lockedLocaleFiles(manifest);
+    const pathsRefusal = lockedPathsRefusal(etag, files, lockedPaths);
+    if (pathsRefusal) return pathsRefusal;
 
-    // The index only learns of another process's write when the watcher reindexes: compare with the files themselves,
-    // so a delete never removes a write its caller has not seen.
-    const states = await Promise.all(
-      localeVersions.map((localeVersion) =>
-        this.lockedFileState(this.getFilePath(manifest, localeVersion), localeVersion.locale, lock),
-      ),
-    );
-    const changed = states.find((state, i) => state && state.etag !== null && state.etag !== localeVersions[i].etag);
-    if (changed?.etag) {
-      return {
-        success: false,
-        reason: 'stale_write',
-        currentEtag: changed.etag,
-        error: new Error('A locale file changed on disk since it was read'),
-      };
-    }
+    const states = await Promise.all(files.map((file) => this.lockedFileState(file.path, file.locale, lock)));
+    const etagRefusal = lockedEtagRefusal(etag, files, states);
+    if (etagRefusal) return etagRefusal;
 
-    // A watcher may have indexed an added locale while the file reads waited. Refuse before removing any file.
-    const afterRead = matchesContentEtag(etag, localeEtags(this.contentIndex.getManifest(id)));
-    if (!afterRead.matches) {
-      return { success: false, reason: 'stale_write', currentEtag: afterRead.currentEtag };
-    }
+    // Reads may yield to a reindex: check the captured membership, paths and index versions again.
+    const afterManifest = this.contentIndex.getManifest(id);
+    const reindexed = reindexedRefusal(etag, files, afterManifest && this.lockedLocaleFiles(afterManifest));
+    if (reindexed) return reindexed;
 
     // Settled, not all: Promise.all let one rejection abandon the others
     // AFTER they had already unlinked, so the caller was told the delete
@@ -2732,10 +2730,9 @@ export class FileSystemContentAPI implements ContentAPI {
     // already absent (git checkout, a manual rm) is the common cause, and for
     // a delete that is the desired end state, not an error.
     const outcomes = await Promise.allSettled(
-      localeVersions.map(async (localeVersion, i) => {
-        const filePath = this.getFilePath(manifest, localeVersion);
-        if (!(await this.removeLocaleFile(lock, id, localeVersion.locale, filePath, states[i]))) {
-          throw new Error(`${filePath} changed while it was being deleted; it was kept`);
+      files.map(async (file, i) => {
+        if (!(await this.removeLocaleFile(lock, id, file.locale, file.path, states[i]))) {
+          throw new Error(`${file.path} changed while it was being deleted; it was kept`);
         }
       }),
     );
@@ -2744,7 +2741,7 @@ export class FileSystemContentAPI implements ContentAPI {
     // stay indexed rather than becoming unreachable orphans.
     for (const [position, outcome] of outcomes.entries()) {
       if (outcome.status === 'fulfilled') {
-        this.contentIndex.removeLocale(id, localeVersions[position].locale);
+        this.contentIndex.removeLocale(id, files[position].locale);
       }
     }
 

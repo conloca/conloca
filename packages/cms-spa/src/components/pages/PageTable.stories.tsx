@@ -59,9 +59,11 @@ export const MultiplePagesAndLocales: Story = {
     await expect(args.onPreview).toHaveBeenCalledTimes(1);
     await expect(args.onPreview).toHaveBeenCalledWith('/about');
     await userEvent.click(canvas.getByTestId('page-actions-home'));
-    await userEvent.click(await within(document.body).findByRole('menuitem', { name: 'Delete nl version' }));
+    const actions = await within(document.body).findAllByRole('menuitem');
+    await expect(actions.map((action) => action.textContent)).toEqual(['Delete']);
+    await userEvent.click(within(document.body).getByRole('menuitem', { name: 'Delete' }));
     await expect(args.onDelete).toHaveBeenCalledTimes(1);
-    await expect(args.onDelete).toHaveBeenCalledWith('home', 'nl');
+    await expect(args.onDelete).toHaveBeenCalledWith('home');
     await expect(canvas.getByRole('button', { name: 'About' })).toBeVisible();
   },
 };

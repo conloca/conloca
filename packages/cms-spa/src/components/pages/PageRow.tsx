@@ -1,6 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import cn from 'clsx';
-import { Check, ChevronDown, CircleAlert, Clock, Copy, Eye, FileCode, FileText, MoreHorizontal } from 'lucide-react';
+import { Check, CircleAlert, Clock, Copy, Eye, FileCode, FileText, MoreHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Page } from '../../types.js';
@@ -16,57 +16,7 @@ const STATUS_PILL = {
   published: 'bg-green-11 text-green-02 dark:bg-green-02 dark:text-green-09',
 };
 
-/** Opens the first page locale by default and keeps every version available in the menu. */
-function EditPageControl({ page, onEdit }: { page: Page; onEdit: (locale: string) => void }) {
-  return (
-    <div className={cn('inline-flex')}>
-      {/* The primary action always opens the first version; other locales stay in the menu. */}
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => onEdit(page.locales[0])}
-        className={cn('rounded-r-none')}
-        data-testid={`edit-${page.id}`}
-      >
-        Edit
-      </Button>
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn('rounded-l-none border-l-0 px-2')}
-            aria-label={`Choose locale for ${page.title}`}
-            data-testid={`edit-locales-${page.id}`}
-          >
-            <ChevronDown className={cn('h-4 w-4')} aria-hidden />
-          </Button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            align="end"
-            sideOffset={4}
-            className={cn(
-              'z-50 min-w-40 max-h-72 overflow-auto rounded-md border border-line bg-panel py-1 text-sm text-foreground shadow-md',
-            )}
-          >
-            {page.locales.map((locale) => (
-              <DropdownMenu.Item
-                key={locale}
-                onSelect={() => onEdit(locale)}
-                className={cn('cursor-default px-3 py-1.5 outline-none data-[highlighted]:bg-selected')}
-              >
-                {locale}
-              </DropdownMenu.Item>
-            ))}
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
-    </div>
-  );
-}
-
-/** Chooses whole-page or locale deletion; the parent validates and confirms the requested operation. */
+/** Deletes the whole page after the parent validates its versions and confirms the operation. */
 function PageDeleteMenu({ page, onDelete }: Pick<PageRowProps, 'page' | 'onDelete'>) {
   return (
     <DropdownMenu.Root>
@@ -95,16 +45,6 @@ function PageDeleteMenu({ page, onDelete }: Pick<PageRowProps, 'page' | 'onDelet
           >
             Delete
           </DropdownMenu.Item>
-          <DropdownMenu.Separator className={cn('my-1 h-px bg-hover')} />
-          {page.locales.map((locale) => (
-            <DropdownMenu.Item
-              key={locale}
-              onSelect={() => onDelete(page.id, locale)}
-              className={cn('cursor-default px-3 py-1.5 outline-none data-[highlighted]:bg-selected')}
-            >
-              Delete {locale} version
-            </DropdownMenu.Item>
-          ))}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
@@ -168,7 +108,7 @@ interface PageRowProps {
   selectedLocale: string;
   isMultiLocale: boolean;
   onPreview: (path: string) => void;
-  onDelete: (pageId: string, locale?: string) => void;
+  onDelete: (pageId: string) => void;
   /** Short notes the host gives this page, shown under its title. */
   notes?: string[];
 }
@@ -193,9 +133,9 @@ export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }
       <td className="p-4">
         <div className="flex items-center gap-2 min-w-0">
           {page.type === 'mdx' ? (
-            <FileCode className="h-4 w-4 text-azure-04 dark:text-azure-06" aria-label="MDX page" />
+            <FileCode className="h-4 w-4 shrink-0 text-azure-04 dark:text-azure-06" aria-label="MDX page" />
           ) : (
-            <FileText className="h-4 w-4 text-grey-04 dark:text-grey-07" aria-label="Puck page" />
+            <FileText className="h-4 w-4 shrink-0 text-grey-04 dark:text-grey-07" aria-label="Puck page" />
           )}
           <button
             type="button"
@@ -207,7 +147,7 @@ export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }
           </button>
           {page.type === 'mdx' && (
             <span
-              className="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider bg-azure-11 text-azure-02 dark:bg-azure-02/40 dark:text-azure-09 rounded"
+              className="shrink-0 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider bg-azure-11 text-azure-02 dark:bg-azure-02/40 dark:text-azure-09 rounded"
               aria-hidden
             >
               MDX
@@ -269,7 +209,7 @@ export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }
         </td>
       )}
       <td className="p-4">
-        <div className="relative z-10 flex flex-wrap gap-2 items-center pointer-events-none [&_button]:pointer-events-auto">
+        <div className="relative z-10 flex flex-nowrap gap-2 items-center pointer-events-none [&_button]:pointer-events-auto">
           <button
             type="button"
             onClick={() => onPreview(page.path)}
@@ -281,7 +221,6 @@ export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }
             <Eye className="h-4 w-4 text-grey-04 dark:text-grey-07" />
           </button>
           <CopyPathButton key={page.path} path={page.path} title={page.title} />
-          <EditPageControl page={page} onEdit={openEditor} />
           <PageDeleteMenu page={page} onDelete={onDelete} />
         </div>
       </td>

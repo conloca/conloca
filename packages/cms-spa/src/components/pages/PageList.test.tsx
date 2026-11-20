@@ -57,6 +57,10 @@ let previousFetch: typeof fetch;
 let listedPages: ContentManifest[];
 let deleteRequests: { locale: string | null; etag: string | null }[];
 let deleteResult: DeleteResult;
+/** What a fresh read of a page answers, by id; the Pages list reads one only to resolve deferred etags. */
+const readEntries = new Map<string, ContentManifest>();
+/** While set, fresh reads wait on it, so a test can act during the pre-delete read. */
+let readGate: Promise<void> | undefined;
 
 function CurrentLocation() {
   const location = useLocation();
@@ -74,6 +78,14 @@ function servePages(items: ContentManifest[]) {
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    const read = /\/content\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (read !== undefined) {
+      await readGate;
+      const entry = readEntries.get(decodeURIComponent(read));
+      return entry
+        ? new Response(JSON.stringify(entry), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        : new Response('Not found', { status: 404 });
+    }
     const body: ContentListResult = { items: listedPages, total: listedPages.length };
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
@@ -86,6 +98,8 @@ beforeEach(() => {
   previousFetch = globalThis.fetch;
   deleteRequests = [];
   deleteResult = { success: true };
+  readEntries.clear();
+  readGate = undefined;
   servePages(PAGES);
 });
 
@@ -230,36 +244,46 @@ function openMenu(testId: string) {
 }
 
 describe('Pages list action menus', () => {
-  test('Edit opens the first available locale and the locale menu opens the chosen version', async () => {
-    listedPages = [multilingualPage()];
-    await renderPageList();
-    fireEvent.click(screen.getByTestId('edit-live'));
-    expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=fr');
-    openMenu('edit-locales-live');
-    const choices = await screen.findAllByRole('menuitem');
-    expect(choices.map((choice) => choice.textContent)).toEqual(['fr', 'en']);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'en' }));
-    expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=en');
-  });
+  test.each([1, 2, 3])(
+    'a page with %s locales has one editor entry and one whole-page Delete action',
+    async (localeCount) => {
+      const entry = localeCount === 1 ? page('live', 'Live page') : multilingualPage();
+      const english = entry.locales.en;
+      if (!english) throw new Error('English fixture is missing');
+      if (localeCount === 3) {
+        entry.locales.nl = { ...english, locale: 'nl', pathname: '/nl/live', etag: 'live.nl.1' };
+      }
+      listedPages = [entry];
+      await renderPageList();
+      const title = screen.getByTestId('page-title-live');
+      const row = title.closest('tr');
+      if (!row) throw new Error('The page has no row');
+      expect(within(row).getAllByRole('button')).toHaveLength(4);
+      expect(within(row).queryByRole('button', { name: 'Edit' })).toBeNull();
+      expect(within(row).queryByRole('button', { name: /^Choose locale/ })).toBeNull();
+      openMenu('page-actions-live');
+      const actions = await screen.findAllByRole('menuitem');
+      expect(actions.map((action) => action.textContent)).toEqual(['Delete']);
+      expect(screen.getByTestId('current-location').textContent).toBe('/');
+    },
+  );
 
-  test('the title and primary Edit keep the first available locale when the list is filtered', async () => {
-    listedPages = [multilingualPage()];
-    await renderPageList('en');
-    fireEvent.click(screen.getByTestId('edit-live'));
-    expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=fr');
-    openMenu('edit-locales-live');
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'en' }));
-    expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=en');
-    fireEvent.click(screen.getByTestId('page-title-live'));
-    expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=fr');
-  });
+  test.each([undefined, 'en'])(
+    'the title opens the first available locale when the list filter is %s',
+    async (locale) => {
+      listedPages = [multilingualPage()];
+      await renderPageList(locale);
+      fireEvent.click(screen.getByTestId('page-title-live'));
+      expect(screen.getByTestId('current-location').textContent).toBe('/pages/live?locale=fr');
+    },
+  );
 
   test('the first overflow action deletes the whole multilingual page only after confirmation', async () => {
     listedPages = [multilingualPage()];
     await renderPageList();
     openMenu('page-actions-live');
     const choices = await screen.findAllByRole('menuitem');
-    expect(choices.map((choice) => choice.textContent)).toEqual(['Delete', 'Delete fr version', 'Delete en version']);
+    expect(choices.map((choice) => choice.textContent)).toEqual(['Delete']);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
     expect(deleteRequests).toEqual([]);
     expect(screen.getByTestId('delete-confirm-message').textContent).toContain('entire page');
@@ -273,20 +297,29 @@ describe('Pages list action menus', () => {
     );
   });
 
-  test('deleting a language version sends only its locale and current etag', async () => {
-    listedPages = [multilingualPage()];
-    await renderPageList();
+  test('deleting a page with three locales checks all versions even when the list is filtered', async () => {
+    const entry = multilingualPage();
+    const english = entry.locales.en;
+    if (!english) throw new Error('English fixture is missing');
+    entry.locales.nl = { ...english, locale: 'nl', pathname: '/nl/live', etag: 'live.nl.1' };
+    listedPages = [entry];
+    await renderPageList('nl');
     openMenu('page-actions-live');
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete en version' }));
-    expect(screen.getByTestId('delete-confirm-message').textContent).toContain('en version');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    expect(screen.getByTestId('delete-confirm-message').textContent).toContain('entire page');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
-    await waitFor(() => expect(deleteRequests).toEqual([{ locale: 'en', etag: 'live.1' }]));
+    await waitFor(() =>
+      expect(deleteRequests).toEqual([
+        { locale: null, etag: contentEtag({ fr: 'live.fr.1', en: 'live.1', nl: 'live.nl.1' }) },
+      ]),
+    );
+    expect(screen.getByTestId('current-location').textContent).toBe('/');
   });
 
-  test('deleting the last language version confirms deletion of the entire page', async () => {
+  test('deleting a single-locale page confirms deletion of the entire page', async () => {
     await renderPageList();
     openMenu('page-actions-live');
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete en version' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     expect(screen.getByTestId('delete-confirm-message').textContent).toContain('entire page');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
     await waitFor(() => expect(deleteRequests).toEqual([{ locale: null, etag: contentEtag({ en: 'live.1' }) }]));
@@ -308,26 +341,105 @@ describe('Pages list action menus', () => {
   });
 
   test.each(['single', 'multi'] as const)(
-    'whole-page deletion accepts a deferred etag on a %s-locale page',
+    'whole-page deletion resolves a deferred etag on a %s-locale page by a fresh read',
     async (locales) => {
       const entry = locales === 'multi' ? multilingualPage() : page('live', 'Live page');
       const english = entry.locales.en;
       if (!english) throw new Error('English fixture is missing');
       english.etag = '';
       listedPages = [entry];
+      readEntries.set('live', { ...entry, locales: { ...entry.locales, en: { ...english, etag: 'live.read.1' } } });
       await renderPageList();
       openMenu('page-actions-live');
-      fireEvent.click(
-        await screen.findByRole('menuitem', {
-          name: locales === 'multi' ? 'Delete' : 'Delete en version',
-        }),
-      );
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
       expect(screen.getByTestId('delete-confirm-message').textContent).toContain('entire page');
       fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
-      const etags: Record<string, string> = locales === 'multi' ? { fr: 'live.fr.1', en: '' } : { en: '' };
+      const etags: Record<string, string> =
+        locales === 'multi' ? { fr: 'live.fr.1', en: 'live.read.1' } : { en: 'live.read.1' };
       await waitFor(() => expect(deleteRequests).toEqual([{ locale: null, etag: contentEtag(etags) }]));
     },
   );
+
+  test('whole-page deletion refuses when the fresh read shows a locale the list did not', async () => {
+    const entry = page('live', 'Live page');
+    const english = entry.locales.en;
+    if (!english) throw new Error('English fixture is missing');
+    english.etag = '';
+    listedPages = [entry];
+    readEntries.set('live', {
+      ...entry,
+      locales: {
+        en: { ...english, etag: 'live.read.1' },
+        de: { ...english, locale: 'de', pathname: '/de/live', etag: 'live.de.1' },
+      },
+    });
+    await renderPageList();
+    openMenu('page-actions-live');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    expect(await screen.findByRole('button', { name: 'Reload' })).toBeTruthy();
+    expect(deleteRequests).toEqual([]);
+    expect(screen.getByTestId('page-title-live')).toBeTruthy();
+  });
+
+  test('whole-page deletion refuses when a deferred-etag locale was saved after the list was read', async () => {
+    const entry = page('live', 'Live page');
+    const english = entry.locales.en;
+    if (!english) throw new Error('English fixture is missing');
+    english.etag = '';
+    listedPages = [entry];
+    readEntries.set('live', {
+      ...entry,
+      locales: { en: { ...english, etag: 'live.read.2', modified: '2030-01-01T00:00:00Z' } },
+    });
+    await renderPageList();
+    openMenu('page-actions-live');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    expect(await screen.findByRole('button', { name: 'Reload' })).toBeTruthy();
+    expect(deleteRequests).toEqual([]);
+  });
+
+  test('whole-page deletion keeps the deferred etag of a locale the fresh read cannot parse', async () => {
+    // A large import broken after its indexed head: the list shows it with a deferred etag, a read leaves it out.
+    const entry = multilingualPage();
+    const french = entry.locales.fr;
+    if (!french) throw new Error('French fixture is missing');
+    french.etag = '';
+    listedPages = [entry];
+    readEntries.set('live', { ...entry, locales: { en: entry.locales.en } });
+    await renderPageList();
+    openMenu('page-actions-live');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() =>
+      expect(deleteRequests).toEqual([{ locale: null, etag: contentEtag({ en: 'live.1', fr: '' }) }]),
+    );
+  });
+
+  test('Cancel during the pre-delete read stops the delete, and Confirm is held while reading', async () => {
+    const entry = page('live', 'Live page');
+    const english = entry.locales.en;
+    if (!english) throw new Error('English fixture is missing');
+    english.etag = '';
+    listedPages = [entry];
+    readEntries.set('live', { ...entry, locales: { en: { ...english, etag: 'live.read.1' } } });
+    const gate = Promise.withResolvers<void>();
+    const releaseRead = gate.resolve;
+    readGate = gate.promise;
+    await renderPageList();
+    openMenu('page-actions-live');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm Delete' });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('delete-confirm-message')).toBeNull();
+    releaseRead();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deleteRequests).toEqual([]);
+    expect(screen.getByTestId('page-title-live')).toBeTruthy();
+  });
 
   test('a refused whole-page deletion keeps the page and reports the stale write', async () => {
     listedPages = [multilingualPage()];
@@ -378,7 +490,7 @@ describe('Pages list row actions', () => {
     expect(within(row).getAllByRole('button', { name: 'Live page' })).toHaveLength(1);
   });
 
-  test('a translated page previews the selected language and keeps every locale action available', async () => {
+  test('a translated page previews the selected language and keeps one whole-page action', async () => {
     const original = page('live', 'Live page');
     const english = original.locales?.en;
     if (!english) throw new Error('The fixture page has no English locale.');
@@ -403,8 +515,7 @@ describe('Pages list row actions', () => {
     expect(screen.queryByRole('button', { name: 'Live page' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Preview Dutch page' })).toBeTruthy();
     openMenu('page-actions-live');
-    expect(await screen.findByRole('menuitem', { name: 'Delete nl version' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Delete en version' })).toBeTruthy();
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['Delete']);
     expect(screen.queryByTestId('editor-route')).toBeNull();
   });
 
@@ -464,13 +575,14 @@ describe('Pages list row actions', () => {
     expect(screen.queryByRole('button', { name: '/live' })).toBeNull();
   });
 
-  test('each row has one named Preview button beside its locale editor controls', async () => {
+  test('each row has one named Preview button beside Copy path and More actions', async () => {
     await renderPageListWithEditorRoute();
     const previews = screen.getAllByRole('button', { name: /^Preview / });
     const labels = previews.map((button) => button.getAttribute('aria-label'));
     labels.sort((left, right) => (left ?? '').localeCompare(right ?? ''));
     expect(labels).toEqual(['Preview Expired page', 'Preview Fresh page', 'Preview Launch page', 'Preview Live page']);
-    expect(screen.getAllByRole('button', { name: /^Edit$/ })).toHaveLength(PAGES.length);
+    expect(screen.queryByRole('button', { name: /^Edit$/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^More actions for / })).toHaveLength(PAGES.length);
   });
 
   test('Preview asks the parent to open the live site and does not open the editor', async () => {

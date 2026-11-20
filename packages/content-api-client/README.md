@@ -441,6 +441,14 @@ This package does not export `CreateContentInput`, `UpdateLocaleInput`, `GlobalF
 Most methods throw an `APIClientError` (with `code` and `details`) when the server answers with an API error; an
 outdated ETag throws its subclass `StaleWriteError` (with `currentEtag`).
 
+`getContent` also preserves read-failure identity with `code: ErrorCodes.FETCH_ERROR`. A rejected fetch or a failure
+while reading the successful response's body stream carries `details: { kind: 'network' }`; an unsuccessful HTTP
+response other than 404 carries `details: { status: number }`. A 404 still returns `null`.
+`isRetryableReadFailure(error)` reads these details and is true only for a network or 5xx failure, never for an access
+refusal. Invalid request URLs, malformed JSON in a fully read response and later content assembly errors remain ordinary
+errors; they must not be inferred to be network failures merely from their name. Other standalone read methods retain
+their existing behavior.
+
 ### React Hooks
 
 - `setContentAPIClient(client: ContentAPIClient)` / `getContentAPIClient()` - Set or read the client the hooks use

@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, spyOn } from 'bun:test';
-import { getContentAPIClient } from '@conloca/content-api-client';
+import { getContentAPIClient, type UpdateResult } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -28,7 +28,7 @@ import {
   type FakeDocChannelOptions,
 } from '../../../test/fake-doc-channel.js';
 import { setupTestAPI, testApi } from '../../../test/test-utils.js';
-import type { EditorFlushResult } from '../../editor-flush.js';
+import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
 import { HTML_COMMENT_NOTICE } from '../../live/markdown-live-plugin.js';
@@ -42,7 +42,11 @@ let puts = 0;
 let docKey = '';
 
 beforeEach(() => {
-  setupTestAPI(BASE_URL);
+  // The site stores Georgian, while the configured global choices still omit it.
+  setupTestAPI(BASE_URL, {
+    sites: { default: { locales: ['en', 'nl', 'ka'], defaultLocale: 'en' } },
+    globalLocales: ['en', 'nl', 'fr'],
+  });
   puts = 0;
   const inner = global.fetch;
   const counting = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -60,7 +64,16 @@ afterEach(() => {
 });
 
 /** Renders `mdx` as a live page in the MDX page editor, with the doc channel `fake` made with `options`. */
-async function mount(mdx: string, options?: FakeDocChannelOptions) {
+interface PageOptions {
+  live?: boolean;
+  existingLocales?: readonly string[];
+}
+
+async function mount(
+  mdx: string,
+  options?: FakeDocChannelOptions,
+  { live = true, existingLocales = [] }: PageOptions = {},
+) {
   const created = await testApi.createContent({
     kind: 'page',
     site: 'default',
@@ -69,14 +82,32 @@ async function mount(mdx: string, options?: FakeDocChannelOptions) {
     meta: { title: 'Old' },
     locales: { en: { pathname: '/live', meta: { title: 'Old' }, content: { mdx } } },
   });
+  const id = created.id;
+  if (!id) throw new Error('Page fixture was not created');
+  if (existingLocales.length > 0) {
+    const entry = await testApi.getContent(id);
+    const english = entry?.locales.en;
+    if (!entry || !english) throw new Error('English fixture was not created');
+    // Stored translations can be absent from the editor's configured global choices.
+    for (const locale of existingLocales) {
+      if (locale === 'en') continue;
+      entry.locales[locale] = {
+        ...english,
+        locale,
+        pathname: `/${locale}/live`,
+        content: { mdx: `${locale} translation\n` },
+      };
+    }
+    testApi.setContent(entry);
+  }
   fake = createFakeDocChannel({ mdx }, options);
-  configureUI({ docChannel: fake.channel });
+  configureUI({ docChannel: live ? fake.channel : undefined });
   const router = createMemoryRouter(
     [
-      { path: '/pages/:id', element: <MdxPageEditor /> },
+      { path: '/pages/:id', element: <MdxPageEditor existingLocales={existingLocales} /> },
       { path: '/pages', element: <div /> },
     ],
-    { initialEntries: [`/pages/${created.id}`] },
+    { initialEntries: [`/pages/${id}`] },
   );
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -88,12 +119,12 @@ async function mount(mdx: string, options?: FakeDocChannelOptions) {
       </ThemeProvider>
     </QueryClientProvider>,
   );
-  return { router, id: created.id };
+  return { router, id };
 }
 
 /** Opens `mdx` as a live page in the MDX page editor, with the doc channel `fake`. */
-async function openLive(mdx: string, options?: FakeDocChannelOptions) {
-  const { router, id } = await mount(mdx, options);
+async function openLive(mdx: string, options?: FakeDocChannelOptions, pageOptions?: PageOptions) {
+  const { router, id } = await mount(mdx, options, pageOptions);
   const root = await waitFor(() => {
     const element = document.querySelector<HTMLElement>('[contenteditable]');
     if (!element) throw new Error('editor not mounted');
@@ -104,7 +135,14 @@ async function openLive(mdx: string, options?: FakeDocChannelOptions) {
   // The replica the editor is bound to: the fake numbers each open of the page.
   const opened = [4, 3, 2, 1].map((generation) => `mdx:web:${id}:en#${generation}`);
   docKey = opened.find((key) => fake.channel.live(key) !== undefined) ?? '';
-  return { editor, root, router };
+  return { editor, root, router, id };
+}
+
+async function openPage(
+  mdx: string,
+  { channelOptions, ...pageOptions }: PageOptions & { channelOptions?: FakeDocChannelOptions } = {},
+) {
+  return openLive(mdx, channelOptions, pageOptions);
 }
 
 /** Types `keys` at the end of the editor's last block, as one discrete update. */
@@ -427,4 +465,404 @@ describe('MdxPageEditor bound to a shared doc', () => {
     expect(fake.updates()).toHaveLength(updates);
     expect(fake.parent(docKey).getMap('frontmatter').size).toBe(0);
   }, 30_000);
+});
+
+async function chooseLocale(locale: string): Promise<void> {
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByTestId(`locale-option-${locale}`));
+}
+
+function markUnsynced(persisted = false): void {
+  act(() => {
+    fake.channel.receive('live.status', {
+      connection: 'offline',
+      pending: true,
+      persisted,
+      readOnly: null,
+      deletedExport: null,
+    });
+  });
+}
+
+describe('MdxPageEditor locale navigation', () => {
+  it('keeps a saved-mode draft on Cancel and saves it before opening an existing unconfigured translation', async () => {
+    const { editor, root, id } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
+    typeAtEnd(editor, ' draft');
+    await waitFor(() => expect(root.textContent).toBe('English text draft'));
+    await chooseLocale('ka');
+    await screen.findByRole('heading', { name: 'Unsaved Changes' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+    expect(root.isConnected).toBe(true);
+    expect(root.textContent).toBe('English text draft');
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
+
+    await chooseLocale('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
+      mdx: expect.stringMatching(/^English text draft\n?$/),
+    });
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('ka translation'));
+  });
+
+  it.each(['locale', 'route'] as const)(
+    'does not resume a canceled %s save after another locale is requested',
+    async (destination) => {
+      const { editor, root, router, id } = await openPage('English text\n', {
+        live: false,
+        existingLocales: ['ka', 'nl'],
+      });
+      const reply = Promise.withResolvers<void>();
+      const originalUpdate = testApi.updateLocalized.bind(testApi);
+      const update = spyOn(testApi, 'updateLocalized').mockImplementation(async (input) => {
+        await reply.promise;
+        return originalUpdate(input);
+      });
+      try {
+        typeAtEnd(editor, ' draft');
+        await waitFor(() => expect(root.textContent).toBe('English text draft'));
+        if (destination === 'locale') await chooseLocale('ka');
+        else fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+        await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+        expect(screen.getByRole('button', { name: 'Save & Continue' })).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+
+        await chooseLocale('nl');
+        await screen.findByRole('heading', { name: 'Unsaved Changes' });
+        await act(async () => reply.resolve());
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save & Continue' })).toBeEnabled());
+        await act(nextFrame);
+        expect(router.state.location.pathname).toBe(`/pages/${id}`);
+        expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+        expect(root.textContent).toBe('English text draft');
+        expect(screen.getByRole('heading', { name: 'Unsaved Changes' })).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl'));
+        expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
+          mdx: expect.stringMatching(/^English text draft\n?$/),
+        });
+      } finally {
+        reply.resolve();
+        update.mockRestore();
+      }
+    },
+  );
+
+  it('resolves a late save conflict before returning to the newer locale choice', async () => {
+    const { editor, root, id } = await openPage('English text\n', { live: false, existingLocales: ['ka', 'nl'] });
+    const reply = Promise.withResolvers<void>();
+    const update = spyOn(testApi, 'updateLocalized').mockImplementation(async (): Promise<UpdateResult> => {
+      await reply.promise;
+      return { success: false, reason: 'stale_write', currentEtag: 'changed' };
+    });
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      await chooseLocale('ka');
+      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      await chooseLocale('nl');
+      await screen.findByRole('heading', { name: 'Unsaved Changes' });
+
+      await act(async () => reply.resolve());
+      const conflict = await screen.findByRole('dialog', { name: 'Conflict Detected' });
+      expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      fireEvent.click(within(conflict).getByRole('button', { name: 'Cancel' }));
+      await screen.findByRole('heading', { name: 'Unsaved Changes' });
+      expect(root.textContent).toBe('English text draft');
+      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl'));
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
+    } finally {
+      reply.resolve();
+      update.mockRestore();
+    }
+  });
+
+  it('releases a canceled locale load when a route save is canceled', async () => {
+    const { editor, root, router, id } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
+    const firstSave = Promise.withResolvers<void>();
+    const routeSave = Promise.withResolvers<void>();
+    const localeRead = Promise.withResolvers<void>();
+    const originalUpdate = testApi.updateLocalized.bind(testApi);
+    const originalRead = testApi.getLocalized.bind(testApi);
+    const pendingSaves: ReturnType<typeof originalUpdate>[] = [];
+    const pendingReads: ReturnType<typeof originalRead>[] = [];
+    let saves = 0;
+    const update = spyOn(testApi, 'updateLocalized').mockImplementation((input) => {
+      const gate = saves++ === 0 ? firstSave : routeSave;
+      const request = gate.promise.then(() => originalUpdate(input));
+      pendingSaves.push(request);
+      return request;
+    });
+    const read = spyOn(testApi, 'getLocalized').mockImplementation((...args) => {
+      const request = args[1] === 'ka' ? localeRead.promise.then(() => originalRead(...args)) : originalRead(...args);
+      pendingReads.push(request);
+      return request;
+    });
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      fireEvent.click(screen.getByRole('button', { name: /^Save$/ }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+
+      act(() => {
+        editor.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      await waitFor(() => expect(root.textContent).toBe('English text'));
+      await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+      await chooseLocale('ka');
+      await waitFor(() =>
+        expect(read.mock.calls.some(([contentId, locale]) => contentId === id && locale === 'ka')).toBe(true),
+      );
+      expect(screen.getByRole('combobox', { name: 'Locale' })).toBeDisabled();
+
+      await act(async () => firstSave.resolve());
+      await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+      fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+      await act(async () => {
+        routeSave.resolve();
+        localeRead.resolve();
+        await Promise.allSettled([...pendingSaves, ...pendingReads]);
+      });
+
+      expect(router.state.location.pathname).toBe(`/pages/${id}`);
+      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' })).toBeEnabled());
+      expect(root.getAttribute('contenteditable')).toBe('true');
+      expect(root.textContent).toBe('English text');
+      expect((await originalRead(id, 'en'))?.localized.content).toEqual({
+        mdx: expect.stringMatching(/^English text\n?$/),
+      });
+      await chooseLocale('ka');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+      expect(update).toHaveBeenCalledTimes(2);
+    } finally {
+      firstSave.resolve();
+      routeSave.resolve();
+      localeRead.resolve();
+      await Promise.allSettled([...pendingSaves, ...pendingReads]);
+      update.mockRestore();
+      read.mockRestore();
+    }
+  });
+
+  it.each(['wait', 'back'] as const)('discards the draft before its next locale loads (%s)', async (nextAction) => {
+    const { editor, root, router, id } = await openPage('English text\n', {
+      live: false,
+      existingLocales: ['ka'],
+    });
+    const reply = Promise.withResolvers<void>();
+    const originalRead = testApi.getLocalized.bind(testApi);
+    const read = spyOn(testApi, 'getLocalized').mockImplementation(async (...args) => {
+      if (args[1] === 'ka') await reply.promise;
+      return originalRead(...args);
+    });
+    const update = spyOn(testApi, 'updateLocalized');
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      await chooseLocale('ka');
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard Changes' }));
+      await waitFor(() =>
+        expect(read.mock.calls.some(([contentId, locale]) => contentId === id && locale === 'ka')).toBe(true),
+      );
+      await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text'));
+      expect(document.querySelector('[contenteditable]')?.getAttribute('contenteditable')).toBe('false');
+      expect(screen.getByRole('button', { name: /^Save$/ })).toBeDisabled();
+      expect(isOpenEditorDirty()).toBe(false);
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(false);
+
+      if (nextAction === 'back') {
+        fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
+        await waitFor(() => expect(router.state.location.pathname).toBe('/pages'));
+        expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+      }
+      await act(async () => reply.resolve());
+      if (nextAction === 'wait') {
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+        await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('ka translation'));
+        expect(document.querySelector('[contenteditable]')?.getAttribute('contenteditable')).toBe('true');
+      }
+      expect(update).not.toHaveBeenCalled();
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
+    } finally {
+      reply.resolve();
+      read.mockRestore();
+      update.mockRestore();
+    }
+  });
+
+  it('says why the next locale did not open after Discard, and stays on the saved text', async () => {
+    const { editor, root } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
+    const originalRead = testApi.getLocalized.bind(testApi);
+    const read = spyOn(testApi, 'getLocalized').mockImplementation(async (...args) => {
+      if (args[1] === 'ka') throw new Error('offline');
+      return originalRead(...args);
+    });
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      await chooseLocale('ka');
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard Changes' }));
+      expect((await screen.findByRole('alert')).textContent).toStartWith('Could not load ka: ');
+      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text');
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('keeps a save refused after a clean locale switch away from the next locale', async () => {
+    const { editor, root } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
+    const reply = Promise.withResolvers<void>();
+    const update = spyOn(testApi, 'updateLocalized').mockImplementation(async (): Promise<UpdateResult> => {
+      await reply.promise;
+      return { success: false, reason: 'stale_write', currentEtag: 'changed' };
+    });
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      // Undo back to the saved text while the save runs, so the switch below needs no dialog.
+      act(() => {
+        editor.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      await waitFor(() => expect(root.textContent).toBe('English text'));
+      await chooseLocale('ka');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+
+      await act(async () => reply.resolve());
+      expect(screen.queryByRole('dialog', { name: 'Conflict Detected' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka');
+    } finally {
+      reply.resolve();
+      update.mockRestore();
+    }
+  });
+
+  it('keeps the re-read text clean when a save ends after switching away and back to its locale', async () => {
+    const { editor, root } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
+    const reply = Promise.withResolvers<void>();
+    const update = spyOn(testApi, 'updateLocalized').mockImplementation(async (): Promise<UpdateResult> => {
+      await reply.promise;
+      return { success: true, etag: 'en.saved' };
+    });
+    try {
+      typeAtEnd(editor, ' draft');
+      await waitFor(() => expect(root.textContent).toBe('English text draft'));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      // Undo while the save runs, then leave and come back: the en read predates the save.
+      act(() => {
+        editor.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      await waitFor(() => expect(root.textContent).toBe('English text'));
+      await chooseLocale('ka');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+      await chooseLocale('en');
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en'));
+
+      await act(async () => reply.resolve());
+      // The save's baseline and etag belong to the text it saved, not to the re-read one on screen: marked as the
+      // baseline, the re-read text would count as unsaved and its next save would overwrite the draft.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true));
+      expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text');
+    } finally {
+      reply.resolve();
+      update.mockRestore();
+    }
+  });
+
+  it('keeps an unsynced live translation on Stay and changes locale only after Leave anyway', async () => {
+    const { editor, root } = await openPage('English text\n', { existingLocales: ['ka'] });
+    typeAtEnd(editor, ' draft');
+    await waitFor(() => expect(root.textContent).toBe('English text draft'));
+    markUnsynced();
+    await chooseLocale('ka');
+    await screen.findByRole('heading', { name: 'Changes not synced yet' });
+    expect(root.isConnected).toBe(true);
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    expect(root.textContent).toBe('English text draft');
+    expect(screen.queryByRole('heading', { name: 'Changes not synced yet' })).toBeNull();
+
+    await chooseLocale('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave anyway' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+    expect(root.isConnected).toBe(false);
+  });
+
+  it('keeps the live document open after failed sync and switches locale after a successful retry', async () => {
+    let canSync = false;
+    const { root } = await openPage('Unsynced text\n', {
+      existingLocales: ['ka'],
+      channelOptions: {
+        flush: async () => (canSync ? { ok: true } : { ok: false, message: 'Cannot sync while offline.' }),
+      },
+    });
+    markUnsynced();
+    await chooseLocale('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync and continue' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Cannot sync while offline.');
+    expect(root.isConnected).toBe(true);
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+
+    canSync = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+    expect(root.isConnected).toBe(false);
+  });
+
+  it('keeps the live locale when Stay cancels an in-flight sync', async () => {
+    const reply = Promise.withResolvers<{ ok: true }>();
+    const { root } = await openPage('Unsynced text\n', {
+      existingLocales: ['ka'],
+      channelOptions: { flush: () => reply.promise },
+    });
+    markUnsynced();
+    await chooseLocale('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync and continue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await act(async () => reply.resolve({ ok: true }));
+    expect(root.isConnected).toBe(true);
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.queryByRole('heading', { name: 'Changes not synced yet' })).toBeNull();
+  });
+
+  it('guards Back and browser unload while live edits cannot be kept on this device', async () => {
+    const { root, router, id } = await openPage('Unsynced text\n');
+    markUnsynced();
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
+    await screen.findByRole('heading', { name: 'Changes not synced yet' });
+    expect(router.state.location.pathname).toBe(`/pages/${id}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    expect(root.isConnected).toBe(true);
+    expect(router.state.location.pathname).toBe(`/pages/${id}`);
+  });
+
+  it('opens an existing unconfigured live translation without a warning once edits are kept locally', async () => {
+    const { root, router } = await openPage('Locally retained text\n', { existingLocales: ['ka'] });
+    markUnsynced(true);
+    await chooseLocale('ka');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
+    expect(screen.queryByRole('heading', { name: 'Changes not synced yet' })).toBeNull();
+    expect(root.isConnected).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pages'));
+  });
 });

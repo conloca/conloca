@@ -25,7 +25,7 @@ export function UnsavedChangesDialog(props: UnsavedChangesDialogProps) {
 }
 
 /**
- * Asks before a route change or unload leaves live work unsynced. The live MDX, fragment and data editors mount it; the
+ * Asks before a route change or unload leaves live work unsynced. The live fragment and data editors mount it; the
  * live page editor has its own blocker, one saving with Save asks on its own, and only live editors need the data
  * router `useBlocker` requires. `unsaved`: the editor also holds work only its Save stores (a new data entry's typing
  * before its doc opens), so it asks to save that, as an editor saving with Save does.
