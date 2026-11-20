@@ -26,7 +26,8 @@ export function PageTable({ pages, selectedLocale, isMultiLocale, onPreview, onD
             {isMultiLocale && (
               <th className="hidden md:table-cell text-left p-4 font-medium text-grey-01 dark:text-grey-12">Locales</th>
             )}
-            <th scope="col" className={cn('p-4 w-40 md:w-auto')}>
+            {/* `relative` anchors the absolutely positioned sr-only label inside the scroll wrapper; otherwise it escapes the clip and widens the whole page. */}
+            <th scope="col" className={cn('relative p-4 w-40 md:w-auto')}>
               <span className={cn('sr-only')}>Actions</span>
             </th>
           </tr>
