@@ -24,3 +24,19 @@ This build infrastructure does not imply complete screen coverage or a StateBus 
 remain as they are until their owning feature is migrated. New props-only component stories should use literal props;
 StateBus screen scenarios must use an isolated composed runtime and reducer event streams, not mocked StateBus hooks or
 a second component-state authority.
+
+## Light and dark at once
+
+Every story renders twice side by side, once per admin theme, with no story edited: the preview's `withThemePair`
+decorator (`theme-pair.tsx`, which other catalogs can reuse) shows the story in two same-origin iframes whose `theme`
+global is pinned to `light` and `dark`. Separate documents, not themed `div`s, because the app's theme is a write to
+`<html>` (the `dark` class, `data-theme`, `color-scheme`), its CSS has `:root.dark` selectors, and Radix portals land in
+`<body>`. Inside a pane the stored admin theme (`conloca-theme`) reads as the pane's theme and writes to it are dropped,
+so a story that wraps `ThemeProvider` or pins a theme through `localStorage` follows its pane and the two panes never
+flip each other through `storage` events.
+
+The **Theme** toolbar item switches to one theme (`Light`, `Dark`), or to `Story's own`, which leaves the story's theme
+handling untouched. The Vitest browser projects start on `Story's own` (`testInitialGlobals` in `theme-pair-core.ts`),
+so play functions and assertions run on a single page as before. Every story also runs off screen in the catalog window
+itself, because its play function and the Interactions panel take that window's canvas as their root. Controls-driven
+args are not forwarded to the panes; a pane loads the story from its URL.

@@ -7,6 +7,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 import { browserEnv } from './browser-env.js';
 import { sandboxFramePlugin } from './sandbox-frame-plugin.js';
+import { testInitialGlobals } from './theme-pair-core.js';
 import { typiaFixtures, typiaRuntimeHelpers } from './typia-fixtures.js';
 
 // Prefer an explicit browser binary, then a Chrome already installed on the
@@ -29,7 +30,11 @@ export default defineConfig({
     react(),
     // Stories render forms from the Typia-authored host-schema fixtures.
     ...typiaFixtures(),
-    storybookTest({ configDir: fileURLToPath(new URL('.', import.meta.url)) }),
+    storybookTest({
+      configDir: fileURLToPath(new URL('.', import.meta.url)),
+      // The preview's default renders each story in light and dark panes; a story run asserts on its own page.
+      initialGlobals: testInitialGlobals,
+    }),
   ],
   resolve: { dedupe: ['react', 'react-dom'] },
   // Pre-bundle DOMPurify so its first import inside a story does not trigger a
