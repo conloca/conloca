@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { $createParagraphNode, $getRoot, getNearestEditorFromDOMNode, type LexicalEditor } from 'lexical';
 import { createRef, type ReactNode } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
+import type { UserEvent } from 'vitest/browser';
 import '../../main.css';
 import { type MdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSiteRender } from '../../site-render.js';
@@ -182,77 +183,93 @@ function eyebrowCounts(outer: HTMLElement, canvasElement: HTMLElement) {
   };
 }
 
+interface InsertLoop {
+  real: UserEvent;
+  /** The outer body's first paragraph with text; inserts split it, so it is looked up again each time. */
+  outerText: () => HTMLElement;
+  rootText: HTMLElement;
+  innerBody: () => HTMLElement;
+}
+
 /**
- * The stage's journey, repeated with real clicks and keys: with the caret anywhere in a component's body (start,
- * middle or end of its text, after typing, after visiting the root or a body nested in it, or with an arrow key having
- * selected a component there), the toolbar's Insert component always lands in that body, never at the root and never
- * nowhere.
+ * The stage's journey with real clicks and keys: the caret is placed in a component's body, then the toolbar's Insert
+ * component must land in that body, never at the root and never nowhere. Twice, the second after the first insert split
+ * the body. One story per placement: all of them in one story outran CI's 15s story budget.
  */
-export const ToolbarInsertLoopsInsideComponentBody: Story = {
-  args: { value: 'Root text\n\n<Eyebrow>\n  Outer721\n\n  <Eyebrow>\n    SlashInner721\n  </Eyebrow>\n</Eyebrow>\n' },
-  play: async ({ canvasElement }) => {
-    const { userEvent: real } = await import('vitest/browser');
-    const outer = await editableIn(canvasElement, '[data-mdx-block="Eyebrow"]');
-    // The outer body's first paragraph with text; inserts split it, so it is looked up again each time.
-    const outerText = () => {
-      const body = outer.querySelector<HTMLElement>('[contenteditable="true"]');
-      const paragraph = [...(body?.querySelectorAll<HTMLElement>(':scope > p') ?? [])].find((p) => p.textContent);
-      if (!paragraph) throw new Error('the outer body lost its text');
-      return paragraph;
-    };
-    const rootText = await editableIn(canvasElement, '[contenteditable="true"] > p');
-    const innerBody = () => {
-      const body = outer.querySelector<HTMLElement>('[data-mdx-block="Eyebrow"] [contenteditable="true"]');
-      if (!body) throw new Error('no inner body');
-      return body;
-    };
-    const placements: Array<() => Promise<void>> = [
-      async () => {
-        await real.click(outerText());
-        await real.keyboard('{End}');
-      },
-      async () => {
-        await real.click(outerText());
-        await real.keyboard('{Home}');
-      },
-      // Keys faster than the selection event: ArrowRight starts from the click's caret at the end of the text and
-      // selects the component after it, the way an author's arrow key onto a component does.
-      async () => {
-        await real.click(outerText());
-        await real.keyboard('{Home}{ArrowRight}{ArrowRight}{ArrowRight}');
-      },
-      async () => {
-        await real.click(outerText());
-        await real.keyboard('{End} x');
-      },
-      async () => {
-        await real.click(rootText);
-        await real.click(outerText());
-      },
-      async () => {
-        await real.click(innerBody());
-        await real.click(outerText());
-        await real.keyboard('{End}');
-      },
-    ];
-    /* oxlint-disable no-await-in-loop -- each insert must land before the next caret placement starts. */
-    // Two rounds per placement, the second after earlier inserts split the body; 20 rounds outran CI's 15s budget.
-    for (let round = 0; round < placements.length * 2; round++) {
-      const before = eyebrowCounts(outer, canvasElement);
-      await placements[round % placements.length]?.();
-      await real.click(within(canvasElement).getByRole('button', { name: 'Insert component' }));
-      await real.click(await within(document.body).findByRole('menuitem', { name: /Eyebrow/ }));
-      await waitFor(() =>
-        expect({ round, ...eyebrowCounts(outer, canvasElement) }).toEqual({
-          round,
-          inside: before.inside + 1,
-          total: before.total + 1,
-        }),
-      );
-    }
-    /* oxlint-enable no-await-in-loop */
-  },
-};
+function toolbarInsertLoop(
+  place: (loop: InsertLoop) => Promise<void>,
+  value = 'Root text\n\n<Eyebrow>\n  Outer721\n\n  <Eyebrow>\n    SlashInner721\n  </Eyebrow>\n</Eyebrow>\n',
+): Story {
+  return {
+    args: { value },
+    play: async ({ canvasElement }) => {
+      // The browser runner that sends real clicks and keys is not in the static catalog build.
+      const { userEvent: real } = await import('vitest/browser');
+      const outer = await editableIn(canvasElement, '[data-mdx-block="Eyebrow"]');
+      const outerText = () => {
+        const body = outer.querySelector<HTMLElement>('[contenteditable="true"]');
+        const paragraph = [...(body?.querySelectorAll<HTMLElement>(':scope > p') ?? [])].find((p) => p.textContent);
+        if (!paragraph) throw new Error('the outer body lost its text');
+        return paragraph;
+      };
+      const rootText = await editableIn(canvasElement, '[contenteditable="true"] > p');
+      const innerBody = () => {
+        const body = outer.querySelector<HTMLElement>('[data-mdx-block="Eyebrow"] [contenteditable="true"]');
+        if (!body) throw new Error('no inner body');
+        return body;
+      };
+      /* oxlint-disable no-await-in-loop -- each insert must land before the next caret placement starts. */
+      for (const round of [1, 2]) {
+        const before = eyebrowCounts(outer, canvasElement);
+        await place({ real, outerText, rootText, innerBody });
+        await real.click(within(canvasElement).getByRole('button', { name: 'Insert component' }));
+        await real.click(await within(document.body).findByRole('menuitem', { name: /Eyebrow/ }));
+        await waitFor(() =>
+          expect({ round, ...eyebrowCounts(outer, canvasElement) }).toEqual({
+            round,
+            inside: before.inside + 1,
+            total: before.total + 1,
+          }),
+        );
+      }
+      /* oxlint-enable no-await-in-loop */
+    },
+  };
+}
+
+export const ToolbarInsertAtBodyTextEnd = toolbarInsertLoop(async ({ real, outerText }) => {
+  await real.click(outerText());
+  await real.keyboard('{End}');
+});
+
+export const ToolbarInsertAtBodyTextStart = toolbarInsertLoop(async ({ real, outerText }) => {
+  await real.click(outerText());
+  await real.keyboard('{Home}');
+});
+
+// Keys faster than the selection event: ArrowRight starts from the click's caret at the end of the text and selects
+// the component after it, the way an author's arrow key onto a component does. The body is the one inserts at the
+// text's end and start leave behind: from the plain body, this story passes even without the selected-component fix.
+export const ToolbarInsertWithBodyComponentSelected = toolbarInsertLoop(async ({ real, outerText }) => {
+  await real.click(outerText());
+  await real.keyboard('{Home}{ArrowRight}{ArrowRight}{ArrowRight}');
+}, 'Root text\n\n<Eyebrow>\n  <Eyebrow>\n\n  </Eyebrow>\n\n  Outer721\n\n  <Eyebrow>\n\n  </Eyebrow>\n\n  <Eyebrow>\n    SlashInner721\n  </Eyebrow>\n</Eyebrow>\n');
+
+export const ToolbarInsertAfterTypingInBody = toolbarInsertLoop(async ({ real, outerText }) => {
+  await real.click(outerText());
+  await real.keyboard('{End} x');
+});
+
+export const ToolbarInsertAfterVisitingRoot = toolbarInsertLoop(async ({ real, outerText, rootText }) => {
+  await real.click(rootText);
+  await real.click(outerText());
+});
+
+export const ToolbarInsertAfterVisitingNestedBody = toolbarInsertLoop(async ({ real, outerText, innerBody }) => {
+  await real.click(innerBody());
+  await real.click(outerText());
+  await real.keyboard('{End}');
+});
 
 /**
  * A component body at the bottom of the visible editor: its `/` menu opens where all of it can be seen (above the caret

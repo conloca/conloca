@@ -9,10 +9,13 @@ import {
   $createTextNode,
   $getRoot,
   $isElementNode,
+  $isParagraphNode,
   $setSelection,
   BLUR_COMMAND,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
+  type ParagraphNode,
+  SELECTION_CHANGE_COMMAND,
 } from 'lexical';
 import { createRef, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -161,6 +164,23 @@ function lexicalOf(element: Element | null | undefined): LexicalEditor {
   const editor = getNearestEditorFromDOMNode(element ?? null);
   if (!editor) throw new Error('no Lexical editor on element');
   return editor;
+}
+
+/** Moves the caret in one editor and makes it the active one, as the browser's selectionchange does. */
+function place(editor: LexicalEditor, select: () => void): void {
+  act(() => {
+    editor.update(select, { discrete: true });
+    editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined);
+  });
+}
+
+/** The editor's first paragraph with text: in a component body, inserts split the body around it. */
+function $firstTextParagraph(): ParagraphNode {
+  const paragraph = $getRoot()
+    .getChildren()
+    .find((n) => $isParagraphNode(n) && n.getTextContentSize() > 0);
+  if (!$isParagraphNode(paragraph)) throw new Error('the body lost its text');
+  return paragraph;
 }
 
 async function openInsertMenu(): Promise<string[]> {
@@ -444,6 +464,75 @@ describe('fragment mode', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Badge' }));
     await waitFor(() => expect(ref.current?.getMarkdown()).toMatch(/<Img[^>]*\/>\s*<Badge \/>\s*After/));
     expect(ref.current?.getMarkdown()).toMatch(/^<Callout tone="info">[\s\S]*<\/Callout>\s*$/);
+  });
+
+  test('every toolbar insert lands in the body the caret is in, while earlier inserts reshape that body', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+    const { container } = renderEditor(
+      'Root text\n\n<Eyebrow>\n  Outer\n\n  <Eyebrow>\n    Inner\n  </Eyebrow>\n</Eyebrow>\n',
+    );
+    const outer = await waitFor(() => {
+      const el = container.querySelector('[data-mdx-block="Eyebrow"]');
+      if (!el?.querySelector('[data-mdx-block="Eyebrow"] [contenteditable="true"]')) throw new Error('no nested body');
+      return el;
+    });
+    const root = lexicalOf(container.querySelector('[contenteditable="true"]'));
+    const outerBody = () => lexicalOf(outer.querySelector('[contenteditable="true"]'));
+    const counts = () => ({
+      inside: outer.querySelectorAll('[data-mdx-block="Eyebrow"]').length,
+      total: container.querySelectorAll('[data-mdx-block="Eyebrow"]').length,
+    });
+    const placements = {
+      'text end': () => place(outerBody(), () => $firstTextParagraph().selectEnd()),
+      'text start': () => place(outerBody(), () => $firstTextParagraph().selectStart()),
+      // What an arrow key onto a component does: the component the end insert left after the text is selected.
+      'component selected': () =>
+        place(outerBody(), () => {
+          const component = $firstTextParagraph().getNextSibling();
+          if (!component) throw new Error('no component after the text');
+          const selection = $createNodeSelection();
+          selection.add(component.getKey());
+          $setSelection(selection);
+        }),
+      'after typing': () =>
+        place(outerBody(), () => {
+          $firstTextParagraph().append($createTextNode(' x'));
+          $firstTextParagraph().selectEnd();
+        }),
+      'after visiting the root': () => {
+        place(root, () => $getRoot().selectStart());
+        place(outerBody(), () => $firstTextParagraph().selectEnd());
+      },
+      'after visiting the nested body': () => {
+        place(lexicalOf(outer.querySelector('[data-mdx-block="Eyebrow"] [contenteditable="true"]')), () =>
+          $getRoot().selectEnd(),
+        );
+        place(outerBody(), () => $firstTextParagraph().selectEnd());
+      },
+    };
+    const trigger = screen.getByRole('button', { name: 'Insert component' });
+    /* oxlint-disable no-await-in-loop -- each insert must land before the next caret placement starts. */
+    for (const [placement, run] of Object.entries(placements)) {
+      const before = counts();
+      run();
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      // Only the needed item: a role query scans the whole editor's DOM on every poll.
+      const item = await waitFor(() => {
+        const el = [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent === 'Eyebrow');
+        if (!el) throw new Error('no Eyebrow item');
+        return el;
+      });
+      fireEvent.click(item);
+      await waitFor(() =>
+        expect({ placement, ...counts() }).toEqual({
+          placement,
+          inside: before.inside + 1,
+          total: before.total + 1,
+        }),
+      );
+    }
+    /* oxlint-enable no-await-in-loop */
   });
 
   test.each(siteDescriptors.map((d) => d.name))(
