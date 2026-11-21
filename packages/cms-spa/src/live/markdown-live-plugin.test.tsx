@@ -953,7 +953,9 @@ test("a prop typed in place before a teammate's same-text replace arrives leaves
     live.teammate(replaceWithSame, { concurrent: true });
     await frames();
     expect(live.text.toJSON()).toBe(TITLED);
+    // The notice holds the field's whole value at once, as the side panel does, not only the keys taken back.
     await waitFor(() => expect(live.getByRole('alert').textContent).toContain('s {x<'));
+    expect(live.getByRole('alert').textContent).toContain('Your text: Notes {x<');
     // The copy is another component: a further key is held, never written into it.
     typeInPlace(title, 'Notes {x<!');
     await frames();
@@ -2462,6 +2464,130 @@ for (const deleted of ['Seconds', 'First']) {
     }
   });
 }
+
+test("keys typed in place in a component a teammate removes are held as typed while another component's title has focus", async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(
+      '<Callout title="First">\n\nOne\n\n</Callout>\n\n<Callout title="Second">\n\nTwo\n\n</Callout>\n\nOther\n',
+    );
+    const titled = (value: string) =>
+      waitFor(() => {
+        const found = [...live.container.querySelectorAll<HTMLElement>('[data-conloca-prop="title"]')].find(
+          (el) => el.textContent === value,
+        );
+        if (!found) throw new Error(`no inline title ${value}`);
+        return found;
+      });
+    typeInPlace(await titled('First'), 'Firsts {x<');
+    expect(live.text.toJSON()).toContain('title="Firsts {x<"');
+    const second = await titled('Second');
+    act(() => second.focus());
+    live.teammate(
+      (shared) => {
+        const doc = shared.toJSON();
+        const from = doc.indexOf('<Callout title="First">');
+        const end = doc.indexOf('</Callout>\n\n', from) + '</Callout>\n\n'.length;
+        shared.delete(from, end - from);
+      },
+      { concurrent: true },
+    );
+    await frames();
+    expect(live.text.toJSON()).not.toContain('{x<');
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('s {x<'));
+    expect(live.getByRole('alert').textContent).not.toContain('Second');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test("keys typed in place in a child a teammate removes are held as typed while a sibling child's title has focus", async () => {
+  setMdxComponents([
+    { name: 'Callout', kind: 'flow', hasChildren: true, import: { from: 'site' }, props: CALLOUT_PROPS },
+  ]);
+  type Tree = { props: { title?: string }; slotId: string; children?: Tree[] };
+  // Each child renders its title and slot in a region of its own, so its title is editable in place.
+  const site = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      (_url: URL | RequestInfo, init?: RequestInit) => {
+        if (typeof init?.body !== 'string') throw new Error('the render request has no JSON body');
+        const { tree }: { tree: Tree } = JSON.parse(init.body);
+        const kids = (tree.children ?? [])
+          .map(
+            (kid) =>
+              `<div><p>${kid.props.title ?? ''}</p><conloca-slot data-slot-id="${kid.slotId}"></conloca-slot></div>`,
+          )
+          .join('');
+        return Promise.resolve(new Response(`<section>${kids}</section>`));
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  try {
+    const live = openLive(
+      '<Callout>\n\n<Callout title="First">\n\nOne\n\n</Callout>\n\n<Callout title="Second">\n\nTwo\n\n</Callout>\n\n</Callout>\n\nOther\n',
+    );
+    const titled = (value: string) =>
+      waitFor(() => {
+        const found = [...live.container.querySelectorAll<HTMLElement>('[data-conloca-prop="title"]')].find(
+          (el) => el.textContent === value,
+        );
+        if (!found) throw new Error(`no inline title ${value}`);
+        return found;
+      });
+    typeInPlace(await titled('First'), 'Firsts {x<');
+    expect(live.text.toJSON()).toContain('title="Firsts {x<"');
+    const second = await titled('Second');
+    act(() => second.focus());
+    live.teammate(
+      (shared) => {
+        const doc = shared.toJSON();
+        const from = doc.indexOf('<Callout title="First">');
+        const end = doc.indexOf('</Callout>\n\n', from) + '</Callout>\n\n'.length;
+        shared.delete(from, end - from);
+      },
+      { concurrent: true },
+    );
+    await frames();
+    expect(live.text.toJSON()).not.toContain('{x<');
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('s {x<'));
+    expect(live.getByRole('alert').textContent).not.toContain('Second');
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test('a component a teammate removes while its title only has focus holds no text typed in another component', async () => {
+  const site = renderedBySite();
+  try {
+    const live = openLive(
+      '<Callout title="First">\n\nOne\n\n</Callout>\n\n<Callout title="Second">\n\nTwo\n\n</Callout>\n\nOther\n',
+    );
+    const titled = (value: string) =>
+      waitFor(() => {
+        const found = [...live.container.querySelectorAll<HTMLElement>('[data-conloca-prop="title"]')].find(
+          (el) => el.textContent === value,
+        );
+        if (!found) throw new Error(`no inline title ${value}`);
+        return found;
+      });
+    typeInPlace(await titled('First'), 'Firsts');
+    expect(live.text.toJSON()).toContain('title="Firsts"');
+    const second = await titled('Second');
+    act(() => second.focus());
+    live.teammate((shared) => {
+      const doc = shared.toJSON();
+      const from = doc.indexOf('<Callout title="Second">');
+      const end = doc.indexOf('</Callout>\n\n', from) + '</Callout>\n\n'.length;
+      shared.delete(from, end - from);
+    });
+    await frames();
+    expect(live.text.toJSON()).toContain('title="Firsts"');
+    expect(live.queryByRole('alert')).toBeNull();
+  } finally {
+    site.mockRestore();
+  }
+});
 
 test("a teammate's edit elsewhere on the page shows while a prop is typed in place in a block whose body a teammate changed", async () => {
   const site = renderedBySite();

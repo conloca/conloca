@@ -468,7 +468,7 @@ export function markdownLivePlugin(input: {
         )}
         {removed !== null && (
           <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>Not saved: a teammate removed the component you were typing in. Your text: {removed}</span>
+            <span>Not saved: a teammate removed what you were typing in. Your text: {removed}</span>
             <button
               type="button"
               className="px-3 py-1 border border-line rounded"
@@ -670,13 +670,14 @@ export function markdownLivePlugin(input: {
         // The replica's clock ranges written while a prop was typed (in the side panel or in place), and what takes back
         // those of its keys a change not shown yet stranded (see `deleteStranded`), holding them to copy: typed into a
         // component a teammate removed before the removal arrived, they would stay as stray text where it was.
-        const propWrites: [from: number, to: number][] = [];
+        const propWrites: [from: number, to: number, field: HTMLElement][] = [];
         const takeBackStranded = () => {
           if (propWrites.length === 0) return;
-          const taken = deleteStranded(
+          const writer = (clock: number) => propWrites.find(([from, to]) => clock >= from && clock < to)?.[2];
+          const { taken, clocks } = deleteStranded(
             replica,
             text,
-            (clock) => propWrites.some(([from, to]) => clock >= from && clock < to),
+            (clock) => writer(clock) !== undefined,
             STRANDED_ORIGIN,
           );
           if (taken === '') return;
@@ -686,10 +687,13 @@ export function markdownLivePlugin(input: {
           if (
             active instanceof HTMLElement &&
             editor.getRootElement()?.contains(active) &&
-            active.matches('[data-conloca-prop]')
-          )
+            active.matches('[data-conloca-prop]') &&
+            clocks.some((clock) => writer(clock) === active)
+          ) {
             removedField = active;
-          if (realm.getValue(removed$) === null) realm.pub(removed$, taken);
+            // The field holds the whole value, as the side panel does, not only the keys taken back.
+            realm.pub(removed$, (active.textContent ?? '').trim());
+          } else if (realm.getValue(removed$) === null) realm.pub(removed$, taken);
         };
         /** Sends a local edit, or holds it while it makes a passing body fail. */
         const takeEdit = (next: string) => {
@@ -714,8 +718,8 @@ export function markdownLivePlugin(input: {
             if (active instanceof HTMLElement && root && isPropField(active, root)) {
               const to = Y.getState(replica.doc.store, replica.doc.clientID);
               const last = propWrites.length > 0 ? propWrites[propWrites.length - 1] : null;
-              if (last && last[1] === from) last[1] = to;
-              else propWrites.push([from, to]);
+              if (last && last[1] === from && last[2] === active) last[1] = to;
+              else propWrites.push([from, to, active]);
               // A change already in the doc but not shown yet can have removed the component this key went into.
               takeBackStranded();
             }
@@ -1207,7 +1211,11 @@ export function markdownLivePlugin(input: {
           }
           if (outcome === 'wait') {
             waitingForUi = true;
-            if (removedField) realm.pub(removed$, (removedField.textContent ?? '').trim());
+            // The focused field is held (its next key could go astray), but its text is said only once it wrote: one
+            // only focused, a sibling of the field typed in, has nothing of the user's to keep.
+            const field = removedField;
+            if (field && propWrites.some(([, , wrote]) => wrote === field))
+              realm.pub(removed$, (field.textContent ?? '').trim());
             return;
           }
           // Held, the replica stays at the text the held block was typed against, which its writes merge into.
