@@ -284,6 +284,36 @@ const DEFAULTS_CONFIG: Config = {
   components: { Block: { ...SPIKE_BLOCK, defaultProps: { text: '', note: '', tone: 'plain' } } },
 };
 
+/** The spike block with a rich text body, typed in the side panel. */
+const RICHTEXT_CONFIG: Config = {
+  ...SPIKE_CONFIG,
+  components: { Block: { ...SPIKE_BLOCK, fields: { ...SPIKE_BLOCK.fields, body: { type: 'richtext' } } } },
+};
+
+/** The same body editable inline on the canvas, where Puck renders it as its own rich text editor. */
+const INLINE_RICHTEXT_CONFIG: Config = {
+  ...SPIKE_CONFIG,
+  components: {
+    Block: {
+      fields: { ...SPIKE_BLOCK.fields, body: { type: 'richtext', contentEditable: true } },
+      render: ({ text, note, body }) => (
+        <section>
+          <p data-spike="text">{text}</p>
+          <p data-spike="note">{note}</p>
+          <div data-spike="body">{body}</div>
+        </section>
+      ),
+    },
+  },
+};
+
+const RICHTEXT_DATA: Data = {
+  root: SPIKE_DATA.root,
+  content: SPIKE_DATA.content.map((block) =>
+    block.props.id === 'Block-A' ? { ...block, props: { ...block.props, body: '<p>Hello</p>' } } : block,
+  ),
+};
+
 /** What the editor was asked to open, from the header or a page setting a block shows on the canvas. */
 const openedSettings: (string | undefined)[] = [];
 
@@ -1035,6 +1065,171 @@ const childResolveIsNotAKeystroke: Play = async ({ canvasElement }) => {
   await expect(parentBlock('Box-1')).toMatchObject({ heading: 'H!' });
 };
 
+/** Types `text` at the caret of the focused rich text editor in `doc`, as the browser's own typing does. */
+function typeInRichText(text: string, doc: Document = document) {
+  // oxlint-disable-next-line eslint/no-deprecated -- the one script path that types through the browser's own editing
+  doc.execCommand('insertText', false, text);
+}
+
+/** Runs `act` once, right after the animation frame in which `shown` first holds, before any later frame. */
+async function inFrameThatShows(shown: () => boolean, act: () => void, change: () => void) {
+  const raf = window.requestAnimationFrame;
+  let done = false;
+  window.requestAnimationFrame = (callback) =>
+    raf.call(window, (time) => {
+      callback(time);
+      if (done || !shown()) return;
+      done = true;
+      act();
+    });
+  try {
+    change();
+    await waitFor(() => expect(done).toBe(true), { timeout: 10_000 });
+  } finally {
+    window.requestAnimationFrame = raf;
+  }
+}
+
+/**
+ * Selects block A and puts the caret at the end of its rich text `body`, focused in Puck's store too: in the side
+ * panel, or inline on the canvas.
+ */
+async function focusBlockABody(
+  canvasElement: HTMLElement,
+  where: 'panel' | 'canvas' = 'panel',
+): Promise<{ getPuck: GetPuck; body: HTMLElement; doc: Document }> {
+  await expectOnCanvas(canvasElement, 'Block-B', 'text', 'Second block');
+  const getPuck = await waitFor(() => {
+    if (!spike.getPuck) throw new Error('the root field has not handed over the Puck API yet');
+    return spike.getPuck;
+  });
+  getPuck().dispatch(SELECT_BLOCK_A);
+  const doc = where === 'panel' ? document : canvasFrame(canvasElement).contentDocument;
+  if (!doc) throw new Error('the canvas has no document');
+  const root = where === 'panel' ? canvasElement : doc.body;
+  // Puck also renders a hidden copy of the side panel's field; the visible one is typed in.
+  const body = await waitFor(
+    () => {
+      const editor = [...root.querySelectorAll<HTMLElement>('.rich-text .ProseMirror')].find(
+        (element) => element.isContentEditable && element.checkVisibility() && !element.closest('[inert]'),
+      );
+      if (!editor) throw new Error('the rich text editor has not loaded yet');
+      return editor;
+    },
+    { timeout: 10_000 },
+  );
+  body.focus();
+  await waitFor(() => expect(getPuck().appState.ui.field.focus).toBe(where === 'panel' ? 'body' : 'body::inline'));
+  const end = doc.createRange();
+  end.selectNodeContents(body);
+  end.collapse(false);
+  doc.getSelection()?.removeAllRanges();
+  doc.getSelection()?.addRange(end);
+  return { getPuck, body, doc };
+}
+
+const blockBShows = (getPuck: GetPuck, text: string) => () =>
+  findBlock(getPuck().appState.data.content, 'Block-B')?.props.text === text;
+
+/**
+ * A key typed in a rich text field (side panel or inline on the canvas) in the frame that shows a teammate's change
+ * reaches the doc. Puck's rich text editor drops its own keys while its store says the field is not focused, so that
+ * frame must not say so.
+ */
+const richTextKeyAsTeammateChangeShowsKept =
+  (where: 'panel' | 'canvas'): Play =>
+  async ({ canvasElement }) => {
+    const { getPuck, body, doc } = await focusBlockABody(canvasElement, where);
+    typeInRichText('x', doc);
+    await waitFor(() => expect(parentBlock('Block-A')?.body).toBe('<p>Hellox</p>'), { timeout: 10_000 });
+    await settle();
+    await inFrameThatShows(
+      blockBShows(getPuck, 'Remote edit'),
+      () => typeInRichText('y', doc),
+      () => teammateSets('Block-B', { text: 'Remote edit' }),
+    );
+    await waitFor(() => expect(body.textContent).toBe('Helloxy'));
+    await settle();
+    await expect(parentBlock('Block-A')?.body).toBe('<p>Helloxy</p>');
+  };
+
+/**
+ * The user leaves a field in the frame that shows a teammate's change: the field is not named focused again, so a
+ * later teammate edit to it shows in it, and typing there goes on from the teammate's text.
+ */
+const leftFieldShowsTeammateEdit: Play = async ({ canvasElement }) => {
+  const { getPuck, input } = await focusBlockAText(canvasElement);
+  await waitFor(() => expect(getPuck().appState.ui.field.focus).toBe('text'));
+  await inFrameThatShows(
+    blockBShows(getPuck, 'Remote edit'),
+    () => input.blur(),
+    () => teammateSets('Block-B', { text: 'Remote edit' }),
+  );
+  await settle();
+  const focusAfterLeaving = getPuck().appState.ui.field.focus;
+  teammateSets('Block-A', { text: 'Remote text' });
+  await waitFor(() => expect(input).toHaveValue('Remote text'), { timeout: 10_000 });
+  await userEvent.type(input, '?');
+  await settle();
+  await expect(parentBlock('Block-A')?.text).toBe('Remote text?');
+  // Not named focused again either: a stale name would keep the field from showing a change made any other way.
+  await expect(focusAfterLeaving).toBeNull();
+};
+
+/**
+ * The user moves to another field in the frame that shows a teammate's change: that field stays the focused one, and
+ * a teammate's later edit to the field left shows in it.
+ */
+const otherFieldFocusedInThatFrameStays: Play = async ({ canvasElement }) => {
+  const { getPuck, input } = await focusBlockAText(canvasElement);
+  const note = await within(canvasElement).findByRole<HTMLInputElement>('textbox', { name: 'note' });
+  await inFrameThatShows(
+    blockBShows(getPuck, 'Remote edit'),
+    () => note.focus(),
+    () => teammateSets('Block-B', { text: 'Remote edit' }),
+  );
+  await settle();
+  await expect(document.activeElement).toBe(note);
+  await expect(getPuck().appState.ui.field.focus).toBe('note');
+  teammateSets('Block-A', { text: 'Remote text' });
+  await waitFor(() => expect(input).toHaveValue('Remote text'), { timeout: 10_000 });
+};
+
+/** A teammate removes the block whose field is focused, from the parent's doc. */
+function teammateRemoves(blockId: string) {
+  const { fake, live } = bound;
+  if (!fake || !live) throw new Error('the bound editor has not opened its doc');
+  fake.parentEdit(live.docKey, (doc) => {
+    const data: Data = serializeDoc(doc).puckData;
+    applyContentDiff(doc, { puckData: { ...data, content: data.content.filter((b) => b.props.id !== blockId) } }, null);
+  });
+}
+
+/**
+ * A teammate removes the block whose field is focused: React unmounts the field with no blur, so Puck's store still
+ * names it. The same field of the block selected next still shows a teammate's edit, and typing goes on from it.
+ */
+const removedFocusedBlockLeavesNoStaleFocus: Play = async ({ canvasElement }) => {
+  const { getPuck, input } = await focusBlockAText(canvasElement);
+  teammateRemoves('Block-A');
+  await waitFor(() => expect(input.isConnected).toBe(false), { timeout: 10_000 });
+  await settle();
+  getPuck().dispatch(SELECT_BLOCK_A);
+  const next = await waitFor(
+    () => {
+      const field = within(canvasElement).getByRole<HTMLInputElement>('textbox', { name: 'text' });
+      if (field.value !== 'Second block') throw new Error(`the text field shows ${field.value}`);
+      return field;
+    },
+    { timeout: 10_000 },
+  );
+  teammateSets('Block-B', { text: 'Remote B' });
+  await waitFor(() => expect(next).toHaveValue('Remote B'), { timeout: 10_000 });
+  await userEvent.type(next, '?');
+  await settle();
+  await expect(parentBlock('Block-B')?.text).toBe('Remote B?');
+};
+
 const meta = {
   title: 'Editor/PuckLiveUpdate',
   parameters: { layout: 'fullscreen' },
@@ -1231,4 +1426,31 @@ export const ChildResolveIsNotAKeystroke = boundStory(
   childResolveIsNotAKeystroke,
   BOX_CONFIG,
   BOX_DATA,
+);
+export const RichTextKeyAsTeammateChangeShowsKept = boundStory(
+  "a key typed in a rich text field in the frame that shows a teammate's change is written",
+  richTextKeyAsTeammateChangeShowsKept('panel'),
+  RICHTEXT_CONFIG,
+  RICHTEXT_DATA,
+);
+export const InlineRichTextKeyAsTeammateChangeShowsKept = boundStory(
+  "a key typed in a rich text field inline on the canvas in the frame that shows a teammate's change is written",
+  richTextKeyAsTeammateChangeShowsKept('canvas'),
+  INLINE_RICHTEXT_CONFIG,
+  RICHTEXT_DATA,
+);
+export const LeftFieldShowsTeammateEdit = boundStory(
+  "a field left in the frame that shows a teammate's change still shows a later teammate edit",
+  leftFieldShowsTeammateEdit,
+  SPIKE_CONFIG,
+);
+export const RemovedFocusedBlockLeavesNoStaleFocus = boundStory(
+  "a teammate removing the block whose field is focused leaves the next block's same field showing teammate edits",
+  removedFocusedBlockLeavesNoStaleFocus,
+  SPIKE_CONFIG,
+);
+export const OtherFieldFocusedInThatFrameStays = boundStory(
+  "a field focused in the frame that shows a teammate's change stays the focused one",
+  otherFieldFocusedInThatFrameStays,
+  SPIKE_CONFIG,
 );

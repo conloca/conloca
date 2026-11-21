@@ -478,10 +478,28 @@ export function PuckLiveBridge(): null {
         const { field } = getPuck().appState.ui;
         dispatch({ type: 'setData', data: () => data, recordHistory: false });
         if (!field.focus) return;
-        // Puck keeps a focused field's own value (it syncs only while its store says unfocused): unfocus it there for
-        // one render so it shows the change, then focus it again; the input keeps DOM focus and caret throughout.
+        const active = document.activeElement;
+        // Puck's rich text editor (side panel: a contenteditable; inline: the canvas iframe, field `…::inline`) shows
+        // the store's value anyway, and drops its own keys while the store says unfocused: it is left alone.
+        if (
+          active instanceof HTMLElement &&
+          (active.isContentEditable || (active instanceof HTMLIFrameElement && field.focus.endsWith('::inline')))
+        )
+          return;
+        // Any other field Puck names keeps its own value (it syncs only while its store says unfocused), also when the
+        // name is stale: unfocus it there for one render so it shows the change.
         dispatch({ type: 'setUi', ui: { field: { ...field, focus: null } } });
-        refocus = requestAnimationFrame(() => dispatch({ type: 'setUi', ui: { field } }));
+        // Focused again only while nothing else set the focus and the same element still has it: a field left in that
+        // frame (or one never focused, with the page's body active) stays unfocused, so it keeps showing changes.
+        refocus = requestAnimationFrame(() => {
+          if (
+            getPuck().appState.ui.field.focus === null &&
+            active !== null &&
+            active !== document.body &&
+            document.activeElement === active
+          )
+            dispatch({ type: 'setUi', ui: { field } });
+        });
       });
     };
     binding.live.doc.on('afterTransaction', onTransaction);
