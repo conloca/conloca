@@ -730,6 +730,179 @@ for (const { change, name: changeName } of [
   }
 }
 
+// A list or object prop's fields share one value: a held prop is one line, the latest, whichever of its fields changed it.
+test('a held side-panel list prop holds its latest value once, whichever of its fields changes it', async () => {
+  setMdxComponents([{ name: 'Callout', kind: 'flow', hasChildren: true, props: PANEL_PROPS }]);
+  const copied: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (value: string) => void copied.push(value) },
+  });
+  try {
+    const live = openLive('<Callout tags={["a", "b"]}>\n\nHello\n\n</Callout>\n\nOther\n');
+    await panelField(live, 'fieldset[aria-label="tags"] input');
+    const [first, second] = document.querySelectorAll<HTMLInputElement>('fieldset[aria-label="tags"] input');
+    if (!first || !second) throw new Error('no two list items');
+    act(() => {
+      first.focus();
+      fireEvent.change(first, { target: { value: 'ab' } });
+    });
+    live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')));
+    act(() => {
+      fireEvent.change(first, { target: { value: 'ab{' } });
+    });
+    await frames();
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('ab{'));
+    // The prop's other item, then a control that leaves focus on the page (as Safari does for a button click).
+    act(() => {
+      second.focus();
+      fireEvent.change(second, { target: { value: 'bc' } });
+    });
+    await frames();
+    act(() => second.blur());
+    act(() => {
+      fireEvent.click(live.getByRole('button', { name: /Add item/ }));
+    });
+    await frames();
+    expect(live.text.toJSON()).toBe('Other\n');
+    await act(async () => {
+      fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
+    });
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).not.toContain('\n');
+    expect(copied[0]).toContain('"ab{","bc"');
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
+/** The text the "Not saved" notice holds, one line per field. */
+function heldSaid(live: { getByRole: (role: string) => HTMLElement }): string {
+  return (live.getByRole('alert').querySelector('span')?.textContent ?? '').split('Your text: ')[1] ?? '';
+}
+
+// The side panel shows one field per prop name for whichever component is selected, the same element for each: what
+// is held is told apart by component, so a second component's same prop never replaces the first one's.
+test('a side-panel prop typed in two components a teammate each removes holds both, the first not replaced', async () => {
+  setMdxComponents([{ name: 'Callout', kind: 'flow', hasChildren: true, props: PANEL_PROPS }]);
+  const live = openLive(
+    '<Callout title="One">\n\nHello\n\n</Callout>\n\n<Callout title="Two">\n\nWorld\n\n</Callout>\n\nOther\n',
+  );
+  const pick = async (content: string, value: string) => {
+    const { body } = await bodyWith(live.container, content);
+    act(() => {
+      fireEvent.mouseDown(body);
+      body.focus();
+    });
+    return waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="title"]');
+      if (!found?.value.startsWith(value)) throw new Error(`no title ${value}`);
+      return found;
+    });
+  };
+  const one = await pick('Hello', 'One');
+  act(() => one.focus());
+  act(() => {
+    fireEvent.change(one, { target: { value: 'OneX' } });
+  });
+  live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('<Callout title="Two">')), { concurrent: true });
+  act(() => {
+    fireEvent.change(one, { target: { value: 'OneXy' } });
+  });
+  await frames();
+  await waitFor(() => expect(heldSaid(live)).toBe('OneXy'));
+  const two = await pick('World', 'Two');
+  act(() => two.focus());
+  act(() => {
+    fireEvent.change(two, { target: { value: 'TwoZ' } });
+  });
+  live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')), { concurrent: true });
+  act(() => {
+    fireEvent.change(two, { target: { value: 'TwoZw' } });
+  });
+  await frames();
+  expect(live.text.toJSON()).toBe('Other\n');
+  await waitFor(() => expect(heldSaid(live)).toBe('OneXy\nTwoZw'));
+});
+
+// A checkbox changes with focus on it (the keyboard) or on the page (a click in Safari): one prop, one line.
+test('a held side-panel checkbox holds one line however it is changed', async () => {
+  setMdxComponents([
+    {
+      name: 'Callout',
+      kind: 'flow',
+      hasChildren: true,
+      props: [...PANEL_PROPS, { name: 'flag', type: 'boolean' }],
+    },
+  ]);
+  const live = openLive('<Callout title="Note">\n\nHello\n\n</Callout>\n\nOther\n');
+  const title = await panelField(live, 'input[aria-label="title"]');
+  act(() => {
+    title.focus();
+    fireEvent.change(title, { target: { value: 'Tip' } });
+  });
+  live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')));
+  act(() => {
+    fireEvent.change(title, { target: { value: 'Tip {' } });
+  });
+  await frames();
+  await waitFor(() => expect(heldSaid(live)).toBe('Tip {'));
+  const flag = document.querySelector<HTMLInputElement>('input[aria-label="flag"]');
+  if (!flag) throw new Error('no flag checkbox');
+  act(() => {
+    flag.focus();
+    fireEvent.click(flag);
+  });
+  act(() => flag.blur());
+  act(() => {
+    fireEvent.click(flag);
+  });
+  await frames();
+  expect(live.text.toJSON()).toBe('Other\n');
+  expect(heldSaid(live).split('\n')).toHaveLength(2);
+});
+
+// Copy text lets go of what it copied only: a line held, or changed, while the copy is under way stays.
+test('a line held while Copy text is under way stays held', async () => {
+  const copy = Promise.withResolvers<void>();
+  const copied: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: (value: string) => {
+        copied.push(value);
+        return copy.promise;
+      },
+    },
+  });
+  const site = renderedBySite();
+  try {
+    const live = openLive(TITLED);
+    const title = await inlineTitle(live, 1);
+    typeInPlace(title, 'Notes');
+    live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')));
+    typeInPlace(title, 'Notes {x<');
+    await frames();
+    await waitFor(() => expect(heldSaid(live)).toBe('Notes {x<'));
+    act(() => {
+      fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
+    });
+    typeInPlace(title, 'Notes {x<!');
+    await frames();
+    await act(async () => {
+      copy.resolve();
+      await copy.promise;
+    });
+    await frames();
+    expect(copied).toEqual(['Notes {x<']);
+    expect(heldSaid(live)).toBe('Notes {x<!');
+    expect(live.text.toJSON()).toBe('Other\n');
+  } finally {
+    site.mockRestore();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
 /**
  * Opens `body` for this user, after a teammate removed its Callout with the side panel's Remove in their own editor on
  * a copy of the same doc. As the doc channel batches each side's updates, the removal reaches this user's doc only when
@@ -2584,6 +2757,87 @@ test('a component a teammate removes while its title only has focus holds no tex
     await frames();
     expect(live.text.toJSON()).toContain('title="Firsts"');
     expect(live.queryByRole('alert')).toBeNull();
+  } finally {
+    site.mockRestore();
+  }
+});
+
+test("keys typed in place in two children of a component a teammate removes are both held, the first child's not replaced", async () => {
+  setMdxComponents([
+    { name: 'Callout', kind: 'flow', hasChildren: true, import: { from: 'site' }, props: CALLOUT_PROPS },
+  ]);
+  type Tree = { props: { title?: string }; slotId: string; children?: Tree[] };
+  // Each child renders its title and slot in a region of its own, so its title is editable in place.
+  const site = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      (_url: URL | RequestInfo, init?: RequestInit) => {
+        if (typeof init?.body !== 'string') throw new Error('the render request has no JSON body');
+        const { tree }: { tree: Tree } = JSON.parse(init.body);
+        const kids = (tree.children ?? [])
+          .map(
+            (kid) =>
+              `<div><p>${kid.props.title ?? ''}</p><conloca-slot data-slot-id="${kid.slotId}"></conloca-slot></div>`,
+          )
+          .join('');
+        return Promise.resolve(new Response(`<section>${kids}</section>`));
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  try {
+    const live = openLive(
+      '<Callout>\n\n<Callout title="First">\n\nOne\n\n</Callout>\n\n<Callout title="Second">\n\nTwo\n\n</Callout>\n\n</Callout>\n\nOther\n',
+    );
+    const titled = (value: string) =>
+      waitFor(() => {
+        const found = [...live.container.querySelectorAll<HTMLElement>('[data-conloca-prop="title"]')].find(
+          (el) => el.textContent === value,
+        );
+        if (!found) throw new Error(`no inline title ${value}`);
+        return found;
+      });
+    const first = await titled('First');
+    const second = await titled('Second');
+    typeInPlace(first, 'Firsts {x<');
+    // A teammate who never saw the typing removes the whole component: the keys typed in it are taken back.
+    live.teammate((shared) => shared.delete(0, shared.toJSON().indexOf('Other')), { concurrent: true });
+    await frames();
+    expect(live.text.toJSON()).toBe('Other\n');
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Firsts {x<'));
+    // The component is still shown while a field of it has focus: keys typed in its other child go too.
+    act(() => second.focus());
+    typeInPlace(second, 'Seconds {y<');
+    await frames();
+    expect(live.text.toJSON()).toBe('Other\n');
+    const alert = live.getByRole('alert').textContent ?? '';
+    expect(alert).toContain('Firsts {x<');
+    expect(alert).toContain('Seconds {y<');
+    // Copy text takes both and lets go of both: the field still focused is held again, alone.
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => void copied.push(value) },
+    });
+    try {
+      await act(async () => {
+        fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
+      });
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+    expect(copied).toEqual(['Firsts {x<\nSeconds {y<']);
+    typeInPlace(second, 'Seconds {y<!');
+    await frames();
+    expect(live.text.toJSON()).toBe('Other\n');
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Seconds {y<!'));
+    expect(live.getByRole('alert').textContent).not.toContain('Firsts');
+    // Dismissing lets go of what is held, once the field is left.
+    act(() => second.blur());
+    await frames();
+    act(() => {
+      fireEvent.click(live.getByRole('button', { name: 'Dismiss' }));
+    });
+    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
   } finally {
     site.mockRestore();
   }

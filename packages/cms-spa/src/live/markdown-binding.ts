@@ -328,8 +328,8 @@ export function componentDeleted(
  * Deletes, in one transaction tagged `origin`, the text `replica` wrote (at the clocks `written` accepts) that a change
  * the replica has not taken yet stranded: on both sides, the nearest text the replica shows, past this replica's own
  * text still there, is deleted in the shared doc. Yjs keeps keys typed concurrently with a delete of the text around
- * them where that text was: a prop typed into a component a teammate removed before the removal arrived. Returns the
- * text deleted and the replica clocks it was written at.
+ * them where that text was: a prop typed into a component a teammate removed before the removal arrived. Returns each
+ * piece deleted, in the doc's order, with the replica clock it was written at.
  */
 export function deleteStranded(
   replica: EditorReplica,
@@ -357,16 +357,14 @@ export function deleteStranded(
   };
   // Back to front, so deleting one keeps the offsets of those before it.
   const stranded: [index: number, length: number][] = [];
-  let taken = '';
-  const clocks: number[] = [];
+  const taken: [clock: number, content: string][] = [];
   let index = 0;
   // oxlint-disable-next-line eslint/no-underscore-dangle -- Yjs gives a type's items, deleted ones too, only from here.
   for (let item = text._start; item !== null; item = item.right) {
     if (item.deleted || !item.countable) continue;
     if (item.id.client === client && written(item.id.clock) && cut(item, 'left') && cut(item, 'right')) {
       stranded.unshift([index, item.length]);
-      taken += item.content.getContent().join('');
-      clocks.push(item.id.clock);
+      taken.push([item.id.clock, item.content.getContent().join('')]);
     }
     index += item.length;
   }
@@ -374,7 +372,7 @@ export function deleteStranded(
     doc.transact(() => {
       for (const [at, length] of stranded) text.delete(at, length);
     }, origin);
-  return { taken, clocks };
+  return taken;
 }
 
 /**

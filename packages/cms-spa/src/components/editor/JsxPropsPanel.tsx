@@ -114,7 +114,10 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
     // the attribute entirely.
     const checked = rawValue === true || rawValue === 'true';
     return (
-      <label className="conloca-jsx-props-panel__field conloca-jsx-props-panel__field--inline">
+      <label
+        className="conloca-jsx-props-panel__field conloca-jsx-props-panel__field--inline"
+        data-conloca-panel-prop={prop.name}
+      >
         <input
           type="checkbox"
           checked={checked}
@@ -132,7 +135,7 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
 
   if (prop.type === 'number') {
     return (
-      <div className="conloca-jsx-props-panel__field">
+      <div className="conloca-jsx-props-panel__field" data-conloca-panel-prop={prop.name}>
         <span className="conloca-jsx-props-panel__label">
           {display}
           {prop.required && <em aria-hidden> *</em>}
@@ -160,7 +163,7 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
   // them why the inline affordance isn't lighting up for this prop.
   const isMarkdown = containsMarkdownMarkers(stringValue);
   return (
-    <div className="conloca-jsx-props-panel__field">
+    <div className="conloca-jsx-props-panel__field" data-conloca-panel-prop={prop.name}>
       <span className="conloca-jsx-props-panel__label">
         {display}
         {prop.required && <em aria-hidden> *</em>}

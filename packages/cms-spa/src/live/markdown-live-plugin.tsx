@@ -394,8 +394,12 @@ export function markdownLivePlugin(input: {
   const unplaced$ = Cell<string | null>(null);
   // Source text a teammate's change made stale before it was written: never written, held here to copy until let go.
   const stale$ = Cell<string | null>(null);
-  // A prop typed in place in a component a teammate's change removed: never written, held here to copy until let go.
+  // Props typed in components a teammate's change removed: never written, held here to copy until let go, one line for
+  // each prop typed in.
   const removed$ = Cell<string | null>(null);
+  // Those lines, by component and prop (see `fieldKey`), in the order first held: a prop's later keys update its own
+  // line, so another's never replace it. Dismissing lets go of all of them, Copy text of those it copied.
+  const heldTexts = new Map<string, string>();
   // What the host reads to show, in the same render that builds this plugin; the editor starts later.
   const opened = text.toJSON();
 
@@ -468,11 +472,20 @@ export function markdownLivePlugin(input: {
         )}
         {removed !== null && (
           <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>Not saved: a teammate removed what you were typing in. Your text: {removed}</span>
+            <span className="whitespace-pre-line">
+              Not saved: a teammate removed what you were typing in. Your text: {removed}
+            </span>
             <button
               type="button"
               className="px-3 py-1 border border-line rounded"
-              onClick={() => void navigator.clipboard.writeText(removed).then(() => setRemoved(null))}
+              onClick={() => {
+                const copied = [...heldTexts];
+                void navigator.clipboard.writeText(removed).then(() => {
+                  // A line held or changed while the copy was under way is not in it, so it stays.
+                  for (const [key, value] of copied) if (heldTexts.get(key) === value) heldTexts.delete(key);
+                  setRemoved(heldTexts.size > 0 ? [...heldTexts.values()].join('\n') : null);
+                });
+              }}
             >
               Copy text
             </button>
@@ -623,7 +636,45 @@ export function markdownLivePlugin(input: {
         let removedField: HTMLElement | null = null;
         const holdsRemoved = () => realm.getValue(removed$) !== null;
         heldFixes.add(holdsRemoved);
-        const stopRemoved = realm.sub(removed$, notifyEditorDirtyChanged);
+        // A side panel held once its component went: the selection key its fields are held under.
+        let heldPanel = '';
+        /**
+         * Which prop of which component a field writes: what is held is told apart by that, never by the element (the
+         * side panel shows the same field for a prop of whichever component is selected). The component is a selection
+         * key, the side panel's or, for a prop typed in place, its block's and the child's path in it.
+         */
+        const fieldKey = (field: HTMLElement): string => {
+          const root = editor.getRootElement();
+          if (root && isOutsideField(field, root)) {
+            const selection = getSelectedBlock();
+            const component = selection?.key === HELD_PANEL ? heldPanel : (selection?.key ?? '');
+            const prop = field.closest('[data-conloca-panel-prop]')?.getAttribute('data-conloca-panel-prop');
+            return `${component} ${prop ?? field.getAttribute('aria-label') ?? ''}`;
+          }
+          const block =
+            editor
+              .getEditorState()
+              .read(() =>
+                $getRoot()
+                  .getChildren()
+                  .find((node) => editor.getElementByKey(node.getKey())?.contains(field)),
+              )
+              ?.getKey() ?? '';
+          const region = field.closest('[data-conloca-child-path]');
+          const path =
+            region && editor.getElementByKey(block)?.contains(region)
+              ? slotIdToPath(region.getAttribute('data-conloca-child-path') ?? '').join('.')
+              : '';
+          return `${path ? `${block}:${path}` : block} ${field.getAttribute('data-conloca-prop') ?? ''}`;
+        };
+        const hold = (key: string, value: string) => {
+          heldTexts.set(key, value);
+          realm.pub(removed$, [...heldTexts.values()].join('\n'));
+        };
+        const stopRemoved = realm.sub(removed$, (value) => {
+          if (value === null) heldTexts.clear();
+          notifyEditorDirtyChanged();
+        });
         // Cleared where a prop's text is taken back or held because its component went: undo would put back what this
         // user erased in it, as stray text where the component was.
         const undo = createLocalUndo(input.undoScope);
@@ -658,42 +709,54 @@ export function markdownLivePlugin(input: {
             field instanceof HTMLTextAreaElement
               ? field.value
               : '';
-          realm.pub(removed$, prop ? JSON.stringify(selection.attrs[prop] ?? null) : value);
+          hold(fieldKey(field), prop ? JSON.stringify(selection.attrs[prop] ?? null) : value);
+          // Every change to the held panel is its component's prop, whichever control made it and wherever focus is.
+          const component = selection.key;
+          heldPanel = component;
           setSelectedBlock({
             ...selection,
             key: HELD_PANEL,
-            onPropChange: (_name, next) =>
-              realm.pub(removed$, typeof next === 'string' ? next : JSON.stringify(next ?? null)),
+            onPropChange: (name, next) =>
+              hold(`${component} ${name}`, typeof next === 'string' ? next : JSON.stringify(next ?? null)),
             onRemove: () => setSelectedBlock(null),
           });
         };
         // The replica's clock ranges written while a prop was typed (in the side panel or in place), and what takes back
         // those of its keys a change not shown yet stranded (see `deleteStranded`), holding them to copy: typed into a
         // component a teammate removed before the removal arrived, they would stay as stray text where it was.
-        const propWrites: [from: number, to: number, field: HTMLElement][] = [];
+        const propWrites: [from: number, to: number, field: HTMLElement, key: string][] = [];
         const takeBackStranded = () => {
           if (propWrites.length === 0) return;
-          const writer = (clock: number) => propWrites.find(([from, to]) => clock >= from && clock < to)?.[2];
-          const { taken, clocks } = deleteStranded(
-            replica,
-            text,
-            (clock) => writer(clock) !== undefined,
-            STRANDED_ORIGIN,
-          );
-          if (taken === '') return;
+          const writer = (clock: number) => propWrites.find(([from, to]) => clock >= from && clock < to);
+          const taken = deleteStranded(replica, text, (clock) => writer(clock) !== undefined, STRANDED_ORIGIN);
+          if (taken.length === 0) return;
           undo.clear();
-          // A prop typed in place whose keys went is held too: a copy a teammate put in its place is another component.
+          // The keys taken, by the prop they were typed in: one change can take keys of several.
+          const byProp = new Map<string, { keys: string; fields: Set<HTMLElement> }>();
+          for (const [clock, keys] of taken) {
+            const write = writer(clock);
+            if (!write) continue;
+            const [, , field, key] = write;
+            const prop = byProp.get(key) ?? { keys: '', fields: new Set<HTMLElement>() };
+            prop.keys += keys;
+            prop.fields.add(field);
+            byProp.set(key, prop);
+          }
           const active = document.activeElement;
-          if (
-            active instanceof HTMLElement &&
-            editor.getRootElement()?.contains(active) &&
-            active.matches('[data-conloca-prop]') &&
-            clocks.some((clock) => writer(clock) === active)
-          ) {
-            removedField = active;
-            // The field holds the whole value, as the side panel does, not only the keys taken back.
-            realm.pub(removed$, (active.textContent ?? '').trim());
-          } else if (realm.getValue(removed$) === null) realm.pub(removed$, taken);
+          for (const [key, { keys, fields }] of byProp) {
+            // A prop typed in place whose keys went is held too: a copy a teammate put in its place is another component.
+            // The field holds the whole value, as the side panel does, not only the keys taken back. Any other prop
+            // already held keeps its text (a held side panel's is its whole value).
+            if (
+              active instanceof HTMLElement &&
+              fields.has(active) &&
+              editor.getRootElement()?.contains(active) &&
+              active.matches('[data-conloca-prop]')
+            ) {
+              removedField = active;
+              hold(key, (active.textContent ?? '').trim());
+            } else if (!heldTexts.has(key)) hold(key, keys);
+          }
         };
         /** Sends a local edit, or holds it while it makes a passing body fail. */
         const takeEdit = (next: string) => {
@@ -702,7 +765,7 @@ export function markdownLivePlugin(input: {
           const root = editor.getRootElement();
           if (active instanceof HTMLElement && root && isOutsideField(active, root)) panelWrote = true;
           if (removedField) {
-            realm.pub(removed$, (removedField.textContent ?? '').trim());
+            hold(fieldKey(removedField), (removedField.textContent ?? '').trim());
             return;
           }
           const problem = check ? problemWith(next) : null;
@@ -717,9 +780,10 @@ export function markdownLivePlugin(input: {
             shadow = next;
             if (active instanceof HTMLElement && root && isPropField(active, root)) {
               const to = Y.getState(replica.doc.store, replica.doc.clientID);
+              const key = fieldKey(active);
               const last = propWrites.length > 0 ? propWrites[propWrites.length - 1] : null;
-              if (last && last[1] === from && last[2] === active) last[1] = to;
-              else propWrites.push([from, to, active]);
+              if (last && last[1] === from && last[2] === active && last[3] === key) last[1] = to;
+              else propWrites.push([from, to, active, key]);
               // A change already in the doc but not shown yet can have removed the component this key went into.
               takeBackStranded();
             }
@@ -1215,7 +1279,7 @@ export function markdownLivePlugin(input: {
             // only focused, a sibling of the field typed in, has nothing of the user's to keep.
             const field = removedField;
             if (field && propWrites.some(([, , wrote]) => wrote === field))
-              realm.pub(removed$, (field.textContent ?? '').trim());
+              hold(fieldKey(field), (field.textContent ?? '').trim());
             return;
           }
           // Held, the replica stays at the text the held block was typed against, which its writes merge into.
