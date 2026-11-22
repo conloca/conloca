@@ -686,6 +686,13 @@ const boundUndoSkipsTeammate: Play = async ({ canvasElement }) => {
   await userEvent.keyboard('{Control>}z{/Control}');
   await expectOnCanvas(canvasElement, 'Block-A', 'text', 'Hello world');
   await expectOnCanvas(canvasElement, 'Block-A', 'note', 'Remote note');
+  // Puck echoes the re-seeds after the Undo and the teammate's next change; the echoes must not empty the redo stack.
+  teammateSets('Block-A', { note: 'Remote note 2' });
+  await expectOnCanvas(canvasElement, 'Block-A', 'note', 'Remote note 2');
+  await settle();
+  await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}');
+  await expectInParent({ text: 'Hello world!', note: 'Remote note 2' });
+  await expectOnCanvas(canvasElement, 'Block-A', 'text', 'Hello world!');
 };
 
 /**
@@ -1309,7 +1316,7 @@ export const RemoteEditKeepsFocus: Story = {
 };
 
 export const UndoSkipsTeammate: Story = {
-  name: "bound page editor: Ctrl+Z takes back the user's typing and keeps a teammate's change to the same block",
+  name: "bound page editor: Ctrl+Z takes back the user's typing and keeps a teammate's change to the same block; Ctrl+Shift+Z after a further teammate change brings the typing back",
   render: () => <BoundPageEditor />,
   play: boundUndoSkipsTeammate,
 };

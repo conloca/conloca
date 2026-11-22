@@ -215,13 +215,15 @@ function keepShownProps(next: Data, shown: Data): Data {
 }
 
 /**
- * `data` with root in the shape Puck 0.23 holds it from its first state (`root.props || root`, without the id `root`
- * that it and resolveAllData give root), so that reshape writes nothing.
+ * `data` in the shape Puck 0.23 holds it from its first state, so that reshape writes nothing: root as `root.props ||
+ * root`, without the id `root` that it and resolveAllData give root, and `zones` always present (`{}` when the file has
+ * none). Without `zones`, the user's first change also writes Puck's `zones: {}`; an Undo takes it out again, and
+ * Puck's echo of the re-seed then writes it back as a new change of this user's, which empties the redo stack.
  */
 function withPuckRoot(data: Data): Data {
   const props = { ...(data.root.props ?? data.root) };
   Reflect.deleteProperty(props, 'id');
-  return { ...data, root: { ...data.root, props } };
+  return { ...data, root: { ...data.root, props }, zones: data.zones ?? {} };
 }
 
 /**
