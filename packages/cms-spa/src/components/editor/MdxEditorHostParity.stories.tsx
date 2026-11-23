@@ -881,6 +881,66 @@ export const SiteInlineColoursWin: Story = {
   },
 };
 
+/** A site's stylesheet, as its route CSS, behind a page and an editor holding one link. */
+function LinkDecorationHarness({ css }: { css: string }) {
+  const [pageUrl, setPageUrl] = useState<string>();
+  useEffect(() => {
+    setSiteStyles([css]);
+    const url = hostPageUrl(css);
+    setPageUrl(url);
+    return () => {
+      setSiteStyles([]);
+      URL.revokeObjectURL(url);
+    };
+  }, [css]);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <div className="conloca-mdx-editor-surround" data-testid="surround" style={{ height: 320 }}>
+          {pageUrl && (
+            <CMSMDXEditor
+              value={'A paragraph with [a link](https://example.com) in it.\n'}
+              onChange={() => {}}
+              previewRouteUrl={pageUrl}
+            />
+          )}
+        </div>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** Wait for the probe to land, then for the editor's link to carry `decoration`. */
+async function expectLinkDecoration(canvasElement: HTMLElement, decoration: string): Promise<void> {
+  const link = await waitForElement<HTMLElement>(canvasElement, '.conloca-prose--editor p a', 'editor link');
+  await waitFor(
+    async () => {
+      const tag = document.querySelector('[data-conloca-host-styles-conloca-host-defaults]');
+      if (!tag?.textContent?.includes(':where(.conloca-prose--editor) p')) throw new Error('probe not landed');
+      await expect(getComputedStyle(link).textDecorationLine).toBe(decoration);
+    },
+    { timeout: 5000 },
+  );
+}
+
+/** A site that underlines its content links under its wrapper class shows them underlined in the editor. */
+export const SiteLinkUnderlineShows: Story = {
+  render: () => <LinkDecorationHarness css={`.${WRAPPER_CLASS} a { text-decoration: underline; }`} />,
+  play: ({ canvasElement }) => expectLinkDecoration(canvasElement, 'underline'),
+};
+
+/** A site that only colours its links (Starlight) keeps the browser's own link underline in the editor. */
+export const BrowserLinkUnderlineShows: Story = {
+  render: () => <LinkDecorationHarness css={`.${WRAPPER_CLASS} a { color: rgb(200, 30, 30); }`} />,
+  play: ({ canvasElement }) => expectLinkDecoration(canvasElement, 'underline'),
+};
+
+/** A site that styles its links without an underline shows them without one in the editor. */
+export const SiteLinkWithoutUnderlineStaysPlain: Story = {
+  render: () => <LinkDecorationHarness css={`.${WRAPPER_CLASS} a { text-decoration: none; }`} />,
+  play: ({ canvasElement }) => expectLinkDecoration(canvasElement, 'none'),
+};
+
 /**
  * Typing in the real editor reaches the markdown it serializes, survives the
  * editor being closed and reopened, and stays readable in both admin themes

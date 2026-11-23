@@ -560,7 +560,8 @@ const INHERITED_PROPS = new Set<(typeof PROBE_PROPS)[number]>([
 ]);
 
 /** Properties a probed block keeps only as a fallback, in the layer under the site's CSS, wherever the site's own CSS
- * gives the block the same value in the editor's shape: its spacing, colours and typography. */
+ * gives the block the same value in the editor's shape: its spacing, colours, typography and link underline. The
+ * layer still sits above the admin preflight, whose `a { text-decoration: inherit }` hides the browser's own underline. */
 const LAYERABLE_PROPS = new Set<(typeof PROBE_PROPS)[number]>([
   'margin-block-start',
   'margin-block-end',
@@ -572,6 +573,8 @@ const LAYERABLE_PROPS = new Set<(typeof PROBE_PROPS)[number]>([
   'font-style',
   'line-height',
   'letter-spacing',
+  'text-decoration-line',
+  'text-decoration-color',
 ]);
 
 /**
@@ -644,6 +647,8 @@ function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLEleme
   const doc = parent.ownerDocument;
   const sample = makeProbeEl(doc, tag);
   const twin = makeProbeEl(doc, tag);
+  // A link without an href is no link to the browser or to `a:link` rules: neither underlines nor colours it.
+  if (tag === 'a') for (const el of [sample, twin]) el.setAttribute('href', '/');
   parent.appendChild(sample);
   twinParent.appendChild(twin);
   try {

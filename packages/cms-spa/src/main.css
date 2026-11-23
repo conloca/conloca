@@ -43,8 +43,9 @@
  * `utilities` layers.
  *
  * `conloca-host-defaults` is the slot for the computed-style probe's
- * block spacing and its block and inline (`a`, `strong`, `em`, `code`)
- * colours (`margin-block-*`, `color`, `background-color`
+ * block spacing, its block and inline (`a`, `strong`, `em`, `code`)
+ * colours and its link underline (`margin-block-*`, `color`, `background-color`,
+ * `text-decoration-*`
  * where the site's CSS reproduces them in the editor, see `generateRule` in
  * host-style-probe.ts; its typography stays unlayered to beat the editor's
  * own prose scale). Declared BEFORE `conloca-host-preview` so the probe is
