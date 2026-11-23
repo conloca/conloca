@@ -100,11 +100,16 @@ function allRules(rules: CSSRuleList): CSSRule[] {
  * Hovering rings the select in the accent colour. The synthetic pointer of `userEvent.hover` never
  * switches the browser's `:hover` state on, so the story checks that the select carries the hover
  * utilities and that the stylesheet really defines a hover rule that draws the ring; at rest the
- * select has no ring.
+ * select has no ring. An earlier story file in the runner's page can leave the real pointer over
+ * the select, so it is parked in the corner first, which needs the browser test runner.
  */
 export const HoverRing: Story = {
+  tags: ['!dev', '!autodocs'],
   play: async ({ canvasElement }) => {
     const select = await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    const { userEvent: real } = await import('vitest/browser');
+    await real.unhover(select, { position: { x: 0, y: 0 } });
+    await expect(select.matches(':hover')).toBe(false);
     await expect(getComputedStyle(select).boxShadow).toBe('none');
     await expect(select).toHaveClass('enabled:hover:not-focus:ring-1', 'enabled:hover:not-focus:ring-azure-04');
     // Rules are matched by the select's own utility classes, so another component's hover ring cannot

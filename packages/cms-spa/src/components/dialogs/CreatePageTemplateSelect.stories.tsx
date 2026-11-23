@@ -56,11 +56,20 @@ export const TemplateSelectorClosed: Story = {
   },
 };
 
-/** The selector carries the hover ring (its rule is checked in the Select stories) and takes the focus ring. */
+/**
+ * The selector carries the hover ring (its rule is checked in the Select stories) and takes the focus ring.
+ * The browser test runner reuses one page for many story files, and an earlier file can leave the real
+ * pointer where this selector renders; the browser then hovers it a moment later. So the story parks the
+ * real pointer on the dialog title before checking the selector at rest, which needs the test runner.
+ */
 export const TemplateSelectorHoverAndFocus: Story = {
+  tags: ['!dev', '!autodocs'],
   play: async () => {
     const dialog = within(document.body);
     const select = await dialog.findByRole('combobox', { name: 'Template' });
+    const { userEvent: real } = await import('vitest/browser');
+    await real.hover(dialog.getByRole('heading', { name: 'Create New Page' }));
+    await expect(select.matches(':hover')).toBe(false);
     await expect(getComputedStyle(select).boxShadow).toBe('none');
     await expect(select).toHaveClass('enabled:hover:not-focus:ring-1');
     select.focus();
