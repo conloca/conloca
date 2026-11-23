@@ -43,7 +43,8 @@
  * `utilities` layers.
  *
  * `conloca-host-defaults` is the slot for the computed-style probe's
- * block spacing and colours (`margin-block-*`, `color`, `background-color`
+ * block spacing and its block and inline (`a`, `strong`, `em`, `code`)
+ * colours (`margin-block-*`, `color`, `background-color`
  * where the site's CSS reproduces them in the editor, see `generateRule` in
  * host-style-probe.ts; its typography stays unlayered to beat the editor's
  * own prose scale). Declared BEFORE `conloca-host-preview` so the probe is
@@ -338,7 +339,9 @@ body {
 }
 
 /* The surface behind the page canvas, which a site without its own background shows through on. It follows the
- * canvas toggle, never the admin theme: Puck's fallback is its surface token, which `.dark` below turns #181818. */
+ * scheme the site's page is drawn in on the canvas (`IframeBridge`): dark only where the site has a dark mode and the
+ * canvas toggle is dark, never the admin theme. Puck's fallback is its surface token, which `.dark` below turns
+ * #181818. */
 [data-canvas-surface="light"] {
   --puck-canvas-preview-color-bg: #fff;
 }

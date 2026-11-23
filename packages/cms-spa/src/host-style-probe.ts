@@ -338,17 +338,22 @@ function buildProbeStylesheet(doc: Document, wrapperClass: string | null): strin
   // the wrapper) so font-size / line-height etc. inherit from a
   // paragraph context. Otherwise an anchor we find inside a heading
   // would tell us "links are 35px," and the editor's inline links
-  // would render heading-sized. Removed after probing.
+  // would render heading-sized. Removed after probing. Its twin sits in a
+  // paragraph of the editor's shape, as the blocks' twins do.
   const synthParent = doc.createElement('p');
   synthParent.setAttribute('data-conloca-probe-parent', 'true');
   wrapper.appendChild(synthParent);
+  const { clone, editable } = editorShape(view, wrapper);
+  const twinParent = makeProbeEl(doc, 'p');
+  editable.appendChild(twinParent);
   try {
     for (const tag of INLINE_PROBE_TAGS) {
-      const rule = probeInlineTag(view, synthParent, tag);
+      const rule = probeInlineTag(view, synthParent, twinParent, tag);
       if (rule) rules.push(rule);
     }
   } finally {
     synthParent.remove();
+    clone.remove();
   }
 
   return rules.join('\n');
@@ -397,17 +402,34 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, tag: 
   }
 
   // A block after a paragraph, twice. On the page: the wrapper's own
-  // children, where its flow rules (`.prose > p + p`) reach. In the editor:
-  // the contenteditable carries the wrapper's classes under a clone of the
-  // wrapper and nothing else of the page (host-wrapper-plugin.ts), so the
-  // twin sits in that shape at the top of the body. Where both agree on the
-  // spacing, the site's CSS gives it in the editor on its own. A paragraph
+  // children, where its flow rules (`.prose > p + p`) reach. In the editor's
+  // shape (`editorShape`), where both agree on the spacing, the site's CSS
+  // gives it in the editor on its own. A paragraph
   // follows each, so neither is measured as a last child (`.prose >
   // :last-child { margin-bottom: 0 }`).
   const before = makeProbeEl(doc, 'p');
   const target = makeProbeEl(doc, tag);
   const after = makeProbeEl(doc, 'p');
   wrapper.append(before, target, after);
+  const { clone, editable } = editorShape(view, wrapper);
+  const twin = makeProbeEl(doc, tag);
+  editable.append(makeProbeEl(doc, 'p'), twin, makeProbeEl(doc, 'p'));
+  try {
+    return generateRule(view, target, tag, view.getComputedStyle(twin));
+  } finally {
+    before.remove();
+    target.remove();
+    after.remove();
+    clone.remove();
+  }
+}
+
+/**
+ * The editor's shape of the page, appended to its body: the contenteditable carries the wrapper's classes under a
+ * clone of the wrapper and nothing else of the page (host-wrapper-plugin.ts). The caller removes `clone`.
+ */
+function editorShape(view: Window, wrapper: HTMLElement) {
+  const doc = wrapper.ownerDocument;
   const clone = doc.createElement(wrapper.tagName);
   clone.className = wrapper.className;
   clone.setAttribute('data-conloca-probe-host', 'true');
@@ -418,18 +440,9 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, tag: 
   clone.style.lineHeight = wrapperStyle.lineHeight;
   const editable = doc.createElement('div');
   editable.className = `conloca-prose conloca-prose--editor ${wrapper.className}`.trim();
-  const twin = makeProbeEl(doc, tag);
-  editable.append(makeProbeEl(doc, 'p'), twin, makeProbeEl(doc, 'p'));
   clone.appendChild(editable);
   doc.body.appendChild(clone);
-  try {
-    return generateRule(view, target, tag, view.getComputedStyle(twin));
-  } finally {
-    before.remove();
-    target.remove();
-    after.remove();
-    clone.remove();
-  }
+  return { clone, editable };
 }
 
 /** Properties read directly off the host's prose wrapper. These are the
@@ -625,16 +638,19 @@ function generateRule(
  * Probe an inline tag inside the given parent (a synthetic `<p>` from
  * the caller). Inline tags need a paragraph context so font-size etc.
  * inherit from the right place — otherwise an `<a>` found inside an
- * `<h2>` would capture heading-sized text.
+ * `<h2>` would capture heading-sized text. `twinParent` is the same paragraph in the editor's shape.
  */
-function probeInlineTag(view: Window, parent: HTMLElement, tag: string): string {
+function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLElement, tag: string): string {
   const doc = parent.ownerDocument;
   const sample = makeProbeEl(doc, tag);
+  const twin = makeProbeEl(doc, tag);
   parent.appendChild(sample);
+  twinParent.appendChild(twin);
   try {
-    return generateRule(view, sample, tag);
+    return generateRule(view, sample, tag, view.getComputedStyle(twin));
   } finally {
     sample.remove();
+    twin.remove();
   }
 }
 

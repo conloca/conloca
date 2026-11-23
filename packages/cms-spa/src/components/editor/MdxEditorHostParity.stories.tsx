@@ -758,6 +758,130 @@ export const BridgeFillsTheContractWhenNoProbe: Story = {
 };
 
 /**
+ * A site that colours its links, bold, emphasis and code by tag, light and dark, and lets a heading's own ink reach
+ * the link and code inside it, as a published page shows them.
+ */
+const INLINE_COLOURS_CSS = `
+h2 { color: rgb(10, 10, 80); }
+a { color: rgb(200, 30, 30); }
+strong { color: rgb(90, 40, 160); }
+em { color: rgb(150, 90, 10); }
+code { color: rgb(20, 120, 40); }
+.dark h2 { color: rgb(220, 220, 255); }
+.dark a { color: rgb(250, 120, 120); }
+.dark strong { color: rgb(200, 170, 250); }
+.dark em { color: rgb(240, 200, 120); }
+.dark code { color: rgb(120, 230, 140); }
+h2 a, h2 code, .dark h2 a, .dark h2 code { color: inherit; }
+`;
+
+/** What the published page shows for each inline element, per theme. */
+const PUBLISHED_INLINE_COLOURS = {
+  light: {
+    link: 'rgb(200, 30, 30)',
+    bold: 'rgb(90, 40, 160)',
+    em: 'rgb(150, 90, 10)',
+    code: 'rgb(20, 120, 40)',
+    headingLink: 'rgb(10, 10, 80)',
+    headingCode: 'rgb(10, 10, 80)',
+  },
+  dark: {
+    link: 'rgb(250, 120, 120)',
+    bold: 'rgb(200, 170, 250)',
+    em: 'rgb(240, 200, 120)',
+    code: 'rgb(120, 230, 140)',
+    headingLink: 'rgb(220, 220, 255)',
+    headingCode: 'rgb(220, 220, 255)',
+  },
+};
+
+function InlineColoursSurface({ pageUrl }: { pageUrl: string }) {
+  const { resolvedTheme, setTheme } = useTheme();
+  return (
+    <>
+      <button type="button" onClick={() => setTheme('light')}>
+        Use light theme
+      </button>
+      <button type="button" onClick={() => setTheme('dark')}>
+        Use dark theme
+      </button>
+      <div
+        className={`conloca-mdx-editor-surround ${resolvedTheme}`}
+        data-theme={resolvedTheme}
+        data-testid="surround"
+        style={{ height: 520 }}
+      >
+        <CMSMDXEditor
+          value={
+            'A paragraph with [a link](https://example.com), **bold**, *em* and `code`.\n\n## Heading with [a link](https://example.com) and `code`\n'
+          }
+          onChange={() => {}}
+          previewRouteUrl={pageUrl}
+        />
+      </div>
+    </>
+  );
+}
+
+function InlineColoursHarness() {
+  const [pageUrl, setPageUrl] = useState<string>();
+  useEffect(() => {
+    // The site's stylesheet as its editor bundle registers it: the CSS the editor's content shows in its own layer.
+    setEditorStyles([INLINE_COLOURS_CSS]);
+    const url = hostPageUrl(INLINE_COLOURS_CSS);
+    setPageUrl(url);
+    return () => {
+      setEditorStyles([]);
+      URL.revokeObjectURL(url);
+    };
+  }, []);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>{pageUrl && <InlineColoursSurface pageUrl={pageUrl} />}</ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** The colour the text of `el` is drawn in: the editor wraps inline text in spans of its own. */
+function inkOf(el: Element | null | undefined): string {
+  let node = el;
+  while (node?.firstElementChild) node = node.firstElementChild;
+  if (!node) throw new Error('inline element never rendered');
+  return getComputedStyle(node).color;
+}
+
+/** Switch the editor to `theme` and wait for the editor's inline ink to equal the published page's. */
+async function expectPublishedInlineColours(canvasElement: HTMLElement, theme: 'light' | 'dark'): Promise<void> {
+  const editable = await waitForElement<HTMLElement>(canvasElement, '.conloca-prose--editor', 'contenteditable');
+  await userEvent.click(within(canvasElement).getByRole('button', { name: `Use ${theme} theme` }));
+  await waitFor(
+    async () => {
+      const tag = document.querySelector('[data-conloca-host-styles-conloca-host-defaults]');
+      if (!tag?.textContent?.includes(':where(.conloca-prose--editor) code')) throw new Error('probe not landed');
+      await expect({
+        link: inkOf(editable.querySelector('p a')),
+        bold: inkOf(editable.querySelector('p strong')),
+        em: inkOf(editable.querySelector('p em')),
+        code: inkOf(editable.querySelector('p code')),
+        headingLink: inkOf(editable.querySelector('h2 a')),
+        headingCode: inkOf(editable.querySelector('h2 code')),
+      }).toEqual(PUBLISHED_INLINE_COLOURS[theme]);
+    },
+    { timeout: 5000 },
+  );
+}
+
+/** The site's own link, bold, emphasis and code colours win in the editor, light and dark, as on the published page. */
+export const SiteInlineColoursWin: Story = {
+  render: () => <InlineColoursHarness />,
+  play: async ({ canvasElement }) => {
+    await waitForElement(canvasElement, '.conloca-prose--editor h2 a', 'heading link');
+    await expectPublishedInlineColours(canvasElement, 'light');
+    await expectPublishedInlineColours(canvasElement, 'dark');
+  },
+};
+
+/**
  * Typing in the real editor reaches the markdown it serializes, survives the
  * editor being closed and reopened, and stays readable in both admin themes
  * against a host that ships a palette for each. The boundary is the editor's

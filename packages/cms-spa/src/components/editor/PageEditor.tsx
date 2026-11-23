@@ -196,12 +196,21 @@ function usePageCanTakeAnInsert(): boolean {
   return usePuck((state) => Object.keys(state.config.components).some((type) => state.getPermissions({ type }).insert));
 }
 
+/** Reports the colour scheme the canvas page is drawn in, which decides the surface behind it (`data-canvas-surface`). */
+const CanvasSurfaceContext = React.createContext<(scheme: 'light' | 'dark') => void>(() => {});
+/**
+ * Where the canvas surface the page was last drawn on is kept between editor openings, per site: an embedding app may
+ * serve several sites' editors from one origin, so they are told apart by the configured site URL.
+ */
+const canvasSurfaceKey = () => `conloca-canvas-surface:${getUIConfig().siteBaseUrl ?? ''}`;
+
 /**
  * Bridges CMS editor state into Puck's preview iframe.
  *
  * 1. Propagates the author's canvas theme (light/dark) onto the iframe's
- *    `<html>` via the `.dark` class + `color-scheme` — the iframe has its
- *    own document so the host theme does not cascade in automatically.
+ *    `<html>` via the `.dark` class, `data-theme` and, where the site has a
+ *    dark mode of its own, `color-scheme` — the iframe has its own document
+ *    so the host theme does not cascade in automatically.
  *
  * 2. Injects host-site CSS (registered via `useSiteStyles`) directly into
  *    the iframe `<head>` as `<style data-conloca-site-styles>` tags. This
@@ -213,7 +222,7 @@ function usePageCanTakeAnInsert(): boolean {
  *    so the iframe head holds only Puck's own interaction CSS, the
  *    empty-drop-area rule (point 3), the page-setting cursor rule (point 4)
  *    and these tags. Nothing else touches them, so they are appended on
- *    every `siteStyles` change and removed on cleanup.
+ *    every `siteStyles` or canvas theme change and removed on cleanup.
  *
  * 3. Injects `EMPTY_DROP_AREA_CSS` once per iframe document.
  *
@@ -232,23 +241,11 @@ export function IframeBridge({ children, document: iframeDoc }: { children: Reac
   usePageSettingTargets(iframeDoc);
   useCanvasSaveShortcut(iframeDoc);
 
-  React.useEffect(() => {
-    if (!iframeDoc?.documentElement) return;
-    const html = iframeDoc.documentElement;
-    html.classList.toggle('dark', canvasTheme === 'dark');
-    // Many Astro sites key dark tokens off `[data-theme="dark"]` (Starlight,
-    // shadcn patterns, custom theme setups). Set both so the preview matches
-    // the site's active scheme regardless of which convention it uses.
-    html.setAttribute('data-theme', canvasTheme);
-    // Signals the browser to pick a sensible default canvas color when the
-    // site's Layout (which usually applies `body { background: ... }`) isn't
-    // wrapping the Puck content. Sites that want an exact match should set
-    // body background-color via their own CSS.
-    html.style.colorScheme = canvasTheme;
-  }, [iframeDoc, canvasTheme]);
+  const setSurface = React.useContext(CanvasSurfaceContext);
 
   React.useEffect(() => {
-    if (!iframeDoc?.head) return undefined;
+    const view = iframeDoc?.defaultView;
+    if (!iframeDoc?.head || !view) return undefined;
     const head = iframeDoc.head;
 
     // Site CSS is re-homed into one top-level `conloca-site` layer. Puck's
@@ -269,10 +266,38 @@ export function IframeBridge({ children, document: iframeDoc }: { children: Reac
       return tag;
     });
 
+    // The canvas theme, after the site's styles are in so the scheme the site declares can be read.
+    const html = iframeDoc.documentElement;
+    // Many Astro sites key dark tokens off `[data-theme="dark"]` (Starlight,
+    // shadcn patterns, custom theme setups). Set both so the preview matches
+    // the site's active scheme regardless of which convention it uses. A site
+    // with neither has no dark mode, and these change nothing on it.
+    const switchTo = (theme: 'light' | 'dark') => {
+      html.classList.toggle('dark', theme === 'dark');
+      html.setAttribute('data-theme', theme);
+    };
+    // The page's paper and ink, which a site dark by its class switch alone changes without any colour scheme.
+    const look = () =>
+      [html, iframeDoc.body]
+        .map((el) => `${view.getComputedStyle(el).color}${view.getComputedStyle(el).backgroundColor}`)
+        .join();
+    html.style.colorScheme = '';
+    switchTo('light');
+    const lightLook = look();
+    switchTo(canvasTheme);
+    // `color-scheme` only where the site declares the canvas theme among its own (`light dark`), as the host-style
+    // probe does: forced dark, a light-only page would show the browser's dark canvas and ink, which its published
+    // page never does.
+    if (view.getComputedStyle(html).colorScheme.split(/\s+/).includes(canvasTheme)) {
+      html.style.colorScheme = canvasTheme;
+    }
+    const darkScheme = view.getComputedStyle(html).colorScheme.split(/\s+/).includes('dark');
+    setSurface(darkScheme || (canvasTheme === 'dark' && look() !== lightLook) ? 'dark' : 'light');
+
     return () => {
       for (const tag of tags) tag.remove();
     };
-  }, [iframeDoc, siteStyles]);
+  }, [iframeDoc, siteStyles, canvasTheme, setSurface]);
 
   // Its own tag, not a site-styles one: this is the editor's rule, present
   // whether or not the site registers styles. It stays unlayered, so no site
@@ -330,7 +355,15 @@ export function PageEditor({
     () => ({ pathname: entry.localized.pathname || '/', collection: entry.collection }),
     [entry.localized.pathname, entry.collection],
   );
-  const { canvasTheme } = useCanvasTheme();
+  // The scheme the page was last drawn in until it reports its own, so a dark page does not flash light while it
+  // loads; light (the browser's default, and every light-only site's) when there is none.
+  const [canvasSurface, setCanvasSurfaceState] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem(canvasSurfaceKey()) === 'dark' ? 'dark' : 'light',
+  );
+  const setCanvasSurface = useCallback((scheme: 'light' | 'dark') => {
+    setCanvasSurfaceState(scheme);
+    localStorage.setItem(canvasSurfaceKey(), scheme);
+  }, []);
   const draftPage = useMemo(() => {
     const page = draftToolsPage(entry.id, entry.localized.locale);
     return page ? { page, ...(live ? { docKey: live.docKey } : {}) } : null;
@@ -594,28 +627,30 @@ export function PageEditor({
     <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-grey-11 dark:bg-grey-03">
       {binding && <PuckHeldNotice binding={binding} />}
       {/* Keep a usable canvas on very short screens; this region scrolls instead of crushing Puck's iframe. */}
-      {/* The surface behind the canvas follows the canvas toggle, never the admin theme: see `[data-canvas-surface]` in main.css. */}
-      <div className="flex-1 min-h-[400px] overflow-hidden" data-canvas-surface={canvasTheme}>
-        <CanvasPageContext.Provider value={canvasPage}>
-          <DraftPageContext.Provider value={draftPage}>
-            <PageSettingTargetsProvider onOpen={onOpenMetadata}>
-              <PuckBindingProvider binding={binding}>
-                {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
-                <PuckWithUntouchedMetadata
-                  config={renderConfig}
-                  data={binding?.shadow ?? data}
-                  metadata={metadata}
-                  onChange={handleDataChange}
-                  headerTitle={entry.localized.meta.title || 'Untitled Page'}
-                  viewports={viewports}
-                  overrides={overrides}
-                  iframe={CANVAS_IFRAME}
-                  permissions={held ? NO_EDITS : undefined}
-                />
-              </PuckBindingProvider>
-            </PageSettingTargetsProvider>
-          </DraftPageContext.Provider>
-        </CanvasPageContext.Provider>
+      {/* The surface behind the canvas follows the scheme the site's page is drawn in on the canvas, never the admin theme: see `[data-canvas-surface]` in main.css. */}
+      <div className="flex-1 min-h-[400px] overflow-hidden" data-canvas-surface={canvasSurface}>
+        <CanvasSurfaceContext.Provider value={setCanvasSurface}>
+          <CanvasPageContext.Provider value={canvasPage}>
+            <DraftPageContext.Provider value={draftPage}>
+              <PageSettingTargetsProvider onOpen={onOpenMetadata}>
+                <PuckBindingProvider binding={binding}>
+                  {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
+                  <PuckWithUntouchedMetadata
+                    config={renderConfig}
+                    data={binding?.shadow ?? data}
+                    metadata={metadata}
+                    onChange={handleDataChange}
+                    headerTitle={entry.localized.meta.title || 'Untitled Page'}
+                    viewports={viewports}
+                    overrides={overrides}
+                    iframe={CANVAS_IFRAME}
+                    permissions={held ? NO_EDITS : undefined}
+                  />
+                </PuckBindingProvider>
+              </PageSettingTargetsProvider>
+            </DraftPageContext.Provider>
+          </CanvasPageContext.Provider>
+        </CanvasSurfaceContext.Provider>
       </div>
 
       {/* In-app navigation guard. beforeunload handles reload / tab close

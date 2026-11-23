@@ -375,6 +375,8 @@ function adminWithCanvas(adminTheme: 'light' | 'dark', canvasTheme: 'light' | 'd
       root.classList.remove('dark');
       root.style.colorScheme = '';
       localStorage.removeItem('conloca-canvas-theme');
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith('conloca-canvas-surface')) localStorage.removeItem(key);
     };
   };
 }
@@ -397,18 +399,21 @@ async function expectCanvasSurface(canvasElement: HTMLElement, background: strin
   );
 }
 
+/** A site with a dark mode and no background of its own: the browser's light or dark canvas shows through it. */
+const SCHEME_SITE = ':root{color-scheme:light dark}';
+
 /** The admin theme never reaches the site's page: a light canvas in a dark admin sits on white, not the admin's dark. */
 export const LightCanvasInADarkAdmin: Story = {
   name: 'a light canvas in a dark admin sits on white',
-  beforeEach: adminWithCanvas('dark', 'light'),
+  beforeEach: siteInAdminWithCanvas(SCHEME_SITE, 'dark', 'light'),
   render: () => <ThemedPageEditor />,
   play: ({ canvasElement }) => expectCanvasSurface(canvasElement, 'rgb(255, 255, 255)', 'light'),
 };
 
-/** Only the canvas toggle makes the surface behind the site dark. */
+/** Only the canvas toggle makes the surface behind a dark-capable site dark. */
 export const DarkCanvasInADarkAdmin: Story = {
   name: 'a dark canvas sits on the dark surface',
-  beforeEach: adminWithCanvas('dark', 'dark'),
+  beforeEach: siteInAdminWithCanvas(SCHEME_SITE, 'dark', 'dark'),
   render: () => <ThemedPageEditor />,
   play: ({ canvasElement }) => expectCanvasSurface(canvasElement, 'rgb(24, 24, 24)', 'dark'),
 };
@@ -416,9 +421,17 @@ export const DarkCanvasInADarkAdmin: Story = {
 /** The canvas toggle alone decides the surface: a dark canvas in a light admin is dark too. */
 export const DarkCanvasInALightAdmin: Story = {
   name: 'a dark canvas in a light admin sits on the dark surface',
-  beforeEach: adminWithCanvas('light', 'dark'),
+  beforeEach: siteInAdminWithCanvas(SCHEME_SITE, 'light', 'dark'),
   render: () => <ThemedPageEditor />,
   play: ({ canvasElement }) => expectCanvasSurface(canvasElement, 'rgb(24, 24, 24)', 'dark'),
+};
+
+/** A site with no dark mode and no background is published on the browser's light canvas: a dark canvas keeps it. */
+export const LightOnlySiteWithoutABackgroundOnADarkCanvas: Story = {
+  name: 'a light-only site without a background stays light on a dark canvas',
+  beforeEach: siteInAdminWithCanvas('p{color:rgb(41, 37, 36)}', 'dark', 'dark'),
+  render: () => <ThemedPageEditor />,
+  play: ({ canvasElement }) => expectCanvasSurface(canvasElement, 'rgb(255, 255, 255)', 'normal'),
 };
 
 /** `adminWithCanvas` for a site whose stylesheet is `siteCss`. */
@@ -496,4 +509,102 @@ export const DarkCapableSiteOnADarkCanvas: Story = {
   beforeEach: siteInAdminWithCanvas(DARK_CAPABLE_SITE, 'dark', 'dark'),
   render: () => <ThemedPageEditor />,
   play: ({ canvasElement }) => expectSiteColors(canvasElement, DARK_SITE_COLORS),
+};
+
+/** A site that turns dark by its class switch alone, its dark paper on `body`, with no colour scheme of its own. */
+const CLASS_ONLY_DARK_SITE =
+  'body{color:rgb(28, 25, 23);background:rgb(255, 255, 255)}.dark body{color:rgb(250, 250, 249);background:rgb(12, 10, 9)}.dark p{color:rgb(214, 211, 209)}';
+
+/** Its dark page on a dark canvas, and the surface around the page dark with it, not white beside the dark paper. */
+export const ClassOnlyDarkSiteOnADarkCanvas: Story = {
+  name: 'a site dark by its class alone is dark on a dark canvas, surface included',
+  beforeEach: siteInAdminWithCanvas(CLASS_ONLY_DARK_SITE, 'light', 'dark'),
+  render: () => <ThemedPageEditor />,
+  play: async ({ canvasElement }) => {
+    await expectSiteColors(canvasElement, DARK_SITE_COLORS);
+    await expectCanvasSurface(canvasElement, 'rgb(24, 24, 24)', 'normal');
+  },
+};
+
+/** The same site on a light canvas: its light page on the light surface. */
+export const ClassOnlyDarkSiteOnALightCanvas: Story = {
+  name: 'a site dark by its class alone is light on a light canvas',
+  beforeEach: siteInAdminWithCanvas(CLASS_ONLY_DARK_SITE, 'dark', 'light'),
+  render: () => <ThemedPageEditor />,
+  play: async ({ canvasElement }) => {
+    await expectSiteColors(canvasElement, {
+      paper: 'rgb(255, 255, 255)',
+      heading: 'rgb(28, 25, 23)',
+      paragraph: 'rgb(28, 25, 23)',
+    });
+    await expectCanvasSurface(canvasElement, 'rgb(255, 255, 255)', 'normal');
+  },
+};
+
+/** A pair of sites edited from one editor origin, told apart by their configured site URL. */
+const SITES = {
+  a: { url: 'https://site-a.example/', css: SCHEME_SITE },
+  b: { url: 'https://site-b.example/', css: 'p{color:rgb(41, 37, 36)}' },
+};
+
+/** The surface each newly mounted canvas region first rendered with, before the page in it has loaded. */
+let firstSurface: string | null | undefined;
+let showSite: ((site: keyof typeof SITES) => void) | undefined;
+
+function configureSite(site: keyof typeof SITES): void {
+  configureUI({ ...getUIConfig(), siteBaseUrl: SITES[site].url });
+  setSiteStyles([SITES[site].css]);
+}
+
+/** The page editor, remounted for whichever site `showSite` opens, as an editor opening another site does. */
+function TwoSitesEditor() {
+  const [site, setSite] = useState<keyof typeof SITES>('a');
+  showSite = setSite;
+  return <ThemedPageEditor key={site} />;
+}
+
+/** Opens `site` and waits until its page has drawn the canvas surface `background`. */
+async function openSite(canvasElement: HTMLElement, site: keyof typeof SITES, background: string, scheme: string) {
+  configureSite(site);
+  firstSurface = undefined;
+  showSite?.(site);
+  await expectCanvasSurface(canvasElement, background, scheme);
+}
+
+/**
+ * One editor origin serving a pair of sites on a dark canvas: each opening starts on the surface that site's page was last
+ * drawn on, not on the other site's, so a light-only site does not flash dark after a dark one, and a dark site
+ * reopened does not flash light.
+ */
+export const CanvasSurfaceIsRememberedPerSite: Story = {
+  name: 'the canvas surface a page was last drawn on is remembered per site',
+  beforeEach: () => {
+    const previous = getUIConfig();
+    const restore = adminWithCanvas('dark', 'dark')();
+    configureSite('a');
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (!(node instanceof Element)) continue;
+          const region = node.matches('[data-canvas-surface]') ? node : node.querySelector('[data-canvas-surface]');
+          if (firstSurface === undefined && region) firstSurface = region.getAttribute('data-canvas-surface');
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      restore();
+      setSiteStyles([]);
+      configureUI(previous);
+    };
+  },
+  render: () => <TwoSitesEditor />,
+  play: async ({ canvasElement }) => {
+    await expectCanvasSurface(canvasElement, 'rgb(24, 24, 24)', 'dark');
+    await openSite(canvasElement, 'b', 'rgb(255, 255, 255)', 'normal');
+    await expect(firstSurface).toBe('light');
+    await openSite(canvasElement, 'a', 'rgb(24, 24, 24)', 'dark');
+    await expect(firstSurface).toBe('dark');
+  },
 };
