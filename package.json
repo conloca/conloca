@@ -1,6 +1,6 @@
 {
   "name": "@conloca/source",
-  "version": "0.0.24",
+  "version": "0.0.31",
   "license": "FSL-1.1-ALv2",
   "repository": {
     "type": "git",
@@ -20,11 +20,11 @@
     "list:nx-build-targets": "nx show projects | xargs -n1 nx show project --json | jq -r  '.name as $name | .targets | to_entries[] | \"\\($name):\\(.key)\"'",
     "pack:all": "bun tooling/sync-lockfile-versions.ts && for p in $(nx show projects | grep '^@conloca/'); do echo \"Packing $p\"; (cd $(nx show project $p --json | jq -r .root) && bun pm pack); done",
     "postinstall": "bun tooling/direnv/developer-links.ts",
-    "release:build": "nx run-many -t build --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx",
-    "release:changelog": "nx release changelog --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx",
+    "release:build": "nx run-many -t build --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx,@conloca/ui",
+    "release:changelog": "nx release changelog --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx,@conloca/ui",
     "release:projects:list": "nx show projects | grep '^@conloca/'",
-    "release:publish": "bun tooling/sync-lockfile-versions.ts && nx release publish --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx",
-    "release:publish:dry": "bun tooling/sync-lockfile-versions.ts && nx release publish --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx --dryRun",
+    "release:publish": "bun tooling/sync-lockfile-versions.ts && nx release publish --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx,@conloca/ui",
+    "release:publish:dry": "bun tooling/sync-lockfile-versions.ts && nx release publish --projects=@conloca/astro-cms,@conloca/cms-spa,@conloca/content-api,@conloca/content-api-client,@conloca/cli,@conloca/cloud-astro,@conloca/mdx,@conloca/ui --dryRun",
     "release:sync-lockfile": "bun tooling/sync-lockfile-versions.ts",
     "reload:direnv": "rm -rf tooling/direnv/.{direnv,devenv}; direnv reload",
     "reload:node_modules": "tooling/rm_node_modules; bun install",
@@ -75,7 +75,7 @@
     "prettier": "^3.9.6",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "react-router-dom": "^7.18.3",
+    "react-router-dom": "^7.18.5",
     "tslib": "^2.8.1",
     "ttsc": "0.34.1",
     "typescript": "^6.0.3",
@@ -141,7 +141,10 @@
     "source-map-js": "1.2.2",
     "follow-redirects": "1.16.2",
     "@verdaccio/hooks>handlebars": "4.7.10",
-    "nx": "24.0.3"
+    "nx": "24.0.3",
+    "ws": "8.23.1",
+    "@mapbox/node-pre-gyp@2.0.3>tar": "8.0.5",
+    "@netlify/edge-bundler@16.2.0>tar": "8.0.5"
   },
   "patchedDependencies": {
     "@smoothbricks/nx-plugin@0.7.7": "patches/@smoothbricks%2Fnx-plugin@0.7.7.patch",
