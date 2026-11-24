@@ -343,7 +343,9 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
           headingsPlugin(),
           listsPlugin(),
           quotePlugin(),
-          linkPlugin(),
+          // Auto-link is a text-node transform that also runs on load, so opening a document rewrote bare URLs (even in
+          // inline code) into links. Lexical offers no hook to limit it to typed text; links come from the link button.
+          linkPlugin({ disableAutoLink: true }),
           linkDialogPlugin(),
           tablePlugin(),
           thematicBreakPlugin(),
