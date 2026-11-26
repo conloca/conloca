@@ -583,6 +583,27 @@ describe('@conloca/astro-cms', () => {
       expect(loaded[0]).toContain(join('packages', 'cms-spa', 'src', 'main.tsx'));
       expect(loaded[0]).not.toContain("'@conloca/cms-spa/main'");
     });
+
+    it('should have Vite scan the editor source it imports, so a cold dev start does not reload the editor', async () => {
+      const updates = await collectConfigUpdates({ command: 'dev' });
+      const editorSource = resolve(import.meta.dir, '..', '..', 'cms-spa', 'src', 'main.tsx');
+
+      expect(existsSync(editorSource)).toBe(true);
+      expect(updates).toContainEqual(
+        expect.objectContaining({
+          vite: expect.objectContaining({ optimizeDeps: expect.objectContaining({ entries: [editorSource] }) }),
+        }),
+      );
+      // The scanner finds the editor's own dependencies; listing them by name resolves from the site root, which an
+      // isolated install does not let reach them.
+      expect(updates).not.toContainEqual(
+        expect.objectContaining({
+          vite: expect.objectContaining({
+            optimizeDeps: expect.objectContaining({ include: expect.arrayContaining(['@mdxeditor/editor']) }),
+          }),
+        }),
+      );
+    });
   });
 
   describe('workerd build fixes applied by the integration', () => {

@@ -53,6 +53,17 @@ export default defineConfig({
   vite: {
     // Generates the validators and form metadata in src/schemas/data.ts.
     plugins: [...schemaTypia()],
+    // The transform adds these imports at load time, after Vite's dependency scan, so name them here or the
+    // first editor visit on a cold cache reloads the page to bundle them. The internals follow the typia tags
+    // src/schemas/data.ts uses; a new tag adds another `typia/lib/internal/_*` import to list here.
+    optimizeDeps: {
+      include: [
+        'typia',
+        'typia/lib/internal/_isFormatEmail',
+        'typia/lib/internal/_isFormatUrl',
+        'typia/lib/internal/_validateReport',
+      ],
+    },
     // Monorepo development (not needed for published packages)
     server: {
       watch: {

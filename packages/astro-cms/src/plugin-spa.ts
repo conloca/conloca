@@ -1068,6 +1068,24 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
         // Only inject CMS admin routes and dev-specific config in dev mode
         if (command !== 'dev') return;
 
+        // The module the dev editor's virtual entry imports: a workspace
+        // checkout's source (for HMR), or else the registry install's built
+        // entry, which is also the fallback when the package cannot be resolved.
+        const editorFromSource = cmsSpaDir !== undefined && !isRegistryInstall(cmsSpaDir);
+        let cmsSpaEntry = '@conloca/cms-spa/main';
+        if (cmsSpaDir && editorFromSource) {
+          // Prefer the consumer-side symlink path when @conloca/cms-spa is
+          // linked in from another workspace (e.g. cross-repo `bun link`).
+          // Importing via the symlink path keeps `react`/`react-dom`
+          // resolving through the consumer's node_modules walk, which
+          // prevents duplicate React instances inside the CMS SPA.
+          // Same-workspace installs either don't expose this path or
+          // point at the same underlying file, so behavior and HMR
+          // are preserved.
+          const linkedSrcMainPath = join(astroRoot, 'node_modules', '@conloca', 'cms-spa', 'src', 'main.tsx');
+          cmsSpaEntry = existsSync(linkedSrcMainPath) ? linkedSrcMainPath : join(cmsSpaDir, 'src', 'main.tsx');
+        }
+
         // Pass options via Vite define for API routes
         updateConfig({
           vite: {
@@ -1097,8 +1115,11 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
             optimizeDeps: {
               // Exclude the puck config from optimization to avoid the outdated dep error
               exclude: [options.puckConfigPath],
-              // Pre-bundle ALL CMS dependencies upfront to prevent mid-session re-optimization
-              // which causes React dual-instance issues when Vite discovers new deps dynamically
+              // The editor loads through a virtual module the dep scanner cannot see, so Vite would find its
+              // dependencies on the first editor request and reload the page to re-bundle them. Hand the scanner
+              // the editor's source, whose imports resolve from cms-spa's own node_modules, or pre-bundle the
+              // registry install's built entry together with everything it imports.
+              ...(editorFromSource ? { entries: [cmsSpaEntry] } : {}),
               include: [
                 // React core - must be pre-bundled together
                 'react',
@@ -1106,24 +1127,8 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                 'react-dom/client',
                 'react/jsx-runtime',
                 'react/jsx-dev-runtime',
-                // CMS dependencies
-                '@mdxeditor/editor',
                 '@puckeditor/core',
-                '@tanstack/react-query',
-                '@tanstack/react-query-devtools',
-                'react-router-dom',
-                '@radix-ui/react-dialog',
-                '@radix-ui/react-select',
-                'lucide-react',
-                'clsx',
-                'tailwind-merge',
-                // Content processing
-                'yaml',
-                'nanoid',
-                'sort-keys',
-                // MDX processing
-                'remark-frontmatter',
-                'remark-gfm',
+                ...(editorFromSource ? [] : [cmsSpaEntry]),
               ],
             },
             plugins: [
@@ -1237,36 +1242,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                     );
                   }
                   if (id === RESOLVED_CMS_SPA_ENTRY) {
-                    // Detect whether cms-spa is a workspace checkout (import its
-                    // source for HMR) or a registry install (import its built
-                    // entry). Reuses `cmsSpaDir` resolved at plugin setup time.
-                    let cmsSpaImport: string;
-                    if (cmsSpaDir && !isRegistryInstall(cmsSpaDir)) {
-                      const realSrcMainPath = join(cmsSpaDir, 'src', 'main.tsx');
-                      // Prefer the consumer-side symlink path when @conloca/cms-spa is
-                      // linked in from another workspace (e.g. cross-repo `bun link`).
-                      // Importing via the symlink path keeps `react`/`react-dom`
-                      // resolving through the consumer's node_modules walk, which
-                      // prevents duplicate React instances inside the CMS SPA.
-                      // Same-workspace installs either don't expose this path or
-                      // point at the same underlying file, so behavior and HMR
-                      // are preserved.
-                      const linkedSrcMainPath = join(
-                        astroRoot,
-                        'node_modules',
-                        '@conloca',
-                        'cms-spa',
-                        'src',
-                        'main.tsx',
-                      );
-
-                      // Workspace mode: import source for HMR
-                      cmsSpaImport = `import '${existsSync(linkedSrcMainPath) ? linkedSrcMainPath : realSrcMainPath}';`;
-                    } else {
-                      // npm mode, and the fallback when the package cannot be
-                      // resolved: import the pre-built SPA mounting entry
-                      cmsSpaImport = "import '@conloca/cms-spa/main';";
-                    }
+                    const cmsSpaImport = `import '${cmsSpaEntry}';`;
 
                     return `
 // React refresh preamble first — it must be the first import, see its module
