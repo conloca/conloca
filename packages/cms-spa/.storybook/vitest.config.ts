@@ -45,6 +45,8 @@ export default defineConfig({
   optimizeDeps: { include: ['dompurify', 'yjs', 'diff', ...typiaRuntimeHelpers] },
   test: {
     name: 'storybook',
+    // Every worker is a browser frame; more than a few in parallel starve each other and time stories out.
+    maxWorkers: 4,
     browser: {
       enabled: true,
       provider: playwright({ launchOptions }),
