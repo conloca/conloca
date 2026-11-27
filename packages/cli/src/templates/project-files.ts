@@ -47,6 +47,17 @@ import { TtscCompiler } from 'ttsc';
 
 const project = fileURLToPath(new URL('./tsconfig.typia.json', import.meta.url));
 
+/** Where the Typia call sites live; ttsc compiling any other module is work for nothing. */
+const SCHEMAS = /[\\\\/]src[\\\\/]schemas[\\\\/]/;
+
+/** The plugin with its transform hook narrowed to the schema modules. */
+function onlySchemas(plugin) {
+  const transform = plugin.transform;
+  if (!transform) return plugin;
+  const hook = typeof transform === 'function' ? { handler: transform } : transform;
+  return { ...plugin, transform: { ...hook, filter: { ...hook.filter, id: SCHEMAS } } };
+}
+
 /**
  * Compiles the Typia call sites in src/schemas/ into generated validators and
  * JSON Schema metadata. Astro's content config and the CMS editor both load
@@ -60,10 +71,22 @@ export function schemaTypia() {
   new TtscCompiler({ tsconfig: project }).prepare();
   const plugins = ttsc({ project });
   return (Array.isArray(plugins) ? plugins : [plugins]).map((plugin) => {
-    const transform = plugin.transform;
-    if (!transform) return plugin;
-    const hook = typeof transform === 'function' ? { handler: transform } : transform;
-    return { ...plugin, transform: { ...hook, filter: { ...hook.filter, id: /[\\\\/]src[\\\\/]schemas[\\\\/]/ } } };
+    const { configResolved } = plugin;
+    if (typeof configResolved !== 'function') return onlySchemas(plugin);
+    return {
+      ...onlySchemas(plugin),
+      // ttsc adds an unfiltered transform to each dependency scan here, which made a dev server's first editor load
+      // run ttsc over every TypeScript file the scan reaches, the whole CMS editor included.
+      // shortcut: only Rolldown's scan (Vite 8, which Astro 7 runs) is narrowed; an esbuild scan (Vite 7) is not.
+      configResolved(config) {
+        configResolved.call(this, config);
+        for (const { optimizeDeps } of [config, ...Object.values(config.environments ?? {})]) {
+          const scan = optimizeDeps?.rolldownOptions;
+          if (!Array.isArray(scan?.plugins)) continue;
+          scan.plugins = scan.plugins.map((p) => (p?.name === 'ttsc-dependency-scan' ? onlySchemas(p) : p));
+        }
+      },
+    };
   });
 }
 `;

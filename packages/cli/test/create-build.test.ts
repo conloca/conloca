@@ -33,15 +33,19 @@ function freePort(): number {
   return port;
 }
 
+/** How long one request may go unanswered before it is dropped for a fresh one. */
+const ATTEMPT_MS = 5_000;
+
 /** Polls until the server answers, surfacing its own output when it never does. */
 async function waitForServer(server: Server, url: string, timeoutMs: number): Promise<Response> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline && server.exitCode === null) {
     try {
-      // Bounded by the deadline: a server that accepts the connection but never replies must not
-      // hold the loop open past it, or the test dies on its own timeout printing nothing useful.
-      return await fetch(url, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+      // Each attempt is bounded on its own: one request that hangs must not use up the whole deadline unretried.
+      const timeout = Math.max(1, Math.min(ATTEMPT_MS, deadline - Date.now()));
+      // oxlint-disable-next-line no-await-in-loop -- polling: each attempt starts only after the one before failed.
+      return await fetch(url, { signal: AbortSignal.timeout(timeout) });
     } catch (error) {
       last = error;
       await Bun.sleep(250);
@@ -185,4 +189,26 @@ describe('a created project', () => {
     expect(editor.status).toBe(200);
     expect(await editor.text()).toContain('<title>Conloca CMS</title>');
   }, 180_000);
+});
+
+describe('waitForServer', () => {
+  test('retries a request that hangs instead of waiting it out to the deadline', async () => {
+    let requests = 0;
+    // The first request is accepted and never answered; every later one is.
+    const hanging = Bun.serve({
+      port: 0,
+      // Bun would otherwise close the hung connection after 10 s, a rescue a real dev server never gives.
+      idleTimeout: 0,
+      fetch: () => (++requests === 1 ? new Promise<Response>(() => {}) : new Response('up')),
+    });
+    const server: Server = Bun.spawn(['sleep', '60'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    try {
+      const response = await waitForServer(server, `http://127.0.0.1:${hanging.port}/`, 3 * ATTEMPT_MS);
+      expect(await response.text()).toBe('up');
+      expect(requests).toBe(2);
+    } finally {
+      server.kill();
+      await hanging.stop(true);
+    }
+  }, 30_000);
 });

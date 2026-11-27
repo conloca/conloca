@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { type DataSchemasWiring, wireDataSchemas } from '../src/lib/connect/data-schemas.js';
@@ -275,6 +275,44 @@ function stubPackage(main: string, source: string) {
   };
 }
 
+const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
+/** The example site's install, which carries the real @ttsc/unplugin the scaffold uses. */
+const EXAMPLE_NODE_MODULES = join(REPO_ROOT, 'example', 'website-with-cms', 'node_modules');
+
+type TransformHook = ((code: string, id: string) => void) | { filter?: { id?: RegExp } };
+
+/** The parts of a ttsc Vite or Rolldown plugin these tests read. */
+interface TtscPlugin {
+  name: string;
+  transform?: TransformHook;
+  configResolved?: (this: { meta: { rolldownVersion: string } }, config: ResolvedConfig) => void;
+}
+
+interface OptimizeDeps {
+  rolldownOptions?: { plugins?: TtscPlugin[] };
+}
+
+interface ResolvedConfig {
+  command: 'serve';
+  root: string;
+  resolve: { alias: never[] };
+  server: { watch: object };
+  build: object;
+  optimizeDeps: OptimizeDeps;
+  environments: { client: { optimizeDeps: OptimizeDeps } };
+}
+
+/** The plugins whose transform Vite or Rolldown calls for `id`: a hook's `filter.id` decides, as it does there. */
+function transformersOf(plugins: TtscPlugin[], id: string): string[] {
+  return plugins
+    .filter(({ transform }) => {
+      if (transform === undefined) return false;
+      if (typeof transform === 'function') return true;
+      return transform.filter?.id?.test(id) ?? true;
+    })
+    .map(({ name }) => name);
+}
+
 describe('typia-vite.mjs', () => {
   test("builds ttsc's plugins before handing Vite the transform, so a cold cache cannot outlast Astro's 60 s module load", async () => {
     // Stand-ins for ttsc and @ttsc/unplugin that record the order they are called in.
@@ -297,6 +335,47 @@ describe('typia-vite.mjs', () => {
     expect(calls).toEqual([
       ['prepare', tsconfig],
       ['plugin', tsconfig],
+    ]);
+  });
+
+  test('hands ttsc only the schema modules, in the dependency scan as in the transform', async () => {
+    // The real @ttsc/unplugin, borrowed from the example's install; only ttsc's slow prepare() is stood in for.
+    await makeSite({
+      'typia-vite.mjs': TYPIA_VITE_TEMPLATE,
+      ...stubPackage('ttsc', 'export class TtscCompiler { prepare() { return []; } }'),
+    });
+    await mkdir(join(dir, 'node_modules', '@ttsc'));
+    await symlink(
+      join(EXAMPLE_NODE_MODULES, '@ttsc', 'unplugin'),
+      join(dir, 'node_modules', '@ttsc', 'unplugin'),
+      'dir',
+    );
+    const { schemaTypia } = await import(join(dir, 'typia-vite.mjs'));
+    const plugins: TtscPlugin[] = schemaTypia();
+
+    // A dev server's resolved config: ttsc installs its dependency-scan plugin into each optimizeDeps here.
+    const config: ResolvedConfig = {
+      command: 'serve',
+      root: dir,
+      resolve: { alias: [] },
+      server: { watch: {} },
+      build: {},
+      optimizeDeps: {},
+      environments: { client: { optimizeDeps: {} } },
+    };
+    for (const plugin of plugins) plugin.configResolved?.call({ meta: { rolldownVersion: '1.0.0' } }, config);
+    const all = [
+      ...plugins,
+      ...(config.optimizeDeps.rolldownOptions?.plugins ?? []),
+      ...(config.environments.client.optimizeDeps.rolldownOptions?.plugins ?? []),
+    ];
+
+    expect(transformersOf(all, join(REPO_ROOT, 'packages', 'cms-spa', 'src', 'main.tsx'))).toEqual([]);
+    expect(transformersOf(all, join(dir, 'src', 'puck.config.tsx'))).toEqual([]);
+    expect(transformersOf(all, join(dir, 'src', 'schemas', 'data.ts'))).toEqual([
+      'ttsc-unplugin',
+      'ttsc-dependency-scan',
+      'ttsc-dependency-scan',
     ]);
   });
 });
