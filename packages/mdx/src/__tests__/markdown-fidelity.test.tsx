@@ -2,7 +2,18 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { ListItemNode } from '@lexical/list';
 import { type MDXEditorMethods, type RealmPlugin, realmPlugin, rootEditor$ } from '@mdxeditor/editor';
 import { cleanup, render, waitFor } from '@testing-library/react';
-import { $copyNode, $createTextNode, $getRoot, $isTextNode, $nodesOfType, type LexicalEditor } from 'lexical';
+import {
+  $copyNode,
+  $createTextNode,
+  $getRoot,
+  $isElementNode,
+  $isTextNode,
+  $nodesOfType,
+  getNearestEditorFromDOMNode,
+  KEY_TAB_COMMAND,
+  type LexicalEditor,
+  type LexicalNode,
+} from 'lexical';
 import { createRef } from 'react';
 import { MDXEditor } from '../index.js';
 import { LinkDefinitionNode } from '../markdown-fidelity/LinkDefinitionNode.js';
@@ -286,5 +297,62 @@ describe('the end of the body', () => {
       $getRoot().clear();
     });
     expect(output).toBe('');
+  });
+});
+
+/** How many blocks in `node`, itself included, are indented. */
+const $indented = (node: LexicalNode): number =>
+  $isElementNode(node)
+    ? Number(node.getIndent() > 0) + node.getChildren().reduce((sum, child) => sum + $indented(child), 0)
+    : 0;
+const $startOfBlock = (index: number) => () => $getRoot().getChildAtIndex(index)?.selectStart();
+const $startOfItem = (text: string) => () => {
+  const item = $nodesOfType(ListItemNode).find((node) => node.getTextContent() === text);
+  if (!item) throw new Error(`no list item reads ${text}`);
+  item.selectStart();
+};
+
+/**
+ * Opens `markdown`, puts the caret where `$place` does in its editor `which` (0 the page, then each component body's)
+ * and presses Tab. Returns how many more of that editor's blocks are indented than before, and the saved markdown.
+ */
+async function tab(markdown: string, $place: () => void, which = 0) {
+  const ref = createRef<MDXEditorMethods>();
+  const { container } = render(<MDXEditor ref={ref} value={markdown} onChange={() => {}} />);
+  const editor = await waitFor(() => {
+    const found = getNearestEditorFromDOMNode(container.querySelectorAll('[contenteditable="true"]')[which] ?? null);
+    if (!found) throw new Error(`no editor ${which}`);
+    return found;
+  });
+  const $count = () => editor.getEditorState().read(() => $indented($getRoot()));
+  editor.update($place, { discrete: true });
+  const before = $count();
+  editor.dispatchCommand(KEY_TAB_COMMAND, new KeyboardEvent('keydown', { key: 'Tab' }));
+  await Bun.sleep(0);
+  return { indented: $count() - before, markdown: ref.current?.getMarkdown() };
+}
+
+describe('Tab at the start of a block', () => {
+  // Markdown has no indented paragraph: the editor would show one that is never saved, so undo has no step for it.
+  test.each([
+    ['a paragraph', 'First.\n\nSecond.'],
+    ['a heading', 'First.\n\n## Second'],
+    ['a quote', 'First.\n\n> Second'],
+  ])('leaves %s unindented', async (_name, input) => {
+    expect(await tab(input, $startOfBlock(1))).toEqual({ indented: 0, markdown: input });
+  });
+  test('leaves a paragraph in a component body unindented', async () => {
+    const input = '<Callout>\n  First.\n\n  Second.\n</Callout>';
+    expect(await tab(input, $startOfBlock(1), 1)).toEqual({ indented: 0, markdown: input });
+  });
+  test('still nests a list item under the one above it', async () => {
+    expect((await tab('- one\n- two', $startOfItem('two'))).markdown).toBe('- one\n  - two');
+  });
+  // Markdown nests an item under the one above it: the first item of a list has none to nest under.
+  test.each([
+    ['a list', '- one\n- two', 'one'],
+    ['a nested list', '- one\n  - two\n  - three', 'two'],
+  ])('leaves the first item of %s where it is', async (_name, input, item) => {
+    expect(await tab(input, $startOfItem(item))).toEqual({ indented: 0, markdown: input });
   });
 });

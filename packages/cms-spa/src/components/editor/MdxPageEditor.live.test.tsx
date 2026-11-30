@@ -432,6 +432,22 @@ describe('MdxPageEditor bound to a shared doc', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  // Markdown has no indented paragraph, so an indent Tab made showed on screen only: nothing was written for Undo to
+  // take back, and Undo took back the edit before it instead.
+  it('Tab at the start of a paragraph shows nothing the shared doc lacks, and Undo then takes back the last edit', async () => {
+    const { editor, root } = await openLive('a\n\nb\n');
+    typeAtEnd(editor, 'z');
+    await waitFor(() => expect(body().toJSON()).toBe('a\n\nbz\n'));
+    editor.update(() => $getRoot().getFirstChild()?.selectStart(), { discrete: true });
+    fireEvent.keyDown(root, { key: 'Tab' });
+    await nextFrame();
+    const indents = () => [...root.querySelectorAll('p')].map((p) => p.style.paddingInlineStart);
+    expect(indents()).toEqual(['', '']);
+    editor.dispatchCommand(UNDO_COMMAND, undefined);
+    await waitFor(() => expect(body().toJSON()).toBe('a\n\nb\n'));
+    expect(indents()).toEqual(['', '']);
+  });
+
   it("keeps a paragraph's source line endings through local and remote edits, still shown as spaces", async () => {
     const { editor, root } = await openLive('First line\nsecond line.\n\nb\n');
     typeAtEnd(editor, 'z');
