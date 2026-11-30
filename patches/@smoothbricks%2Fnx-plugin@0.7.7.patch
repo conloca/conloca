@@ -1,3 +1,24 @@
+diff --git a/dist/managed-files/ci-workflow.js b/dist/managed-files/ci-workflow.js
+index 55c6bd8c1df158bcd0e15c7a417df3177d8fe8b0..45164833247b8c81b3cb237eda69533c4b3a3d0a 100644
+--- a/dist/managed-files/ci-workflow.js
++++ b/dist/managed-files/ci-workflow.js
+@@ -383,6 +383,7 @@ function yamlLinesForStep(step, options) {
+                 '          key: ${{ runner.os }}-${{ runner.arch }}-nx-db-v1-${{ github.sha }}',
+             ];
+         case CiWorkflowStepKind.UploadTraceDbs:
++            // Diagnostic transport must not fail otherwise successful validation.
+             return artifactStepLines(options.actionsProvider, step.name, 'upload', [
+                 'name: trace-results-${{ github.run_id }}',
+                 'path: |',
+@@ -392,7 +393,7 @@ function yamlLinesForStep(step, options) {
+                 'if-no-files-found: ignore',
+                 'retention-days: 14',
+                 'include-hidden-files: true',
+-            ], 'always()');
++            ], 'always()').concat('        continue-on-error: true');
+         case CiWorkflowStepKind.SaveNixDevenv:
+             return [
+                 `      - name: ${step.name}`,
 diff --git a/dist/managed-files/publish-workflow.js b/dist/managed-files/publish-workflow.js
 index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda68959c0c767 100644
 --- a/dist/managed-files/publish-workflow.js
@@ -43,3 +64,24 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
      }
      lines.push('', '      # --- Cleanup ------------------------------------------------------------', '', `      # Step ${stepNumber}`, '      - name: 🧹 Cleanup and cache Nix/devenv', '        if: always()', '        uses: ./.github/actions/save-nix-devenv', '        with:', `          devenv-cache-hit: ${githubExpression('steps.setup.outputs.devenv-cache-hit')}`);
      return lines.join('\n').trimEnd();
+diff --git a/src/managed-files/ci-workflow.ts b/src/managed-files/ci-workflow.ts
+index 0d1c2657e74071146f8768ac7aa5def59f8c516f..2472e68e1789d0b2dcda057c5f04982757bae6d8 100644
+--- a/src/managed-files/ci-workflow.ts
++++ b/src/managed-files/ci-workflow.ts
+@@ -555,6 +555,7 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
+         '          key: ${{ runner.os }}-${{ runner.arch }}-nx-db-v1-${{ github.sha }}',
+       ];
+     case CiWorkflowStepKind.UploadTraceDbs:
++      // Diagnostic transport must not fail otherwise successful validation.
+       return artifactStepLines(
+         options.actionsProvider,
+         step.name,
+@@ -570,7 +571,7 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
+           'include-hidden-files: true',
+         ],
+         'always()',
+-      );
++      ).concat('        continue-on-error: true');
+     case CiWorkflowStepKind.SaveNixDevenv:
+       return [
+         `      - name: ${step.name}`,
