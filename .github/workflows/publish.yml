@@ -34,7 +34,96 @@ defaults:
     working-directory: tooling/direnv
 
 jobs:
+  release-validation:
+    name: Validate release
+    runs-on:
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      fromJSON('["nixos-latest-x64","self-hosted"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      projects: ${{ steps.plan.outputs.projects }}
+    env:
+      LMAO_GIT_REVISION: ${{ github.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # --- Setup --------------------------------------------------------------
+
+      # Step 1: GitHub adds "Set up job" automatically
+      # Step 2
+      - name: 📥 Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Step 3. Composite action internals do not affect top-level job step
+      # anchors; update these comments if top-level steps move.
+      - name: 🧱 Setup Nix/devenv
+        id: setup
+        uses: ./.github/actions/setup-devenv
+
+      # Step 4
+      - name: 🤖 Configure release author
+        run:
+          git config user.name "github-actions[bot]" && git config user.email
+          "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # Step 5
+      - name: 🧭 Plan release
+        id: plan
+        env:
+          SMOO_RELEASE_PROJECTS: ${{ inputs.projects }}
+        run:
+          smoo release version --bump "${{ inputs.bump }}" --projects "$SMOO_RELEASE_PROJECTS" --dry-run "true"
+          --github-output "$GITHUB_OUTPUT"
+
+      # --- Validation ---------------------------------------------------------
+
+      # setup-devenv controls runner cache isolation. Nx may reuse results with
+      # matching task hashes inside the configured runner cache scope.
+
+      # Step 6
+      - name: ✅ Check managed monorepo files (${{ steps.plan.outputs.mode }})
+        if: steps.plan.outputs.mode != 'none'
+        run: smoo monorepo check --warn
+
+      # Step 7
+      - name: 🔍 Lint (${{ steps.plan.outputs.mode }})
+        if: steps.plan.outputs.mode != 'none'
+        run: smoo github-ci nx-run-many --targets lint --projects "${{ steps.plan.outputs.projects }}"
+
+      # Step 8
+      - name: 🧪 Unit Tests (${{ steps.plan.outputs.mode }})
+        if: steps.plan.outputs.mode != 'none'
+        run: smoo github-ci nx-run-many --targets test --projects "${{ steps.plan.outputs.projects }}"
+
+      # Step 9
+      - name: 📎 Upload trace DBs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: validation-trace-results-${{ github.run_id }}
+          path: packages/*/.cache/lmao/trace-results.db*
+          if-no-files-found: ignore
+          retention-days: 14
+          include-hidden-files: true
+
+      # --- Cleanup ------------------------------------------------------------
+
+      # Step 10
+      - name: 🧹 Cleanup and cache Nix/devenv
+        # success() is default; always() still saves GH Nix cache after a red job.
+        if: always()
+        uses: ./.github/actions/save-nix-devenv
+        with:
+          devenv-cache-hit: ${{ steps.setup.outputs.devenv-cache-hit }}
+
   publish:
+    needs: release-validation
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -49,6 +138,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          ref: ${{ github.sha }}
           # smoo publish and pending-release repair push release refs.
           persist-credentials: true
 
@@ -69,6 +159,12 @@ jobs:
         run: smoo release repair-pending --dry-run "${{ inputs.dry_run }}"
 
       # Step 6
+      - name: Require successful release validation
+        env:
+          VALIDATION_RESULT: ${{ needs.release-validation.result }}
+        run: test "$VALIDATION_RESULT" = "success"
+
+      # Step 7
       - name: 🧭 Plan release
         id: plan
         env:
@@ -77,27 +173,26 @@ jobs:
           smoo release version --bump "${{ inputs.bump }}" --projects "$SMOO_RELEASE_PROJECTS" --dry-run "true"
           --github-output "$GITHUB_OUTPUT"
 
+      # Step 8
+      - name: Confirm validated source and release plan
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          VALIDATED_PROJECTS: ${{ needs.release-validation.outputs.projects }}
+          PLANNED_PROJECTS: ${{ steps.plan.outputs.projects }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$VALIDATED_PROJECTS" = "$PLANNED_PROJECTS"
+
       # --- Validation ---------------------------------------------------------
 
-      # Release validation intentionally does not restore persisted Nx task
-      # cache. Nx may reuse tasks produced earlier in this same job, but publish
-      # never relies on task outputs restored from CI cache. version runs before
-      # validation so the commit completed below is the commit that was checked.
+      # setup-devenv controls runner cache isolation. Nx may reuse results with
+      # matching task hashes inside the configured runner cache scope.
 
-      # Step 7
+      # Step 9
       - name: ✅ Check managed monorepo files (${{ steps.plan.outputs.mode }})
         if: steps.plan.outputs.mode != 'none'
         run: smoo monorepo check --warn
-
-      # Step 8
-      - name: 🔍 Lint (${{ steps.plan.outputs.mode }})
-        if: steps.plan.outputs.mode != 'none'
-        run: smoo github-ci nx-run-many --targets lint --projects "${{ steps.plan.outputs.projects }}"
-
-      # Step 9
-      - name: 🧪 Unit Tests (${{ steps.plan.outputs.mode }})
-        if: steps.plan.outputs.mode != 'none'
-        run: smoo github-ci nx-run-many --targets test --projects "${{ steps.plan.outputs.projects }}"
 
       # Step 10
       - name: 🔢 Version release

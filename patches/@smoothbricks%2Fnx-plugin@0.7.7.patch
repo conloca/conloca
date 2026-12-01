@@ -1,8 +1,107 @@
 diff --git a/dist/managed-files/publish-workflow.js b/dist/managed-files/publish-workflow.js
-index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda68959c0c767 100644
+index 42dfce12b6596c37fcc8e11a641fe4c5be085619..383bc56e347e5b61627186b0094f42523bc7f1f2 100644
 --- a/dist/managed-files/publish-workflow.js
 +++ b/dist/managed-files/publish-workflow.js
-@@ -328,7 +328,7 @@ on:
+@@ -3,7 +3,7 @@ import { isMap, isScalar, parseDocument } from 'yaml';
+ import { LINUX_PLATFORM_TARGET_GLOBS, MACOS_PLATFORM_TARGET_GLOBS, RELEASE_CONFIGURATION, } from '../platform-targets.js';
+ import { isSmoothBricksCodebasePackageName } from '../workspace-package-policy.js';
+ import { artifactStepLines, CiWorkflowStepKind, cargoCredentialJobEnvLines, cargoCredentialStepLines, deployStepSecretEnvLines, githubActionPins, remoteCacheJobEnvLines, sourceCheckoutsStepLines, TRACE_DB_ARTIFACT_GLOB, } from './ci-workflow.js';
+-import { GITHUB_HOSTED_LINUX_RUNNER, renderRunsOnLine } from './github-runs-on.js';
++import { GITHUB_HOSTED_LINUX_RUNNER, isNixosRunner, renderRunsOnLine } from './github-runs-on.js';
+ /**
+  * Carried by every step that builds what ships: the build aggregate and each
+  * platform leg. Lint and unit tests keep the default configuration, cargo's
+@@ -287,9 +287,87 @@ export function renderPublishWorkflowYaml(options = {}) {
+         (skipsPublishHandoff(options) && options.platformProducer !== undefined)) {
+         return `${renderPublishWorkflowHeader(options)}${renderSingleJobPublishWorkflowSteps(definePublishWorkflow(options).steps, options)}`;
+     }
+-    return `${renderPublishWorkflowHeader(options)}${renderPublishWorkflowSteps(definePublishWorkflow(options).steps, options)}`;
++    // A split needs one exact source revision. Sibling checkouts may follow mutable
++  // refs, so retain their existing single-job validation and publishing path.
++  if (options.actionsProvider !== 'forgejo' && isNixosRunner(options.runsOn) && !options.sourceCheckouts?.length) {
++    return renderValidatedPublishWorkflowYaml(options);
++  }
++  return `${renderPublishWorkflowHeader(options)}${renderPublishWorkflowSteps(definePublishWorkflow(options).steps, options)}`;
+ }
+-function renderPublishWorkflowHeader(options) {
++/** Validate the dispatch source on owned runners; keep npm's provenance transaction hosted. */
++function renderValidatedPublishWorkflowYaml(options) {
++  const steps = definePublishWorkflow(options).steps;
++  const validationKinds = new Set([
++    PublishWorkflowStepKind.Checkout,
++    PublishWorkflowStepKind.SourceCheckouts,
++    PublishWorkflowStepKind.CargoCredentials,
++    PublishWorkflowStepKind.SetupDevenv,
++    PublishWorkflowStepKind.ConfigureReleaseAuthor,
++    PublishWorkflowStepKind.BuildNxVersionActions,
++    PublishWorkflowStepKind.PlanRelease,
++    PublishWorkflowStepKind.CheckManagedMonorepoFiles,
++    PublishWorkflowStepKind.Lint,
++    PublishWorkflowStepKind.UnitTests,
++    PublishWorkflowStepKind.UploadTraceDbs,
++    PublishWorkflowStepKind.SaveNixDevenv,
++  ]);
++  const validationSteps = numberWorkflowSteps(steps.filter((step) => validationKinds.has(step.kind)));
++  const validationContent = renderPublishWorkflowSteps(validationSteps, { ...options, release: false }).replace(
++    '          fetch-depth: 0\n',
++    `          fetch-depth: 0\n          ref: ${githubExpression('github.sha')}\n`,
++  ).replace('name: trace-results-', 'name: validation-trace-results-');
++  const validationJob = `  release-validation:
++    name: Validate release
++${renderRunsOnLine(options.runsOn)}
++    timeout-minutes: 45
++    permissions:
++      contents: read
++    outputs:
++      projects: ${githubExpression('steps.plan.outputs.projects')}
++    env:
++      LMAO_GIT_REVISION: ${githubExpression('github.sha')}
++      GH_TOKEN: ${githubExpression('github.token')}${remoteCacheJobEnv(options)}${cargoCredentialsJobEnv(options)}${privateNpmInstallJobEnv(options)}
++    steps:
++${validationContent}
++`;
++  const publishSteps = numberWorkflowSteps(steps.filter((step) =>
++    step.kind !== PublishWorkflowStepKind.Lint && step.kind !== PublishWorkflowStepKind.UnitTests,
++  ));
++  let offset = 0;
++  const content = publishSteps.map((step) => {
++    let rendered = renderPublishWorkflowSteps([{ ...step, number: step.number + offset }], options);
++    if (step.kind === PublishWorkflowStepKind.Checkout) {
++      rendered = rendered.replace('          fetch-depth: 0\n', `          fetch-depth: 0\n          ref: ${githubExpression('github.sha')}\n`);
++    }
++    if (step.kind === PublishWorkflowStepKind.RepairPendingReleases) {
++      offset += 1;
++      return `${rendered}
++      # Step ${step.number + offset}
++      - name: Require successful release validation
++        env:
++          VALIDATION_RESULT: ${githubExpression('needs.release-validation.result')}
++        run: test "$VALIDATION_RESULT" = "success"
++`;
++    }
++    if (step.kind !== PublishWorkflowStepKind.PlanRelease) return rendered;
++    offset += 1;
++    return `${rendered}
++      # Step ${step.number + offset}
++      - name: Confirm validated source and release plan
++        env:
++          EXPECTED_SHA: ${githubExpression('github.sha')}
++          VALIDATED_PROJECTS: ${githubExpression('needs.release-validation.outputs.projects')}
++          PLANNED_PROJECTS: ${githubExpression('steps.plan.outputs.projects')}
++        run: |
++          set -euo pipefail
++          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
++          test "$VALIDATED_PROJECTS" = "$PLANNED_PROJECTS"
++`;
++  }).join('\n');
++  return `${renderPublishWorkflowHeader(options, validationJob)}${content}`;
++}
++
++function renderPublishWorkflowHeader(options, validationJob = '') {
+     const dryRunDescription = options.release === false
+         ? 'Skip the deploy and report what would run.'
+         : 'Run release commands without writing versions, tags, publishes, or GitHub Releases.';
+@@ -328,7 +406,7 @@ on:
          default: false${deployInput}
  
  permissions:
@@ -11,7 +110,31 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
    id-token: write
  
  concurrency:
-@@ -538,11 +538,10 @@ function tagReleaseStepLines(name) {
+@@ -340,8 +418,8 @@ defaults:
+     working-directory: tooling/direnv
+ 
+ jobs:
+-  publish:
+-${options.release === false ? renderRunsOnLine(options.runsOn) : publishJobRunsOnLine(options)}
++${validationJob}  publish:
++${validationJob ? `    needs: release-validation\n    if: ${githubExpression('!cancelled()')}\n` : ''}${options.release === false ? renderRunsOnLine(options.runsOn) : publishJobRunsOnLine(options)}
+     timeout-minutes: ${options.platformTargetGlobs?.length ? 90 : 45}
+     env:
+       LMAO_GIT_REVISION: ${githubExpression('github.sha')}
+@@ -367,10 +445,8 @@ function sectionLinesBefore(step) {
+         return [
+             '      # --- Validation ---------------------------------------------------------',
+             '',
+-            '      # Release validation intentionally does not restore persisted Nx task',
+-            '      # cache. Nx may reuse tasks produced earlier in this same job, but publish',
+-            '      # never relies on task outputs restored from CI cache. version runs before',
+-            '      # validation so the commit completed below is the commit that was checked.',
++            '      # setup-devenv controls runner cache isolation. Nx may reuse results with',
++            '      # matching task hashes inside the configured runner cache scope.',
+             '',
+         ];
+     }
+@@ -538,11 +614,10 @@ function tagReleaseStepLines(name) {
  }
  function deployProductionStep(step, options) {
      const conditionLines = step.condition === 'deploy-production-standalone'
@@ -25,7 +148,7 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
          ];
      return [
          `      - name: ${step.name}`,
-@@ -716,7 +715,7 @@ ${renderMacosPlatformSteps(options)}
+@@ -716,7 +791,7 @@ ${renderMacosPlatformSteps(options)}
  ${publishJobRunsOnLine(options)}
      timeout-minutes: 45
      permissions:
@@ -34,7 +157,7 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
        id-token: write
      env:
        LMAO_GIT_REVISION: ${githubExpression('github.sha')}
-@@ -897,7 +896,7 @@ function renderFinalLinuxPublishSteps(options) {
+@@ -897,7 +972,7 @@ function renderFinalLinuxPublishSteps(options) {
          ]
          : []), ...macosPlatformArtifactNames(options).map((name) => `          "${githubExpression('runner.temp')}/publish-artifacts/${name}/current"`), `          --bump "${githubExpression('inputs.bump')}" --dry-run "${githubExpression('inputs.dry_run')}"`);
      if (options.deploy === true) {
@@ -43,3 +166,375 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
      }
      lines.push('', '      # --- Cleanup ------------------------------------------------------------', '', `      # Step ${stepNumber}`, '      - name: 🧹 Cleanup and cache Nix/devenv', '        if: always()', '        uses: ./.github/actions/save-nix-devenv', '        with:', `          devenv-cache-hit: ${githubExpression('steps.setup.outputs.devenv-cache-hit')}`);
      return lines.join('\n').trimEnd();
+diff --git a/src/managed-files/publish-validation.test.mjs b/src/managed-files/publish-validation.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b595fc1069ccfd1cf4c1c2d09387ca8c928f20e
+--- /dev/null
++++ b/src/managed-files/publish-validation.test.mjs
+@@ -0,0 +1,239 @@
++import { describe, expect, it } from 'bun:test';
++import { execFileSync, spawnSync } from 'node:child_process';
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { pathToFileURL } from 'node:url';
++import { renderPublishWorkflowYaml } from '../../dist/managed-files/publish-workflow.js';
++
++function workflow(options = {}) {
++  return Bun.YAML.parse(renderPublishWorkflowYaml(options));
++}
++const owned = { runsOn: ['nixos-latest-x64', 'self-hosted'] };
++
++describe('release validation runner boundary', () => {
++  it('moves required source validation to the configured owned runner', () => {
++    const { jobs } = workflow(owned);
++    expect(jobs['release-validation']['runs-on']).toContain('nixos-latest-x64');
++    expect(jobs['release-validation'].permissions).toEqual({ contents: 'read' });
++    expect(jobs['release-validation']).not.toHaveProperty('continue-on-error');
++    const steps = jobs['release-validation'].steps;
++    expect(steps.find((s) => s.uses?.startsWith('actions/checkout@')).with).toMatchObject({
++      ref: '${{ github.sha }}',
++      'persist-credentials': false,
++    });
++    for (const kind of ['lint', 'test']) {
++      const step = steps.find((s) => s.run?.includes(`--targets ${kind} `));
++      expect(step).toBeDefined();
++      expect(step).not.toHaveProperty('continue-on-error');
++    }
++    const commands = steps.map((s) => s.run ?? '').join('\n');
++    expect(commands).not.toContain('release repair-pending');
++    expect(commands).not.toContain('release tag');
++    expect(commands).not.toContain('release publish');
++    expect(commands).toContain('--dry-run "true"');
++  });
++
++  it('keeps publishing hosted and refuses unvalidated source or release selection', () => {
++    const { jobs, permissions } = workflow(owned);
++    const publish = jobs.publish;
++    expect(publish['runs-on']).toBe('ubuntu-latest');
++    expect(publish.needs).toBe('release-validation');
++    expect(permissions['id-token']).toBe('write');
++    const steps = publish.steps;
++    expect(steps.some((s) => s.run?.includes('--targets lint '))).toBe(false);
++    expect(steps.some((s) => s.run?.includes('--targets test '))).toBe(false);
++    const guard = steps.find((s) => s.name === 'Confirm validated source and release plan');
++    expect(guard.env).toMatchObject({
++      EXPECTED_SHA: '${{ github.sha }}',
++      VALIDATED_PROJECTS: '${{ needs.release-validation.outputs.projects }}',
++      PLANNED_PROJECTS: '${{ steps.plan.outputs.projects }}',
++    });
++    expect(guard.run).toContain('git rev-parse HEAD');
++    expect(guard.run).toContain('"$VALIDATED_PROJECTS" = "$PLANNED_PROJECTS"');
++    expect(guard).not.toHaveProperty('continue-on-error');
++    const guardIndex = steps.indexOf(guard);
++    const versionIndex = steps.findIndex((s) => s.id === 'version');
++    const buildIndex = steps.findIndex((s) => s.run?.includes('--targets build '));
++    const publishIndex = steps.findIndex((s) => s.run?.startsWith('smoo release publish '));
++    expect(guardIndex).toBeGreaterThan(steps.findIndex((s) => s.id === 'plan'));
++    expect(versionIndex).toBeGreaterThan(guardIndex);
++    expect(buildIndex).toBeGreaterThan(versionIndex);
++    expect(publishIndex).toBeGreaterThan(buildIndex);
++    expect(steps.find((s) => s.run?.startsWith('smoo release repair-pending '))).toBeDefined();
++    expect(steps.find((s) => s.run?.startsWith('smoo release tag '))).toBeDefined();
++  });
++
++  it.each([
++    { sourceMatches: true, planMatches: true, status: 0 },
++    { sourceMatches: false, planMatches: true, status: 1 },
++    { sourceMatches: true, planMatches: false, status: 1 },
++  ])('enforces source and selection at runtime: %j', ({ sourceMatches, planMatches, status }) => {
++    const guard = workflow(owned).jobs.publish.steps.find(
++      (s) => s.name === 'Confirm validated source and release plan'
++    );
++    const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' });
++    expect(head.status).toBe(0);
++    const result = spawnSync('bash', ['-c', guard.run], {
++      encoding: 'utf8',
++      env: {
++        ...process.env,
++        EXPECTED_SHA: sourceMatches ? head.stdout.trim() : '0'.repeat(40),
++        VALIDATED_PROJECTS: 'package-a,package-b',
++        PLANNED_PROJECTS: planMatches ? 'package-a,package-b' : 'package-a,package-c',
++      },
++    });
++    expect(result.status).toBe(status);
++  });
++
++  it('keeps mutable sibling inputs in the original single-job transaction', () => {
++    for (const ref of [undefined, 'main', 'a'.repeat(40)]) {
++      const { jobs } = workflow({
++        ...owned,
++        sourceCheckouts: [{ repository: 'https://github.com/example/sibling.git', path: '../sibling', ref }],
++      });
++      expect(jobs).not.toHaveProperty('release-validation');
++      expect(jobs.publish).not.toHaveProperty('needs');
++      expect(jobs.publish.steps.some((s) => s.run?.includes('--targets lint '))).toBe(true);
++      expect(jobs.publish.steps.some((s) => s.run?.includes('--targets test '))).toBe(true);
++    }
++  });
++
++  it('repairs an interrupted release before refusing a failed current-source validation', () => {
++    const { jobs } = workflow(owned);
++    const publish = jobs.publish;
++    expect(publish.if).toBe('${{ !cancelled() }}');
++    const steps = publish.steps;
++    const repair = steps.findIndex((s) => s.run?.startsWith('smoo release repair-pending '));
++    const gate = steps.findIndex((s) => s.name === 'Require successful release validation');
++    expect(gate).toBe(repair + 1);
++    expect(gate).toBeLessThan(steps.findIndex((s) => s.id === 'plan'));
++    expect(steps[gate].env.VALIDATION_RESULT).toBe('${{ needs.release-validation.result }}');
++    for (const result of ['success', 'failure', 'skipped', 'cancelled']) {
++      expect(
++        spawnSync('bash', ['-c', steps[gate].run], {
++          env: { ...process.env, VALIDATION_RESULT: result },
++        }).status
++      ).toBe(result === 'success' ? 0 : 1);
++    }
++    const validationTrace = jobs['release-validation'].steps.find((s) =>
++      s.uses?.startsWith('actions/upload-artifact@')
++    );
++    const publishTrace = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
++    expect(validationTrace.with.name).not.toBe(publishTrace.with.name);
++  });
++
++  it('keeps remote-tip recovery and refuses a new release after repair advances the source', async () => {
++    const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
++    const { releaseRepairPending } = await import(
++      pathToFileURL(join(root, 'tooling/node_modules/@smoothbricks/cli/dist/release/index.js')).href
++    );
++    const temporary = mkdtempSync(join(tmpdir(), 'publisher-repair-source-'));
++    const work = join(temporary, 'work');
++    const remote = join(temporary, 'remote.git');
++    // Disposable local fixtures only: no hosted API, registry request or package publish occurs.
++    const values = {
++      GIT_CONFIG_GLOBAL: '/dev/null',
++      GIT_CONFIG_SYSTEM: '/dev/null',
++      GIT_AUTHOR_NAME: 'Fixture',
++      GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
++      GIT_COMMITTER_NAME: 'Fixture',
++      GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
++      GITHUB_REF_NAME: 'main',
++      GITHUB_STEP_SUMMARY: undefined,
++    };
++    const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
++    const git = (args, input) => execFileSync('git', args, { cwd: work, input, encoding: 'utf8' }).trim();
++    try {
++      for (const [key, value] of Object.entries(values)) {
++        if (value === undefined) delete process.env[key];
++        else process.env[key] = value;
++      }
++      mkdirSync(join(work, 'packages', 'sample'), { recursive: true });
++      execFileSync('git', ['init', '--bare', '--initial-branch', 'main', remote]);
++      git(['init', '--initial-branch', 'main']);
++      const repository = 'https://github.com/example/release-fixture';
++      writeFileSync(
++        join(work, 'package.json'),
++        JSON.stringify({
++          name: 'release-fixture',
++          version: '0.0.0',
++          private: true,
++          repository,
++          workspaces: ['packages/*'],
++        })
++      );
++      writeFileSync(
++        join(work, 'packages/sample/package.json'),
++        JSON.stringify({
++          name: '@example/sample',
++          version: '1.0.0',
++          repository,
++          nx: { name: 'sample', tags: ['npm:public'] },
++        })
++      );
++      git(['add', 'package.json', 'packages/sample/package.json']);
++      const tree = git(['write-tree']);
++      const validatedSha = git(['commit-tree', tree], 'Validated fixture\n');
++      const advancedSha = git(['commit-tree', tree, '-p', validatedSha], 'Advanced fixture\n');
++      git(['update-ref', 'refs/heads/main', validatedSha]);
++      git(['remote', 'add', 'origin', remote]);
++      git(['push', 'origin', `${advancedSha}:refs/heads/main`]);
++      const { steps } = workflow(owned).jobs.publish;
++      const repair = steps.find((step) => step.run?.startsWith('smoo release repair-pending '));
++      expect(repair.run).not.toContain('--ref');
++      expect(steps.find((step) => step.uses?.startsWith('actions/checkout@')).with.ref).toBe('${{ github.sha }}');
++      const guard = steps.find((step) => step.name === 'Confirm validated source and release plan');
++      const guarded = () =>
++        spawnSync('bash', ['-c', guard.run], {
++          cwd: work,
++          env: { ...process.env, EXPECTED_SHA: validatedSha, VALIDATED_PROJECTS: 'sample', PLANNED_PROJECTS: 'sample' },
++        }).status;
++      expect(guarded()).toBe(0);
++      await releaseRepairPending(work, { dryRun: false });
++      expect(git(['rev-parse', 'origin/main'])).toBe(advancedSha);
++      expect(git(['rev-parse', 'HEAD'])).toBe(advancedSha);
++      expect(guarded()).toBe(1);
++      // A real descendant tag remains discoverable at the remote tip. The durable
++      // state adapter is local: it represents an interrupted npm publication.
++      git(['tag', 'sample@1.0.0', advancedSha]);
++      const { collectOwnedReleaseTagRecords, pendingReleaseTargets } = await import(
++        pathToFileURL(join(root, 'tooling/node_modules/@smoothbricks/cli/dist/release/core.js')).href
++      );
++      const packages = [{ name: '@example/sample', projectName: 'sample', path: 'packages/sample', version: '1.0.0' }];
++      const shell = {
++        listReleaseTagsByCreatorDate: async () => [
++          { name: 'sample@1.0.0', sha: git(['rev-parse', 'sample@1.0.0']), timestamp: 1 },
++        ],
++        isAncestor: async (ancestor, descendant) =>
++          spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: work }).status === 0,
++        packageVersionAtRef: async (path, ref) => JSON.parse(git(['show', `${ref}:${path}/package.json`])).version,
++        durableTagState: async () => ({ npmPublished: false, githubReleaseExists: false }),
++      };
++      const records = await collectOwnedReleaseTagRecords(packages, git(['rev-parse', 'origin/main']), shell);
++      expect(pendingReleaseTargets(records, validatedSha)).toMatchObject([
++        { sha: advancedSha, npmPackages: [{ name: '@example/sample' }], githubPackages: [{ name: '@example/sample' }] },
++      ]);
++      expect(await collectOwnedReleaseTagRecords(packages, validatedSha, shell)).toEqual([]);
++    } finally {
++      for (const [key, value] of Object.entries(previous)) {
++        if (value === undefined) delete process.env[key];
++        else process.env[key] = value;
++      }
++      rmSync(temporary, { recursive: true, force: true });
++    }
++  });
++
++  it('leaves hosted defaults and Forgejo publishing unchanged', () => {
++    for (const options of [
++      {},
++      { runsOn: 'ubuntu-latest' },
++      { ...owned, actionsProvider: 'forgejo' },
++      { ...owned, release: false, deploy: true },
++    ]) {
++      const { jobs } = workflow(options);
++      expect(jobs).not.toHaveProperty('release-validation');
++      expect(jobs.publish).not.toHaveProperty('needs');
++    }
++  });
++});
+diff --git a/src/managed-files/publish-workflow.ts b/src/managed-files/publish-workflow.ts
+index 77a83cb0c2751851f193fd4218841dcfb96daceb..2b58017876639ecbd63e5d1a5a32364a6e2d4b0a 100644
+--- a/src/managed-files/publish-workflow.ts
++++ b/src/managed-files/publish-workflow.ts
+@@ -27,7 +27,7 @@ import {
+   sourceCheckoutsStepLines,
+   TRACE_DB_ARTIFACT_GLOB,
+ } from './ci-workflow.js';
+-import { GITHUB_HOSTED_LINUX_RUNNER, renderRunsOnLine, type WorkflowRunsOn } from './github-runs-on.js';
++import { GITHUB_HOSTED_LINUX_RUNNER, isNixosRunner, renderRunsOnLine, type WorkflowRunsOn } from './github-runs-on.js';
+ 
+ /**
+  * Carried by every step that builds what ships: the build aggregate and each
+@@ -463,10 +463,88 @@ export function renderPublishWorkflowYaml(options: PublishWorkflowDefinitionOpti
+       options,
+     )}`;
+   }
++  // A split needs one exact source revision. Sibling checkouts may follow mutable
++  // refs, so retain their existing single-job validation and publishing path.
++  if (options.actionsProvider !== 'forgejo' && isNixosRunner(options.runsOn) && !options.sourceCheckouts?.length) {
++    return renderValidatedPublishWorkflowYaml(options);
++  }
+   return `${renderPublishWorkflowHeader(options)}${renderPublishWorkflowSteps(definePublishWorkflow(options).steps, options)}`;
+ }
+ 
+-function renderPublishWorkflowHeader(options: PublishWorkflowDefinitionOptions): string {
++/** Validate the dispatch source on owned runners; keep npm's provenance transaction hosted. */
++function renderValidatedPublishWorkflowYaml(options: PublishWorkflowDefinitionOptions): string {
++  const steps = definePublishWorkflow(options).steps;
++  const validationKinds = new Set([
++    PublishWorkflowStepKind.Checkout,
++    PublishWorkflowStepKind.SourceCheckouts,
++    PublishWorkflowStepKind.CargoCredentials,
++    PublishWorkflowStepKind.SetupDevenv,
++    PublishWorkflowStepKind.ConfigureReleaseAuthor,
++    PublishWorkflowStepKind.BuildNxVersionActions,
++    PublishWorkflowStepKind.PlanRelease,
++    PublishWorkflowStepKind.CheckManagedMonorepoFiles,
++    PublishWorkflowStepKind.Lint,
++    PublishWorkflowStepKind.UnitTests,
++    PublishWorkflowStepKind.UploadTraceDbs,
++    PublishWorkflowStepKind.SaveNixDevenv,
++  ]);
++  const validationSteps = numberWorkflowSteps(steps.filter((step) => validationKinds.has(step.kind)));
++  const validationContent = renderPublishWorkflowSteps(validationSteps, { ...options, release: false }).replace(
++    '          fetch-depth: 0\n',
++    `          fetch-depth: 0\n          ref: ${githubExpression('github.sha')}\n`,
++  ).replace('name: trace-results-', 'name: validation-trace-results-');
++  const validationJob = `  release-validation:
++    name: Validate release
++${renderRunsOnLine(options.runsOn)}
++    timeout-minutes: 45
++    permissions:
++      contents: read
++    outputs:
++      projects: ${githubExpression('steps.plan.outputs.projects')}
++    env:
++      LMAO_GIT_REVISION: ${githubExpression('github.sha')}
++      GH_TOKEN: ${githubExpression('github.token')}${remoteCacheJobEnv(options)}${cargoCredentialsJobEnv(options)}${privateNpmInstallJobEnv(options)}
++    steps:
++${validationContent}
++`;
++  const publishSteps = numberWorkflowSteps(steps.filter((step) =>
++    step.kind !== PublishWorkflowStepKind.Lint && step.kind !== PublishWorkflowStepKind.UnitTests,
++  ));
++  let offset = 0;
++  const content = publishSteps.map((step) => {
++    let rendered = renderPublishWorkflowSteps([{ ...step, number: step.number + offset }], options);
++    if (step.kind === PublishWorkflowStepKind.Checkout) {
++      rendered = rendered.replace('          fetch-depth: 0\n', `          fetch-depth: 0\n          ref: ${githubExpression('github.sha')}\n`);
++    }
++    if (step.kind === PublishWorkflowStepKind.RepairPendingReleases) {
++      offset += 1;
++      return `${rendered}
++      # Step ${step.number + offset}
++      - name: Require successful release validation
++        env:
++          VALIDATION_RESULT: ${githubExpression('needs.release-validation.result')}
++        run: test "$VALIDATION_RESULT" = "success"
++`;
++    }
++    if (step.kind !== PublishWorkflowStepKind.PlanRelease) return rendered;
++    offset += 1;
++    return `${rendered}
++      # Step ${step.number + offset}
++      - name: Confirm validated source and release plan
++        env:
++          EXPECTED_SHA: ${githubExpression('github.sha')}
++          VALIDATED_PROJECTS: ${githubExpression('needs.release-validation.outputs.projects')}
++          PLANNED_PROJECTS: ${githubExpression('steps.plan.outputs.projects')}
++        run: |
++          set -euo pipefail
++          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
++          test "$VALIDATED_PROJECTS" = "$PLANNED_PROJECTS"
++`;
++  }).join('\n');
++  return `${renderPublishWorkflowHeader(options, validationJob)}${content}`;
++}
++
++function renderPublishWorkflowHeader(options: PublishWorkflowDefinitionOptions, validationJob = ''): string {
+   const dryRunDescription =
+     options.release === false
+       ? 'Skip the deploy and report what would run.'
+@@ -520,8 +598,8 @@ defaults:
+     working-directory: tooling/direnv
+ 
+ jobs:
+-  publish:
+-${options.release === false ? renderRunsOnLine(options.runsOn) : publishJobRunsOnLine(options)}
++${validationJob}  publish:
++${validationJob ? `    needs: release-validation\n    if: ${githubExpression('!cancelled()')}\n` : ''}${options.release === false ? renderRunsOnLine(options.runsOn) : publishJobRunsOnLine(options)}
+     timeout-minutes: ${options.platformTargetGlobs?.length ? 90 : 45}
+     env:
+       LMAO_GIT_REVISION: ${githubExpression('github.sha')}
+@@ -549,10 +627,8 @@ function sectionLinesBefore(step: PublishWorkflowStep): string[] {
+     return [
+       '      # --- Validation ---------------------------------------------------------',
+       '',
+-      '      # Release validation intentionally does not restore persisted Nx task',
+-      '      # cache. Nx may reuse tasks produced earlier in this same job, but publish',
+-      '      # never relies on task outputs restored from CI cache. version runs before',
+-      '      # validation so the commit completed below is the commit that was checked.',
++      '      # setup-devenv controls runner cache isolation. Nx may reuse results with',
++      '      # matching task hashes inside the configured runner cache scope.',
+       '',
+     ];
+   }

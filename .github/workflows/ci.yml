@@ -81,6 +81,12 @@ jobs:
       # Step 9
       - name: 🌐 Browser Tests
         run: smoo github-ci nx-smart --target test-browser --name "Browser Tests" --step 9
+      # smoo-local-begin
+      - name: Check release validation runner boundary
+        run:
+          bun test
+          "$GITHUB_WORKSPACE/node_modules/@smoothbricks/nx-plugin/src/managed-files/publish-validation.test.mjs"
+      # smoo-local-end
 
       # Step 10
       - name: 🩺 Check monorepo policies and managed-file drift
