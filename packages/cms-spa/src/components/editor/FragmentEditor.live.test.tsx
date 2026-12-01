@@ -312,6 +312,10 @@ describe('FragmentEditor bound to a shared doc', () => {
       const before = body().toJSON();
       renameComponent(editor, 'Callout', 'Unknown');
       await screen.findByRole('alert');
+      // The toolbar's buttons say the same: Undo takes the held edit back, and Redo has nothing to bring back.
+      const undo = screen.getByLabelText<HTMLButtonElement>(/^Undo/);
+      const redo = screen.getByLabelText<HTMLButtonElement>(/^Redo/);
+      await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([false, true]));
       act(() => {
         editor.dispatchCommand(REDO_COMMAND, undefined);
       });
@@ -323,6 +327,7 @@ describe('FragmentEditor bound to a shared doc', () => {
       });
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
       expect(fake.channel.held()).toBeNull();
+      await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([true, true]));
       expect(root.textContent).toContain('Hi');
       const updates = fake.updates().length;
       typeAtEnd(editor, '!');

@@ -13,6 +13,9 @@ Universal MDX package for both browser and Node.js environments.
   original `src`
 - **codeBlockWrapperInfo$** - Editor realm cell a host publishes so the editor's fenced code blocks inherit the host
   site's own code-block classes
+- **externalHistory$** - Editor realm cell a host publishes (`{ canUndo, canRedo }`, or `null`) when a history of its
+  own handles Undo and Redo in place of the editor's, such as a shared document's; the toolbar's Undo and Redo buttons
+  follow it while it is set
 
 If you are building inside `@conloca/cms-spa`, prefer `CMSMDXEditor` there for the integrated media-library image
 picker.

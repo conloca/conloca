@@ -32,6 +32,12 @@ const canUndo$ = Cell(false);
 const canRedo$ = Cell(false);
 
 /**
+ * What the Undo and Redo buttons can do when a history of its own handles UNDO_COMMAND and REDO_COMMAND in place of
+ * the editor's (a shared doc's, say), published by whoever runs it; null follows the editor's own history.
+ */
+export const externalHistory$ = Cell<{ canUndo: boolean; canRedo: boolean } | null>(null);
+
+/**
  * Keeps undo usable across Diff and Source: tracks whether the active editor can undo or redo independently of the
  * toolbar's lifetime, keeps the mode switch itself out of the undo history, and puts the caret back in the editor
  * that was being edited when the author returns to rich text.
@@ -102,12 +108,14 @@ export const undoHistoryPlugin = realmPlugin({
 
 /** The library's Undo/Redo buttons, reading the history state kept by `undoHistoryPlugin`. */
 export function UndoRedo() {
-  const [iconComponentFor, activeEditor, canUndo, canRedo] = useCellValues(
+  const [iconComponentFor, activeEditor, editorCanUndo, editorCanRedo, external] = useCellValues(
     iconComponentFor$,
     activeEditor$,
     canUndo$,
     canRedo$,
+    externalHistory$,
   );
+  const { canUndo, canRedo } = external ?? { canUndo: editorCanUndo, canRedo: editorCanRedo };
   const t = useTranslation();
   return (
     <MultipleChoiceToggleGroup
@@ -120,7 +128,9 @@ export function UndoRedo() {
           onChange: () => activeEditor?.dispatchCommand(UNDO_COMMAND, undefined),
         },
         {
-          title: t('toolbar.redo', 'Redo {{shortcut}}', { shortcut: IS_APPLE ? '⌘Y' : 'Ctrl+Y' }),
+          // Lexical's redo keys: Shift-Command-Z on Apple (⌘Y does nothing there), written in macOS menu order; Ctrl+Y
+          // elsewhere.
+          title: t('toolbar.redo', 'Redo {{shortcut}}', { shortcut: IS_APPLE ? '⇧⌘Z' : 'Ctrl+Y' }),
           disabled: !canRedo,
           contents: iconComponentFor('redo'),
           active: false,

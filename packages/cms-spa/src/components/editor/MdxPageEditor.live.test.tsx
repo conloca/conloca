@@ -448,6 +448,39 @@ describe('MdxPageEditor bound to a shared doc', () => {
     expect(indents()).toEqual(['', '']);
   });
 
+  // Undo and Redo run this user's history of the shared doc, not the editor's own, so the buttons must follow it: the
+  // editor's own history never gains a redo step and still counts the edits an undo took back.
+  it("enables the toolbar's Undo and Redo by this user's history of the shared doc", async () => {
+    const { editor } = await openLive('a\n');
+    const undo = screen.getByLabelText<HTMLButtonElement>(/^Undo/);
+    const redo = screen.getByLabelText<HTMLButtonElement>(/^Redo/);
+    expect([undo.disabled, redo.disabled]).toEqual([true, true]);
+    typeAtEnd(editor, 'z');
+    await waitFor(() => expect(body().toJSON()).toBe('az\n'));
+    await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([false, true]));
+    fireEvent.click(undo);
+    await waitFor(() => expect(body().toJSON()).toBe('a\n'));
+    await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([true, false]));
+    fireEvent.click(redo);
+    await waitFor(() => expect(body().toJSON()).toBe('az\n'));
+    await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([false, true]));
+  });
+
+  // The history drops a step a teammate's change already erased without saying so: the click does nothing, and Undo
+  // must not stay lit for a step that is gone.
+  it("greys out Undo once a click finds the step a teammate's change already erased", async () => {
+    const { editor, root } = await openLive('a\n');
+    const undo = screen.getByLabelText<HTMLButtonElement>(/^Undo/);
+    typeAtEnd(editor, 'z');
+    await waitFor(() => expect(body().toJSON()).toBe('az\n'));
+    fake.parentEdit(docKey, (doc) => doc.getText('body').delete(1, 1));
+    await waitFor(() => expect(root.textContent).toBe('a'));
+    expect(undo.disabled).toBe(false);
+    fireEvent.click(undo);
+    await waitFor(() => expect(undo.disabled).toBe(true));
+    expect(body().toJSON()).toBe('a\n');
+  });
+
   it("keeps a paragraph's source line endings through local and remote edits, still shown as spaces", async () => {
     const { editor, root } = await openLive('First line\nsecond line.\n\nb\n');
     typeAtEnd(editor, 'z');

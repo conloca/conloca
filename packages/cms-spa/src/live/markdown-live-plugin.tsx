@@ -2,7 +2,7 @@
 
 import { Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { parseMdx, splitEsm } from '@conloca/mdx';
+import { externalHistory$, parseMdx, splitEsm } from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
   activeEditor$,
@@ -678,6 +678,21 @@ export function markdownLivePlugin(input: {
         // Cleared where a prop's text is taken back or held because its component went: undo would put back what this
         // user erased in it, as stray text where the component was.
         const undo = createLocalUndo(input.undoScope);
+        // The toolbar's Undo and Redo follow this history: the editor's own never runs here, so it never gains a redo
+        // step. A held edit is undone by showing the text last sent; never written, it adds no redo step, and the redo
+        // steps from before it stay.
+        const showHistory = () => {
+          const holding = realm.getValue(unsent$) !== null;
+          realm.pub(externalHistory$, {
+            canUndo: holding || undo.undoStack.length > 0,
+            canRedo: !holding && undo.redoStack.length > 0,
+          });
+        };
+        showHistory();
+        undo.on('stack-item-added', showHistory);
+        undo.on('stack-item-popped', showHistory);
+        undo.on('stack-cleared', showHistory);
+        const stopHistory = realm.sub(unsent$, showHistory);
         // Whether the side-panel field focused now wrote a key: one only visited is let go with its component instead.
         let panelWrote = false;
         // The side-panel field typed in, once a teammate's change removed or replaced its component (an identical copy
@@ -1427,9 +1442,11 @@ export function markdownLivePlugin(input: {
         };
         document.addEventListener('focusin', visit);
         document.addEventListener('focusout', visit);
-        // Read-only writes nothing, undo included; the editor's own history never runs either way.
+        // Read-only writes nothing, undo included; the editor's own history never runs either way. A step a teammate's
+        // change already erased is dropped from the history with no event, so the buttons read it again after each.
         const unlessLocked = (step: () => void) => () => {
           if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix && !removedField) step();
+          showHistory();
           return true;
         };
         /**
@@ -1460,7 +1477,7 @@ export function markdownLivePlugin(input: {
           editor.update(() => {}, { discrete: true });
           takeEdit(body);
         };
-        // Undo of a held edit shows the text last sent again; there is nothing to redo.
+        // Undo of a held edit shows the text last sent again. Never written, the held text has no redo step of its own.
         const undoHeld = () => {
           realm.pub(setMarkdown$, shadow);
           editor.update(() => {}, { discrete: true });
@@ -1514,7 +1531,10 @@ export function markdownLivePlugin(input: {
           window.removeEventListener('pagehide', leave);
           document.removeEventListener('visibilitychange', hidden);
           stopUndo();
+          // Destroying the manager drops its stack listeners.
           undo.destroy();
+          stopHistory();
+          realm.pub(externalHistory$, null);
           stopHeld?.();
           stopRedo();
           stopSelection();
