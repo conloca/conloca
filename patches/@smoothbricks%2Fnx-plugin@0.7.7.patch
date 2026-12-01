@@ -1,28 +1,162 @@
+diff --git a/dist/managed-files/ci-workflow.d.ts b/dist/managed-files/ci-workflow.d.ts
+index 1ae488c7dfe79bd66f7a51a0b844a05d652551f5..bee02573b34530bfc64d48e8739565e7ae7de997 100644
+--- a/dist/managed-files/ci-workflow.d.ts
++++ b/dist/managed-files/ci-workflow.d.ts
+@@ -61,6 +61,7 @@ export interface CiCrossTestArchive {
+ }
+ export interface CiWorkflowDefinitionOptions extends DeployStepSecretConfig {
+     actionsProvider?: PackageSmooGithub['actionsProvider'];
++    diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+     deploy: boolean;
+     browserTests: boolean;
+     e2eDeployment: boolean;
+@@ -244,5 +245,6 @@ export declare function cloudflareCredentialEnvLines(deploySecrets: Record<strin
+  * this glob to them.
+  */
+ export declare const TRACE_DB_ARTIFACT_GLOB = "packages/*/.cache/lmao/trace-results.db*";
++export declare function diagnosticArtifactStepLines(options: Pick<CiWorkflowDefinitionOptions, 'actionsProvider' | 'diagnosticArtifactUpload'>, name: string, inputs: readonly string[], condition?: string, staging?: { includeNxOnFailure?: boolean; optional?: boolean; providerCondition?: string }): string[];
+ export declare function artifactStepLines(provider: PackageSmooGithub['actionsProvider'], name: string, kind: 'upload' | 'download', inputs: readonly string[], condition?: string): string[];
+ //# sourceMappingURL=ci-workflow.d.ts.map
+\ No newline at end of file
 diff --git a/dist/managed-files/ci-workflow.js b/dist/managed-files/ci-workflow.js
-index 55c6bd8c1df158bcd0e15c7a417df3177d8fe8b0..45164833247b8c81b3cb237eda69533c4b3a3d0a 100644
+index 55c6bd8c1df158bcd0e15c7a417df3177d8fe8b0..d612581064b4062da5bec2b5e6e6a9fa856d8476 100644
 --- a/dist/managed-files/ci-workflow.js
 +++ b/dist/managed-files/ci-workflow.js
-@@ -383,6 +383,7 @@ function yamlLinesForStep(step, options) {
+@@ -383,7 +383,8 @@ function yamlLinesForStep(step, options) {
                  '          key: ${{ runner.os }}-${{ runner.arch }}-nx-db-v1-${{ github.sha }}',
              ];
          case CiWorkflowStepKind.UploadTraceDbs:
+-            return artifactStepLines(options.actionsProvider, step.name, 'upload', [
 +            // Diagnostic transport must not fail otherwise successful validation.
-             return artifactStepLines(options.actionsProvider, step.name, 'upload', [
++            return diagnosticArtifactStepLines(options, step.name, [
                  'name: trace-results-${{ github.run_id }}',
                  'path: |',
+                 `  ${TRACE_DB_ARTIFACT_GLOB}`,
 @@ -392,7 +393,7 @@ function yamlLinesForStep(step, options) {
                  'if-no-files-found: ignore',
                  'retention-days: 14',
                  'include-hidden-files: true',
 -            ], 'always()');
-+            ], 'always()').concat('        continue-on-error: true');
++            ], 'always()', { includeNxOnFailure: true, optional: true, providerCondition: options.diagnosticArtifactUpload?.ciProviderCondition });
          case CiWorkflowStepKind.SaveNixDevenv:
              return [
                  `      - name: ${step.name}`,
+@@ -1122,6 +1123,46 @@ ${renderCiWorkflowSteps(followUpCleanupStep(numbers), options)}`;
+  * this glob to them.
+  */
+ export const TRACE_DB_ARTIFACT_GLOB = 'packages/*/.cache/lmao/trace-results.db*';
++/** Optional transport for diagnostic output; cross-job artifact handoff stays provider-native. */
++export function diagnosticArtifactStepLines(options, name, inputs, condition = 'success()', staging = {}) {
++  const transport = options.diagnosticArtifactUpload;
++  const optional = staging.optional ? ['        continue-on-error: true'] : [];
++  if (!transport) return artifactStepLines(options.actionsProvider, name, 'upload', inputs, condition).concat(optional);
++  const ownedCondition = staging.providerCondition
++    ? '${{ (' + condition + ') && !(' + staging.providerCondition + ') }}'
++    : condition;
++  const defaults = inputs.filter((line) => !line.startsWith('retention-days:') && !line.startsWith('path:') && !line.startsWith('  '));
++  defaults.push('path: ${{ steps.trace-diagnostics.outputs.path }}');
++  const keys = new Set(defaults.flatMap((line) => /^([A-Za-z][A-Za-z0-9_-]*):/.exec(line)?.[1] ?? []));
++  for (const key of Object.keys(transport.inputs ?? {})) {
++    if (keys.has(key)) throw new Error(`Diagnostic artifact input cannot replace generated ${key}`);
++  }
++  return [
++    '      - name: Stage trace diagnostics',
++    '        id: trace-diagnostics',
++    `        if: ${ownedCondition}`,
++    ...optional,
++    '        env:',
++    `          TRACE_INCLUDE_FAILURE_NX: ${staging.includeNxOnFailure ? "${{ job.status == 'failure' }}" : "'false'"}`,
++    '        run: node "$GITHUB_WORKSPACE/node_modules/@smoothbricks/nx-plugin/dist/managed-files/stage-trace-diagnostics.mjs"',
++    `      - name: ${name}`,
++    `        if: ${ownedCondition}`,
++    `        uses: ${yamlScalar(transport.action)}`,
++    ...secretEnvLines(transport.secrets ?? {}),
++    '        with:',
++    ...defaults.map((input) => `          ${input}`),
++    ...Object.entries(transport.inputs ?? {}).map(([key, value]) => `          ${yamlScalar(key)}: ${yamlScalar(value)}`),
++    ...optional,
++    ...(staging.providerCondition ? artifactStepLines(
++      options.actionsProvider,
++      `${name} (provider)`,
++      'upload',
++      inputs.map((line) => line.startsWith('retention-days:') ? 'retention-days: 7' : line),
++      '${{ (' + condition + ') && (' + staging.providerCondition + ') }}',
++    ).concat(optional) : []),
++  ];
++}
++
+ export function artifactStepLines(provider, name, kind, inputs, condition = 'success()') {
+     // Local adapters keep both providers in GitHub's workflow grammar while
+     // Forgejo runs its exact pinned clients without the GitHub GHES rejection.
+diff --git a/dist/managed-files/context.js b/dist/managed-files/context.js
+index 7d2190bb835187235131d9e363598f21772aea7f..e9bd200ce78b4b40a6d578f598d25937d6395c4d 100644
+--- a/dist/managed-files/context.js
++++ b/dist/managed-files/context.js
+@@ -46,6 +46,7 @@ export function deriveManagedFileContext(manifest, packages, nxProjects, hasBunL
+         macosRunsOn,
+         platformProducer: github?.platformProducer,
+         actionsProvider: github?.actionsProvider,
++    diagnosticArtifactUpload: github?.diagnosticArtifactUpload,
+         ciEnvironments: github?.environments,
+         ciDeploySecrets: github?.deploySecrets ?? {},
+         ciE2eSecrets: github?.e2eSecrets ?? {},
+diff --git a/dist/managed-files/files.d.ts b/dist/managed-files/files.d.ts
+index a9ab2d805e7439cef66fc78cc37eacee6b3d350b..93e4458439adb2bd398a2212d88f2bb34e0a748b 100644
+--- a/dist/managed-files/files.d.ts
++++ b/dist/managed-files/files.d.ts
+@@ -16,6 +16,7 @@ export interface ManagedFileContext {
+     macosRunsOn: string | string[];
+     platformProducer?: PackageSmooGithub['platformProducer'];
+     actionsProvider?: PackageSmooGithub['actionsProvider'];
++    diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+     ciEnvironments?: PackageSmooGithubEnvironments;
+     ciDeploySecrets: Record<string, string>;
+     ciE2eSecrets: Record<string, string>;
+diff --git a/dist/managed-files/files.js b/dist/managed-files/files.js
+index 01fd2625a5cc0ddb7beb9cece248fc61dc6750f5..f61b3c01d84571bd7e7bdd6b77429d11c20ebafe 100644
+--- a/dist/managed-files/files.js
++++ b/dist/managed-files/files.js
+@@ -295,6 +295,7 @@ function getManagedContent(file, context) {
+         if (file.source === 'ci-workflow') {
+             return renderCiWorkflowYaml({
+                 actionsProvider: context.actionsProvider,
++        diagnosticArtifactUpload: context.diagnosticArtifactUpload,
+                 deploy: context.hasStagingDeployTargets,
+                 // The production job's Cloudflare env pair keys off this too: it can only select stage-derived projects,
+                 // whose provider is computed identically for staging and production.
+@@ -330,6 +331,7 @@ function getManagedContent(file, context) {
+                 macosRunsOn: context.macosRunsOn,
+                 platformProducer: context.platformProducer,
+                 actionsProvider: context.actionsProvider,
++        diagnosticArtifactUpload: context.diagnosticArtifactUpload,
+                 privateNpm: context.privateNpm,
+                 sourceCheckouts: context.sourceCheckouts,
+                 cargoCredentials: context.cargoCredentials,
+diff --git a/dist/managed-files/publish-workflow.d.ts b/dist/managed-files/publish-workflow.d.ts
+index 6f18e46fc77eb8d050559956fdf8011a4b09b772..6dd2181310fccc3bbc56a9f1ec8a6a990517fffe 100644
+--- a/dist/managed-files/publish-workflow.d.ts
++++ b/dist/managed-files/publish-workflow.d.ts
+@@ -58,6 +58,7 @@ export interface PublishWorkflowDefinitionOptions extends DeployStepSecretConfig
+     macosRunsOn?: WorkflowRunsOn;
+     platformProducer?: PackageSmooGithub['platformProducer'];
+     actionsProvider?: PackageSmooGithub['actionsProvider'];
++    diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+     /**
+      * Declared private-npm opt-in. The publish step is the only place receiving
+      * the publish token; the read token rides along for `.npmrc` `${TOKEN}`
 diff --git a/dist/managed-files/publish-workflow.js b/dist/managed-files/publish-workflow.js
-index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda68959c0c767 100644
+index 42dfce12b6596c37fcc8e11a641fe4c5be085619..fb70d3a5ef39121bf4907bf9cfc667cd703dab6e 100644
 --- a/dist/managed-files/publish-workflow.js
 +++ b/dist/managed-files/publish-workflow.js
+@@ -2,7 +2,7 @@
+ import { isMap, isScalar, parseDocument } from 'yaml';
+ import { LINUX_PLATFORM_TARGET_GLOBS, MACOS_PLATFORM_TARGET_GLOBS, RELEASE_CONFIGURATION, } from '../platform-targets.js';
+ import { isSmoothBricksCodebasePackageName } from '../workspace-package-policy.js';
+-import { artifactStepLines, CiWorkflowStepKind, cargoCredentialJobEnvLines, cargoCredentialStepLines, deployStepSecretEnvLines, githubActionPins, remoteCacheJobEnvLines, sourceCheckoutsStepLines, TRACE_DB_ARTIFACT_GLOB, } from './ci-workflow.js';
++import { artifactStepLines, diagnosticArtifactStepLines, CiWorkflowStepKind, cargoCredentialJobEnvLines, cargoCredentialStepLines, deployStepSecretEnvLines, githubActionPins, remoteCacheJobEnvLines, sourceCheckoutsStepLines, TRACE_DB_ARTIFACT_GLOB, } from './ci-workflow.js';
+ import { GITHUB_HOSTED_LINUX_RUNNER, renderRunsOnLine } from './github-runs-on.js';
+ /**
+  * Carried by every step that builds what ships: the build aggregate and each
 @@ -328,7 +328,7 @@ on:
          default: false${deployInput}
  
@@ -32,6 +166,15 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
    id-token: write
  
  concurrency:
+@@ -477,7 +477,7 @@ function yamlLinesForStep(step, options) {
+         case PublishWorkflowStepKind.UnitTests:
+             return conditionalRunStep(step, `smoo github-ci nx-run-many --targets test --projects "${githubExpression('steps.plan.outputs.projects')}"`);
+         case PublishWorkflowStepKind.UploadTraceDbs:
+-            return artifactStepLines(options.actionsProvider, step.name, 'upload', [
++            return diagnosticArtifactStepLines(options, step.name, [
+                 `name: trace-results-${githubExpression('github.run_id')}`,
+                 `path: ${TRACE_DB_ARTIFACT_GLOB}`,
+                 'if-no-files-found: ignore',
 @@ -538,11 +538,10 @@ function tagReleaseStepLines(name) {
  }
  function deployProductionStep(step, options) {
@@ -64,24 +207,463 @@ index 42dfce12b6596c37fcc8e11a641fe4c5be085619..f4a84a0839cd59b697341f6388eda689
      }
      lines.push('', '      # --- Cleanup ------------------------------------------------------------', '', `      # Step ${stepNumber}`, '      - name: 🧹 Cleanup and cache Nix/devenv', '        if: always()', '        uses: ./.github/actions/save-nix-devenv', '        with:', `          devenv-cache-hit: ${githubExpression('steps.setup.outputs.devenv-cache-hit')}`);
      return lines.join('\n').trimEnd();
+diff --git a/dist/managed-files/stage-trace-diagnostics.mjs b/dist/managed-files/stage-trace-diagnostics.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1265844f37764e18978a906609e58ce3b4d15411
+--- /dev/null
++++ b/dist/managed-files/stage-trace-diagnostics.mjs
+@@ -0,0 +1,125 @@
++import { constants } from 'node:fs';
++import { appendFile, mkdir, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises';
++import { dirname, join, resolve } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
++const fileFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
++const maximumBytes = 1024 ** 3;
++
++async function openIfPresent(path, flags) {
++  try {
++    return await open(path, flags);
++  } catch (error) {
++    if (error.code !== 'ENOENT') throw error;
++    return null;
++  }
++}
++
++// Linux descriptor-relative traversal prevents parent replacement and symlink escapes.
++async function visitDirectory(root, parts, callback) {
++  let handle = await openIfPresent(root, directoryFlags);
++  if (!handle) return;
++  try {
++    for (const part of parts) {
++      const child = await openIfPresent(`/proc/self/fd/${handle.fd}/${part}`, directoryFlags);
++      if (!child) return;
++      await handle.close();
++      handle = child;
++    }
++    return await callback(`/proc/self/fd/${handle.fd}`);
++  } finally {
++    await handle.close();
++  }
++}
++
++async function copyBytes(input, destination, size) {
++  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
++  const output = await open(destination, 'wx', 0o600);
++  const buffer = Buffer.alloc(Math.min(size, 1024 * 1024));
++  try {
++    let position = 0;
++    while (position < size) {
++      const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, size - position), position);
++      if (!bytesRead) throw new Error('Diagnostic source shortened while staging');
++      await output.writeFile(buffer.subarray(0, bytesRead));
++      position += bytesRead;
++    }
++  } finally {
++    await output.close();
++  }
++}
++
++async function copyDiagnostic(source, destination, state) {
++  const input = await openIfPresent(source, fileFlags);
++  if (!input) return;
++  try {
++    const before = await input.stat();
++    if (!before.isFile()) throw new Error('Diagnostics accept regular files only');
++    state.bytes += before.size;
++    state.files += 1;
++    if (state.bytes > maximumBytes || state.files > 10000) throw new Error('Diagnostic staging exceeded its bound');
++    await copyBytes(input, destination, before.size);
++    const after = await input.stat();
++    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs)
++      throw new Error('Diagnostic source changed while staging');
++  } finally {
++    await input.close();
++  }
++}
++
++async function entries(directory) {
++  const result = await readdir(directory, { withFileTypes: true });
++  if (result.length > 100000) throw new Error('Diagnostic selection exceeded its file bound');
++  return result.sort((left, right) => left.name.localeCompare(right.name));
++}
++
++async function stageTraces(workspace, output, state) {
++  await visitDirectory(workspace, ['packages'], async (packages) => {
++    for (const entry of await entries(packages)) {
++      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
++      await visitDirectory(packages + '/.', [entry.name, '.cache', 'lmao'], async (directory) => {
++        for (const file of await entries(directory)) {
++          if (!file.name.startsWith('trace-results.db')) continue;
++          const destination = join(output, 'packages', entry.name, '.cache', 'lmao', file.name);
++          await copyDiagnostic(join(directory, file.name), destination, state);
++        }
++      });
++    }
++  });
++}
++
++async function stageNx(root, output, state) {
++  for (const parts of [['project-graph.json'], ['d', 'daemon.log']]) {
++    await visitDirectory(root, parts.slice(0, -1), async (directory) => {
++      await copyDiagnostic(join(directory, parts.at(-1)), join(output, 'nx', ...parts), state);
++    });
++  }
++}
++
++export async function stageTraceDiagnostics({ workspace, temporary, nxDirectory, includeFailureNx }) {
++  if (process.platform !== 'linux') throw new Error('Diagnostic staging requires Linux descriptor paths');
++  const root = await realpath(workspace);
++  const target = await realpath(temporary);
++  const output = await mkdtemp(join(target, 'trace-diagnostics-'));
++  const state = { bytes: 0, files: 0 };
++  try {
++    await stageTraces(root, output, state);
++    if (includeFailureNx) await stageNx(resolve(root, nxDirectory || '.nx/workspace-data'), output, state);
++    return output;
++  } catch (error) {
++    await rm(output, { recursive: true, force: true });
++    throw error;
++  }
++}
++
++if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
++  const path = await stageTraceDiagnostics({
++    workspace: process.env.GITHUB_WORKSPACE,
++    temporary: process.env.RUNNER_TEMP,
++    nxDirectory: process.env.NX_WORKSPACE_DATA_DIRECTORY,
++    includeFailureNx: process.env.TRACE_INCLUDE_FAILURE_NX === 'true',
++  });
++  if (/[\r\n]/.test(path)) throw new Error('Invalid diagnostic output path');
++  await appendFile(process.env.GITHUB_OUTPUT, `path=${path}\n`);
++}
+diff --git a/dist/workspace-manifest.d.ts b/dist/workspace-manifest.d.ts
+index 0b378682401f3bf61b719b1d7a0d9b34fc703dfe..b4642eb3855dc6b04c2ff07d59f2d589c1c73930 100644
+--- a/dist/workspace-manifest.d.ts
++++ b/dist/workspace-manifest.d.ts
+@@ -41,6 +41,14 @@ export interface PackageSmooGithubEnvironments {
+ export interface PackageSmooGithub {
+     /** Action repository provider selected while generating workflows. Default: GitHub. */
+     actionsProvider?: 'github' | 'forgejo';
++    /** Optional transport for diagnostic uploads; artifact identity and file policy remain generated. */
++    diagnosticArtifactUpload?: {
++      action: string;
++      inputs?: StringMap;
++      secrets?: SecretEnvMap;
++      /** Explicit CI event routing to provider storage; never a missing-secret or failed-upload fallback. */
++      ciProviderCondition?: string;
++    };
+     pushBranches?: NonEmptyArray<BranchName>;
+     /** GitHub Actions runs-on for managed CI (string or label list). Default: ubuntu-latest. */
+     runsOn?: string | string[];
 diff --git a/src/managed-files/ci-workflow.ts b/src/managed-files/ci-workflow.ts
-index 0d1c2657e74071146f8768ac7aa5def59f8c516f..2472e68e1789d0b2dcda057c5f04982757bae6d8 100644
+index 0d1c2657e74071146f8768ac7aa5def59f8c516f..04b69a5f31011ae5753182f09e2be1b1703e41cc 100644
 --- a/src/managed-files/ci-workflow.ts
 +++ b/src/managed-files/ci-workflow.ts
-@@ -555,6 +555,7 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
+@@ -113,6 +113,7 @@ export interface CiCrossTestArchive {
+ 
+ export interface CiWorkflowDefinitionOptions extends DeployStepSecretConfig {
+   actionsProvider?: PackageSmooGithub['actionsProvider'];
++  diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+   deploy: boolean;
+   browserTests: boolean;
+   e2eDeployment: boolean;
+@@ -555,10 +556,10 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
          '          key: ${{ runner.os }}-${{ runner.arch }}-nx-db-v1-${{ github.sha }}',
        ];
      case CiWorkflowStepKind.UploadTraceDbs:
+-      return artifactStepLines(
+-        options.actionsProvider,
 +      // Diagnostic transport must not fail otherwise successful validation.
-       return artifactStepLines(
-         options.actionsProvider,
++      return diagnosticArtifactStepLines(
++        options,
          step.name,
-@@ -570,7 +571,7 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
+-        'upload',
+         [
+           'name: trace-results-${{ github.run_id }}',
+           'path: |',
+@@ -570,6 +571,7 @@ function yamlLinesForStep(step: CiWorkflowStep, options: CiWorkflowDefinitionOpt
            'include-hidden-files: true',
          ],
          'always()',
--      );
-+      ).concat('        continue-on-error: true');
++        { includeNxOnFailure: true, optional: true, providerCondition: options.diagnosticArtifactUpload?.ciProviderCondition },
+       );
      case CiWorkflowStepKind.SaveNixDevenv:
        return [
-         `      - name: ${step.name}`,
+@@ -1410,6 +1412,52 @@ ${renderCiWorkflowSteps(followUpCleanupStep(numbers), options)}`;
+  */
+ export const TRACE_DB_ARTIFACT_GLOB = 'packages/*/.cache/lmao/trace-results.db*';
+ 
++/** Optional transport for diagnostic output; cross-job artifact handoff stays provider-native. */
++export function diagnosticArtifactStepLines(
++  options: Pick<CiWorkflowDefinitionOptions, 'actionsProvider' | 'diagnosticArtifactUpload'>,
++  name: string,
++  inputs: readonly string[],
++  condition = 'success()',
++  staging: { includeNxOnFailure?: boolean; optional?: boolean; providerCondition?: string } = {},
++): string[] {
++  const transport = options.diagnosticArtifactUpload;
++  const optional = staging.optional ? ['        continue-on-error: true'] : [];
++  if (!transport) return artifactStepLines(options.actionsProvider, name, 'upload', inputs, condition).concat(optional);
++  const ownedCondition = staging.providerCondition
++    ? '${{ (' + condition + ') && !(' + staging.providerCondition + ') }}'
++    : condition;
++  const defaults = inputs.filter((line) => !line.startsWith('retention-days:') && !line.startsWith('path:') && !line.startsWith('  '));
++  defaults.push('path: ${{ steps.trace-diagnostics.outputs.path }}');
++  const keys = new Set(defaults.flatMap((line) => /^([A-Za-z][A-Za-z0-9_-]*):/.exec(line)?.[1] ?? []));
++  for (const key of Object.keys(transport.inputs ?? {})) {
++    if (keys.has(key)) throw new Error(`Diagnostic artifact input cannot replace generated ${key}`);
++  }
++  return [
++    '      - name: Stage trace diagnostics',
++    '        id: trace-diagnostics',
++    `        if: ${ownedCondition}`,
++    ...optional,
++    '        env:',
++    `          TRACE_INCLUDE_FAILURE_NX: ${staging.includeNxOnFailure ? "${{ job.status == 'failure' }}" : "'false'"}`,
++    '        run: node "$GITHUB_WORKSPACE/node_modules/@smoothbricks/nx-plugin/dist/managed-files/stage-trace-diagnostics.mjs"',
++    `      - name: ${name}`,
++    `        if: ${ownedCondition}`,
++    `        uses: ${yamlScalar(transport.action)}`,
++    ...secretEnvLines(transport.secrets ?? {}),
++    '        with:',
++    ...defaults.map((input) => `          ${input}`),
++    ...Object.entries(transport.inputs ?? {}).map(([key, value]) => `          ${yamlScalar(key)}: ${yamlScalar(value)}`),
++    ...optional,
++    ...(staging.providerCondition ? artifactStepLines(
++      options.actionsProvider,
++      `${name} (provider)`,
++      'upload',
++      inputs.map((line) => line.startsWith('retention-days:') ? 'retention-days: 7' : line),
++      '${{ (' + condition + ') && (' + staging.providerCondition + ') }}',
++    ).concat(optional) : []),
++  ];
++}
++
+ export function artifactStepLines(
+   provider: PackageSmooGithub['actionsProvider'],
+   name: string,
+diff --git a/src/managed-files/context.ts b/src/managed-files/context.ts
+index f2c8543c497feab2c58c0207ba702869c941d689..afaa413715c3a8d3a6afd127f39b9f26ffc80dec 100644
+--- a/src/managed-files/context.ts
++++ b/src/managed-files/context.ts
+@@ -67,6 +67,7 @@ export function deriveManagedFileContext(
+     macosRunsOn,
+     platformProducer: github?.platformProducer,
+     actionsProvider: github?.actionsProvider,
++    diagnosticArtifactUpload: github?.diagnosticArtifactUpload,
+     ciEnvironments: github?.environments,
+     ciDeploySecrets: github?.deploySecrets ?? {},
+     ciE2eSecrets: github?.e2eSecrets ?? {},
+diff --git a/src/managed-files/files.ts b/src/managed-files/files.ts
+index 6a42303feb32f681d090e67f3a140b51ca1cc1f5..6797058ab4b5555cf055acc8ded5a1930ebf720b 100644
+--- a/src/managed-files/files.ts
++++ b/src/managed-files/files.ts
+@@ -42,6 +42,7 @@ export interface ManagedFileContext {
+   macosRunsOn: string | string[];
+   platformProducer?: PackageSmooGithub['platformProducer'];
+   actionsProvider?: PackageSmooGithub['actionsProvider'];
++  diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+   ciEnvironments?: PackageSmooGithubEnvironments;
+   ciDeploySecrets: Record<string, string>;
+   ciE2eSecrets: Record<string, string>;
+@@ -368,6 +369,7 @@ function getManagedContent(file: ManagedFileDescriptor, context: ManagedFileCont
+     if (file.source === 'ci-workflow') {
+       return renderCiWorkflowYaml({
+         actionsProvider: context.actionsProvider,
++        diagnosticArtifactUpload: context.diagnosticArtifactUpload,
+         deploy: context.hasStagingDeployTargets,
+         // The production job's Cloudflare env pair keys off this too: it can only select stage-derived projects,
+         // whose provider is computed identically for staging and production.
+@@ -403,6 +405,7 @@ function getManagedContent(file: ManagedFileDescriptor, context: ManagedFileCont
+         macosRunsOn: context.macosRunsOn,
+         platformProducer: context.platformProducer,
+         actionsProvider: context.actionsProvider,
++        diagnosticArtifactUpload: context.diagnosticArtifactUpload,
+         privateNpm: context.privateNpm,
+         sourceCheckouts: context.sourceCheckouts,
+         cargoCredentials: context.cargoCredentials,
+diff --git a/src/managed-files/publish-workflow.ts b/src/managed-files/publish-workflow.ts
+index 77a83cb0c2751851f193fd4218841dcfb96daceb..162004eafbeeb898e849578dd21de42b2707d28a 100644
+--- a/src/managed-files/publish-workflow.ts
++++ b/src/managed-files/publish-workflow.ts
+@@ -17,6 +17,7 @@ import type {
+ import { isSmoothBricksCodebasePackageName } from '../workspace-package-policy.js';
+ import {
+   artifactStepLines,
++  diagnosticArtifactStepLines,
+   CiWorkflowStepKind,
+   cargoCredentialJobEnvLines,
+   cargoCredentialStepLines,
+@@ -103,6 +104,7 @@ export interface PublishWorkflowDefinitionOptions extends DeployStepSecretConfig
+   macosRunsOn?: WorkflowRunsOn;
+   platformProducer?: PackageSmooGithub['platformProducer'];
+   actionsProvider?: PackageSmooGithub['actionsProvider'];
++  diagnosticArtifactUpload?: PackageSmooGithub['diagnosticArtifactUpload'];
+   /**
+    * Declared private-npm opt-in. The publish step is the only place receiving
+    * the publish token; the read token rides along for `.npmrc` `${TOKEN}`
+@@ -670,10 +672,9 @@ function yamlLinesForStep(step: PublishWorkflowStep, options: PublishWorkflowDef
+         `smoo github-ci nx-run-many --targets test --projects "${githubExpression('steps.plan.outputs.projects')}"`,
+       );
+     case PublishWorkflowStepKind.UploadTraceDbs:
+-      return artifactStepLines(
+-        options.actionsProvider,
++      return diagnosticArtifactStepLines(
++        options,
+         step.name,
+-        'upload',
+         [
+           `name: trace-results-${githubExpression('github.run_id')}`,
+           `path: ${TRACE_DB_ARTIFACT_GLOB}`,
+diff --git a/src/managed-files/stage-trace-diagnostics.mjs b/src/managed-files/stage-trace-diagnostics.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1265844f37764e18978a906609e58ce3b4d15411
+--- /dev/null
++++ b/src/managed-files/stage-trace-diagnostics.mjs
+@@ -0,0 +1,125 @@
++import { constants } from 'node:fs';
++import { appendFile, mkdir, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises';
++import { dirname, join, resolve } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
++const fileFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
++const maximumBytes = 1024 ** 3;
++
++async function openIfPresent(path, flags) {
++  try {
++    return await open(path, flags);
++  } catch (error) {
++    if (error.code !== 'ENOENT') throw error;
++    return null;
++  }
++}
++
++// Linux descriptor-relative traversal prevents parent replacement and symlink escapes.
++async function visitDirectory(root, parts, callback) {
++  let handle = await openIfPresent(root, directoryFlags);
++  if (!handle) return;
++  try {
++    for (const part of parts) {
++      const child = await openIfPresent(`/proc/self/fd/${handle.fd}/${part}`, directoryFlags);
++      if (!child) return;
++      await handle.close();
++      handle = child;
++    }
++    return await callback(`/proc/self/fd/${handle.fd}`);
++  } finally {
++    await handle.close();
++  }
++}
++
++async function copyBytes(input, destination, size) {
++  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
++  const output = await open(destination, 'wx', 0o600);
++  const buffer = Buffer.alloc(Math.min(size, 1024 * 1024));
++  try {
++    let position = 0;
++    while (position < size) {
++      const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, size - position), position);
++      if (!bytesRead) throw new Error('Diagnostic source shortened while staging');
++      await output.writeFile(buffer.subarray(0, bytesRead));
++      position += bytesRead;
++    }
++  } finally {
++    await output.close();
++  }
++}
++
++async function copyDiagnostic(source, destination, state) {
++  const input = await openIfPresent(source, fileFlags);
++  if (!input) return;
++  try {
++    const before = await input.stat();
++    if (!before.isFile()) throw new Error('Diagnostics accept regular files only');
++    state.bytes += before.size;
++    state.files += 1;
++    if (state.bytes > maximumBytes || state.files > 10000) throw new Error('Diagnostic staging exceeded its bound');
++    await copyBytes(input, destination, before.size);
++    const after = await input.stat();
++    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs)
++      throw new Error('Diagnostic source changed while staging');
++  } finally {
++    await input.close();
++  }
++}
++
++async function entries(directory) {
++  const result = await readdir(directory, { withFileTypes: true });
++  if (result.length > 100000) throw new Error('Diagnostic selection exceeded its file bound');
++  return result.sort((left, right) => left.name.localeCompare(right.name));
++}
++
++async function stageTraces(workspace, output, state) {
++  await visitDirectory(workspace, ['packages'], async (packages) => {
++    for (const entry of await entries(packages)) {
++      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
++      await visitDirectory(packages + '/.', [entry.name, '.cache', 'lmao'], async (directory) => {
++        for (const file of await entries(directory)) {
++          if (!file.name.startsWith('trace-results.db')) continue;
++          const destination = join(output, 'packages', entry.name, '.cache', 'lmao', file.name);
++          await copyDiagnostic(join(directory, file.name), destination, state);
++        }
++      });
++    }
++  });
++}
++
++async function stageNx(root, output, state) {
++  for (const parts of [['project-graph.json'], ['d', 'daemon.log']]) {
++    await visitDirectory(root, parts.slice(0, -1), async (directory) => {
++      await copyDiagnostic(join(directory, parts.at(-1)), join(output, 'nx', ...parts), state);
++    });
++  }
++}
++
++export async function stageTraceDiagnostics({ workspace, temporary, nxDirectory, includeFailureNx }) {
++  if (process.platform !== 'linux') throw new Error('Diagnostic staging requires Linux descriptor paths');
++  const root = await realpath(workspace);
++  const target = await realpath(temporary);
++  const output = await mkdtemp(join(target, 'trace-diagnostics-'));
++  const state = { bytes: 0, files: 0 };
++  try {
++    await stageTraces(root, output, state);
++    if (includeFailureNx) await stageNx(resolve(root, nxDirectory || '.nx/workspace-data'), output, state);
++    return output;
++  } catch (error) {
++    await rm(output, { recursive: true, force: true });
++    throw error;
++  }
++}
++
++if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
++  const path = await stageTraceDiagnostics({
++    workspace: process.env.GITHUB_WORKSPACE,
++    temporary: process.env.RUNNER_TEMP,
++    nxDirectory: process.env.NX_WORKSPACE_DATA_DIRECTORY,
++    includeFailureNx: process.env.TRACE_INCLUDE_FAILURE_NX === 'true',
++  });
++  if (/[\r\n]/.test(path)) throw new Error('Invalid diagnostic output path');
++  await appendFile(process.env.GITHUB_OUTPUT, `path=${path}\n`);
++}
+diff --git a/src/workspace-manifest.ts b/src/workspace-manifest.ts
+index 2fbf42c73fac24f1e02158f254679f0249b000dc..1c68238b65c93c3126adb55343906422d83c25d3 100644
+--- a/src/workspace-manifest.ts
++++ b/src/workspace-manifest.ts
+@@ -57,6 +57,14 @@ export interface PackageSmooGithubEnvironments {
+ export interface PackageSmooGithub {
+   /** Action repository provider selected while generating workflows. Default: GitHub. */
+   actionsProvider?: 'github' | 'forgejo';
++  /** Optional transport for diagnostic uploads; artifact identity and file policy remain generated. */
++  diagnosticArtifactUpload?: {
++    action: string;
++    inputs?: StringMap;
++    secrets?: SecretEnvMap;
++    /** Explicit CI event routing to provider storage; never a missing-secret or failed-upload fallback. */
++    ciProviderCondition?: string;
++  };
+   pushBranches?: NonEmptyArray<BranchName>;
+   /** GitHub Actions runs-on for managed CI (string or label list). Default: ubuntu-latest. */
+   runsOn?: string | string[];
