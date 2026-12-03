@@ -229,7 +229,7 @@
         "lexical": "^0.48.0",
         "lucide-react": "^0.564.0",
         "mdast-util-mdx-jsx": "^3.2.0",
-        "react-router-dom": "^7.18.3",
+        "react-router-dom": "^7.18.5",
         "sonner": "^2.0.8",
         "tailwind-merge": "^3.6.0",
         "tslib": "^2.8.1",
@@ -416,6 +416,7 @@
   "patchedDependencies": {
     "ttsc@0.34.1": "patches/ttsc@0.34.1.patch",
     "@lexical/list@0.48.0": "patches/@lexical%2Flist@0.48.0.patch",
+    "@mapbox/node-pre-gyp@2.0.3": "patches/@mapbox%2Fnode-pre-gyp@2.0.3.patch",
     "@smoothbricks/nx-plugin@0.7.7": "patches/@smoothbricks%2Fnx-plugin@0.7.7.patch",
     "nx@24.0.3": "patches/nx@24.0.3.patch",
   },
