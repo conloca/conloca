@@ -47,6 +47,7 @@ import {
   resolvePuckData,
 } from '../ts/src/handlers/page-render-core.js';
 import { previewEntryParsers } from '../ts/src/internal/collection-parsers.js';
+import { withRenderMetadata } from '../ts/src/lib/render-metadata.js';
 import PageRoot from './PageRoot.astro';
 
 // prerender is controlled by injectRoute({ prerender }) in plugin-spa.ts
@@ -288,7 +289,7 @@ const needsHydration =
       needsHydration ? (
         <RenderWithHydration config={puckConfig} data={resolvedPuckData} metadata={dataContext} />
       ) : (
-        <Render config={puckConfig} data={resolvedPuckData} metadata={dataContext} />
+        <Render config={withRenderMetadata(puckConfig, dataContext)} data={resolvedPuckData} metadata={dataContext} />
       )
     ) : (
       <div class="conloca-empty-page">
@@ -314,7 +315,7 @@ const needsHydration =
         needsHydration ? (
           <RenderWithHydration config={puckConfig} data={resolvedPuckData} metadata={dataContext} />
         ) : (
-          <Render config={puckConfig} data={resolvedPuckData} metadata={dataContext} />
+          <Render config={withRenderMetadata(puckConfig, dataContext)} data={resolvedPuckData} metadata={dataContext} />
         )
       ) : (
         <div class="conloca-empty-page">

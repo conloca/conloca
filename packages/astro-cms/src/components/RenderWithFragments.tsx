@@ -4,6 +4,7 @@ import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/c
 import { Render } from '@puckeditor/core/rsc';
 import type { ComponentType } from 'react';
 import { hasHydratableComponents } from '../lib/hydration-utils.js';
+import { withRenderMetadata } from '../lib/render-metadata.js';
 import type { ContentFragmentSectionProps, DataContext } from '../types.js';
 import { RenderWithHydration } from './RenderWithHydration.js';
 
@@ -176,7 +177,7 @@ function RenderWithFragments({ config, data, mdxComponents, metadata }: RenderWi
     return <RenderWithHydration config={enhancedConfig} data={data} metadata={metadata} />;
   }
 
-  return <Render config={enhancedConfig} data={data} metadata={metadata} />;
+  return <Render config={withRenderMetadata(enhancedConfig, metadata)} data={data} metadata={metadata} />;
 }
 
 /**

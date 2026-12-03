@@ -1,6 +1,7 @@
 import type { Config, Data } from '@puckeditor/core';
 import { Render } from '@puckeditor/core/rsc';
 import { isHydratable } from '../lib/hydration-utils.js';
+import { withRenderMetadata } from '../lib/render-metadata.js';
 import type { DataContext } from '../types.js';
 import { HydrationWrapper } from './HydrationWrapper.js';
 
@@ -51,5 +52,5 @@ export function RenderWithHydration({ config, data, metadata }: RenderWithHydrat
     ),
   };
 
-  return <Render config={wrappedConfig} data={data} metadata={metadata} />;
+  return <Render config={withRenderMetadata(wrappedConfig, metadata)} data={data} metadata={metadata} />;
 }
