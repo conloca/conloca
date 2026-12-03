@@ -71,6 +71,8 @@ export * from './mdx-frontmatter.js';
 export type { FieldConflict } from './merge/types.js';
 // The page feed a data binding declares, shared by the published page and the editor.
 export { pageReferenceOf, pageTimestampsOf, selectPagesByPrefix } from './page-references.js';
+// How isContentPublished reads a stored date, for code that must agree with it on when a page goes live.
+export { readDate as readContentDate } from './read-date.js';
 // Reader backend interface types (browser-safe; type-only re-export).
 export type { BackendReadResult, ContentReaderBackend } from './reader-backend.js';
 // Content metadata shapes. Types only: the generated validators live on the
