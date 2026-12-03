@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import * as assetMetadata from '../src/asset-metadata-store.js';
-import type { AssetEntry } from '../src/asset-types.js';
+import { isRecord } from '../src/component-vocabulary.js';
 import { InMemoryContentAPI } from '../src/in-memory-content-api.js';
 import { createContentAPIRouter } from '../src/middleware.js';
 import { jpegBytes, pngBytes } from './helpers/image-fixtures.js';
@@ -60,7 +60,8 @@ describe('the uploader is never taken from the request', () => {
     const res = await routes().fetch(new Request('http://localhost/assets/upload', { method: 'POST', body: form }));
 
     expect(res.status).toBe(201);
-    const asset = (await res.json()) as AssetEntry;
+    const asset = await res.json();
+    if (!isRecord(asset)) throw new Error('Expected an asset upload response object');
     expect(asset.alt).toBe('Our team at work');
     expect(asset.uploadedBy).toBeUndefined();
     expect(await assetMetadata.read({ assetsPath, contentRoot }, 'hero.png')).toEqual({
@@ -82,7 +83,8 @@ describe('the uploader is never taken from the request', () => {
     );
 
     expect(res.status).toBe(201);
-    const asset = (await res.json()) as AssetEntry;
+    const asset = await res.json();
+    if (!isRecord(asset)) throw new Error('Expected an asset upload response object');
     expect(asset.uploadedBy).toBeUndefined();
     expect(await assetMetadata.read({ assetsPath, contentRoot }, 'photo.jpg')).toEqual({
       uploadedAt: expect.any(String),

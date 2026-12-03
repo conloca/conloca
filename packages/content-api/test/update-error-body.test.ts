@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isRecord } from '../src/component-vocabulary.js';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
 import { createContentAPIRouter } from '../src/middleware.js';
 import { ErrorCodes } from '../src/types.js';
@@ -56,7 +57,9 @@ describe('the update routes saying why an update failed', () => {
         body,
       }),
     );
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    const responseBody = await response.json();
+    if (!isRecord(responseBody)) throw new Error('Expected an update error response object');
+    return { status: response.status, body: responseBody };
   }
 
   for (const method of ['PUT', 'PATCH'] as const) {

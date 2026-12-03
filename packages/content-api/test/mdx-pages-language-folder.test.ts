@@ -66,7 +66,7 @@ describe("default-language paths that start with a language code in a site's MDX
         body: JSON.stringify(page(locale, pathname, type)),
       }),
     );
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, body: await response.json() };
   }
 
   async function changePath(way: 'PATCH' | 'move', id: string, pathname: string) {
@@ -86,7 +86,7 @@ describe("default-language paths that start with a language code in a site's MDX
             body: JSON.stringify({ pathname }),
           }),
     );
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, body: await response.json() };
   }
 
   async function docsFiles(): Promise<string[]> {

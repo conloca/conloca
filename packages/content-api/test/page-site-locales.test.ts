@@ -60,7 +60,7 @@ describe('creating a page in a language its site is not set up for', () => {
         }),
       }),
     );
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, body: await response.json() };
   }
 
   async function filesIn(folder: string): Promise<string[]> {

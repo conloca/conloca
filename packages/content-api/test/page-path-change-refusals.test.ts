@@ -78,7 +78,7 @@ describe("changing a page's path through the content-API router", () => {
             body: JSON.stringify({ pathname, meta: { title: 'About' } }),
           });
     const response = await router.fetch(request);
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, body: await response.json() };
   }
 
   /** Every file under the test's root folder, the content folder and whatever lies beside it. */

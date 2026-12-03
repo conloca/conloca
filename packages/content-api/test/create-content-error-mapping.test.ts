@@ -8,10 +8,6 @@ import { InMemoryContentAPI } from '../src/in-memory-content-api.js';
 import { createContentAPIRouter } from '../src/middleware.js';
 import { type CreateContentInput, ErrorCodes } from '../src/types.js';
 
-interface MappedError {
-  error?: { code?: string; message?: string; details?: { field?: string } };
-}
-
 async function postContent(app: ReturnType<typeof createContentAPIRouter>, body: unknown) {
   return app.fetch(
     new Request('http://localhost/content', {
@@ -64,11 +60,11 @@ describe('POST /content error mapping', () => {
         type: 'puck',
         locales: { en: { pathname: '/x', meta: { title: 'X' }, content: { puckData: {} } } },
       });
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
-      expect(body.error?.code).toBe(ErrorCodes.MISSING_REQUIRED_FIELD);
-      expect(body.error?.details?.field).toBe('site');
-      expect(body.error?.message).toBe('Site is required for pages');
+      expect(body).toMatchObject({ error: { code: ErrorCodes.MISSING_REQUIRED_FIELD } });
+      expect(body).toMatchObject({ error: { details: { field: 'site' } } });
+      expect(body).toMatchObject({ error: { message: 'Site is required for pages' } });
     });
 
     test('returns 400 naming the site when the site does not exist', async () => {
@@ -79,11 +75,11 @@ describe('POST /content error mapping', () => {
         type: 'puck',
         locales: { en: { pathname: '/x', meta: { title: 'X' }, content: { puckData: {} } } },
       });
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
       expect(res.status).toBe(400);
-      expect(body.error?.details?.field).toBe('site');
-      expect(body.error?.message).toBe('Site nope not found');
+      expect(body).toMatchObject({ error: { details: { field: 'site' } } });
+      expect(body).toMatchObject({ error: { message: 'Site nope not found' } });
     });
 
     test('returns 400 naming the pathname when a page locale has none', async () => {
@@ -94,11 +90,11 @@ describe('POST /content error mapping', () => {
         type: 'puck',
         locales: { en: { meta: { title: 'X' }, content: { puckData: {} } } },
       });
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
       expect(res.status).toBe(400);
-      expect(body.error?.code).toBe(ErrorCodes.MISSING_REQUIRED_FIELD);
-      expect(body.error?.details?.field).toBe('pathname');
+      expect(body).toMatchObject({ error: { code: ErrorCodes.MISSING_REQUIRED_FIELD } });
+      expect(body).toMatchObject({ error: { details: { field: 'pathname' } } });
     });
 
     test('names sites.json as the problem when no sites are configured', async () => {
@@ -110,11 +106,11 @@ describe('POST /content error mapping', () => {
         ),
         {},
       );
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
       expect(res.status).toBe(400);
-      expect(body.error?.message).toContain('sites.json');
-      expect(body.error?.details?.field).toBe('site');
+      expect(body).toMatchObject({ error: { message: expect.stringContaining('sites.json') } });
+      expect(body).toMatchObject({ error: { details: { field: 'site' } } });
     });
 
     test('returns 409 naming the pathname when it is already used as a redirect', async () => {
@@ -122,10 +118,10 @@ describe('POST /content error mapping', () => {
         routerRejectingWith('pathname_in_redirects', 'Pathname /old is already in use as a redirect', 'pathname'),
         {},
       );
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
       expect(res.status).toBe(409);
-      expect(body.error?.details?.field).toBe('pathname');
+      expect(body).toMatchObject({ error: { details: { field: 'pathname' } } });
     });
   });
 
@@ -161,10 +157,10 @@ describe('POST /content error mapping', () => {
   describe('failures the caller cannot fix', () => {
     test('reserves 500 for genuinely unexpected failures', async () => {
       const res = await postContent(routerRejectingWith('write_error', 'ENOSPC'), {});
-      const body = (await res.json()) as MappedError;
+      const body = await res.json();
 
       expect(res.status).toBe(500);
-      expect(body.error?.code).toBe(ErrorCodes.WRITE_ERROR);
+      expect(body).toMatchObject({ error: { code: ErrorCodes.WRITE_ERROR } });
     });
 
     test('reserves 500 for a reason the router does not recognise', async () => {

@@ -47,7 +47,7 @@ describe('creating an entry with a malformed collection or locale through POST /
         body: JSON.stringify(body),
       }),
     );
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    return { status: response.status, body: await response.json() };
   }
 
   /** Every file under the test's root folder, the content folder and whatever lies beside it. */

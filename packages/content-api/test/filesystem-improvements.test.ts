@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, unlink, writeF
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
+import { FileSystemContentReader } from '../src/filesystem-content-reader.js';
 import type { CreateContentInput } from '../src/types.js';
 import { assertDefined, getCreatedId, isCreateSuccess } from './test-helpers.js';
 
@@ -252,9 +253,9 @@ This is a hero fragment without ID or timestamps.`;
 
       // Track file reads by intercepting readFile
       const fileReads: Array<{ path: string; startTime: number }> = [];
-      const originalReadFile = FileSystemContentAPI.prototype['readLocaleFile'];
+      const originalReadFile = FileSystemContentReader.prototype['readLocaleFile'];
 
-      FileSystemContentAPI.prototype['readLocaleFile'] = async function (filePath: string, locale: string) {
+      FileSystemContentReader.prototype['readLocaleFile'] = async function (filePath: string, locale: string) {
         fileReads.push({ path: filePath, startTime: Date.now() });
         // Simulate some IO delay
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -281,7 +282,7 @@ This is a hero fragment without ID or timestamps.`;
         const maxDiff = Math.max(...readTimes) - Math.min(...readTimes);
         expect(maxDiff).toBeLessThan(50);
       } finally {
-        FileSystemContentAPI.prototype['readLocaleFile'] = originalReadFile;
+        FileSystemContentReader.prototype['readLocaleFile'] = originalReadFile;
       }
     });
 

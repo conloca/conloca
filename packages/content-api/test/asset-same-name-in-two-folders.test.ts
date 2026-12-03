@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AssetOperations } from '../src/asset-operations.js';
-import type { AssetEntry } from '../src/asset-types.js';
+import { isRecord } from '../src/component-vocabulary.js';
 import { InMemoryContentAPI } from '../src/in-memory-content-api.js';
 import { createContentAPIRouter } from '../src/middleware.js';
 import { pngBytes } from './helpers/image-fixtures.js';
@@ -81,8 +81,10 @@ describe('a picture at the top of the assets folder that shares its name with on
       return router.request(`/assets/meta/${path}`, { method, ...json });
     }
 
-    async function meta(path: string): Promise<AssetEntry> {
-      return (await (await send('GET', path)).json()) as AssetEntry;
+    async function meta(path: string) {
+      const asset = await (await send('GET', path)).json();
+      if (!isRecord(asset)) throw new Error('Expected an asset metadata response object');
+      return asset;
     }
 
     test('GET of its name answers with it', async () => {

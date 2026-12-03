@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { access, mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import matter from 'gray-matter';
 import sortKeys from 'sort-keys';
 import type { ContentAPI } from './content-api.interface.js';
 import { filterContentWithIndexes } from './content-filters.js';
-import { ContentIndex, duplicateIdMessage, type IndexProblem, unknownSiteMessage } from './content-index.js';
+import { ContentIndex, duplicateIdMessage, type IndexProblem } from './content-index.js';
 import {
   analyzeUpdateScope,
   buildLocaleVersion,
@@ -22,26 +22,13 @@ import {
   validateAndPrepareMetadata,
   validateCreateContent,
 } from './content-operations.js';
-import {
-  type ContentPathLayout,
-  invalidLocaleMessage,
-  isContentLocale,
-  parseContentPathLayout,
-  parseLocaleFilename,
-} from './content-path.js';
+import { type ContentPathLayout, invalidLocaleMessage, isContentLocale } from './content-path.js';
 import { applyMetaPatch, localesOf, mapSiteNames, resolvePublishDate } from './content-utils.js';
 import { Data } from './data.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition, parseDualEtag } from './etag-utils.js';
+import { FileSystemContentReader, messageOf, textDecoder } from './filesystem-content-reader.js';
 import { Fragments } from './fragments.js';
-import {
-  bodyGap,
-  crlfLines,
-  FRONT_MATTER,
-  frontMatterOver,
-  frontMatterText,
-  keepFrontMatterLines,
-  withFrontMatterEnds,
-} from './front-matter.js';
+import { bodyGap, crlfLines, FRONT_MATTER, frontMatterText, keepFrontMatterLines } from './front-matter.js';
 import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { valueAtAnchor } from './merge/apply.js';
 import { changedAnchors, mergeContent } from './merge/merge-content.js';
@@ -54,7 +41,6 @@ import type {
   ContentAPIOptions,
   ContentData,
   ContentEntry,
-  ContentIdentity,
   ContentManifest,
   ContentMeta,
   ContentProp,
@@ -69,7 +55,6 @@ import type {
   JsonObject,
   JsonValue,
   LocaleFileData,
-  LocalePathData,
   LocaleVersion,
   LocalizedEntry,
   LocalizedManifest,
@@ -83,7 +68,6 @@ import { ClobberStore } from './utils/clobber-store.js';
 import {
   asideTargets,
   defaultLockDir,
-  FileLockLostError,
   type FileLockOptions,
   guardedRemove,
   guardedWrite,
@@ -121,83 +105,6 @@ function ensureError(error: unknown): Error {
     return error;
   }
   return new Error(String(error));
-}
-
-// Reusable TextDecoder instance - safe to reuse as it's stateless
-const textDecoder = new TextDecoder();
-
-/**
- * Where the read repair moves a fragment saved straight into fragments/: the
- * folder the editor saves new fragments to, which every conlocaFragments(...)
- * call in a site's content config declares, so the moved fragment still builds.
- */
-const REPAIRED_FRAGMENT_COLLECTION = 'fragments';
-
-async function readFilePrefix(filePath: string, buffer: Uint8Array): Promise<number> {
-  const handle = await open(filePath, 'r');
-  try {
-    return (await handle.read(buffer, 0, buffer.byteLength, 0)).bytesRead;
-  } finally {
-    await handle.close();
-  }
-}
-
-// Parse 4KB MDX content - extracts frontmatter from buffer
-function parse4KBMDX(
-  buffer: Uint8Array,
-  bytesRead: number,
-): {
-  id?: string;
-  created?: string;
-  modified?: string;
-  publishAt?: string;
-  unpublishAt?: string;
-  meta: ContentMeta;
-  contentStartPos?: number; // Position where content starts (after second ---)
-} {
-  // Only convert to string what we need
-  const partialContent = textDecoder.decode(buffer.subarray(0, bytesRead));
-  // FRONT_MATTER keeps dates as written and opts out of gray-matter's memo cache. Same at every matter() call below.
-  const { data: frontmatter } = matter(partialContent, FRONT_MATTER);
-
-  // Find where content starts (after second ---)
-  const delimiter = new TextEncoder().encode('---');
-  let delimiterCount = 0;
-  let contentStartPos = -1;
-
-  for (let i = 0; i <= bytesRead - delimiter.length; i++) {
-    let match = true;
-    for (let j = 0; j < delimiter.length; j++) {
-      if (buffer[i + j] !== delimiter[j]) {
-        match = false;
-        break;
-      }
-    }
-    if (match) {
-      delimiterCount++;
-      if (delimiterCount === 2) {
-        // Skip past --- and newline
-        contentStartPos = i + delimiter.length;
-        while (contentStartPos < bytesRead && (buffer[contentStartPos] === 0x0a || buffer[contentStartPos] === 0x0d)) {
-          contentStartPos++;
-        }
-        break;
-      }
-    }
-  }
-
-  // Extract special fields and treat the rest as metadata
-  const { id, created, modified, publishAt, unpublishAt, name, ...metaFields } = frontmatter;
-
-  return {
-    id,
-    created,
-    modified,
-    publishAt,
-    unpublishAt,
-    meta: metaFields as ContentMeta, // All other fields are metadata
-    contentStartPos,
-  };
 }
 
 /**
@@ -281,17 +188,6 @@ export async function readSitesConfig(contentRoot: string): Promise<SitesConfig>
   }
   warnUnreadableLocales(sitesPath, parsed.sites, parsed.globalLocales);
   return parsed;
-}
-
-/**
- * Why a page file's name gives no locale the content grammar reads: either it
- * names one the grammar refuses ('about.pt-br.vxjson') or it names none.
- */
-function unreadablePageLocaleMessage(filename: string): string {
-  const written = /^.+\.([^.]+)\.(?:mdx|vxjson)$/.exec(filename)?.[1];
-  return written === undefined
-    ? `Page file ${filename} has no locale in its name (<name>.<locale>.vxjson), so it is not indexed.`
-    : `Page file ${filename} is not indexed. ${invalidLocaleMessage(written)}`;
 }
 
 // One warning per sites.json and locale for the whole process: the file is
@@ -380,10 +276,6 @@ function mergeKindOf(filePath: string): MergeKind {
   return filePath.endsWith('.mdx') ? 'mdx' : 'vxjson';
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** {@link ContentAPIOptions} plus the lock settings, the version log and the test-only seams of a write. */
 export interface FileSystemContentAPIOptions extends ContentAPIOptions, WriteTestHooks {
   /** Where the per-file locks and the clobber store live; default `~/.cache/conloca/locks`. */
@@ -400,6 +292,7 @@ export class FileSystemContentAPI implements ContentAPI {
   private contentRoot: string;
   private absoluteContentRoot: string;
   private contentIndex: ContentIndex;
+  private readonly fileReader: FileSystemContentReader;
   readonly sitesConfig: SitesConfig;
   readonly fragments: Fragments;
   readonly data: Data;
@@ -512,6 +405,23 @@ export class FileSystemContentAPI implements ContentAPI {
     merged.add(this.mdxPagesDefaultLocale);
     this.availableLocales = merged;
 
+    const readLog = () => this.log;
+    this.fileReader = new FileSystemContentReader({
+      absoluteContentRoot: this.absoluteContentRoot,
+      absoluteMdxPagesRoot: this.absoluteMdxPagesRoot,
+      mdxPagesDefaultLocale: this.mdxPagesDefaultLocale,
+      mdxPagesSite: this.mdxPagesSite,
+      mdxPagesCollection: this.mdxPagesCollection,
+      availableLocales: this.availableLocales,
+      contentIndex: this.contentIndex,
+      get log() {
+        return readLog();
+      },
+      recordIndexProblem: (path, reason, message) => this.recordIndexProblem(path, reason, message),
+      moveLocked: (from, to) => this.moveLocked(from, to),
+      writeRepairIfUnchanged: (path, before, after) => this.writeRepairIfUnchanged(path, before, after),
+    });
+
     // Initialize fragments
     this.fragments = new Fragments(this, this.contentIndex.getFragmentIndex());
 
@@ -593,14 +503,22 @@ export class FileSystemContentAPI implements ContentAPI {
     if (options.lockStaleMs) api.lockStaleMs = options.lockStaleMs;
     if (options.versionLog) api.log = options.versionLog;
     api.testBeforeRepair = options.testBeforeRepair;
-    const { testBeforeWrite, testBeforeRename, testAfterLink, testBeforeFinalLink, testBeforeFinalRename, testLink } =
-      options;
+    const {
+      testBeforeWrite,
+      testBeforeRename,
+      testAfterLink,
+      testBeforeFinalLink,
+      testBeforeFinalRename,
+      testAfterReplacedRead,
+      testLink,
+    } = options;
     api.writeHooks = {
       testBeforeWrite,
       testBeforeRename,
       testAfterLink,
       testBeforeFinalLink,
       testBeforeFinalRename,
+      testAfterReplacedRead,
       testLink,
     };
 
@@ -614,81 +532,10 @@ export class FileSystemContentAPI implements ContentAPI {
     // FileSystemContentAPI's behavior must stay identical, so this call site
     // keeps the legacy path until the repair side effects move behind a backend.
     if (contentIndex.entryCount === 0) {
-      await api.indexAllContent();
+      await api.fileReader.indexAllContent();
     }
 
     return api;
-  }
-
-  /**
-   * Hydrate the content index for this FileSystemContentAPI by scanning the
-   * content root and running parseFileHeaderWithRepair on each file. This is
-   * the legacy hydration path that preserves the filesystem read-repair
-   * behavior (file renames, canonical-form rewrites, id/timestamp backfill).
-   *
-   * ContentIndex.indexAll(backend) is the backend-agnostic replacement for
-   * content that is not on disk; this private method exists so FileSystemContentAPI
-   * can keep its repair-on-read side effects until they are lifted onto a
-   * dedicated FileSystemReaderBackend field.
-   */
-  private async indexAllContent(): Promise<void> {
-    // Also drops the previous problems: they describe an index that no longer exists.
-    this.contentIndex.clear();
-
-    const files = await this.scanContentFiles();
-    const OPTIMAL_BATCH_SIZE = 1000;
-    console.debug(`Indexing ${files.length} content files...`);
-
-    // Which file claimed each id+locale — same guard ContentIndex.indexAll
-    // carries. Without it a duplicated file merges into the first one's
-    // locale slot and a page silently stops existing, and this legacy path
-    // is the one every local dev server and Astro build hydrates through.
-    const claimedBy = new Map<string, string>();
-
-    // One 4KB buffer per file in a batch: the batch is read in parallel, so
-    // two files sharing a buffer overwrite each other's bytes mid-parse.
-    // parseFileHeaderWithRepair owns the buffer contract (reads up to 4096
-    // bytes from offset 0).
-    const buffers = Array.from({ length: Math.min(files.length, OPTIMAL_BATCH_SIZE) }, () => new Uint8Array(4096));
-
-    for (let i = 0; i < files.length; i += OPTIMAL_BATCH_SIZE) {
-      const batch = files.slice(i, i + OPTIMAL_BATCH_SIZE);
-      await Promise.all(
-        batch.map(async (filePath, batchIndex) => {
-          try {
-            const result = await this.parseFileHeaderWithRepair(filePath, buffers[batchIndex]);
-            if (result) {
-              // Same reason as the shared indexAll loop: a page under a site
-              // sites.json does not declare would be filed nowhere and
-              // silently vanish from every lookup and build.
-              if (
-                result.manifest.kind === 'page' &&
-                result.manifest.site &&
-                !this.contentIndex.hasSite(result.manifest.site)
-              ) {
-                this.recordIndexProblem(filePath, 'unknown-site', unknownSiteMessage(result.manifest.site));
-                return;
-              }
-              const claim = `${result.manifest.id}::${result.localeVersion.locale}`;
-              const claimant = claimedBy.get(claim);
-              if (claimant !== undefined && claimant !== filePath) {
-                this.recordIndexProblem(
-                  filePath,
-                  'duplicate-id',
-                  duplicateIdMessage(result.manifest.id, result.localeVersion.locale, claimant),
-                );
-                return;
-              }
-              claimedBy.set(claim, filePath);
-              this.contentIndex.addContent(result.manifest, result.localeVersion, result.content);
-            }
-          } catch (error) {
-            console.error(`Failed to index ${filePath}: ${messageOf(error)}`);
-            this.recordIndexProblem(filePath, 'index-error', messageOf(error));
-          }
-        }),
-      );
-    }
   }
 
   /**
@@ -788,7 +635,9 @@ export class FileSystemContentAPI implements ContentAPI {
       const fileId: unknown = filePath.endsWith('.mdx') ? matter(text, FRONT_MATTER).data.id : JSON.parse(text).id;
       const manifest = typeof fileId === 'string' ? this.contentIndex.getManifest(fileId) : null;
       if (!manifest) return null;
-      const localeVersion = Array.from(localesOf(manifest)).find((lv) => this.getFilePath(manifest, lv) === filePath);
+      const localeVersion = Array.from(localesOf(manifest)).find(
+        (lv) => this.fileReader.getFilePath(manifest, lv) === filePath,
+      );
       return localeVersion ? { id: manifest.id, locale: localeVersion.locale } : null;
     } catch {
       return null;
@@ -916,7 +765,7 @@ export class FileSystemContentAPI implements ContentAPI {
     const manifest = this.contentIndex.getManifest(id);
     const localeVersion = manifest?.locales[locale];
     if (!manifest || !localeVersion) return { survived: false };
-    const filePath = this.getFilePath(manifest, localeVersion);
+    const filePath = this.fileReader.getFilePath(manifest, localeVersion);
     const text = await readFile(filePath, 'utf8').catch(() => null);
     if (text === null) return { survived: false };
     const check = this.log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath));
@@ -939,590 +788,6 @@ export class FileSystemContentAPI implements ContentAPI {
     return own !== undefined && this.etagOf(filePath, bytes) === own;
   }
 
-  private async parseFileHeaderWithRepair(
-    originalFilePath: string,
-    buffer: Uint8Array,
-  ): Promise<{
-    manifest: ContentManifest;
-    locale: string;
-    localeVersion: LocaleVersion;
-    bytesRead: number;
-    content?: ContentData;
-  } | null> {
-    let bytesRead = 0;
-    let filePath = originalFilePath; // Use a local variable that can be updated if file is renamed
-
-    try {
-      bytesRead = await readFilePrefix(filePath, buffer);
-    } catch (error) {
-      console.error(`Error reading ${filePath}:`, error);
-      throw error;
-    }
-
-    try {
-      // Now parse the buffer content
-
-      // Parse file to extract metadata
-      let relativePath = filePath.replace(`${this.absoluteContentRoot}/`, '');
-      let parts = relativePath.split('/');
-
-      // Determine site/collection structure
-      let site: string | undefined;
-      let collection: string;
-      let locale = 'en';
-      let name: string | undefined;
-      let pathname: string | undefined;
-      // Type for parsed metadata from files
-      interface ParsedMetadata {
-        id?: string;
-        created?: string;
-        modified?: string;
-        publishAt?: string;
-        unpublishAt?: string;
-        pathname?: string;
-        name?: string;
-        previousPathnames?: Record<string, string>;
-        meta?: ContentMeta;
-        type?: 'puck' | 'mdx' | 'json';
-        contentStartPos?: number;
-        data?: Record<string, unknown>; // For data collection entries
-      }
-      let parsedData: ParsedMetadata = {};
-      let kind: 'fragment' | 'page' | 'data';
-
-      // Files under the optional mdxPagesRoot are kind:'page' + type:'mdx',
-      // independent of the directory tree rooted at absoluteContentRoot. The
-      // leading prefix is stripped here; locale lives as a directory segment
-      // ({locale}/{slug}.mdx for non-default locales, {slug}.mdx at the root
-      // for the default locale).
-      if (this.absoluteMdxPagesRoot && filePath.startsWith(`${this.absoluteMdxPagesRoot}/`)) {
-        kind = 'page';
-        site = this.mdxPagesSite;
-        collection = this.mdxPagesCollection;
-        const mdxRelativePath = filePath.replace(`${this.absoluteMdxPagesRoot}/`, '');
-        const mdxParts = mdxRelativePath.split('/');
-        const mdxFilename = mdxParts[mdxParts.length - 1];
-
-        const noLocaleMatch = mdxFilename.match(/^(.+)\.mdx$/);
-        if (!noLocaleMatch) return null;
-        mdxParts[mdxParts.length - 1] = noLocaleMatch[1];
-
-        // A leading folder counts as a locale only when it's a configured
-        // locale. A two-letter folder like `qa/` or `id/` is therefore
-        // left in the slug, not silently classified as a language.
-        if (mdxParts.length > 1 && this.availableLocales.has(mdxParts[0])) {
-          locale = mdxParts[0];
-          const slugParts = mdxParts.slice(1);
-          pathname =
-            slugParts[slugParts.length - 1] === 'index'
-              ? `/${slugParts.slice(0, -1).join('/')}`
-              : `/${slugParts.join('/')}`;
-        } else {
-          locale = this.mdxPagesDefaultLocale;
-          pathname =
-            mdxParts[mdxParts.length - 1] === 'index'
-              ? `/${mdxParts.slice(0, -1).join('/')}`
-              : `/${mdxParts.join('/')}`;
-        }
-
-        parsedData = parse4KBMDX(buffer, bytesRead);
-      } else if (parts[0] === 'fragments') {
-        kind = 'fragment';
-
-        // Check if fragment is directly in fragments/ directory (no collection subdirectory)
-        if (parts.length === 2) {
-          // Keep the direct layout unless the repair move succeeds.
-          collection = '';
-          const filename = parts[1];
-
-          // Create the repair folder if it doesn't exist
-          const repairDir = join(this.absoluteContentRoot, 'fragments', REPAIRED_FRAGMENT_COLLECTION);
-          try {
-            await mkdir(repairDir, { recursive: true });
-          } catch {
-            // Directory might already exist, that's fine
-          }
-
-          // Move the file to the repair folder
-          const newFilePath = join(repairDir, filename);
-
-          try {
-            if (await this.moveLocked(filePath, newFilePath)) {
-              console.log(`Repaired: Moved ${filename} to fragments/${REPAIRED_FRAGMENT_COLLECTION}/ collection`);
-
-              // The file now uses the repaired collection layout.
-              collection = REPAIRED_FRAGMENT_COLLECTION;
-              filePath = newFilePath;
-
-              // Update relativePath and parts for the new file path
-              relativePath = filePath.replace(`${this.absoluteContentRoot}/`, '');
-              parts = relativePath.split('/');
-
-              bytesRead = await readFilePrefix(filePath, buffer);
-            } else {
-              console.warn(
-                `Cannot move ${filename} to fragments/${REPAIRED_FRAGMENT_COLLECTION}/: target file already exists`,
-              );
-            }
-          } catch (moveError) {
-            console.error(`Failed to move ${filename} to fragments/${REPAIRED_FRAGMENT_COLLECTION}/:`, moveError);
-            // Continue processing with original file
-            bytesRead = await readFilePrefix(filePath, buffer);
-          }
-        } else {
-          // Fragment is in a collection subdirectory
-          collection = parts[1];
-        }
-
-        const filename = parts[parts.length - 1];
-        // Extract name and locale from filename: hero.en.mdx -> name: hero, locale: en
-        // Also handle files without locale: hero.mdx -> name: hero, locale: default from sites.json.
-        // The locale grammar is the shared one (content-path.ts): a suffix that is not
-        // a locale ('hero.v2.mdx') takes the rename repair below instead of being
-        // indexed under a made-up locale.
-        const localeSuffix = parseLocaleFilename(filename);
-        const matchWithoutLocale = filename.match(/^(.+)\.(mdx|vxjson)$/);
-
-        if (localeSuffix && localeSuffix.extension !== 'json') {
-          name = localeSuffix.base;
-          locale = localeSuffix.locale;
-        } else if (matchWithoutLocale) {
-          name = matchWithoutLocale[1];
-          // Use default locale from sites config instead of hardcoded 'en'
-          locale = this.contentIndex.getDefaultLocale('');
-
-          console.log(`Found file without locale suffix: ${filename}`);
-          // Rename file to include locale suffix
-          const extension = matchWithoutLocale[2];
-          const newFilename = `${name}.${locale}.${extension}`;
-          const newFilePath = join(dirname(filePath), newFilename);
-          console.log(`Will rename to: ${newFilename} at ${newFilePath}`);
-
-          try {
-            if (await this.moveLocked(filePath, newFilePath)) {
-              console.log(`Successfully renamed ${filename} to ${newFilename}`);
-
-              // Update filePath to the new path for further processing
-              filePath = newFilePath;
-
-              // Update relativePath and parts for the new file path
-              relativePath = filePath.replace(`${this.absoluteContentRoot}/`, '');
-              parts = relativePath.split('/');
-
-              bytesRead = await readFilePrefix(filePath, buffer);
-            } else {
-              // Target file exists, skip renaming to avoid conflict
-              console.warn(`Cannot rename ${filename} to ${newFilename}: target file already exists`);
-            }
-          } catch (renameError) {
-            console.error(`Failed to rename ${filename}:`, renameError);
-            // Continue processing with original file
-            bytesRead = await readFilePrefix(filePath, buffer);
-          }
-        }
-
-        // Parse content based on file type
-        if (filePath.endsWith('.mdx')) {
-          parsedData = parse4KBMDX(buffer, bytesRead);
-        } else {
-          parsedData = VXJSON.parse4KB(buffer, bytesRead);
-        }
-      } else if (parts[0] === 'data') {
-        // Data collection entry: data/{collection}/{name}.{locale}.json
-        kind = 'data';
-        collection = parts[1];
-
-        const filename = parts[parts.length - 1];
-        // Extract name and locale from filename: testimonial.en.json -> name: testimonial, locale: en.
-        // The locale grammar is the shared one (content-path.ts).
-        const localeSuffix = parseLocaleFilename(filename);
-        if (localeSuffix?.extension === 'json') {
-          name = localeSuffix.base;
-          locale = localeSuffix.locale;
-        }
-
-        // Parse JSON to get ID, metadata, and data
-        const content = textDecoder.decode(buffer.subarray(0, bytesRead));
-        try {
-          const jsonData = JSON.parse(content);
-          parsedData = {
-            id: jsonData.id,
-            type: 'json',
-            created: jsonData.created,
-            modified: jsonData.modified,
-            publishAt: jsonData.publishAt,
-            unpublishAt: jsonData.unpublishAt,
-            meta: jsonData.meta || { title: name || 'Untitled' },
-            data: jsonData.data,
-            name,
-          };
-        } catch (error) {
-          console.error(`Failed to parse JSON data file ${filePath}: ${messageOf(error)}`);
-          this.recordIndexProblem(filePath, 'malformed-json', messageOf(error));
-          return null;
-        }
-      } else {
-        kind = 'page';
-        site = parts[0];
-        collection = parts[1];
-
-        // Build pathname from file path. Accepts both .vxjson (Puck pages) and
-        // .mdx (mdx-type pages) so consumers without a separate `mdxPages`
-        // path can colocate .mdx docs alongside Puck pages under
-        // `{contentRoot}/{site}/{collection}/...`. When `mdxPages` IS set
-        // on a site in sites.json, .mdx files are served from that
-        // separate path (handled in the `absoluteMdxPagesRoot` branch
-        // above) and won't reach this branch.
-        const pathParts = parts.slice(2); // Remove site/collection
-        const filename = pathParts[pathParts.length - 1];
-        // One grammar with the header parser and every other reader (content-path.ts).
-        // A page file with no parseable locale suffix is NOT content: indexing it
-        // under the fallback locale filed it with no pathname at all, invisible to
-        // every pathname lookup while still occupying that locale slot. parseFilePath
-        // (the reindex path) has always refused these — now both halves agree.
-        const localeSuffix = filename ? parseLocaleFilename(filename) : null;
-        if (!localeSuffix || localeSuffix.extension === 'json') {
-          const message = unreadablePageLocaleMessage(filename ?? relativePath);
-          console.warn(`Skipping ${filePath}: ${message}`);
-          this.recordIndexProblem(filePath, 'unsupported-locale-path', message);
-          return null;
-        }
-        locale = localeSuffix.locale;
-        // Replace filename with basename
-        pathParts[pathParts.length - 1] = localeSuffix.base;
-        // index files map to parent: /index -> /, /foo/index -> /foo
-        pathname =
-          pathParts[pathParts.length - 1] === 'index'
-            ? `/${pathParts.slice(0, -1).join('/')}`
-            : `/${pathParts.join('/')}`;
-
-        // Parse format-appropriately. parse4KBMDX reads frontmatter from the
-        // MDX header; VXJSON.parse4KB reads the leading JSON metadata.
-        if (filePath.endsWith('.mdx')) {
-          parsedData = parse4KBMDX(buffer, bytesRead);
-        } else {
-          parsedData = VXJSON.parse4KB(buffer, bytesRead);
-        }
-      }
-
-      // Check if the file is missing required fields
-      const needsRepair = !parsedData.id || !parsedData.created || !parsedData.modified;
-
-      // Extract or generate ID
-      const id = parsedData.id || generateContentId();
-
-      // Build LocaleManifest for this specific locale
-      const localeVersion: LocaleVersion = {
-        locale,
-        etag: '', // Will be filled below
-        created: parsedData.created || new Date().toISOString(),
-        modified: parsedData.modified || new Date().toISOString(),
-        ...(parsedData.publishAt && { publishAt: parsedData.publishAt }),
-        ...(parsedData.unpublishAt && { unpublishAt: parsedData.unpublishAt }),
-        ...(pathname && { pathname }),
-        ...(parsedData.previousPathnames && { previousPathnames: parsedData.previousPathnames }),
-        ...(name && { name }),
-        meta: parsedData.meta || { title: name || 'Untitled' },
-        sourcePath: filePath,
-      };
-
-      // Build ContentManifest (without content)
-      const manifest: ContentManifest = {
-        id,
-        type: parsedData.type || (filePath.endsWith('.mdx') ? 'mdx' : filePath.endsWith('.json') ? 'json' : 'puck'),
-        kind,
-        site,
-        collection,
-        locales: {
-          [locale]: localeVersion,
-        },
-      };
-
-      // If we have full content, parse it and compute etags
-      let content: ContentData | undefined;
-
-      // Check if we need to repair the file first (missing required fields)
-      if (needsRepair) {
-        // Perform repair and get the repaired content
-        const repairedData = await this.performReadRepair(filePath, manifest);
-        if (repairedData) {
-          content = repairedData.content;
-          localeVersion.etag = repairedData.etag;
-          localeVersion.modified = repairedData.modified;
-          return { manifest, locale, localeVersion, bytesRead, content };
-        }
-        // Repair failed, skip this file
-        console.error(`Failed to repair ${filePath}, skipping`);
-        this.recordIndexProblem(filePath, 'repair-failed', 'Read-repair failed');
-        return null;
-      }
-
-      if (
-        bytesRead < 4096 ||
-        (filePath.endsWith('.vxjson') && buffer[bytesRead - 1] === 0x7d) ||
-        (filePath.endsWith('.json') && buffer[bytesRead - 1] === 0x7d)
-      ) {
-        // We have the full content
-        if (filePath.endsWith('.mdx')) {
-          const fullContent = textDecoder.decode(buffer.subarray(0, bytesRead));
-          const { content: mdx } = matter(fullContent, FRONT_MATTER);
-          content = { mdx };
-        } else if (filePath.endsWith('.json')) {
-          // Data collection JSON file
-          const fullContent = textDecoder.decode(buffer.subarray(0, bytesRead));
-          const jsonData = JSON.parse(fullContent);
-          content = { data: jsonData.data };
-        } else {
-          const fullContent = textDecoder.decode(buffer.subarray(0, bytesRead));
-          const data = JSON.parse(fullContent);
-          content = data.content || {};
-        }
-
-        // Calculate etags from the buffer (only use valid bytes)
-        const validBuffer = buffer.subarray(0, bytesRead);
-
-        if (filePath.endsWith('.mdx')) {
-          const etags = calculateEtagsFromMdxBuffer(validBuffer, parsedData.contentStartPos || -1);
-          localeVersion.etag = `${etags.metaEtag}.${etags.contentEtag}`;
-        } else if (filePath.endsWith('.json')) {
-          // For data files, use simple etag (hash entire buffer)
-          // Data files are typically small and don't need separate meta/content etags
-          localeVersion.etag = VXJSON.calculateSimpleEtag(validBuffer);
-        } else {
-          const etagResult = VXJSON.calculateETags(validBuffer);
-
-          if (!etagResult.success) {
-            // Content field is not last or invalid JSON - repair immediately
-
-            // Perform repair and get the repaired content
-            const repairedData = await this.performReadRepair(filePath, manifest);
-            if (repairedData) {
-              content = repairedData.content;
-              localeVersion.etag = repairedData.etag;
-              localeVersion.modified = repairedData.modified;
-              return { manifest, locale, localeVersion, bytesRead, content };
-            }
-            // Repair failed, skip this file
-            console.error(`Failed to repair ${filePath}, skipping`);
-            this.recordIndexProblem(filePath, 'repair-failed', 'Read-repair failed');
-            return null;
-          }
-          localeVersion.etag = etagResult.contentEtag
-            ? `${etagResult.metaEtag}.${etagResult.contentEtag}`
-            : etagResult.metaEtag;
-        }
-      }
-
-      // Return both for indexing
-      return { manifest, locale, localeVersion, bytesRead, content };
-    } catch (error) {
-      console.error(`Error indexing ${originalFilePath}: ${messageOf(error)}`);
-      this.recordIndexProblem(originalFilePath, 'parse-failed', messageOf(error));
-      return null;
-    }
-  }
-
-  /**
-   * Perform read-repair by writing back the file with missing fields
-   * This ensures stable IDs and timestamps across restarts
-   */
-  private async performReadRepair(
-    filePath: string,
-    manifest: ContentManifest,
-  ): Promise<{
-    content: ContentData;
-    etag: string;
-    modified: string;
-  } | null> {
-    try {
-      const now = new Date().toISOString();
-      let needsWrite = false;
-
-      if (manifest.type === 'mdx') {
-        // Read the full MDX file
-        const content = await readFile(filePath, 'utf-8');
-        const parsed = matter(content, FRONT_MATTER);
-
-        // Check for missing fields
-        if (!parsed.data.id) {
-          parsed.data.id = manifest.id;
-          needsWrite = true;
-        }
-        if (!parsed.data.created) {
-          parsed.data.created = now;
-          needsWrite = true;
-        }
-        if (!parsed.data.modified) {
-          parsed.data.modified = now;
-          needsWrite = true;
-        }
-
-        if (needsWrite) {
-          // Write back with updated frontmatter. Pass the parsed file
-          // object, not the body string: stringify re-parses string inputs
-          // through gray-matter's memo cache, which is a plain object — a
-          // body equal to an Object.prototype member name ('toString',
-          // 'valueOf', …) reads the prototype function back and crashes.
-          // The file's own front matter lines and line ends stay as written; only the added keys are new.
-          const fileYaml = frontMatterText(content);
-          const updatedContent = withFrontMatterEnds(
-            fileYaml,
-            matter.stringify(parsed, parsed.data, frontMatterOver(fileYaml)),
-          );
-          await this.writeRepairIfUnchanged(filePath, content, updatedContent);
-          console.log(`Repaired MDX file: ${filePath} (added missing fields)`);
-
-          // Calculate ETags for the repaired MDX file
-          const repairedBuffer = Buffer.from(updatedContent, 'utf-8') as Uint8Array;
-          const closing = /\r?\n---\r?\n/.exec(updatedContent);
-          const contentStartPos = closing === null ? 4 : closing.index + closing[0].length; // Position after frontmatter
-          const etags = calculateEtagsFromMdxBuffer(repairedBuffer, contentStartPos);
-          const etag = `${etags.metaEtag}.${etags.contentEtag}`;
-
-          // Return the repaired data. Strip leading newlines so the
-          // body matches what the author wrote — see `readLocaleFile`.
-          return {
-            content: { mdx: parsed.content.replace(/^\n+/, '') },
-            etag,
-            modified: parsed.data.modified || now,
-          };
-        }
-      } else {
-        // Read the full JSON file
-        const content = await readFile(filePath, 'utf-8');
-        const data: VXJSONFile = JSON.parse(content);
-
-        // Check for missing fields
-        if (!data.id) {
-          data.id = manifest.id;
-          needsWrite = true;
-        }
-        if (!data.created) {
-          data.created = now;
-          needsWrite = true;
-        }
-        if (!data.modified) {
-          data.modified = now;
-          needsWrite = true;
-        }
-
-        // Always rewrite VXJSON files during repair to ensure correct field order
-        needsWrite = true;
-
-        if (needsWrite) {
-          // Write back with VXJSON format
-          const vxjsonData: VXJSONFile = {
-            id: data.id,
-            type: data.type,
-            created: data.created,
-            modified: data.modified,
-            publishAt: data.publishAt,
-            unpublishAt: data.unpublishAt,
-            previousPathnames: data.previousPathnames,
-            meta: data.meta || {},
-            content: data.content || {},
-          };
-          const repairedJson = VXJSON.serialize(vxjsonData);
-          await this.writeRepairIfUnchanged(filePath, content, repairedJson);
-          console.log(`Repaired VXJSON file: ${filePath} (fixed field order or added missing fields)`);
-          // Return the repaired data
-
-          // Calculate ETags from the repaired JSON
-          const repairedBuffer = Buffer.from(repairedJson, 'utf-8') as Uint8Array;
-          const etagResult = VXJSON.calculateETags(repairedBuffer);
-
-          if (!etagResult.success) {
-            console.error(`Failed to calculate ETags after repair: ${filePath}`);
-            return null;
-          }
-
-          const etag = etagResult.contentEtag
-            ? `${etagResult.metaEtag}.${etagResult.contentEtag}`
-            : etagResult.metaEtag;
-
-          // Return the complete repaired data
-          return {
-            content: vxjsonData.content,
-            etag,
-            modified: vxjsonData.modified,
-          };
-        }
-      }
-
-      // For MDX or no repair needed, return null
-      return null;
-    } catch (error) {
-      console.error(`Failed to perform read-repair on ${filePath}:`, error);
-      return null;
-    }
-  }
-
-  private async scanContentFiles(): Promise<string[]> {
-    const files: string[] = [];
-    const contentRoot = this.absoluteContentRoot;
-
-    async function scan(dir: string, inDataDir = false) {
-      try {
-        const entries = await readdir(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          const fullPath = join(dir, entry.name);
-          if (entry.isDirectory()) {
-            // Check if we're entering the data/ directory
-            const isDataDir = dir === contentRoot && entry.name === 'data';
-            await scan(fullPath, inDataDir || isDataDir);
-          } else if (entry.isFile()) {
-            // Include .vxjson and .mdx files everywhere
-            // Include .json files only in the data/ directory
-            if (entry.name.endsWith('.vxjson') || entry.name.endsWith('.mdx')) {
-              files.push(fullPath);
-            } else if (inDataDir && entry.name.endsWith('.json')) {
-              files.push(fullPath);
-            }
-          }
-        }
-      } catch {
-        // Directory doesn't exist yet
-      }
-    }
-
-    await scan(this.absoluteContentRoot);
-
-    // Also scan mdxPagesRoot for .mdx files when the second root is configured.
-    // Supports projects that store mdx-type pages outside the main content
-    // tree (the rendering pipeline that consumes them is the project's choice).
-    //
-    // Skip the second scan when mdxPagesRoot is the same as contentRoot OR
-    // nested inside it — the first scan already walked those files, and a
-    // second pass would push every `.mdx` onto `files` twice. The nested case
-    // is the documented Starlight pattern (`contentRoot: './src/content'`,
-    // `mdxPagesRoot: './src/content/docs'`), so the prefix check matters in
-    // practice.
-    if (
-      this.absoluteMdxPagesRoot &&
-      this.absoluteMdxPagesRoot !== this.absoluteContentRoot &&
-      !this.absoluteMdxPagesRoot.startsWith(`${this.absoluteContentRoot}/`)
-    ) {
-      async function scanMdxPages(dir: string) {
-        try {
-          const entries = await readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const fullPath = join(dir, entry.name);
-            if (entry.isDirectory()) {
-              await scanMdxPages(fullPath);
-            } else if (entry.isFile() && entry.name.endsWith('.mdx')) {
-              files.push(fullPath);
-            }
-          }
-        } catch {
-          // Directory doesn't exist yet
-        }
-      }
-      await scanMdxPages(this.absoluteMdxPagesRoot);
-    }
-
-    return files;
-  }
-
   /**
    * Why a page of `type` cannot have `pathname` in `locale` where `getFilePath` puts it: an mdx
    * page lives in the MDX pages folder when one is configured, where a default-language path may
@@ -1536,89 +801,12 @@ export class FileSystemContentAPI implements ContentAPI {
     });
   }
 
-  private getFilePath(manifest: ContentIdentity, { locale, name, pathname }: LocalePathData): string {
-    if (manifest.kind === 'fragment') {
-      const ext = manifest.type === 'mdx' ? 'mdx' : 'vxjson';
-      return join(this.absoluteContentRoot, 'fragments', manifest.collection, `${name}.${locale}.${ext}`);
-    }
-    if (manifest.kind === 'data') {
-      return join(this.absoluteContentRoot, 'data', manifest.collection, `${name}.${locale}.json`);
-    }
-    if (manifest.kind === 'page' && pathname) {
-      // For pages, derive path from pathname
-      const basePath = pathname.replace(/^\//, '').replace(/\/$/, '') || 'index';
-
-      // mdx-type pages live under absoluteMdxPagesRoot when configured.
-      // The locale appears as a directory segment for non-default locales;
-      // the default locale's files live at the root with no locale prefix.
-      if (manifest.type === 'mdx' && this.absoluteMdxPagesRoot) {
-        return locale === this.mdxPagesDefaultLocale
-          ? join(this.absoluteMdxPagesRoot, `${basePath}.mdx`)
-          : join(this.absoluteMdxPagesRoot, locale, `${basePath}.mdx`);
-      }
-
-      // Pages live under contentRoot/{site}/{collection}. When type:'mdx'
-      // and no `mdxPages` path is configured for the site, the .mdx files
-      // sit here alongside the .vxjson Puck pages — the layout chosen
-      // when sites.json doesn't declare a separate `mdxPages` path.
-      if (manifest.site) {
-        const ext = manifest.type === 'mdx' ? 'mdx' : 'vxjson';
-        return join(this.absoluteContentRoot, manifest.site, manifest.collection, `${basePath}.${locale}.${ext}`);
-      }
-    }
-    throw new Error(`Invalid manifest: ${JSON.stringify(manifest, null, 2)}`);
-  }
-
   /**
    * Parse a file path back into its components for checking against the path index
    * Returns null if the path doesn't match expected patterns
    */
   parseFilePath(filePath: string): ContentPathLayout | null {
-    // Files under mdxPagesRoot are kind:'page' + type:'mdx' regardless of
-    // their position relative to absoluteContentRoot. Mirror the parsing
-    // performed in parseFileHeaderWithRepair so both code paths agree on
-    // the derived (pathname, locale) tuple.
-    if (this.absoluteMdxPagesRoot && filePath.startsWith(`${this.absoluteMdxPagesRoot}/`)) {
-      const mdxRelativePath = filePath.replace(`${this.absoluteMdxPagesRoot}/`, '');
-      const mdxParts = mdxRelativePath.split('/');
-      const mdxFilename = mdxParts[mdxParts.length - 1];
-      let locale: string;
-      let pathname: string;
-
-      const noLocaleMatch = mdxFilename.match(/^(.+)\.mdx$/);
-      if (!noLocaleMatch) return null;
-      mdxParts[mdxParts.length - 1] = noLocaleMatch[1];
-
-      // Membership-based locale detection — mirrors parseFileHeaderWithRepair
-      // so both paths classify the same file identically.
-      if (mdxParts.length > 1 && this.availableLocales.has(mdxParts[0])) {
-        locale = mdxParts[0];
-        const slugParts = mdxParts.slice(1);
-        pathname =
-          slugParts[slugParts.length - 1] === 'index'
-            ? `/${slugParts.slice(0, -1).join('/')}`
-            : `/${slugParts.join('/')}`;
-      } else {
-        locale = this.mdxPagesDefaultLocale;
-        pathname =
-          mdxParts[mdxParts.length - 1] === 'index' ? `/${mdxParts.slice(0, -1).join('/')}` : `/${mdxParts.join('/')}`;
-      }
-
-      return {
-        kind: 'page',
-        site: this.mdxPagesSite,
-        collection: this.mdxPagesCollection,
-        pathname,
-        locale,
-      };
-    }
-
-    // Everything under the primary content root shares ONE grammar with the
-    // header parser and every other reader (content-path.ts) — including the
-    // `index` -> parent-pathname rule this method used to skip. Missing it made
-    // reindex look up `/index`, never find the entry the indexer had filed under
-    // `/`, and leave a deleted index page in the index forever.
-    return parseContentPathLayout(filePath.replace(`${this.absoluteContentRoot}/`, ''));
+    return this.fileReader.parseFilePath(filePath);
   }
 
   async getContent(id: string): Promise<ContentEntry | null> {
@@ -1630,8 +818,8 @@ export class FileSystemContentAPI implements ContentAPI {
 
     // Read all locale files in parallel
     const readPromises = Array.from(localesOf(manifest)).map(async (localeVersion) => {
-      const filePath = this.getFilePath(manifest, localeVersion);
-      const content = await this.readLocaleFile(filePath, localeVersion.locale);
+      const filePath = this.fileReader.getFilePath(manifest, localeVersion);
+      const content = await this.fileReader.readLocaleFile(filePath, localeVersion.locale);
       return { localeVersion, content };
     });
 
@@ -1682,8 +870,8 @@ export class FileSystemContentAPI implements ContentAPI {
     }
 
     // Read the locale-specific file
-    const filePath = this.getFilePath(manifest, localeVersion);
-    const localeData = await this.readLocaleFile(filePath, locale);
+    const filePath = this.fileReader.getFilePath(manifest, localeVersion);
+    const localeData = await this.fileReader.readLocaleFile(filePath, locale);
     if (!localeData) {
       return null;
     }
@@ -1731,176 +919,6 @@ export class FileSystemContentAPI implements ContentAPI {
     if (await this.clobbers.has(id, locale, etag)) this.log.markClobbered(filePath, etag);
     const check = this.log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath));
     return check.lost ? { etag: check.etag, baseEtag: check.baseEtag } : null;
-  }
-
-  /**
-   * Reads and parses one locale file, with its text and bytes. Under the caller's `lock` a file needing repair is
-   * repaired on disk; without one (a plain read) the repair is written only if the lock is free at once and the file
-   * is still as read, else it is served from memory.
-   */
-  private async readLocaleFile(
-    filePath: string,
-    locale: string,
-    opts: { lock?: HeldLock } = {},
-  ): Promise<(LocaleFileData & { text: string; bytes: Uint8Array }) | null> {
-    try {
-      const buffer = (await readFile(filePath)) as Uint8Array;
-      const content = textDecoder.decode(buffer);
-      let read = this.localeDataOf(filePath, locale, buffer, content);
-
-      if (!read) {
-        // File needs repair - parse it and rewrite in correct format
-        const data = JSON.parse(content);
-        const repairedData: VXJSONFile = {
-          id: data.id,
-          type: data.type,
-          created: data.created,
-          modified: data.modified,
-          publishAt: data.publishAt,
-          unpublishAt: data.unpublishAt,
-          previousPathnames: data.previousPathnames,
-          meta: data.meta || {},
-          content: data.content || {},
-        };
-
-        // Rewrite file with correct format
-        const repairedJson = VXJSON.serialize(repairedData);
-        if (opts.lock) {
-          await opts.lock.assertHeld();
-          await atomicWriteFile(filePath, repairedJson);
-        } else {
-          await this.writeRepairIfUnchanged(filePath, content, repairedJson);
-        }
-
-        read = this.localeDataOf(filePath, locale, Buffer.from(repairedJson, 'utf-8'), repairedJson);
-        if (!read) {
-          throw new Error(`Failed to repair VXJSON file: ${filePath}`);
-        }
-        console.log(`Repaired VXJSON file: ${filePath}`);
-      }
-
-      // The served version, so a write built on it can later be merged against it.
-      this.log.remember(filePath, read.etag, read.text);
-      return read;
-    } catch (error) {
-      // A write holding the lock must answer write_error, not read a lost lock as a missing file.
-      if (error instanceof FileLockLostError) throw error;
-      return null;
-    }
-  }
-
-  /** Parses one locale file's bytes; null for a page whose `content` is not its last key, which needs a repair. */
-  private localeDataOf(
-    filePath: string,
-    locale: string,
-    buffer: Uint8Array,
-    content: string,
-  ): (LocaleFileData & { text: string; bytes: Uint8Array }) | null {
-    if (filePath.endsWith('.mdx')) {
-      const { data: frontmatter, content: rawBody } = matter(content, FRONT_MATTER);
-      // gray-matter leaves the blank line after the closing `---` on
-      // the body. Strip leading newlines so the round-trip matches the
-      // body the author wrote.
-      const body = rawBody.replace(/^(?:\r?\n)+/, '');
-
-      // Calculate etags from the file buffer
-      const contentPos = findMdxContentStartPosition(buffer);
-
-      const etags = calculateEtagsFromMdxBuffer(buffer, contentPos);
-      const etag = `${etags.metaEtag}.${etags.contentEtag}`;
-
-      // Extract special fields from frontmatter, everything else is metadata
-      const {
-        id: _id,
-        created,
-        modified,
-        publishAt: _publishAt,
-        unpublishAt: _unpublishAt,
-        name: _name,
-        ...metaFields
-      } = frontmatter;
-
-      // Body-only — frontmatter is server-owned and surfaced separately
-      // via `meta` / `created` / `modified`. Returning the full file here
-      // would let the editor round-trip the YAML block as body text, which
-      // duplicates the frontmatter on disk when content is inserted above
-      // it (proven on assets.mdx, 2026-05-11).
-      const result: LocaleFileData = {
-        locale,
-        etag,
-        created: created,
-        modified: modified,
-        // SAFETY: gray-matter yields the frontmatter as a plain object; every key left after the special fields is metadata.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
-        meta: metaFields as ContentMeta,
-        content: { mdx: body },
-      };
-
-      // Only add publish dates if they exist
-      if (frontmatter.publishAt !== undefined) {
-        result.publishAt = frontmatter.publishAt;
-      }
-      if (frontmatter.unpublishAt !== undefined) {
-        result.unpublishAt = frontmatter.unpublishAt;
-      }
-
-      return { ...result, text: content, bytes: buffer };
-    }
-
-    // Parse JSON data first to determine type
-    const data = JSON.parse(content);
-
-    // Handle JSON data files (type: 'json') separately - they use simple etag
-    if (data.type === 'json') {
-      const etag = VXJSON.calculateSimpleEtag(buffer);
-
-      const result: LocaleFileData = {
-        locale,
-        etag,
-        created: data.created,
-        modified: data.modified,
-        meta: data.meta || {},
-        content: { data: data.data || {} },
-      };
-
-      // Only add optional fields if they exist
-      if (data.publishAt !== undefined) {
-        result.publishAt = data.publishAt;
-      }
-      if (data.unpublishAt !== undefined) {
-        result.unpublishAt = data.unpublishAt;
-      }
-
-      return { ...result, text: content, bytes: buffer };
-    }
-
-    // For VXJSON (puck pages), calculate ETags with meta/content split
-    const etagResult = VXJSON.calculateETags(buffer);
-    if (!etagResult.success) return null;
-
-    const etag = etagResult.contentEtag ? `${etagResult.metaEtag}.${etagResult.contentEtag}` : etagResult.metaEtag;
-
-    const result: LocaleFileData = {
-      locale,
-      etag,
-      created: data.created,
-      modified: data.modified,
-      meta: data.meta || {},
-      content: data.content || {},
-    };
-
-    // Only add optional fields if they exist
-    if (data.publishAt !== undefined) {
-      result.publishAt = data.publishAt;
-    }
-    if (data.unpublishAt !== undefined) {
-      result.unpublishAt = data.unpublishAt;
-    }
-    if (data.previousPathnames !== undefined) {
-      result.previousPathnames = data.previousPathnames;
-    }
-
-    return { ...result, text: content, bytes: buffer };
   }
 
   async createContent(data: CreateContentInput): Promise<CreateResult> {
@@ -1976,7 +994,11 @@ export class FileSystemContentAPI implements ContentAPI {
         };
 
         // Use the proper getFilePath method
-        const filePath = this.getFilePath(manifest, { locale, name: data.name, pathname: localeData.pathname });
+        const filePath = this.fileReader.getFilePath(manifest, {
+          locale,
+          name: data.name,
+          pathname: localeData.pathname,
+        });
 
         // Ensure directory exists
         await mkdir(dirname(filePath), { recursive: true });
@@ -2123,7 +1145,7 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
-    const filePath = this.getFilePath(manifest, localeVersion);
+    const filePath = this.fileReader.getFilePath(manifest, localeVersion);
 
     // A page's new path is tidied, and refused when it is malformed or another page has it, as a
     // create's is; the tidied form names the file and keys the page in the site index. An unchanged
@@ -2169,7 +1191,7 @@ export class FileSystemContentAPI implements ContentAPI {
     // The target file path differs when the pathname or name changes
     let targetFilePath = filePath;
     if (pathname && localeVersion.pathname && pathname !== localeVersion.pathname && manifest.site) {
-      targetFilePath = this.getFilePath(manifest, { ...localeVersion, pathname });
+      targetFilePath = this.fileReader.getFilePath(manifest, { ...localeVersion, pathname });
     } else if (
       data.name &&
       localeVersion.name &&
@@ -2177,7 +1199,7 @@ export class FileSystemContentAPI implements ContentAPI {
       (manifest.kind === 'fragment' || manifest.kind === 'data')
     ) {
       // A fragment's or data entry's name is part of its file path, so a rename moves the file
-      targetFilePath = this.getFilePath(manifest, { ...localeVersion, name: data.name });
+      targetFilePath = this.fileReader.getFilePath(manifest, { ...localeVersion, name: data.name });
     }
 
     try {
@@ -2208,7 +1230,7 @@ export class FileSystemContentAPI implements ContentAPI {
     if (targetFilePath !== filePath) await this.recoverUnderLock(targetFilePath, id, locale);
 
     // Read current content FIRST to get fresh etag
-    const current = await this.readLocaleFile(filePath, locale, { lock });
+    const current = await this.fileReader.readLocaleFile(filePath, locale, { lock });
     if (!current) {
       return {
         success: false,
@@ -2591,7 +1613,7 @@ export class FileSystemContentAPI implements ContentAPI {
 
     const kind = mergeKindOf(filePath);
     try {
-      const base = this.localeDataOf(filePath, locale, new TextEncoder().encode(baseText), baseText);
+      const base = this.fileReader.localeDataOf(filePath, locale, new TextEncoder().encode(baseText), baseText);
       if (!base) throw new TypeError(`the version logged for ${etag} is not a canonical file`);
       const ours = this.prepareWrite({ ...args, current: base });
       if (!('text' in ours)) return ours;
@@ -2616,7 +1638,7 @@ export class FileSystemContentAPI implements ContentAPI {
       }
 
       const text = mergedFileText(targetFilePath, result.value);
-      const merged = this.localeDataOf(targetFilePath, locale, new TextEncoder().encode(text), text);
+      const merged = this.fileReader.localeDataOf(targetFilePath, locale, new TextEncoder().encode(text), text);
       const checked = merged ? validateAndPrepareMetadata(merged.meta) : null;
       if (!merged || !checked?.valid || !checked.sortedMeta) {
         return {
@@ -2634,7 +1656,7 @@ export class FileSystemContentAPI implements ContentAPI {
 
   async deleteContent(id: string, etag: string): Promise<DeleteResult> {
     const manifest = this.contentIndex.getManifest(id);
-    const paths = manifest ? Array.from(localesOf(manifest), (lv) => this.getFilePath(manifest, lv)) : [];
+    const paths = manifest ? Array.from(localesOf(manifest), (lv) => this.fileReader.getFilePath(manifest, lv)) : [];
     try {
       return await withFileLocks(paths, (lock) => this.deleteContentLocked(id, etag, lock, paths), this.lockOptions());
     } catch (error) {
@@ -2651,7 +1673,7 @@ export class FileSystemContentAPI implements ContentAPI {
     locale: string,
     lock: HeldLock,
   ): Promise<{ etag: string | null; bytes: Uint8Array | null; text: string } | null> {
-    const read = await this.readLocaleFile(filePath, locale, { lock });
+    const read = await this.fileReader.readLocaleFile(filePath, locale, { lock });
     if (read) return { etag: read.etag, bytes: read.bytes, text: read.text };
     const bytes = await readOrNull(filePath).catch(() => undefined);
     if (bytes === undefined) return { etag: null, bytes: null, text: '' };
@@ -2690,7 +1712,7 @@ export class FileSystemContentAPI implements ContentAPI {
     return Array.from(localesOf(manifest), (version) => ({
       locale: version.locale,
       etag: version.etag,
-      path: this.getFilePath(manifest, version),
+      path: this.fileReader.getFilePath(manifest, version),
     }));
   }
 
@@ -2752,7 +1774,7 @@ export class FileSystemContentAPI implements ContentAPI {
   async deleteLocalized(input: DeleteLocaleInput): Promise<DeleteResult> {
     const manifest = this.contentIndex.getManifest(input.id);
     const localeVersion = manifest?.locales[input.locale];
-    const paths = manifest && localeVersion ? [this.getFilePath(manifest, localeVersion)] : [];
+    const paths = manifest && localeVersion ? [this.fileReader.getFilePath(manifest, localeVersion)] : [];
     try {
       return await withFileLocks(paths, (lock) => this.deleteLocalizedLocked(input, lock), this.lockOptions());
     } catch (error) {
@@ -2794,7 +1816,7 @@ export class FileSystemContentAPI implements ContentAPI {
     }
 
     // The file on disk, not the index, which only learns of another process's write when the watcher reindexes.
-    const filePath = this.getFilePath(manifest, localeVersion);
+    const filePath = this.fileReader.getFilePath(manifest, localeVersion);
     const state = await this.lockedFileState(filePath, locale, lock);
     if (state && state.etag !== null && state.etag !== etag) {
       return {
@@ -2877,7 +1899,7 @@ export class FileSystemContentAPI implements ContentAPI {
    * @returns Statistics about the reindexing operation
    */
   async reindex(paths?: string[], options?: { handleDeletions?: boolean }): Promise<ReindexResult> {
-    const filesToProcess = paths || (await this.scanContentFiles());
+    const filesToProcess = paths || (await this.fileReader.scanContentFiles());
     await this.recoverLeftoverAsides(filesToProcess);
     let filesSkipped = 0;
     let filesProcessed = 0;
@@ -3042,7 +2064,8 @@ export class FileSystemContentAPI implements ContentAPI {
       const bufferIndex = i % buffers.length;
 
       try {
-        const result = await this.parseFileHeaderWithRepair(filePath, buffers[bufferIndex]);
+        // oxlint-disable-next-line no-await-in-loop -- each file reuses a buffer slot and observes index claims from the previous file.
+        const result = await this.fileReader.parseFileHeaderWithRepair(filePath, buffers[bufferIndex]);
         if (result) {
           const { manifest, localeVersion, content } = result;
 
@@ -3054,7 +2077,7 @@ export class FileSystemContentAPI implements ContentAPI {
           const claimant = this.contentIndex.getManifest(manifest.id);
           const claimedLocale = claimant?.locales[localeVersion.locale];
           if (claimant && claimedLocale) {
-            const claimantPath = this.getFilePath(claimant, claimedLocale);
+            const claimantPath = this.fileReader.getFilePath(claimant, claimedLocale);
             const claimantOnDisk = await access(claimantPath).then(
               () => true,
               () => false,
@@ -3132,7 +2155,7 @@ export class FileSystemContentAPI implements ContentAPI {
     }
 
     const localeVersion = manifest.locales[locale];
-    const filePath = this.getFilePath(manifest, localeVersion);
+    const filePath = this.fileReader.getFilePath(manifest, localeVersion);
     const buffer = (await readFile(filePath)) as Uint8Array;
     const contentType = filePath.endsWith('.mdx') ? 'text/mdx' : 'application/json';
 
@@ -3214,8 +2237,9 @@ export class FileSystemContentAPI implements ContentAPI {
       }
 
       // Read current content for validation
-      const filePath = this.getFilePath(manifest, localeVersion);
-      const current = await this.readLocaleFile(filePath, op.locale);
+      const filePath = this.fileReader.getFilePath(manifest, localeVersion);
+      // oxlint-disable-next-line no-await-in-loop -- stop at the first invalid operation before later reads can perform repair.
+      const current = await this.fileReader.readLocaleFile(filePath, op.locale);
       if (!current) {
         return {
           operations: operations.map((o) => ({

@@ -48,6 +48,8 @@ export interface WriteTestHooks {
   testBeforeFinalLink?: () => Promise<void>;
   /** Between that link and the rename: the known window no check covers. */
   testBeforeFinalRename?: () => Promise<void>;
+  /** After the replacement snapshot is read following publication, before its bytes are settled. */
+  testAfterReplacedRead?: (bytes: Uint8Array | null) => Promise<void>;
   /** Replaces the link call, to simulate a disk without hard links. */
   testLink?: (existingPath: string, newPath: string) => Promise<void>;
 }
@@ -239,7 +241,10 @@ function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
   return a === null || b === null ? a === b : Buffer.compare(a, b) === 0;
 }
 
-/** Reads until two reads agree, so an outside writer caught mid-write is not taken for its finished bytes. */
+/**
+ * Samples for up to ten 10 ms-separated comparisons; two equal reads count as quiescent.
+ * This does not prove an outside writer has closed or will not write again.
+ */
 async function settledRead(filePath: string): Promise<Uint8Array | null> {
   let last = await readOrNull(filePath);
   for (let tries = 0; tries < 10; tries++) {
@@ -300,6 +305,44 @@ async function createExclusive(
   }
 }
 
+type GuardedWriteArgs = {
+  lock: HeldLock;
+  target: string;
+  text: string;
+  startBytes: Uint8Array | null;
+  hooks?: WriteTestHooks;
+  onClobber: (clobbered: Uint8Array) => Promise<void>;
+};
+
+/** Publishes a finished replacement, retains the displaced bytes, then releases its replacement aside. */
+async function publishGuardedReplacement(
+  args: GuardedWriteArgs & {
+    seen: Uint8Array | null;
+    replaced: string;
+    replacedLinked: boolean;
+    replacedInMemory: Uint8Array | null;
+  },
+): Promise<GuardedWriteResult> {
+  const { lock, target, text, startBytes, hooks, onClobber, seen, replaced, replacedLinked, replacedInMemory } = args;
+  try {
+    await atomicWriteFile(target, text);
+    const lost = await lock.assertHeld().then(
+      () => false,
+      () => true,
+    );
+    // A null re-read: another holder's recovery removed the aside, which then held the start bytes.
+    const reread = replacedLinked ? await readOrNull(replaced) : replacedInMemory;
+    if (hooks?.testAfterReplacedRead) await hooks.testAfterReplacedRead(reread);
+    const overwritten =
+      reread === null ? seen : sameBytes(reread, startBytes) || !replacedLinked ? reread : await settledRead(replaced);
+    if (overwritten !== null && (lost || !sameBytes(overwritten, startBytes))) await onClobber(overwritten);
+    if (lost) throw new FileLockLostError(target);
+    return { kind: 'written' };
+  } finally {
+    if (replacedLinked) await unlinkQuiet(replaced);
+  }
+}
+
 /**
  * Replaces `target` with `text` under a held lock, only if it still holds `startBytes` (null: absent). The old file is
  * hard-linked aside first, so bytes another writer put there in the meantime are handed to `onClobber` rather than
@@ -308,14 +351,7 @@ async function createExclusive(
  * shortcut: no atomic exchange in Node; a write landing between the link and the final rename is lost unreported
  * unless its writer checks itself
  */
-export async function guardedWrite(args: {
-  lock: HeldLock;
-  target: string;
-  text: string;
-  startBytes: Uint8Array | null;
-  hooks?: WriteTestHooks;
-  onClobber: (clobbered: Uint8Array) => Promise<void>;
-}): Promise<GuardedWriteResult> {
+export async function guardedWrite(args: GuardedWriteArgs): Promise<GuardedWriteResult> {
   const { lock, target, text, startBytes, hooks, onClobber } = args;
   await hooks?.testBeforeWrite?.();
   await lock.assertHeld();
@@ -346,26 +382,18 @@ export async function guardedWrite(args: {
     );
     const replacedInMemory = replacedLinked ? null : await readOrNull(target);
     await hooks?.testBeforeFinalRename?.();
-    try {
-      await atomicWriteFile(target, text);
-      const lost = await lock.assertHeld().then(
-        () => false,
-        () => true,
-      );
-      // A null re-read: another holder's recovery removed the aside, which then held the start bytes.
-      const reread = replacedLinked ? await readOrNull(replaced) : replacedInMemory;
-      const overwritten =
-        reread === null
-          ? seen
-          : sameBytes(reread, startBytes) || !replacedLinked
-            ? reread
-            : await settledRead(replaced);
-      if (overwritten !== null && (lost || !sameBytes(overwritten, startBytes))) await onClobber(overwritten);
-      if (lost) throw new FileLockLostError(target);
-      return { kind: 'written' };
-    } finally {
-      if (replacedLinked) await unlinkQuiet(replaced);
-    }
+    return await publishGuardedReplacement({
+      lock,
+      target,
+      text,
+      startBytes,
+      hooks,
+      onClobber,
+      seen,
+      replaced,
+      replacedLinked,
+      replacedInMemory,
+    });
   } finally {
     if (linked) await unlinkQuiet(aside);
   }

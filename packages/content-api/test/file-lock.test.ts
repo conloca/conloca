@@ -1,7 +1,7 @@
 // Real time on purpose: these drive proper-lockfile's own mtime refresh and stale takeover on a real disk, which fake
 // timers cannot reach; the short sleeps only give a waiter time to start waiting.
 import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
-import { link, mkdir, open, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { type FileHandle, link, mkdir, open, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as lockfile from 'proper-lockfile';
@@ -507,29 +507,42 @@ describe('the model actions', () => {
 
   it('records the whole version an outside writer was still writing into the aside, not a torn one', async () => {
     const whole = Buffer.from(pageText({ title: 'Hand', description: 'Written in pieces' }));
-    let writing: Promise<void> = Promise.resolve();
-    const dev = await FileSystemContentAPI.create({
-      ...opts,
-      testAfterLink: async () => {
-        // An editor holding the old inode open writes it in pieces, still going after the rename.
-        const handle = await open(pagePath, 'r+');
-        writing = (async () => {
-          for (let piece = 1; piece <= 4; piece++) {
-            // oxlint-disable-next-line no-await-in-loop -- the pieces land one after another, as a slow writer's do.
+    const start = await readFile(pagePath);
+    const prefixLength = Math.ceil(whole.length / 4);
+    const partial = Buffer.from(start);
+    whole.copy(partial, 0, 0, prefixLength);
+    expect(partial.equals(start)).toBe(false);
+    expect(partial.equals(whole)).toBe(false);
+    let writer: FileHandle | undefined;
+    try {
+      const dev = await FileSystemContentAPI.create({
+        ...opts,
+        testAfterLink: async () => {
+          // The old inode has changed, and its writer remains unfinished across the rename and first reread.
+          writer = await open(pagePath, 'r+');
+          await writer.write(whole, 0, prefixLength, 0);
+        },
+        testAfterReplacedRead: async (bytes) => {
+          expect(Buffer.from(must(bytes))).toEqual(partial);
+          expect(await titleOnDisk()).toBe('Dev');
+          const handle = must(writer);
+          for (let piece = 2; piece <= 4; piece++) {
+            // oxlint-disable-next-line no-await-in-loop -- the cumulative pieces must finish in writer order.
             await handle.write(whole, 0, Math.ceil((whole.length * piece) / 4), 0);
-            // oxlint-disable-next-line no-await-in-loop -- as above.
-            await Bun.sleep(2);
           }
           await handle.truncate(whole.length);
           await handle.close();
-        })();
-      },
-    });
-    const res = await dev.updateLocalized({ id, locale: 'en', etag, data: { meta: { title: 'Dev' } } });
-    await writing;
-    expect(res.success).toBe(true);
-    const clobbered = must(must(await dev.getLocalized(id, 'en', { editor: true })).clobbered);
-    expect(clobbered.map((c) => c.etag)).toContain(etagOfText(whole.toString()));
+          writer = undefined;
+        },
+      });
+      const res = await dev.updateLocalized({ id, locale: 'en', etag, data: { meta: { title: 'Dev' } } });
+      expect(res.success).toBe(true);
+      const clobbered = must(must(await dev.getLocalized(id, 'en', { editor: true })).clobbered);
+      expect(clobbered.map((c) => c.etag)).toContain(etagOfText(whole.toString()));
+      expect((await readdir(dirname(pagePath))).filter((name) => name.endsWith('.aside'))).toEqual([]);
+    } finally {
+      await writer?.close();
+    }
   });
 
   it('two writers that find one crashed holder take its lock one at a time and lose neither write', async () => {

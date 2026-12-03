@@ -64,7 +64,7 @@ describe('fragment and data names that differ only in letter case', () => {
           body: JSON.stringify(entry(name)),
         }),
       );
-      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+      return { status: response.status, body: await response.json() };
     }
 
     async function rename(id: string, name: string) {
@@ -78,7 +78,7 @@ describe('fragment and data names that differ only in letter case', () => {
           body: JSON.stringify({ name }),
         }),
       );
-      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+      return { status: response.status, body: await response.json() };
     }
 
     async function contentFiles(): Promise<string[]> {

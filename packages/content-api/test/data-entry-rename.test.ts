@@ -77,7 +77,7 @@ async function rename(api: ContentAPI, id: string, locale: string, name: string)
       body: JSON.stringify({ name }),
     }),
   );
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  return { status: response.status, body: await response.json() };
 }
 
 /** The entry as a reader sees it: its name and data in each locale, what finds it by name, the collection. */

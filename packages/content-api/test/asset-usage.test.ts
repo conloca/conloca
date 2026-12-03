@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AssetOperations } from '../src/asset-operations.js';
-import type { AssetUsage } from '../src/asset-types.js';
+import { isRecord } from '../src/component-vocabulary.js';
 import type { ContentAPI } from '../src/content-api.interface.js';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
 import { InMemoryContentAPI } from '../src/in-memory-content-api.js';
@@ -27,7 +27,7 @@ describe('which content uses a picture', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function usage(api: ContentAPI, path: string, assetRefBase?: string): Promise<AssetUsage[]> {
+  async function usage(api: ContentAPI, path: string, assetRefBase?: string) {
     const router = createContentAPIRouter(api, {
       assetsPath: join(root, 'assets'),
       contentRoot: join(root, 'content'),
@@ -35,7 +35,9 @@ describe('which content uses a picture', () => {
     });
     const response = await router.request(`/assets/usage/${path}`);
     expect(response.status).toBe(200);
-    return ((await response.json()) as { usage: AssetUsage[] }).usage;
+    const body = await response.json();
+    if (!isRecord(body)) throw new Error('Expected an asset usage response object');
+    return body.usage;
   }
 
   function store(locales = ['en']): InMemoryContentAPI {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
@@ -216,4 +216,71 @@ describe('front matter dates in files', () => {
     expect(file).not.toContain("created: ''");
     expect(file.endsWith('---\n\nAn edited page.\n')).toBe(true);
   });
+
+  for (const extension of ['mdx', 'vxjson']) {
+    test.each([
+      ['created missing', undefined, '2024-01-01T00:00:00.000Z'],
+      ['both dates missing', undefined, undefined],
+      ['modified missing', '2024-01-01T00:00:00.000Z', undefined],
+    ])(
+      `${extension} read-repair with %s exposes and saves the dates actually written`,
+      async (_missing, created, modified) => {
+        const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+        const path = filePath.replace(/\.mdx$/, `.${extension}`);
+        const dates = { created, modified };
+        const fields = Object.entries({ id: 'fragment-notes', ...dates })
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => `${key}: '${value}'`)
+          .join('\n');
+        const seed =
+          extension === 'mdx'
+            ? `---\ntitle: Dates check\n${fields}\n---\n\nA page.\n`
+            : JSON.stringify({
+                id: 'fragment-notes',
+                type: 'puck',
+                ...dates,
+                meta: { title: 'Dates check' },
+                content: { puckData: {} },
+              });
+        await writeFile(path, seed);
+
+        // The header fallback and the repair must cross a clock tick even on the fastest machine.
+        const first = '2024-02-01T00:00:00.000Z';
+        const repaired = '2024-02-01T00:00:00.001Z';
+        const clock = spyOn(Date.prototype, 'toISOString').mockReturnValueOnce(first).mockReturnValue(repaired);
+        try {
+          const current = await api.getLocalized('fragment-notes', 'en');
+          const expectedCreated = created ?? repaired;
+          const expectedModified = modified ?? repaired;
+          expect(current?.localized.created).toBe(expectedCreated);
+          expect(current?.localized.modified).toBe(expectedModified);
+          expect(clock.mock.calls.length).toBeGreaterThanOrEqual(2);
+          expect(current?.localized.etag).toBe((await api.getContentAsBuffer('fragment-notes', 'en'))?.etag);
+          const written = await readFile(path, 'utf-8');
+          if (extension === 'mdx') {
+            expect(written).toContain(`created: '${expectedCreated}'\n`);
+            expect(written).toContain(`modified: '${expectedModified}'\n`);
+          } else {
+            const parsed: unknown = JSON.parse(written);
+            expect(parsed).toMatchObject({ created: expectedCreated, modified: expectedModified });
+          }
+          const saved = await api.updateLocalized({
+            id: 'fragment-notes',
+            locale: 'en',
+            data: { meta: { title: 'Renamed' } },
+            etag: current?.localized.etag ?? '',
+          });
+          expect(saved.success).toBe(true);
+          const after = await readFile(path, 'utf-8');
+          if (extension === 'mdx') expect(after).toContain(`created: '${expectedCreated}'\n`);
+          else {
+            const parsed: unknown = JSON.parse(after);
+            expect(parsed).toMatchObject({ created: expectedCreated });
+          }
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+  }
 });
