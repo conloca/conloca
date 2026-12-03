@@ -33,7 +33,8 @@ type Answer =
   | PreviewOpenResult
   | SiteOpenResult
   | MediaIssue
-  | 'branch'
+  | string
+  | number
   | { size: number }
   | object[]
   | object
@@ -478,6 +479,17 @@ describe('connecting the editor to its parent frame', () => {
     expect(await config.draftTools?.listPageNotes()).toEqual([]);
     answers = new Map<string, Answer>([['listPageNotes', [{ site: 's' }]]]);
     expect(await config.draftTools?.listPageNotes()).toEqual([]);
+  });
+
+  test('the publish date note is a call to the parent, and none when the parent refuses or answers something else', async () => {
+    const { config } = await connected();
+    answers = new Map<string, Answer>([['pageSettings.publishDateNote', 'Goes live later.']]);
+    expect(await config.publishDateNote?.()).toBe('Goes live later.');
+    answers = new Map<string, Answer>([['pageSettings.publishDateNote', new Error('Method not allowed')]]);
+    expect(await config.publishDateNote?.()).toBeNull();
+    answers = new Map<string, Answer>([['pageSettings.publishDateNote', 42]]);
+    expect(await config.publishDateNote?.()).toBeNull();
+    expect(calls).toContainEqual(['pageSettings.publishDateNote', []]);
   });
 
   test('without draft tools in init there are none', async () => {

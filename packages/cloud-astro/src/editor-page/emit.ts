@@ -66,6 +66,8 @@ export interface EmitEditorPageInput {
   siteIdOverride: string | undefined;
   /** How this build serves draft previews; conloca.json `preview.mode`. */
   previewMode: PreviewMode;
+  /** How many pages the build prerendered, `[`-routes included; conloca.json `prerenderedCount`. */
+  prerenderedCount: number;
   /** The site's `src/pages` folder, as a filesystem path. */
   pagesDir: string;
   /** Astro `output === 'server'`: only pages with `prerender = true` are built. */
@@ -185,6 +187,7 @@ export async function emitEditorPage(input: EmitEditorPageInput): Promise<void> 
     {
       ...info,
       preview,
+      prerenderedCount: input.prerenderedCount,
       ...(branchDeploys === undefined ? {} : { branchDeploys }),
       ...(contentPaths === undefined ? {} : { contentPaths }),
       ...(media === undefined ? {} : { media }),
@@ -284,6 +287,7 @@ export function contentPathsFromBuild(paths: readonly string[], repoRoot: string
 /** conloca.json as the build writes it before its `routes`. */
 export interface WrittenConlocaJson extends EditorPageInfo {
   preview: PreviewSignal;
+  prerenderedCount?: number;
   branchDeploys?: BranchDeploys;
   host?: DeployHost;
   contentPaths?: string[];

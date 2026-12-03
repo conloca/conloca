@@ -268,6 +268,38 @@ your own as well, put them in one object with these, as in
 `sitemap({ ...(await conlocaSitemapOptions(cmsOptions, urls)), changefreq: 'weekly' })`. A `serialize` of your own
 replaces this one, so call this one inside it.
 
+### Publish dates on MDX pages
+
+MDX pages in a site's `mdxPages` folder are rendered by the loader that reads that folder, such as Starlight's
+`docsLoader`, not by the CMS routes. Wrap that loader in `withPublishDates` and their publish and unpublish dates apply
+too: a page before its publish time, or from its unpublish time on, is left out of the collection, so it gets no page,
+no sitemap or search entry and no sidebar or previous/next link.
+
+```ts
+// src/content.config.ts
+import { defineCollection } from 'astro:content';
+import { docsLoader } from '@astrojs/starlight/loaders';
+import { docsSchema } from '@astrojs/starlight/schema';
+import { entryIdFromPath } from '@conloca/astro-cms';
+import { withPublishDates } from '@conloca/astro-cms/node/content';
+
+export const collections = {
+  docs: defineCollection({
+    loader: withPublishDates(docsLoader({ generateId: entryIdFromPath })),
+    schema: docsSchema(),
+  }),
+};
+```
+
+The dates count as of the build, as they do for prerendered CMS pages: a dated page goes live with the first build after
+its time, so start a build then — a scheduled build or your host's deploy hook — for it to go live on time. Starlight
+fails the build when a `sidebar` item names a left-out page by `slug`, so list pages that carry dates through an
+`autogenerate` group. On a site with several languages, Starlight shows the default language's page in place of a
+left-out translation. Links written by hand in other pages to a left-out page give a 404 until that page goes live.
+There is no check on each request: with Starlight's `prerender: false`, pages are still served from the collection as it
+was at the build. The second argument takes `contentRoot`, which defaults to the `contentRoot` given to `conlocaCMS()`,
+then `./content`.
+
 ### Listing CMS pages on an Astro page
 
 A block on a CMS page gets its list of pages from the route's `dataBindings.pages`. An ordinary Astro page, such as a

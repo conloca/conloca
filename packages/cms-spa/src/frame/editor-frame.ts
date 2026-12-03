@@ -360,6 +360,11 @@ function start(
       : {}),
     ...(docChannel ? { docChannel } : {}),
     ...(init.draftTools ? { draftTools: draftTools(channel) } : {}),
+    publishDateNote: () =>
+      channel.call('pageSettings.publishDateNote', []).then(
+        (note) => (typeof note === 'string' && note !== '' ? note : null),
+        () => null,
+      ),
   };
 
   return {

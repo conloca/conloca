@@ -587,6 +587,7 @@ export function conlocaCloud(options: ConlocaCloudOptions = {}): AstroIntegratio
           repoUri,
           siteIdOverride: options.siteId,
           previewMode: mode,
+          prerenderedCount: (pages ?? []).length,
           pagesDir: fileURLToPath(new URL('pages/', srcDir ?? new URL('src/', projectRoot))),
           serverOutput,
           i18n,

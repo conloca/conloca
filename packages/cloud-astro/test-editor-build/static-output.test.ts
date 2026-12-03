@@ -10,10 +10,23 @@ import {
   snapshotTree,
 } from './fixture-site.js';
 
-const CASES: readonly { name: string; client: string; base: string; options?: FixtureSiteOptions }[] = [
-  { name: 'static', client: 'dist', base: '/' },
-  { name: 'static-base', client: 'dist', base: '/docs/', options: { base: '/docs', trailingSlash: 'never' } },
-  { name: 'cloudflare', client: 'dist/client', base: '/', options: { adapter: 'cloudflare' } },
+/** `prerendered`: the pages the build prerenders; an adapter builds with `output: 'server'`, so none. */
+const CASES: readonly {
+  name: string;
+  client: string;
+  base: string;
+  prerendered: number;
+  options?: FixtureSiteOptions;
+}[] = [
+  { name: 'static', client: 'dist', base: '/', prerendered: 1 },
+  {
+    name: 'static-base',
+    client: 'dist',
+    base: '/docs/',
+    prerendered: 1,
+    options: { base: '/docs', trailingSlash: 'never' },
+  },
+  { name: 'cloudflare', client: 'dist/client', base: '/', prerendered: 0, options: { adapter: 'cloudflare' } },
 ];
 
 const UI_PREFIX = 'https://app.conloca.com/host/v1/';
@@ -42,7 +55,7 @@ async function buildAndSnapshot(name: string, options: FixtureSiteOptions): Prom
 }
 
 describe('conlocaCloud() with no options and no key', () => {
-  for (const { name, client, base, options = {} } of CASES) {
+  for (const { name, client, base, prerendered, options = {} } of CASES) {
     it(
       `keeps every byte outside _conloca/editor/ unchanged: ${name}`,
       async () => {
@@ -97,7 +110,9 @@ describe('conlocaCloud() with no options and no key', () => {
         expect(urls.filter((url) => !url.startsWith(`${base}_conloca/editor/`) && !url.startsWith(UI_PREFIX))).toEqual(
           [],
         );
-        expect(isEditorPageInfo(JSON.parse(await readFile(join(site, editor, 'conloca.json'), 'utf8')))).toBe(true);
+        const conlocaJson = JSON.parse(await readFile(join(site, editor, 'conloca.json'), 'utf8'));
+        expect(isEditorPageInfo(conlocaJson)).toBe(true);
+        expect(conlocaJson.prerenderedCount).toBe(prerendered);
 
         const sitemaps = [...withPage.keys()].filter(
           (path) => path.startsWith(`${client}/`) && /^sitemap.*\.xml$/.test(basename(path)),

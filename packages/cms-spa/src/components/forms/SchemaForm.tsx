@@ -24,13 +24,23 @@ interface SchemaFormProps {
   onChange: (values: Record<string, unknown>) => void;
   isLoading?: boolean;
   className?: string;
+  /** The id of a note about every date field here; their controls name it in `aria-describedby`. */
+  datesDescribedBy?: string;
 }
 
 /**
  * Renders a form from a host schema or a field record.
  * Fields are rendered automatically based on their {@link FieldInfo}.
  */
-export function SchemaForm({ schema, fields, values, onChange, isLoading, className }: SchemaFormProps) {
+export function SchemaForm({
+  schema,
+  fields,
+  values,
+  onChange,
+  isLoading,
+  className,
+  datesDescribedBy,
+}: SchemaFormProps) {
   const handleFieldChange = (field: string, value: unknown) => {
     onChange({ ...values, [field]: value });
   };
@@ -80,6 +90,7 @@ export function SchemaForm({ schema, fields, values, onChange, isLoading, classN
               fieldInfo={fieldInfo}
               value={values[fieldName]}
               onChange={(value) => handleFieldChange(fieldName, value)}
+              datesDescribedBy={datesDescribedBy}
             />
           </div>
         ))}
@@ -93,9 +104,10 @@ interface SchemaFieldProps {
   fieldInfo: FieldInfo;
   value: unknown;
   onChange: (value: unknown) => void;
+  datesDescribedBy?: string;
 }
 
-function SchemaField({ name, fieldInfo, value, onChange }: SchemaFieldProps) {
+function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: SchemaFieldProps) {
   const label = formatFieldLabel(name);
   const inputId = useId();
   const description = fieldInfo.description;
@@ -112,6 +124,7 @@ function SchemaField({ name, fieldInfo, value, onChange }: SchemaFieldProps) {
         <Input
           id={inputId}
           type="datetime-local"
+          aria-describedby={datesDescribedBy}
           value={formatDateValue(value)}
           // The input's wall-clock digits carry no zone or seconds; a host's `Format<'date-time'>`
           // validator needs a full timestamp, so the value saved is the instant those digits name.

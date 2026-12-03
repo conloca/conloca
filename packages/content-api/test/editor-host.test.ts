@@ -18,6 +18,7 @@ import {
   mediaOf,
   PREVIEW_PROTOCOL,
   parentRoot,
+  prerenderedCountOf,
   previewBranchSlug,
   previewSignalOf,
   previewSlugFits,
@@ -128,6 +129,20 @@ describe('contentPathsOf', () => {
   });
   it('leaves a conloca.json with a malformed contentPaths valid', () => {
     expect(isEditorPageInfo({ ...info, contentPaths: ['../src'] })).toBe(true);
+  });
+});
+
+describe('prerenderedCountOf', () => {
+  it('reads a whole number of pages, zero included', () => {
+    expect(prerenderedCountOf({ prerenderedCount: 12 })).toBe(12);
+    expect(prerenderedCountOf({ prerenderedCount: 0 })).toBe(0);
+  });
+  it('drops anything else, so a bad optional field never makes the page invalid', () => {
+    for (const prerenderedCount of [-1, 1.5, '3', null, 2 ** 53, undefined]) {
+      expect(prerenderedCountOf({ prerenderedCount })).toBeUndefined();
+    }
+    expect(prerenderedCountOf(info)).toBeUndefined();
+    expect(isEditorPageInfo({ ...info, prerenderedCount: 'many' })).toBe(true);
   });
 });
 

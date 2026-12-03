@@ -98,6 +98,7 @@ describe('the editor frame contract', () => {
       'snapshots.list',
       'snapshots.restore',
       'listPageNotes',
+      'pageSettings.publishDateNote',
     ]);
   });
 
@@ -108,7 +109,8 @@ describe('the editor frame contract', () => {
       expect<number>(FRAME_METHOD_MAX_ARGS[method]).toBe(method === 'listFolder' ? 1 : declared);
     }
     for (const method of FRAME_HOST_METHODS) {
-      expect<number>(FRAME_METHOD_MAX_ARGS[method]).toBe(method === 'doc.flush' || method === 'listPageNotes' ? 0 : 1);
+      const none = method === 'doc.flush' || method === 'listPageNotes' || method === 'pageSettings.publishDateNote';
+      expect<number>(FRAME_METHOD_MAX_ARGS[method]).toBe(none ? 0 : 1);
     }
   });
 

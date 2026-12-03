@@ -245,6 +245,8 @@ export interface UIConfig {
   docChannel?: DocChannel;
   /** Set by a host that serves draft tools (conflicts, discard, earlier versions); absent, the editor offers none. */
   draftTools?: DraftToolsHost;
+  /** Set by a host that explains when a dated page goes live: the note page settings shows under the publish dates. */
+  publishDateNote?: () => Promise<string | null>;
   /** The site the editor's pages belong to, which the draft tools' page refs name; without it they offer nothing. */
   siteId?: string;
 }

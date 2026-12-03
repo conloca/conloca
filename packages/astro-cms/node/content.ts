@@ -22,3 +22,4 @@ export {
   type TypedCollectionEntry,
 } from '../src/collections.js';
 export { type ConlocaLoaderOptions, conlocaLoader } from '../src/loader.js';
+export { withPublishDates } from '../src/with-publish-dates.js';

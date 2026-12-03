@@ -210,7 +210,8 @@ The CLI and the editor at `/__cms` write the same files, so both can run at once
   then flip the output — otherwise those pages silently stop being static. Doctor errors on files that miss it.
 - Existing `.mdx` content: set the site's `mdxPages` path in `content/sites.json` (relative to the project root, e.g.
   `./src/content/docs`). `.mdx` files under it surface in the CMS as pages of that site; the default locale lives at
-  `<mdxPages>/<slug>.mdx`, other locales at `<mdxPages>/<locale>/<slug>.mdx`.
+  `<mdxPages>/<slug>.mdx`, other locales at `<mdxPages>/<locale>/<slug>.mdx`. Their publish dates apply once the docs
+  collection's loader is wrapped: `loader: withPublishDates(docsLoader(...))` from `@conloca/astro-cms/node/content`.
 - Plain `.md` files are never adopted — only `.mdx` and `.vxjson` are recognized as pages. Rename `.md` to `.mdx` to
   bring a file under management.
 

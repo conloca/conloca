@@ -190,6 +190,7 @@ export type ConlocaJson =
       routes?: unknown;
       media?: unknown;
       host?: unknown;
+      prerenderedCount?: unknown;
     };
 
 /** The host whose CI ran the production build, recorded in conloca.json `host`. */
@@ -264,6 +265,15 @@ export function routesOf(info: ConlocaJson): string[] | undefined {
   const value: unknown = Reflect.get(info, 'routes');
   if (!Array.isArray(value)) return undefined;
   return [...new Set(value.filter(isEditorRoute))].slice(0, ROUTES_MAX);
+}
+
+/**
+ * conloca.json `prerenderedCount`: how many pages the build prerendered, `[`-routes included (its `routes` list is
+ * capped); `undefined` when absent or not a whole number, so a bad optional field never makes the page invalid.
+ */
+export function prerenderedCountOf(info: ConlocaJson): number | undefined {
+  const value: unknown = Reflect.get(info, 'prerenderedCount');
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 /** conloca.json `media`: the repository folder uploaded images go to and the URL the site serves it at. */

@@ -140,7 +140,7 @@ export async function createConlocaCollections(
   return { collections };
 }
 
-const defaultContentRoot = () => process.env.CONLOCA_CONTENT_ROOT ?? './content';
+export const defaultContentRoot = () => process.env.CONLOCA_CONTENT_ROOT ?? './content';
 
 /** Options for conlocaPages(). */
 export interface ConlocaPagesOptions {

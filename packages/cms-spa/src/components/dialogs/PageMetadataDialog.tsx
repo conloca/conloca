@@ -9,6 +9,7 @@ import { pathnameOnlyFields, publishWindowFields, seoPublishingFields } from '..
 import { type PageSchemaDescriptor, resolvePageSchemaEntry, usePageSchemas } from '../../page-schemas.js';
 import type { CorePageSettingName } from '../../page-setting-attributes.js';
 import type { PageMetadata } from '../../types.js';
+import { getUIConfig } from '../../ui-config.js';
 import { ApplyClashError, clashPath, withTheirs } from '../../utils/apply-clash.js';
 import {
   flattenForHints,
@@ -60,6 +61,8 @@ interface PageMetadataDialogProps {
   focusField?: string;
   /** Disables the URL path field and says why under it. */
   pathnameNote?: string;
+  /** Shown under the publish dates; without it, each open asks the host's `UIConfig.publishDateNote`. */
+  publishDateNote?: string;
   /** Edited live: the form keeps the page it opened with and takes no edits while a save is out. */
   live?: boolean;
 }
@@ -72,10 +75,28 @@ export function PageMetadataDialog({
   onSave,
   focusField,
   pathnameNote,
+  publishDateNote,
   live,
 }: PageMetadataDialogProps) {
   const pageSchemas = usePageSchemas();
   const formRef = useRef<HTMLFormElement>(null);
+  const [hostNote, setHostNote] = useState<string | null>(null);
+  useEffect(() => {
+    setHostNote(null);
+    const read = getUIConfig().publishDateNote;
+    if (!open || publishDateNote !== undefined || !read) return undefined;
+    let current = true;
+    // A refusal, or an answer that lands after the dialog closed, shows nothing.
+    read().then(
+      (note) => {
+        if (current && note) setHostNote(note);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, publishDateNote]);
 
   const resolved = useMemo(
     () =>
@@ -123,6 +144,7 @@ export function PageMetadataDialog({
             onSave={onSave}
             onSaved={() => onOpenChange?.(false)}
             pathnameNote={pathnameNote}
+            publishDateNote={publishDateNote ?? hostNote ?? undefined}
           />
         </Dialog.Content>
       </Dialog.Portal>
@@ -139,6 +161,7 @@ interface PageMetadataFormProps {
   onSave?: (metadata: PageMetadata, etag: string | undefined) => void | Promise<void>;
   onSaved: () => void;
   pathnameNote?: string;
+  publishDateNote?: string;
 }
 
 /** The values conloca's own sections show for `page`, dates as the datetime-local text their inputs edit. */
@@ -164,6 +187,7 @@ function PageMetadataForm({
   onSave,
   onSaved,
   pathnameNote,
+  publishDateNote,
 }: PageMetadataFormProps) {
   const mode = descriptor?.coreFields?.mode ?? 'full';
 
@@ -299,6 +323,9 @@ function PageMetadataForm({
 
   const titleId = useId();
   const titleErrorId = `${titleId}-error`;
+  const publishDateNoteId = useId();
+  // Named only while shown, so the date fields never point at an element that is not there.
+  const datesDescribedBy = mode !== 'none' && publishDateNote ? publishDateNoteId : undefined;
 
   return (
     <form ref={formRef} onSubmit={handleSubmit}>
@@ -351,10 +378,27 @@ function PageMetadataForm({
           ))}
 
         {mode === 'full' && (
-          <SchemaForm className="mt-6" fields={seoPublishingFields} values={coreValues} onChange={changeCoreValues} />
+          <SchemaForm
+            className="mt-6"
+            fields={seoPublishingFields}
+            values={coreValues}
+            onChange={changeCoreValues}
+            datesDescribedBy={datesDescribedBy}
+          />
         )}
         {mode === 'minimal' && (
-          <SchemaForm className="mt-6" fields={publishWindowFields} values={coreValues} onChange={changeCoreValues} />
+          <SchemaForm
+            className="mt-6"
+            fields={publishWindowFields}
+            values={coreValues}
+            onChange={changeCoreValues}
+            datesDescribedBy={datesDescribedBy}
+          />
+        )}
+        {datesDescribedBy && (
+          <p id={datesDescribedBy} className="mt-1 text-sm text-grey-04 dark:text-grey-07">
+            {publishDateNote}
+          </p>
         )}
       </fieldset>
 

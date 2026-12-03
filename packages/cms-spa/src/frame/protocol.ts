@@ -226,6 +226,11 @@ export const FRAME_HOST_METHODS = [
   'snapshots.restore',
   /** Takes nothing, answers `PageNote[]`; an older parent refuses it, and the page then shows no notes. */
   'listPageNotes',
+  /**
+   * Takes nothing, answers the note under the page settings' publish dates or null; an older parent refuses it, and
+   * the page then shows none.
+   */
+  'pageSettings.publishDateNote',
 ] as const;
 
 /**
@@ -282,6 +287,7 @@ export const FRAME_METHOD_MAX_ARGS = {
   'snapshots.list': 1,
   'snapshots.restore': 1,
   listPageNotes: 0,
+  'pageSettings.publishDateNote': 0,
 } as const satisfies Readonly<Record<FrameMethod, number>>;
 
 const FRAME_PATH_RE = /^\/[A-Za-z0-9/_.:%-]{0,512}(\?[A-Za-z0-9_.:%=&-]{0,512})?$/;
