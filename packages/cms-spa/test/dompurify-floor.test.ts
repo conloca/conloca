@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs';
 
 // The lockfile is not published; the range in this package's manifest is what
 // anyone installing @conloca/cms-spa from the registry resolves against.
-// GHSA-cg2g-xh64-v4q7 (DOMPurify SAFE_FOR_TEMPLATES bypass) affects
-// >=3.4.4 <=3.4.16 and is first patched in 3.4.17, so a range whose lowest
+// GHSA-hrxw-jjj6-2g2j (DOMPurify SAFE_FOR_TEMPLATES reparse bypass) affects
+// versions below 3.5.0 and is first patched in 3.5.0, so a range whose lowest
 // admitted version is older lets outside consumers install a vulnerable build
 // even while this repo's own lockfile is fixed.
-const PATCHED = [3, 4, 17] as const;
+const PATCHED = [3, 5, 0] as const;
 
 const manifest: { dependencies: Record<string, string> } = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
@@ -30,7 +30,7 @@ function atLeast(version: readonly number[], floor: readonly number[]): boolean 
 }
 
 describe('dompurify declared floor', () => {
-  test('the range minimum is at least the first patched release (3.4.17)', () => {
+  test('the range minimum is at least the first patched release (3.5.0)', () => {
     const range = manifest.dependencies.dompurify;
     expect(range).toBeDefined();
     const minimum = rangeMinimum(range ?? '');
