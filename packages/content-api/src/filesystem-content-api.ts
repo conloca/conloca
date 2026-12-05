@@ -29,6 +29,7 @@ import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition, parseDualEtag
 import { FileSystemContentReader, messageOf, textDecoder } from './filesystem-content-reader.js';
 import { Fragments } from './fragments.js';
 import { bodyGap, crlfLines, FRONT_MATTER, frontMatterText, keepFrontMatterLines } from './front-matter.js';
+import { createInstanceProvider } from './instance-provider.js';
 import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { valueAtAnchor } from './merge/apply.js';
 import { changedAnchors, mergeContent } from './merge/merge-content.js';
@@ -86,6 +87,12 @@ import {
   reindexedRefusal,
 } from './whole-content-delete.js';
 import { xxh64 } from './xxhash.js';
+
+interface PreparedContentAPI {
+  contentRoot: string;
+  sitesConfig: SitesConfig;
+  contentIndex: ContentIndex;
+}
 
 interface ReindexResult {
   filesProcessed: number;
@@ -441,6 +448,30 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   static async create(options: FileSystemContentAPIOptions): Promise<FileSystemContentAPI> {
+    return FileSystemContentAPI.createPrepared(options, await FileSystemContentAPI.prepare(options));
+  }
+
+  /** Reuse a populated instance within one owner, while resolving current configuration on each request. */
+  static createProvider(options: FileSystemContentAPIOptions): () => Promise<FileSystemContentAPI> {
+    const ownedOptions = {
+      ...options,
+      availableLocales: options.availableLocales ? [...options.availableLocales] : undefined,
+    };
+    return createInstanceProvider({
+      prepare: async () => {
+        const configuration = await FileSystemContentAPI.prepare(ownedOptions);
+        return {
+          key: JSON.stringify(configuration.sitesConfig),
+          identity: configuration.contentIndex,
+          configuration,
+        };
+      },
+      create: (configuration) => FileSystemContentAPI.createPrepared(ownedOptions, configuration),
+      retain: (api) => api.contentIndex.entryCount > 0,
+    });
+  }
+
+  private static async prepare(options: FileSystemContentAPIOptions): Promise<PreparedContentAPI> {
     // Keep contentRoot as provided (will be normalized in constructor)
     const contentRoot = options.contentRoot;
 
@@ -480,7 +511,14 @@ export class FileSystemContentAPI implements ContentAPI {
     const normalizedContentRoot = contentRoot.startsWith('./') ? contentRoot.slice(2) : contentRoot;
     const contentIndex = await ContentIndex.getCachedOrCreate(normalizedContentRoot, sitesConfig);
 
-    // Create instance (not cached)
+    return { contentRoot, sitesConfig, contentIndex };
+  }
+
+  private static async createPrepared(
+    options: FileSystemContentAPIOptions,
+    { contentRoot, sitesConfig, contentIndex }: PreparedContentAPI,
+  ): Promise<FileSystemContentAPI> {
+    // General create() always constructs a new instance; only an explicit provider retains one.
     const api = new FileSystemContentAPI(
       contentRoot,
       sitesConfig,

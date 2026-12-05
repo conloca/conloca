@@ -212,27 +212,32 @@ async function handleSpa(params: { path?: string | string[] }): Promise<Response
 // Content API Handler (from content-api-handler.ts)
 // ============================================================================
 
+let contentApiProvider:
+  | { configurationKey: string; get: ReturnType<typeof FileSystemContentAPI.createProvider> }
+  | undefined;
+
 /**
  * Handle Content API requests - delegates to Hono router
  */
 async function handleContentApi(request: Request, cfResult: CFAccessResult): Promise<Response> {
-  const contentRoot = import.meta.env.CONLOCA_CONTENT_ROOT || './content';
-  const canvasDir = import.meta.env.CONLOCA_CANVAS_DIR || './canvas';
-
-  // FileSystemContentAPI.create() handles caching internally.
-  // mdxPages is read from sites.json by the content-api itself.
-  const contentApi = await FileSystemContentAPI.create({
-    contentRoot,
-    canvasDir,
+  // Vite fixes these options for a dev server; direct handlers still capture one request's configuration.
+  const contentOptions = {
+    contentRoot: import.meta.env.CONLOCA_CONTENT_ROOT || './content',
+    canvasDir: import.meta.env.CONLOCA_CANVAS_DIR || './canvas',
     ...localesFromEnv(),
-  });
+  };
+  const configurationKey = JSON.stringify(contentOptions);
+  if (!contentApiProvider || contentApiProvider.configurationKey !== configurationKey) {
+    contentApiProvider = { configurationKey, get: FileSystemContentAPI.createProvider(contentOptions) };
+  }
+  const contentApi = await contentApiProvider.get();
 
   // Create the Hono router with assets and content root for git operations
   const assetsPath = import.meta.env.CONLOCA_ASSETS_PATH || '';
   const app = createContentAPIRouter(contentApi, {
     // The editor stores image links under assetRefBase, so the usage lookup must search for that.
     ...(assetsPath && { assetsPath, assetRefBase: spaConfig.assetRefBase }),
-    contentRoot,
+    contentRoot: contentOptions.contentRoot,
   });
 
   // Extract the path after the API base
