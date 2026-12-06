@@ -2,7 +2,7 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { cn } from './cn.js';
 
 export type SheetSide = 'left' | 'right';
-export type SheetWidth = 'panel' | 'nav';
+export type SheetWidth = 'panel' | 'nav' | 'data';
 
 export type SheetContentProps = DialogPrimitive.Popup.Props & {
   side?: SheetSide;
@@ -15,7 +15,12 @@ const sides = {
   right: 'right-0 border-l data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full',
 } satisfies Record<SheetSide, string>;
 
-const widths = { panel: 'w-[320px]', nav: 'w-[280px]' } satisfies Record<SheetWidth, string>;
+const widths = { panel: 'w-[320px]', nav: 'w-[280px]', data: 'w-[520px]' } satisfies Record<SheetWidth, string>;
+
+/** The popup's width class per size. */
+export function sheetWidthClasses(width: SheetWidth) {
+  return widths[width];
+}
 
 /** A full-height modal panel from a side edge, on the Dialog backdrop; used inside `DialogRoot`. */
 export function SheetContent({ side = 'right', width = 'panel', className, ...popup }: SheetContentProps) {

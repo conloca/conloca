@@ -87,7 +87,7 @@ async function open(kind: Kind, discardPage: DraftToolsHost['discardPage']): Pro
     puck: <PageEditorWrapper puckConfig={{ components: {} }} />,
     mdx: <MdxPageEditor />,
     fragment: <FragmentEditor />,
-    data: <DataEditor id={id} collection="authors" initialLocale="en" existingLocales={['en']} schema={requiredBio} />,
+    data: <DataEditor id={id} locale="en" existingLocales={['en']} schema={requiredBio} title="Anna" />,
   } satisfies Record<Kind, ReactElement>;
   const router = createMemoryRouter([{ path: '/pages/:id', element: editors[kind] }], {
     initialEntries: [`/pages/${id}`],
@@ -119,10 +119,11 @@ const peer = (clientId: number, id: string, name: string): PresencePeer => ({
 });
 
 describe.each(['puck', 'mdx', 'fragment', 'data'] as const)('the live %s editor', (kind) => {
-  it("offers the page draft menu, whose Discard discards this entry's locale", async () => {
+  it("offers the draft menu, whose Discard discards this entry's locale", async () => {
     const discardPage = mock(async () => ({ ok: true as const }));
     const id = await open(kind, discardPage);
-    const trigger = await screen.findByRole('button', { name: 'Page draft' });
+    // A data entry's draft actions sit in its one menu.
+    const trigger = await screen.findByRole('button', { name: kind === 'data' ? 'Entry actions' : 'Page draft' });
     fireEvent.click(trigger);
     expect(await screen.findByRole('menuitem', { name: 'Recent versions' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Discard changes' }));

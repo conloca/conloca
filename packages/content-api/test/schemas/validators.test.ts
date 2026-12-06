@@ -238,12 +238,12 @@ describe('parseDataMeta', () => {
   });
 
   it('keeps every declared key the input carried and no undeclared one, for any extra keys (property)', () => {
-    const declared = ['title', 'description', 'category', 'tags', 'id', 'locale', 'name', 'data'];
-    const base = { id: 'd', locale: 'en', name: 'authors', title: 'Ada', tags: ['a'] };
+    const declared = new Set(['title', 'description', 'id', 'locale', 'name', 'data']);
+    const base = { id: 'd', locale: 'en', name: 'authors', title: 'Ada', description: 'Writes.' };
     fc.assert(
       fc.property(
         fc.dictionary(
-          fc.string().filter((key) => !declared.includes(key)),
+          fc.string().filter((key) => !declared.has(key)),
           fc.jsonValue(),
         ),
         (extra) => {
@@ -337,10 +337,16 @@ describe('parseLooseFragmentMeta / parseLooseDataMeta', () => {
     expect(fragment.success && fragment.data.tags).not.toBe(tags);
     const strict = parseFragmentMeta({ id: 'f', locale: 'en', name: 'hero', title: 'Hero', tags });
     expect(strict.success && strict.data.tags).not.toBe(tags);
-    const entry = parseLooseDataMeta({ id: 'd', locale: 'en', name: 'authors', title: 'Ada', tags, data });
-    expect(entry.success && entry.data.tags).not.toBe(tags);
+    const entry = parseLooseDataMeta({ id: 'd', locale: 'en', name: 'authors', title: 'Ada', data });
     expect(entry.success && entry.data.data).not.toBe(data);
     expect(entry.success && entry.data.data).toEqual(data);
+  });
+
+  it('keep the category and tags a data entry written before they were dropped still holds', () => {
+    const entry = { id: 'd', locale: 'en', name: 'authors', title: 'Ada', category: 'team', tags: ['a', 7] };
+    const result = parseLooseDataMeta(entry);
+    expect(result.success && result.data.category).toBe('team');
+    expect(result.success && result.data.tags).toEqual(['a', 7]);
   });
 });
 

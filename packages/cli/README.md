@@ -449,13 +449,16 @@ conloca data create <collection> [path] --name <name> --data <file|-> [--title <
 ```
 
 `--data` is a JSON object, read from a file or from stdin with `-`; anything else is refused before a file is written.
-The entry lands in `<content root>/data/<collection>/<name>.<locale>.json`, titled `--title` or its name. A name another
-entry of the collection has, in any letter case, is refused. A site without data schemas yet is wired first:
-`schemasPath`, `assetsPath` and the Typia vite plugin in `astro.config`, `conlocaData()` in the content config, the
-starter `src/schemas/data.ts`, `typia-vite.mjs` and `tsconfig.typia.json`, and the Typia packages, added with the site's
-package manager (`--no-install` prints that command instead). A config it cannot edit stops the command, with the lines
-to add by hand. When the schemas module declares no such collection, it warns that the build fails on the entry.
-`--json` prints `{ok, id, path, wired?, command?, warnings?}`.
+The entry lands in `<content root>/data/<collection>/<name>.<locale>.json`, titled `--title`, else the data's `title`,
+`name`, `label` or `heading`, else its first short text value, else its name, trimmed and cut to 120 characters (a blank
+`--title` counts as none). A name another entry of the collection has, in any letter case, is refused. A site without
+data schemas yet is wired first: `schemasPath`, `assetsPath` and the Typia vite plugin in `astro.config`,
+`conlocaData()` in the content config, the starter `src/schemas/data.ts`, `typia-vite.mjs` and `tsconfig.typia.json`,
+and the Typia packages, added with the site's package manager (`--no-install` prints that command instead). A config it
+cannot edit stops the command, with the lines to add by hand. A site whose `@conloca` packages are older than the
+versions the CLI pins stops with the `upgrade` command to run first, since the starter schemas use helpers an older
+release lacks; nothing is written. When the schemas module declares no such collection, it warns that the build fails on
+the entry. `--json` prints `{ok, id, path, wired?, command?, warnings?}`.
 
 Replace the data of an existing entry, found by its id or by its name in the collection:
 
@@ -463,8 +466,8 @@ Replace the data of an existing entry, found by its id or by its name in the col
 conloca data update <collection> <id|name> [path] --data <file|-> [--title <title>] [--site <site>] [--json]
 ```
 
-It keeps the title unless `--title` is given, and exits 1 when no entry of the collection has that id or name. `--json`
-prints `{ok, id, path}`.
+It keeps the title unless `--title` is given, which is stored trimmed and cut to 120 characters; a blank `--title` is
+refused. It exits 1 when no entry of the collection has that id or name. `--json` prints `{ok, id, path}`.
 
 Example:
 

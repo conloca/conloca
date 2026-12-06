@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   BatchResult,
   ContentAPI,
   ContentEntry,
@@ -62,6 +64,9 @@ function makeBaseline(initial: { localized?: Map<string, LocalizedEntry>; conten
     },
     async updateLocalized() {
       throw new Error('baseline.updateLocalized should not be called from preview reader');
+    },
+    async addLocale() {
+      throw new Error('baseline.addLocale should not be called from preview reader');
     },
     async deleteContent() {
       throw new Error('baseline.deleteContent should not be called from preview reader');
@@ -620,6 +625,15 @@ describe('PreviewContentAPI write methods', () => {
     const reader = new PreviewContentAPI({ saasEndpoint: ENDPOINT, ctx, baselineApi: baseline.api });
     const input: UpdateLocaleInput = { id: 'page-1', locale: 'en', data: {}, etag: 'x' };
     const result: UpdateResult = await reader.updateLocalized(input);
+    expect(result.success).toBe(false);
+    expect(result.reason).toBe('write_error');
+  });
+
+  it('rejects addLocale — preview SSR is read-only', async () => {
+    const baseline = makeBaseline();
+    const reader = new PreviewContentAPI({ saasEndpoint: ENDPOINT, ctx, baselineApi: baseline.api });
+    const input: AddLocaleInput = { id: 'page-1', locale: 'ka', meta: { title: 'x' }, content: { data: {} } };
+    const result: AddLocaleResult = await reader.addLocale(input);
     expect(result.success).toBe(false);
     expect(result.reason).toBe('write_error');
   });

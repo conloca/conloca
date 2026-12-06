@@ -53,7 +53,10 @@ export type DocChannelEvents = {
 };
 
 export interface DocChannel {
-  /** Opens a doc; a held replica of the same page is handed back instead. `signal` closes a result nobody wants. */
+  /**
+   * Opens a doc; a held replica of the same page is handed back instead. `signal` closes a result nobody wants. Refused
+   * at the parent's cap while cancelled opens are still settling, it tries once more after they settled.
+   */
   open(req: DocOpenRequest, signal?: AbortSignal): Promise<FrameLiveDoc>;
   /** The parent's answer; never ok on the frame's own say. */
   flush(): Promise<EditorFlushResult>;
@@ -140,15 +143,20 @@ function messageOf(error: unknown): string {
 /** Each event's subscribers. */
 type DocChannelHandlers = { [K in keyof DocChannelEvents]: Set<(event: DocChannelEvents[K]) => void> };
 
+/** The parent refused an open because the frame holds as many docs as it may. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejection reason is untyped.
+function isOpenCapped(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'rate_limited';
+}
+
 /** The message `useLiveDoc` shows for a refused open. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejection reason is untyped.
 export function openFailureMessage(error: unknown): string {
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejection reason is untyped.
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'rate_limited'
-    ? OPEN_CAP_MESSAGE
-    : messageOf(error);
+  return isOpenCapped(error) ? OPEN_CAP_MESSAGE : messageOf(error);
 }
 
 const pageIdOf = (req: DocOpenRequest) => `${req.kind}:${req.id}:${req.locale}`;
+const openAborted = () => new DOMException('The editor closed before the doc opened.', 'AbortError');
 
 export function createDocChannel(channel: FrameChannel): FrameDocChannel {
   const replicas = new Map<string, Replica>();
@@ -157,6 +165,11 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
   /** What `doc.held` last told the parent per key. */
   const reported = new Map<string, string | null>();
   let status: LiveStatus | null = null;
+  /**
+   * Opens not yet settled, each with its page and the signal that cancels it; a cancelled one settles once its key, if
+   * any, closed.
+   */
+  const opening = new Map<Promise<FrameLiveDoc>, { pageId: string; signal: AbortSignal | undefined }>();
   const handlers: DocChannelHandlers = {
     status: new Set(),
     message: new Set(),
@@ -218,6 +231,24 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
     replicas.set(result.docKey, replica);
     if (refused()) replica.hold(HELD_TOO_LARGE);
     return replica;
+  };
+
+  /**
+   * Sends `doc.open`. The parent takes a slot as an open arrives and frees it on `doc.close`, so a cap refusal while
+   * cancelled opens still settle goes once more after their answers and closes; cancelled meanwhile, it sends nothing.
+   */
+  const sendOpen = async (req: DocOpenRequest, signal: AbortSignal | undefined): Promise<DocOpenResult | null> => {
+    try {
+      return readOpenResult(await channel.call('doc.open', [req]));
+    } catch (error) {
+      const cancelled = [...opening]
+        .filter(([, prior]) => prior.signal?.aborted)
+        .map(([settled]) => settled.catch(() => {}));
+      if (!isOpenCapped(error) || signal?.aborted || cancelled.length === 0) throw error;
+      await Promise.all(cancelled);
+      if (signal?.aborted) throw openAborted();
+      return readOpenResult(await channel.call('doc.open', [req]));
+    }
   };
 
   /** The newest held replica of the page: it carries the binding's latest work. */
@@ -282,18 +313,29 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
 
   return {
     receive,
-    async open(req, signal) {
+    open(req, signal) {
       const pageId = pageIdOf(req);
-      const kept = heldReplicaOf(pageId);
-      if (kept) return kept;
-      const result = readOpenResult(await channel.call('doc.open', [req]));
-      if (!result) throw new Error('The parent answered doc.open with something that is not a doc.');
-      if (signal?.aborted) {
-        // Nobody holds it: the key closes at once, so it takes no open slot.
-        channel.call('doc.close', [{ docKey: result.docKey }]).catch(() => {});
-        throw new DOMException('The editor closed before the doc opened.', 'AbortError');
-      }
-      return build(result, pageId);
+      const opened = (async () => {
+        const kept = heldReplicaOf(pageId);
+        if (kept) return kept;
+        const result = await sendOpen(req, signal);
+        if (!result) throw new Error('The parent answered doc.open with something that is not a doc.');
+        if (signal?.aborted) {
+          // The parent answers every open of a page with its one key: a live replica of the page, or a later open of it
+          // still on its way, holds it. Otherwise nobody does: the key closes before a refused open goes again, so it
+          // takes no open slot. A closing replica already sent its own close, so the key this open reopened goes.
+          const held =
+            replicas.get(result.docKey)?.closing === false ||
+            [...opening.values()].some((other) => other.pageId === pageId && !other.signal?.aborted);
+          if (!held) await channel.call('doc.close', [{ docKey: result.docKey }]).catch(() => {});
+          throw openAborted();
+        }
+        return build(result, pageId);
+      })();
+      opening.set(opened, { pageId, signal });
+      const forget = () => opening.delete(opened);
+      void opened.then(forget, forget);
+      return opened;
     },
     async flush() {
       const held = this.held();

@@ -17,6 +17,7 @@ import type { ReactNode } from 'react';
 import { ContentAPIClient } from '../src/client.js';
 import {
   setContentAPIClient,
+  useAddLocale,
   useBatchUpdate,
   useBulkDeleteAssets,
   useContent,
@@ -307,6 +308,28 @@ describe('Content API Hooks', () => {
       expect(mockClient.updateLocalized).toHaveBeenCalledWith(updateArgs);
       expect(mockClient.getLocalized).toHaveBeenCalledWith('test-id', 'en');
       expect(result.current.data?.success).toBe(true);
+    });
+  });
+
+  describe('useAddLocale', () => {
+    it('reads the entry and the data lists again once the language is added', async () => {
+      mockClient.addLocale = mock(() => Promise.resolve({ success: true, id: 'test-id', etag: 'e2' }));
+      queryClient.setQueryData(['content', 'test-id'], {});
+      queryClient.setQueryData(['content', 'test-id', 'en'], {});
+      queryClient.setQueryData(['data', 'people', 'en'], { items: [], total: 0 });
+      queryClient.setQueryData(['fragments', 'general', 'en'], { items: [], total: 0 });
+      queryClient.setQueryData(['content', 'other-id'], {});
+      const { result } = renderHook(() => useAddLocale(), { wrapper });
+
+      result.current.mutate({ id: 'test-id', locale: 'ka', meta: { title: 'X' }, content: { data: {} } });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      const invalidated = (key: unknown[]) => queryClient.getQueryState(key)?.isInvalidated;
+      expect(invalidated(['content', 'test-id'])).toBe(true);
+      expect(invalidated(['content', 'test-id', 'en'])).toBe(true);
+      expect(invalidated(['data', 'people', 'en'])).toBe(true);
+      expect(invalidated(['fragments', 'general', 'en'])).toBe(false);
+      expect(invalidated(['content', 'other-id'])).toBe(false);
     });
   });
 

@@ -27,6 +27,7 @@ const CONTENT_METHOD_ACCESS = {
   dismissClobbered: 'write',
   createContent: 'write',
   updateLocalized: 'write',
+  addLocale: 'write',
   deleteContent: 'write',
   deleteLocalized: 'write',
   getSitePages: 'read',

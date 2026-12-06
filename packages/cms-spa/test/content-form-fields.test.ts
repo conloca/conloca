@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import {
-  dataEditableFields,
   fragmentEditableFields,
   pathnameOnlyFields,
   publishWindowFields,
   seoPublishingFields,
 } from '../src/content-form-fields.js';
 import { type FieldInfo, type FormFields, fieldsOfMetadata } from '../src/utils/schema-fields.js';
-import { dataEditableMetadata, fragmentEditableMetadata, pageEditableMetadata } from './fixtures/typia/host-schemas.js';
+import { fragmentEditableMetadata, pageEditableMetadata } from './fixtures/typia/host-schemas.js';
 
 /**
  * Regression suite for the CMS's own form definitions.
@@ -31,6 +30,7 @@ const optionalString = (description: string): FieldInfo => ({
 });
 const optionalArray = (description: string): FieldInfo => ({
   type: 'array',
+  stringItems: true,
   description,
   isOptional: true,
   isNullable: false,
@@ -50,7 +50,7 @@ const publishWindow = {
   unpublishAt: optionalNullableDate('Schedule unpublish date/time'),
 };
 
-const recorded: Record<string, [FormFields, FormFields]> = {
+const recorded = {
   pathnameOnlyFields: [pathnameOnlyFields, { pathname: requiredString('URL path (e.g., /about)') }],
   seoPublishingFields: [
     seoPublishingFields,
@@ -71,16 +71,7 @@ const recorded: Record<string, [FormFields, FormFields]> = {
       tags: optionalArray('Tags for filtering and organization'),
     },
   ],
-  dataEditableFields: [
-    dataEditableFields,
-    {
-      title: requiredString('Display name for the entry'),
-      description: optionalString('Brief description of this entry'),
-      category: optionalString('Category for organizing entries'),
-      tags: optionalArray('Tags for filtering and organization'),
-    },
-  ],
-};
+} satisfies Record<string, [FormFields, FormFields]>;
 
 describe('content form fields render the recorded editor fields', () => {
   for (const [name, [actual, expected]] of Object.entries(recorded)) {
@@ -93,9 +84,9 @@ describe('content form fields render the recorded editor fields', () => {
 
 /**
  * The records must also agree with the content-api types they describe. The
- * metadata here is `typia.json.schema<T>()` output for `PageEditable`,
- * `FragmentEditable` and `DataEditable`, so renaming a field, changing its
- * type, or flipping its optionality in content-api fails this suite.
+ * metadata here is `typia.json.schema<T>()` output for `PageEditable` and
+ * `FragmentEditable`, so renaming a field, changing its type, or flipping its
+ * optionality in content-api fails this suite.
  */
 describe('content form fields agree with the generated content-api metadata', () => {
   const shapeOf = (fields: FormFields) =>
@@ -116,8 +107,7 @@ describe('content form fields agree with the generated content-api metadata', ()
     }
   });
 
-  it('fragment and data records cover exactly their editable types', () => {
+  it('the fragment record covers exactly its editable type', () => {
     expect(shapeOf(fragmentEditableFields)).toEqual(generated(fragmentEditableMetadata));
-    expect(shapeOf(dataEditableFields)).toEqual(generated(dataEditableMetadata));
   });
 });

@@ -1,8 +1,9 @@
+import { resolve } from 'node:path';
 import { Command, Option } from 'commander';
 import { type AssetAddOptions, assetAdd } from './commands/asset-add.js';
 import { compare } from './commands/compare.js';
 import { components } from './commands/components.js';
-import { connect } from './commands/connect.js';
+import { connect, upgradeFirst } from './commands/connect.js';
 import { create } from './commands/create.js';
 import { type DataCreateOptions, type DataUpdateOptions, dataCreate, dataUpdate } from './commands/data.js';
 import { doctor } from './commands/doctor.js';
@@ -12,6 +13,7 @@ import { type PageUpdateOptions, pageUpdate } from './commands/page-update.js';
 import { routes } from './commands/routes.js';
 import { DEFAULT_SITE_NAME, printSetupNextSteps, setup } from './commands/setup.js';
 import { upgrade } from './commands/upgrade.js';
+import { fail } from './lib/cli-output.js';
 import { isCfPlan } from './lib/connect/cf-plan.js';
 import { PACKAGE_MANAGERS } from './lib/package-manager.js';
 import { readCliManifest } from './lib/project-template.js';
@@ -365,7 +367,10 @@ data
   .argument('[path]', 'Astro project holding the content root', '.')
   .requiredOption('--name <name>', 'Entry name: letters, digits, - and _')
   .requiredOption('--data <source>', "The entry's data as a JSON object, from a file or '-' for stdin")
-  .option('--title <title>', 'Entry title (meta.title), defaults to the name')
+  .option(
+    '--title <title>',
+    'Entry title (meta.title), defaults to one read from --data (its title, name, label or heading, else its first short text), else the name',
+  )
   .option('--site <site>', 'Site whose default locale the entry is written in (a key in sites.json)', DEFAULT_SITE_NAME)
   .option('--no-install', 'Do not install the packages the data schemas need; print the command instead')
   .option('--json', 'Report as a single JSON object on stdout')
@@ -379,7 +384,9 @@ Typia vite plugin in astro.config, the data collections in the content config,
 the starter schema files, and the packages they need. Prints the entry file
 path and id; --json prints {ok, id, path, wired?, command?, warnings?}. Warns
 when the schemas module declares no such collection. Exits 1 when --data is not
-a JSON object, the config needs a hand, the name is taken, or the write fails.`,
+a JSON object, the config needs a hand, the site's @conloca packages are older
+than this CLI pins and need an upgrade before the schemas are wired, the name
+is taken, or the write fails.`,
   )
   .action(async (collection: string, path: string, options: Omit<DataCreateOptions, 'json'> & { json?: boolean }) => {
     await dataCreate(collection, path, { ...options, json: options.json === true });
@@ -391,7 +398,10 @@ data
   .argument('<ref>', 'Entry id, or its name in the collection')
   .argument('[path]', 'Astro project holding the content root', '.')
   .requiredOption('--data <source>', "The entry's new data as a JSON object, from a file or '-' for stdin")
-  .option('--title <title>', 'Entry title (meta.title)')
+  .option(
+    '--title <title>',
+    'New entry title (meta.title), stored trimmed and cut to 120 characters; a blank one is refused',
+  )
   .option('--site <site>', 'Site whose default locale the entry is in (a key in sites.json)', DEFAULT_SITE_NAME)
   .option('--json', 'Report as a single JSON object on stdout')
   .description("Replace a data entry's data in the site's default locale")
@@ -401,7 +411,7 @@ data
 Replaces the entry's data with --data and sets its title when --title is
 given. Prints the entry file path and id; --json prints {ok, id, path}. Exits 1
 when no entry of the collection has that id or name, the id belongs to other
-content, --data is not a JSON object, or the write fails.`,
+content, --data is not a JSON object, --title is blank, or the write fails.`,
   )
   .action(
     async (
@@ -467,6 +477,9 @@ Writes the starter components, Puck config and data schemas into [path], then
 prints the astro.config options that load them.`,
   )
   .action(async (path: string) => {
+    // The starter files use helpers an older @conloca/astro-cms lacks, so such a site upgrades before it gets them.
+    const needed = await upgradeFirst(resolve(path), process.cwd(), 'astro setup');
+    if (needed) fail(false, [needed.message, ...needed.lines.map((line) => `  ${line}`)].join('\n'));
     await setup(path);
     printSetupNextSteps();
   });

@@ -8,7 +8,8 @@ import { fieldClasses } from './input.js';
 /**
  * A text field holding a list of short values as removable chips. Enter or comma adds the typed value (blank and
  * repeated values are dropped), leaving the field adds it too, and Backspace in the empty field removes the last chip.
- * `id` lets a `<label htmlFor>` name the field; `label` names it when there is no visible label.
+ * `id` lets a `<label htmlFor>` name the field; `label` names it when there is no visible label. `aria-invalid` and
+ * `aria-describedby` go on the text field, so a message about the list describes it.
  */
 export function ChipInput({
   values,
@@ -16,12 +17,16 @@ export function ChipInput({
   label,
   placeholder,
   id,
+  'aria-invalid': invalid,
+  'aria-describedby': describedBy,
 }: {
   values: string[];
   onValuesChange: (values: string[]) => void;
   label?: string;
   placeholder?: string;
   id?: string;
+  'aria-invalid'?: boolean;
+  'aria-describedby'?: string;
 }) {
   const [text, setText] = useState('');
   const field = useRef<HTMLInputElement>(null);
@@ -73,6 +78,8 @@ export function ChipInput({
         id={id}
         type="text"
         aria-label={label}
+        aria-invalid={invalid}
+        aria-describedby={describedBy}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}

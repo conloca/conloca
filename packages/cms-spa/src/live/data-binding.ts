@@ -10,6 +10,7 @@ import { applyContentDiff, applyItemChanges, type ItemIds, readItemIds, serializ
 import { useEffect, useMemo, useReducer, useRef } from 'react';
 import type * as Y from 'yjs';
 import { getUIConfig } from '../ui-config.js';
+import { formatFieldLabel } from '../utils/schema-fields.js';
 import { type FrameLiveDoc, HELD_WRITE_FAILED, LOCAL_ORIGIN } from './doc-channel.js';
 import { createListUndo, interceptUndoKeys } from './undo.js';
 
@@ -102,8 +103,23 @@ export function hasHeldDataValues(): boolean {
   return heldByEntry.size > 0;
 }
 
+/** What is said of values held unwritten: the fields named as the form labels them, which are not valid yet. */
+export function heldValuesMessage(keys: string[]): string | null {
+  const labels = keys.map(formatFieldLabel);
+  const last = labels.pop();
+  if (last === undefined) return null;
+  return labels.length === 0
+    ? `${last} isn't valid yet, so it hasn't been saved.`
+    : `${labels.join(', ')} and ${last} aren't valid yet, so they haven't been saved.`;
+}
+
+/** {@link heldValuesMessage} for every field any entry holds unwritten; null while none is. */
+export function heldDataMessage(): string | null {
+  return heldValuesMessage([...new Set([...heldByEntry.values()].flatMap((held) => Object.keys(held.errors)))]);
+}
+
 /** The keys entry `entry` holds unwritten. */
-export function heldDataKeys(entry: string): string[] {
+function heldDataKeys(entry: string): string[] {
   return Object.keys(heldByEntry.get(entry)?.errors ?? {});
 }
 
@@ -164,7 +180,7 @@ export function createDataBinding(live: FrameLiveDoc, validate: ValidateData, en
   const listUndo = createListUndo(live.doc, ['data']);
   const report = () => {
     const errors = heldByEntry.get(entry)?.errors;
-    const message = errors ? `Not saved, not valid: ${Object.keys(errors).join(', ')}` : null;
+    const message = errors ? heldValuesMessage(Object.keys(errors)) : null;
     getUIConfig().docChannel?.setValuesHeld(live.docKey, message);
   };
   return {

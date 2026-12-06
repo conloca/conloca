@@ -39,6 +39,9 @@ export default defineConfig({
             pattern: '/[...slug]',
             collection: 'pages',
             layout: './src/layouts/Layout.astro',
+            // Blocks on these pages can read the published entries of these collections from
+            // `puck.metadata.collections`; the Testimonials and Authors blocks do.
+            dataBindings: { collections: ['testimonials', 'authors'] },
           },
         },
         fallback: '404',

@@ -94,10 +94,6 @@ export type DataEditable = {
   title: string;
   /** Brief description of this entry. */
   description?: string | undefined;
-  /** Category for organizing entries. */
-  category?: string | undefined;
-  /** Tags for filtering and organization. */
-  tags?: string[] | undefined;
 };
 
 /**

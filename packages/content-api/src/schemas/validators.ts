@@ -82,16 +82,14 @@ const MDX_PAGE_FRONTMATTER_FIELDS: ShapeFields = {
   declared: typia.reflect.literals<DeclaredKey<MdxPageFrontmatter>>(),
   keepsUndeclared: true,
 };
-/** Data shapes: the tags, plus the `z.record()` payload on the full one. */
+/** Data shapes: the `z.record()` payload on the full one. */
 const DATA_EDITABLE_FIELDS: ShapeFields = {
   declared: typia.reflect.literals<keyof DataEditable>(),
   keepsUndeclared: false,
-  arrays: ['tags'],
 };
 const DATA_META_FIELDS: ShapeFields = {
   declared: typia.reflect.literals<keyof DataMeta>(),
   keepsUndeclared: false,
-  arrays: ['tags'],
   records: ['data'],
 };
 const LOOSE_DATA_META_FIELDS: ShapeFields = { ...DATA_META_FIELDS, keepsUndeclared: true };

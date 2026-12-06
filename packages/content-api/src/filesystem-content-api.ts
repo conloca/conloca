@@ -7,9 +7,11 @@ import type { ContentAPI } from './content-api.interface.js';
 import { filterContentWithIndexes } from './content-filters.js';
 import { ContentIndex, duplicateIdMessage, type IndexProblem } from './content-index.js';
 import {
+  addLocaleRefusal,
   analyzeUpdateScope,
   buildLocaleVersion,
   buildPathnameHistory,
+  checkAddLocale,
   checkEntryName,
   checkMdxPagesPathname,
   checkPagePathname,
@@ -37,6 +39,8 @@ import type { Field, MergeKind } from './merge/types.js';
 import { mergeInputOf, type VersionLog, versionLog } from './served-versions.js';
 import { Site } from './site.js';
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   BatchOperationResult,
   BatchResult,
   ContentAPIOptions,
@@ -56,6 +60,7 @@ import type {
   JsonObject,
   JsonValue,
   LocaleFileData,
+  LocalePathData,
   LocaleVersion,
   LocalizedEntry,
   LocalizedManifest,
@@ -1018,127 +1023,21 @@ export class FileSystemContentAPI implements ContentAPI {
           ...localeData.meta,
         };
 
-        const fileData: VXJSONFile = {
-          id,
-          type: data.type,
-          created: now,
-          modified: now,
-          publishAt:
-            localeData.publishAt && typeof localeData.publishAt === 'string' ? localeData.publishAt : undefined,
-          unpublishAt:
-            localeData.unpublishAt && typeof localeData.unpublishAt === 'string' ? localeData.unpublishAt : undefined,
+        const at = { locale, name: data.name, pathname: localeData.pathname };
+        // oxlint-disable-next-line no-await-in-loop -- locales are written one at a time so a failed write stops the rest.
+        const localeVersion = await this.writeNewLocale(manifest, at, {
           meta,
           content,
-        };
-
-        // Use the proper getFilePath method
-        const filePath = this.fileReader.getFilePath(manifest, {
-          locale,
-          name: data.name,
-          pathname: localeData.pathname,
-        });
-
-        // Ensure directory exists
-        await mkdir(dirname(filePath), { recursive: true });
-
-        // Write file and calculate etag from the serialized content
-        let etag: string;
-        let fileText: string;
-
-        if (data.type === 'mdx') {
-          // Write MDX with frontmatter - flatten metadata fields
-          const frontmatterData = {
-            id,
-            created: now,
-            modified: now,
-            ...(localeData.publishAt && { publishAt: localeData.publishAt }),
-            ...(localeData.unpublishAt && { unpublishAt: localeData.unpublishAt }),
-            ...meta, // Spread metadata fields directly, not nested
-          };
-
-          const mdxContent = serializeMdxWithFrontmatter(frontmatterData, content.mdx || '');
-          fileText = mdxContent;
-
-          // For MDX, calculate etags from the serialized content
-          const mdxBuffer = new TextEncoder().encode(mdxContent);
-          // For MDX, all frontmatter is metadata, content starts after ---
-          const contentStartMarker = new TextEncoder().encode('---\n\n');
-          let contentPos = -1;
-          for (let i = 0; i <= mdxBuffer.length - contentStartMarker.length; i++) {
-            let match = true;
-            for (let j = 0; j < contentStartMarker.length; j++) {
-              if (mdxBuffer[i + j] !== contentStartMarker[j]) {
-                match = false;
-                break;
-              }
-            }
-            if (match) {
-              contentPos = i + contentStartMarker.length;
-              break;
-            }
-          }
-          const etags = calculateEtagsFromMdxBuffer(mdxBuffer, contentPos);
-          etag = `${etags.metaEtag}.${etags.contentEtag}`;
-        } else if (data.type === 'json') {
-          // Data files use "data" field instead of "content"
-          const dataFileContent = {
-            id,
-            type: 'json',
-            created: now,
-            modified: now,
-            ...(localeData.publishAt &&
-              typeof localeData.publishAt === 'string' && { publishAt: localeData.publishAt }),
-            ...(localeData.unpublishAt &&
-              typeof localeData.unpublishAt === 'string' && { unpublishAt: localeData.unpublishAt }),
-            meta,
-            data: content.data || {},
-          };
-
-          const jsonContent = JSON.stringify(sortKeys(dataFileContent, { deep: true }), null, '\t');
-          fileText = jsonContent;
-
-          // For data files, use simple etag (hash entire buffer)
-          const jsonBuffer = new TextEncoder().encode(jsonContent);
-          etag = VXJSON.calculateSimpleEtag(jsonBuffer);
-        } else {
-          // VXJSON for pages (puck)
-          const jsonContent = VXJSON.serialize(fileData);
-          const jsonBuffer = new TextEncoder().encode(jsonContent);
-
-          // Calculate etags from the buffer
-          const etagResult = VXJSON.calculateETags(jsonBuffer);
-
-          if (!etagResult.success) {
-            throw new Error(`Invalid VXJSON format when creating content: ${etagResult.error}`);
-          }
-
-          etag = etagResult.contentEtag ? `${etagResult.metaEtag}.${etagResult.contentEtag}` : etagResult.metaEtag;
-
-          fileText = jsonContent;
-        }
-
-        // oxlint-disable-next-line no-await-in-loop -- locales are written one at a time so a failed write stops the rest.
-        if (!(await this.createFile(filePath, fileText, id, locale))) {
-          return { success: false, reason: 'already_exists', error: new Error(`${filePath} already exists`) };
-        }
-        const createdEtag = this.etagOf(filePath, new TextEncoder().encode(fileText));
-        this.markOwnWrite(filePath, { etag: createdEtag, text: fileText }, fileText, createdEtag);
-
-        // Build locale manifest using shared function
-        const localeVersion = buildLocaleVersion({
-          locale,
-          etag,
-          created: now,
-          modified: now,
-          meta,
-          kind: data.kind,
-          pathname: data.kind === 'page' ? localeData.pathname : undefined,
-          name: data.kind === 'fragment' || data.kind === 'data' ? data.name : undefined,
+          now,
           publishAt:
             localeData.publishAt && typeof localeData.publishAt === 'string' ? localeData.publishAt : undefined,
           unpublishAt:
             localeData.unpublishAt && typeof localeData.unpublishAt === 'string' ? localeData.unpublishAt : undefined,
         });
+        if (!localeVersion) {
+          const filePath = this.fileReader.getFilePath(manifest, at);
+          return { success: false, reason: 'already_exists', error: new Error(`${filePath} already exists`) };
+        }
 
         // Add locale to manifest
         manifest.locales[locale] = localeVersion;
@@ -1159,6 +1058,144 @@ export class FileSystemContentAPI implements ContentAPI {
         reason: 'write_error',
         error: ensureError(error),
       };
+    }
+  }
+
+  /**
+   * Writes a locale of `manifest` to a new file where a create puts it and returns its version;
+   * null when a file is already there, which is left as it is.
+   */
+  private async writeNewLocale(
+    manifest: ContentManifest,
+    at: LocalePathData,
+    file: { meta: ContentMeta; content: ContentData; now: string; publishAt?: string; unpublishAt?: string },
+  ): Promise<LocaleVersion | null> {
+    const { id, type } = manifest;
+    const { meta, content, now, publishAt, unpublishAt } = file;
+    const fileData: VXJSONFile = { id, type, created: now, modified: now, publishAt, unpublishAt, meta, content };
+
+    // Use the proper getFilePath method
+    const filePath = this.fileReader.getFilePath(manifest, at);
+
+    // Ensure directory exists
+    await mkdir(dirname(filePath), { recursive: true });
+
+    // Write file and calculate etag from the serialized content
+    let etag: string;
+    let fileText: string;
+
+    if (type === 'mdx') {
+      // Write MDX with frontmatter - flatten metadata fields
+      const frontmatterData = {
+        id,
+        created: now,
+        modified: now,
+        ...(publishAt && { publishAt }),
+        ...(unpublishAt && { unpublishAt }),
+        ...meta, // Spread metadata fields directly, not nested
+      };
+
+      const mdxContent = serializeMdxWithFrontmatter(frontmatterData, content.mdx || '');
+      fileText = mdxContent;
+
+      // For MDX, calculate etags from the serialized content
+      const mdxBuffer = new TextEncoder().encode(mdxContent);
+      // For MDX, all frontmatter is metadata, content starts after ---
+      const contentStartMarker = new TextEncoder().encode('---\n\n');
+      let contentPos = -1;
+      for (let i = 0; i <= mdxBuffer.length - contentStartMarker.length; i++) {
+        let match = true;
+        for (let j = 0; j < contentStartMarker.length; j++) {
+          if (mdxBuffer[i + j] !== contentStartMarker[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          contentPos = i + contentStartMarker.length;
+          break;
+        }
+      }
+      const etags = calculateEtagsFromMdxBuffer(mdxBuffer, contentPos);
+      etag = `${etags.metaEtag}.${etags.contentEtag}`;
+    } else if (type === 'json') {
+      // Data files use "data" field instead of "content"
+      const dataFileContent = {
+        id,
+        type: 'json',
+        created: now,
+        modified: now,
+        ...(publishAt && { publishAt }),
+        ...(unpublishAt && { unpublishAt }),
+        meta,
+        data: content.data || {},
+      };
+
+      const jsonContent = JSON.stringify(sortKeys(dataFileContent, { deep: true }), null, '\t');
+      fileText = jsonContent;
+
+      // For data files, use simple etag (hash entire buffer)
+      const jsonBuffer = new TextEncoder().encode(jsonContent);
+      etag = VXJSON.calculateSimpleEtag(jsonBuffer);
+    } else {
+      // VXJSON for pages (puck)
+      const jsonContent = VXJSON.serialize(fileData);
+      const jsonBuffer = new TextEncoder().encode(jsonContent);
+
+      // Calculate etags from the buffer
+      const etagResult = VXJSON.calculateETags(jsonBuffer);
+
+      if (!etagResult.success) {
+        throw new Error(`Invalid VXJSON format when creating content: ${etagResult.error}`);
+      }
+
+      etag = etagResult.contentEtag ? `${etagResult.metaEtag}.${etagResult.contentEtag}` : etagResult.metaEtag;
+
+      fileText = jsonContent;
+    }
+
+    if (!(await this.createFile(filePath, fileText, id, at.locale))) return null;
+    const createdEtag = this.etagOf(filePath, new TextEncoder().encode(fileText));
+    this.markOwnWrite(filePath, { etag: createdEtag, text: fileText }, fileText, createdEtag);
+
+    // Build locale manifest using shared function
+    return buildLocaleVersion({
+      locale: at.locale,
+      etag,
+      created: now,
+      modified: now,
+      meta,
+      kind: manifest.kind,
+      pathname: at.pathname,
+      name: at.name,
+      publishAt,
+      unpublishAt,
+    });
+  }
+
+  async addLocale(input: AddLocaleInput): Promise<AddLocaleResult> {
+    const { id, locale, content } = input;
+    const manifest = this.contentIndex.getManifest(id);
+    if (!manifest) return { success: false, reason: 'not_found' };
+    const checked = checkAddLocale(manifest, input, this.sites);
+    if (!checked.valid) return addLocaleRefusal(checked);
+    const { meta, at } = checked;
+    // A page in the MDX pages folder must also fit there, as a create's must.
+    const misplaced =
+      at.pathname === undefined ? null : this.mdxPagesPathnameRefusal(manifest.type, at.pathname, locale);
+    if (misplaced) return addLocaleRefusal(misplaced);
+
+    try {
+      const now = new Date().toISOString();
+      const localeVersion = await this.writeNewLocale(manifest, at, { meta, content, now });
+      if (!localeVersion) {
+        const filePath = this.fileReader.getFilePath(manifest, at);
+        return { success: false, reason: 'locale_exists', error: new Error(`${filePath} already exists`) };
+      }
+      this.contentIndex.addContent(manifest, localeVersion, content);
+      return { success: true, id, etag: localeVersion.etag };
+    } catch (error) {
+      return { success: false, reason: 'write_error', error: ensureError(error) };
     }
   }
 

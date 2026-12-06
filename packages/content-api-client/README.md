@@ -428,15 +428,17 @@ new ContentAPIClient(options?: { baseUrl?: string; fetch?: typeof fetch })
 - `getLocalized(id: string, locale: string): Promise<LocalizedEntry | null>`
 - `createContent(data: CreateContentInput): Promise<CreateResult>`
 - `updateLocalized(input: UpdateLocaleInput): Promise<UpdateResult>`
+- `addLocale(input: AddLocaleInput): Promise<AddLocaleResult>` - add a language an entry does not have yet, under its id
+  and name
 - `deleteContent(id: string, etag: string): Promise<DeleteResult>`
 - `deleteLocalized(input: { id: string; locale: string; etag: string }): Promise<DeleteResult>`
 - `listAllContent(filters?: GlobalFilters): Promise<ContentListResult>`
 - `batchUpdate(operations: UpdateLocaleInput[]): Promise<BatchResult>`
 - `isPathnameAvailable(site: string, pathname: string, excludeId?: string, locale?: string): Promise<boolean>`
 
-This package does not export `CreateContentInput`, `UpdateLocaleInput`, `GlobalFilters`, `ContentListResult` or
-`BatchResult`; add `@conloca/content-api` to your dependencies and import them from there, for example
-`import type { CreateContentInput, UpdateLocaleInput } from '@conloca/content-api';`.
+This package does not export `CreateContentInput`, `UpdateLocaleInput`, `AddLocaleInput`, `GlobalFilters`,
+`ContentListResult` or `BatchResult`; add `@conloca/content-api` to your dependencies and import them from there, for
+example `import type { CreateContentInput, UpdateLocaleInput } from '@conloca/content-api';`.
 
 Most methods throw an `APIClientError` (with `code` and `details`) when the server answers with an API error; an
 outdated ETag throws its subclass `StaleWriteError` (with `currentEtag`).
@@ -456,6 +458,7 @@ their existing behavior.
 - `useLocalizedContent(id: string, locale: string)` - Fetch localized content
 - `useCreateContent()` - Create content mutation
 - `useUpdateLocalized()` - Update one locale mutation (takes the same input as `updateLocalized`)
+- `useAddLocale()` - Add a language to an entry (takes the same input as `addLocale`)
 - `useDeleteContent()` - Delete content mutation (takes `{ id, etag, locale? }`; with `locale`, deletes that locale)
 - `useSitePages(site: string, locale?: string)` - List site pages
 - `useFragments(collection?: string, locale?: string)` - List fragments

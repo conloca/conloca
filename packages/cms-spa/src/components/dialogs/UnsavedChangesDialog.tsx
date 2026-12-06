@@ -1,7 +1,7 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { type EditorFlushResult, flushOpenEditor } from '../../editor-flush.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
-import { dropHeldDataValues } from '../../live/data-binding.js';
+import { dropHeldDataValues, heldDataMessage } from '../../live/data-binding.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
 import { flushLive, useLiveStatus } from '../../live/use-live.js';
@@ -30,10 +30,11 @@ export function UnsavedChangesDialog(props: UnsavedChangesDialogProps) {
  * Asks before a route change or unload leaves live work unsynced. The live fragment and data editors mount it; the
  * live page editor has its own blocker, one saving with Save asks on its own, and only live editors need the data
  * router `useBlocker` requires. `unsaved`: the editor also holds work only its Save stores (a new data entry's typing
- * before its doc opens), so it asks to save that, as an editor saving with Save does.
+ * before its doc opens), so it asks to save that, as an editor saving with Save does. `entry`: the data entry the
+ * editor edits, whose address it may move to without leaving.
  */
-export function LiveLeaveGuard({ unsaved = false }: { unsaved?: boolean }) {
-  const blocker = useUnsavedChangesGuard(unsaved, !unsaved);
+export function LiveLeaveGuard({ unsaved = false, entry }: { unsaved?: boolean; entry?: string }) {
+  const blocker = useUnsavedChangesGuard(unsaved, !unsaved, entry);
   if (blocker.state !== 'blocked') return null;
   return (
     <UnsavedChangesDialog
@@ -71,6 +72,33 @@ function Frame({
         <Dialog.Footer>{actions}</Dialog.Footer>
       </Dialog.Content>
     </Dialog.Root>
+  );
+}
+
+/** Asks before a move away drops a new entry that was never created: nothing of it is stored to save. */
+export function DiscardNewEntryDialog({
+  onDiscard,
+  onCancel,
+}: Pick<UnsavedChangesDialogProps, 'onDiscard' | 'onCancel'>) {
+  const keep = useRef<HTMLButtonElement>(null);
+  return (
+    <Frame
+      title="Discard this new entry?"
+      onCancel={onCancel}
+      keep={keep}
+      actions={
+        <>
+          <Button ref={keep} variant="secondary" size="sm" onClick={onCancel}>
+            Keep editing
+          </Button>
+          <Button variant="danger" size="sm" onClick={onDiscard}>
+            Discard
+          </Button>
+        </>
+      }
+    >
+      <p className="text-foreground">It hasn't been created yet, so what you typed will be lost.</p>
+    </Frame>
   );
 }
 
@@ -125,6 +153,8 @@ function UnsyncedChangesDialog({ onDiscard, onCancel }: UnsavedChangesDialogProp
   const [failure, setFailure] = useState<string | null>(null);
   const channel = useDocChannel();
   const pending = useLiveStatus()?.pending === true;
+  // Read as the prompt opens: what is held then is what leaving drops.
+  const [held] = useState(heldDataMessage);
   /** Flush again once the status owes nothing: the flush answers at once while a doc reconnects. */
   const [retry, setRetry] = useState(false);
 
@@ -203,8 +233,13 @@ function UnsyncedChangesDialog({ onDiscard, onCancel }: UnsavedChangesDialogProp
         </>
       }
     >
-      <p className="text-foreground">Some edits haven't reached the server and can't be kept on this device.</p>
-      {failure && (
+      {/* Values held as not valid are named: syncing cannot save them, only fixing them can. */}
+      {held && <p className="text-foreground">{held}</p>}
+      {(!held || pending) && (
+        <p className="text-foreground">Some edits haven't reached the server and can't be kept on this device.</p>
+      )}
+      {/* A flush refused for the held values answers with the sentence already shown above. */}
+      {failure && failure !== held && (
         <p role="alert" className="text-danger">
           {failure}
         </p>

@@ -69,7 +69,8 @@ describe('conloca agent skill', () => {
       'conloca data update',
       'conloca asset add',
       '--content',
-      'conlocaDataEntry',
+      'conlocaSingleDataEntry',
+      'single: true',
       'dataBindings',
       'npx @conloca/cli@<version>',
     ])
@@ -97,7 +98,7 @@ describe('conloca agent skill', () => {
       'conloca data create',
       '`title`, `description`, `page`',
       'one copy',
-      "'header', 'en').menu",
+      "'header'), 'en').menu",
       'header and footer',
       'Fragments',
       'fail the build',

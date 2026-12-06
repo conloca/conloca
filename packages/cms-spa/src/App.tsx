@@ -10,9 +10,10 @@ import {
 } from 'react-router-dom';
 import { CMSDashboard } from './components/CMSDashboard.js';
 import { CMSLayout } from './components/CMSLayout.js';
+import { DataCollectionPage } from './components/data/DataCollectionPage.js';
+import { DataOverview } from './components/data/DataOverview.js';
 import { FragmentEditor } from './components/editor/FragmentEditor.js';
 import { PageEditorWrapper } from './components/editor/PageEditorWrapper.js';
-import { DataList } from './components/pages/DataList.js';
 import { FragmentList } from './components/pages/FragmentList.js';
 import { MediaPage } from './components/pages/MediaPage.js';
 import { PageList } from './components/pages/PageList.js';
@@ -52,7 +53,8 @@ export function routeElements({ puckConfig, dataSchemas }: RouteDeps) {
         <Route index element={<CMSDashboard />} />
         <Route path="pages" element={<PageList />} />
         <Route path="fragments" element={<FragmentList />} />
-        <Route path="data" element={<DataList dataSchemas={dataSchemas} />} />
+        <Route path="data" element={<DataOverview dataSchemas={dataSchemas} />} />
+        <Route path="data/:collection" element={<DataCollectionPage dataSchemas={dataSchemas} />} />
         <Route path="media" element={<MediaPage />} />
       </Route>
       <Route

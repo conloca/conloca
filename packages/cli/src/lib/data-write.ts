@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { dataEntryStoredTitle, dataEntryTitle } from '@conloca/content-api';
 import { FileSystemContentAPI, type JsonObject } from '@conloca/content-api/node';
 import { assertWriteSurvived, PageWriteError, siteLocale } from './page-write.js';
 
@@ -8,7 +9,7 @@ export interface DataWriteInput {
   site: string;
   collection: string;
   name: string;
-  /** Defaults to the name. */
+  /** Defaults, also when blank, to a title read from the data, else the name; stored trimmed, at most 120 characters. */
   title?: string;
   data: JsonObject;
 }
@@ -19,7 +20,7 @@ export interface DataUpdateInput {
   collection: string;
   /** The entry id, or its name in `collection`. */
   ref: string;
-  /** Left as stored when not given. */
+  /** Left as stored when not given; stored trimmed, at most 120 characters; a blank one is refused. */
   title?: string;
   /** Replaces the entry's data. */
   data: JsonObject;
@@ -45,7 +46,12 @@ export async function writeDataEntry(input: DataWriteInput): Promise<DataWriteRe
   const result = await api.data.create({
     collection,
     name,
-    locales: { [locale]: { meta: { title: input.title ?? name }, content: { data: input.data } } },
+    locales: {
+      [locale]: {
+        meta: { title: dataEntryStoredTitle(input.title?.trim() || dataEntryTitle(input.data) || name) },
+        content: { data: input.data },
+      },
+    },
   });
   if (!result.success || !result.id) {
     throw new PageWriteError(
@@ -59,7 +65,14 @@ export async function writeDataEntry(input: DataWriteInput): Promise<DataWriteRe
 
 /** Replace the data of one entry of `collection` in the site's default locale, found by id or by name. */
 export async function updateDataEntry(input: DataUpdateInput): Promise<DataWriteResult> {
-  const { contentRoot, collection, ref } = input;
+  const { contentRoot, collection, ref, title } = input;
+  if (title !== undefined && title.trim() === '') {
+    throw new PageWriteError(
+      'invalid_input',
+      '--title is blank: give a title, or leave --title out to keep it',
+      '--title',
+    );
+  }
   const locale = await siteLocale(contentRoot, input.site);
   const api = await FileSystemContentAPI.create({ contentRoot });
   const manifest = (await api.getContent(ref)) ?? api.data.getByName(collection, ref, locale);
@@ -75,7 +88,10 @@ export async function updateDataEntry(input: DataUpdateInput): Promise<DataWrite
     id: manifest.id,
     locale,
     etag: localized.etag,
-    data: { ...(input.title === undefined ? {} : { meta: { title: input.title } }), content: { data: input.data } },
+    data: {
+      ...(title === undefined ? {} : { meta: { title: dataEntryStoredTitle(title) } }),
+      content: { data: input.data },
+    },
   });
   if (!result.success) {
     throw new PageWriteError(

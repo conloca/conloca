@@ -1,0 +1,115 @@
+import { contentEtag, getContentAPIClient, localesOf, useDeleteContent } from '@conloca/content-api-client';
+import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
+import { type DialogFailure, resultFailure, thrownFailure } from '../dialogs/DialogFailure.js';
+import type { DataRow } from './data-page-model.js';
+import { useDataUrl } from './data-url.js';
+import { type DeleteChoices, deleteChoices, pageLanguages } from './languages.js';
+import { localeLabel } from './locale-label.js';
+
+/**
+ * The tag the server checks a delete against, read now: a list's tags lag behind live edits. `locale` reads that
+ * version's, none the whole entry's; `undefined` once it is gone.
+ */
+async function currentEtag(id: string, locale: string | undefined): Promise<string | undefined> {
+  const client = getContentAPIClient();
+  if (locale) return (await client.getLocalized(id, locale))?.localized.etag;
+  const entry = await client.getContent(id);
+  return entry
+    ? contentEtag(Object.fromEntries(Array.from(localesOf(entry), (version) => [version.locale, version.etag])))
+    : undefined;
+}
+
+/**
+ * Each confirm reads the version again, so a refusal as stale is a change since that read, which confirming again
+ * takes in: nothing to reload, and nobody else to blame (it may be the user's own live edit).
+ */
+function retryable(failure: DialogFailure): DialogFailure {
+  return failure.reload
+    ? { message: 'This entry changed just now. Confirm Delete again to delete it as it is now.' }
+    : failure;
+}
+
+/** An entry being asked about: its row, what it is called, and what the last try found or is doing. */
+interface Deleting {
+  row: DataRow;
+  name: string;
+  failure?: DialogFailure;
+  /** The delete under way: of `locale`'s version, or of the whole entry without one. */
+  running?: { locale?: string };
+}
+
+/**
+ * Deletes a table's entry after asking: `request` is the table's `onDelete`, `dialog` the question to render. An entry
+ * with versions in several of the site's languages is deleted in all of them, or its page-language version alone when
+ * it has one. What is already gone counts as deleted. `onDeleted` runs once something is deleted, with the language
+ * when only that version went.
+ */
+export function useRowDelete(onDeleted?: (locale?: string) => void) {
+  const deleteContent = useDeleteContent();
+  const queryClient = useQueryClient();
+  const { pageLocale } = pageLanguages(useDataUrl().locale);
+  const [deleting, setDeleting] = useState<Deleting>();
+  const { allLanguages, version }: DeleteChoices = deleting
+    ? deleteChoices(deleting.row, pageLocale)
+    : { allLanguages: false };
+
+  /** Deletes the entry's version in `locale`, or without one the whole entry. */
+  const confirmDelete = async (locale?: string) => {
+    if (!deleting || deleting.running) return;
+    const { id } = deleting.row;
+    setDeleting({ ...deleting, failure: undefined, running: { locale } });
+    try {
+      const etag = await currentEtag(id, locale);
+      if (etag === undefined) {
+        // Gone already, as asked: the lists catch up.
+        void queryClient.invalidateQueries({ queryKey: ['data'] });
+      } else {
+        // With a locale it deletes that version, and the lists drop it, so the row reads in another language at once.
+        const result = await deleteContent.mutateAsync({ id, etag, locale });
+        if (!result.success) {
+          setDeleting({ ...deleting, failure: retryable(resultFailure(result, 'Failed to delete entry')) });
+          return;
+        }
+      }
+      setDeleting(undefined);
+      onDeleted?.(locale);
+      // A version made again later must not show this one's values or tag; the panel let go of it in onDeleted.
+      if (locale) queryClient.removeQueries({ queryKey: ['content', id, locale], exact: true });
+    } catch (err) {
+      setDeleting({ ...deleting, failure: retryable(thrownFailure(err, 'Failed to delete entry. Please try again.')) });
+    }
+  };
+
+  const running = deleting?.running;
+  return {
+    request: (row: DataRow, name: string) => setDeleting({ row, name }),
+    dialog: (
+      <DeleteConfirmDialog
+        isOpen={deleting !== undefined}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleting(undefined)}
+        title="Delete data entry"
+        message={
+          version
+            ? `Delete only the ${localeLabel(version)} version, or this entry in all languages?`
+            : 'Are you sure you want to delete this data entry?'
+        }
+        itemName={deleting?.name}
+        isDeleting={running !== undefined}
+        failure={deleting?.failure}
+        confirmLabel={allLanguages ? 'Delete in all languages' : undefined}
+        alternative={
+          version
+            ? {
+                label: `Delete ${localeLabel(version)} version`,
+                onChoose: () => void confirmDelete(version),
+                pending: running?.locale === version,
+              }
+            : undefined
+        }
+      />
+    ),
+  };
+}

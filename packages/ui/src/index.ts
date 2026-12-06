@@ -110,7 +110,7 @@ export type { SelectProps } from './components/select.js';
 export { Select } from './components/select.js';
 export { Separator } from './components/separator.js';
 export type { SheetContentProps, SheetSide, SheetWidth } from './components/sheet.js';
-export { SheetContent } from './components/sheet.js';
+export { SheetContent, sheetWidthClasses } from './components/sheet.js';
 export { Skeleton, SkeletonGroup } from './components/skeleton.js';
 export { Spinner } from './components/spinner.js';
 export { StatusDot } from './components/status-dot.js';

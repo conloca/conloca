@@ -54,7 +54,7 @@ function expectNoDeveloperScreen() {
 describe('route render failure', () => {
   test.each([
     { where: 'the dashboard', entry: '/' },
-    { where: 'the data list', entry: '/data' },
+    { where: 'the Data page', entry: '/data' },
     { where: 'the page editor', entry: '/pages/vx-any-page' },
     { where: 'the fragment editor', entry: '/fragments/vx-any-fragment' },
   ])('shows the CMS error page instead of the developer screen when $where throws', async ({ entry }) => {

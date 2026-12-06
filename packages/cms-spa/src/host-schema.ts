@@ -1,3 +1,4 @@
+import { dataCollectionKeyLabel } from '@conloca/content-api/data-entry-naming';
 import type { IJsonSchemaUnit, IValidation } from '@typia/interface';
 
 /**
@@ -57,6 +58,68 @@ export function defineHostSchema<T extends object>(schema: HostSchema<T>): HostS
     );
   }
   return schema;
+}
+
+/** How the editor presents a data collection, read off its schema with {@link dataCollectionHints}. */
+export interface DataCollectionHints {
+  /** The collection's name in the editor. */
+  readonly label?: string;
+  /** The collection holds one entry (site settings, a footer) rather than a list. */
+  readonly single?: boolean;
+  /** The field whose value names an entry in lists. */
+  readonly titleField?: string;
+  /** The fields shown as list columns, in order. */
+  readonly columns?: readonly string[];
+}
+
+/** The keys of `T` whose values are strings. */
+type StringKeys<T> = { [K in keyof T]-?: NonNullable<T[K]> extends string ? K : never }[keyof T] & string;
+
+/**
+ * {@link defineHostSchema} for a data collection, plus {@link DataCollectionHints}. Field names are
+ * checked against `T` at the call and against the metadata at runtime, then kept as plain strings so
+ * the result still fits a `DataSchemas` registry.
+ */
+export function defineDataSchema<T extends object>(
+  schema: HostSchema<T> & {
+    label?: string;
+    single?: boolean;
+    titleField?: StringKeys<T>;
+    columns?: ReadonlyArray<keyof T & string>;
+  },
+): HostSchema<T> & DataCollectionHints {
+  defineHostSchema(schema);
+  const fields = hostSchemaFieldNames(schema);
+  for (const field of [schema.titleField, ...(schema.columns ?? [])]) {
+    if (field !== undefined && !fields.includes(field)) throw new Error(`defineDataSchema: no field "${field}"`);
+  }
+  return schema;
+}
+
+/**
+ * The hints a data schema carries; a value of the wrong type (a hand-written schema object) is left out, and so is
+ * every hint of a schema that is no object at all (a stale site bundle can export `null` where the types promise one).
+ */
+export function dataCollectionHints(schema: HostSchema): DataCollectionHints {
+  if (typeof schema !== 'object' || schema === null) return {};
+  return {
+    ...('label' in schema && typeof schema.label === 'string' && { label: schema.label }),
+    ...('single' in schema && typeof schema.single === 'boolean' && { single: schema.single }),
+    ...('titleField' in schema && typeof schema.titleField === 'string' && { titleField: schema.titleField }),
+    ...('columns' in schema &&
+      Array.isArray(schema.columns) &&
+      schema.columns.every((column): column is string => typeof column === 'string') && {
+        columns: schema.columns,
+      }),
+  };
+}
+
+/**
+ * A data collection's name in the editor and in build errors: its `label` hint, else its key in sentence case
+ * (`siteSettings`, `site-settings` and `site_settings` all → `Site settings`; an all-caps word such as `FAQ` stays).
+ */
+export function dataCollectionLabel(key: string, schema: HostSchema): string {
+  return dataCollectionHints(schema).label?.trim() || dataCollectionKeyLabel(key);
 }
 
 /**

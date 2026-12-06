@@ -177,6 +177,10 @@ export function resolvePageSchemaEntry(
 export type { DataSchemas } from './data-schemas.js';
 // The generated-schema contract both registries are keyed on.
 export {
+  type DataCollectionHints,
+  dataCollectionHints,
+  dataCollectionLabel,
+  defineDataSchema,
   defineHostSchema,
   type HostSchema,
   type HostSchemaMetadata,

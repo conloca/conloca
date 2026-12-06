@@ -20,6 +20,11 @@ export interface FakeDocChannelOptions {
   /** `doc.open` answers only on `releaseOpens()`. */
   holdOpen?: boolean;
   flush?: () => Promise<EditorFlushResult>;
+  /**
+   * As a live editor does: every open of a page gets that page's one key, and a `doc.close` of a key tears the
+   * page down, so every later edit sent under it is dropped.
+   */
+  oneKeyPerPage?: boolean;
 }
 
 export interface FakeDocChannel {
@@ -43,6 +48,7 @@ export function createFakeDocChannel(content: ContentData, options: FakeDocChann
   const closes: string[] = [];
   const held: { docKey: string; held: boolean; message: string | null }[] = [];
   const waiting: (() => void)[] = [];
+  const torn = new Set<string>();
   let generation = 0;
   let channel: FrameDocChannel | undefined;
 
@@ -59,7 +65,8 @@ export function createFakeDocChannel(content: ContentData, options: FakeDocChann
   };
   const create = (req: Pick<DocOpenRequest, 'kind' | 'id' | 'locale'>, from: ContentData): string => {
     generation += 1;
-    const docKey = `${req.kind}:web:${req.id}:${req.locale}#${generation}`;
+    const pageKey = `${req.kind}:web:${req.id}:${req.locale}`;
+    const docKey = options.oneKeyPerPage ? pageKey : `${pageKey}#${generation}`;
     const doc = hydrateDoc(from);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== FROM_FRAME) channel?.receive('doc.update', { docKey, update });
@@ -75,6 +82,7 @@ export function createFakeDocChannel(content: ContentData, options: FakeDocChann
         const [arg] = args;
         if (typeof arg === 'object' && arg !== null && 'docKey' in arg && typeof arg.docKey === 'string') {
           closes.push(arg.docKey);
+          if (options.oneKeyPerPage) torn.add(arg.docKey);
         }
         return undefined;
       }
@@ -92,7 +100,8 @@ export function createFakeDocChannel(content: ContentData, options: FakeDocChann
       ) {
         throw new Error('doc.open takes { kind, id, locale }');
       }
-      const docKey = create({ kind, id, locale }, content);
+      const pageKey = `${kind}:web:${id}:${locale}`;
+      const docKey = options.oneKeyPerPage && docs.has(pageKey) ? pageKey : create({ kind, id, locale }, content);
       if (options.holdOpen) await new Promise<void>((resolve) => waiting.push(resolve));
       return resultOf(docKey);
     },
@@ -101,6 +110,7 @@ export function createFakeDocChannel(content: ContentData, options: FakeDocChann
       const { docKey } = payload;
       if (typeof docKey !== 'string') return;
       if (name === 'doc.update' && 'update' in payload && payload.update instanceof Uint8Array) {
+        if (torn.has(docKey)) return;
         updates.push({ docKey, update: payload.update });
         Y.applyUpdate(docOf(docKey), payload.update, FROM_FRAME);
       } else if (name === 'doc.held' && 'held' in payload && 'message' in payload) {

@@ -1,4 +1,5 @@
 import type {
+  AddLocaleInput,
   AssetEntry,
   AssetMetadataPatch,
   AssetUsage,
@@ -231,6 +232,21 @@ export function useUpdateLocalized() {
             state.data.items.some((item) => item.id === variables.id && !Object.hasOwn(item.locales, variables.locale)),
         });
       }
+    },
+  });
+}
+
+/** Adds a language to an entry; the entry and the data lists are read again, as they gain the language. */
+export function useAddLocale() {
+  const client = getContentAPIClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: AddLocaleInput) => client.addLocale(input),
+    onSuccess: (result, variables) => {
+      if (!result.success) return;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.content(variables.id) });
+      void queryClient.invalidateQueries({ queryKey: ['data'] });
     },
   });
 }

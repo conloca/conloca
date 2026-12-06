@@ -3,8 +3,10 @@ import { localeEtags, matchesContentEtag } from './content-etag.js';
 import { filterContentWithIndexes } from './content-filters.js';
 import { ContentIndex } from './content-index.js';
 import {
+  addLocaleRefusal,
   buildLocaleVersion,
   buildPathnameHistory,
+  checkAddLocale,
   checkEntryName,
   checkPagePathname,
   generateContentId,
@@ -21,9 +23,12 @@ import { Fragments } from './fragments.js';
 import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { Site } from './site.js';
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   BatchResult,
   ContentData,
   ContentEntry,
+  ContentIdentity,
   ContentManifest,
   ContentMeta,
   CreateContentInput,
@@ -32,6 +37,7 @@ import type {
   DeleteResult,
   FindOptions,
   GlobalFilters,
+  LocalePathData,
   LocaleVersion,
   LocalizedEntry,
   SitesConfig,
@@ -171,77 +177,23 @@ export class InMemoryContentAPI implements ContentAPI {
         const localeData = data.locales[locale];
         if (!localeData) return undefined;
 
-        const meta = { ...data.meta, ...localeData.meta } as ContentMeta;
-
-        // Calculate dual ETag for this locale
-        const fileData: VXJSONFile = {
-          id,
-          type: data.type,
-          created: now,
-          modified: now,
-          publishAt:
-            localeData.publishAt && typeof localeData.publishAt === 'string' ? localeData.publishAt : undefined,
-          unpublishAt:
-            localeData.unpublishAt && typeof localeData.unpublishAt === 'string' ? localeData.unpublishAt : undefined,
-          meta,
-          content: localeData.content,
-        };
-
-        // Serialize to buffer and calculate ETags based on content type
-        let buffer: Uint8Array;
-        let etag: string;
-
-        if (data.type === 'mdx') {
-          // For MDX content, serialize as frontmatter + content
-          const frontmatterData = {
-            id,
-            created: now,
-            modified: now,
-            ...(localeData.publishAt && { publishAt: localeData.publishAt }),
-            ...(localeData.unpublishAt && { unpublishAt: localeData.unpublishAt }),
-            ...meta, // Spread metadata fields directly, not nested
-          };
-
-          const mdxContent = serializeMdxWithFrontmatter(frontmatterData, localeData.content.mdx || '');
-          buffer = new TextEncoder().encode(mdxContent);
-
-          // Find content start position using shared utility
-          const contentPos = findMdxContentStartPosition(buffer);
-
-          // Calculate ETags using MDX-specific logic
-          const etagResult = calculateEtagsFromMdxBuffer(buffer, contentPos);
-          etag = `${etagResult.metaEtag}.${etagResult.contentEtag}`;
-        } else {
-          // For Puck content, serialize as VXJSON
-          const jsonStr = VXJSON.serialize(fileData);
-          buffer = Buffer.from(jsonStr, 'utf-8') as Uint8Array;
-          const etagResult = VXJSON.calculateETags(buffer);
-
-          if (!etagResult.success) {
-            throw new Error(`Invalid VXJSON format: ${etagResult.error}`);
-          }
-
-          etag = etagResult.contentEtag ? `${etagResult.metaEtag}.${etagResult.contentEtag}` : etagResult.metaEtag;
-        }
-
-        // Build locale manifest using shared function
-        const localeVersion = buildLocaleVersion({
-          locale,
-          etag,
-          created: now,
-          modified: now,
-          meta,
-          kind: data.kind,
-          pathname: data.kind === 'page' ? localeData.pathname : undefined,
-          name: data.kind === 'fragment' || data.kind === 'data' ? data.name : undefined,
-          publishAt:
-            localeData.publishAt && typeof localeData.publishAt === 'string' ? localeData.publishAt : undefined,
-          unpublishAt:
-            localeData.unpublishAt && typeof localeData.unpublishAt === 'string' ? localeData.unpublishAt : undefined,
-        });
-
         contentCache[locale] = localeData.content;
-        return localeVersion;
+        // SAFETY: validateCreateContent above refused a locale whose merged meta has no title.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+        const meta = { ...data.meta, ...localeData.meta } as ContentMeta;
+        return this.newLocaleVersion(
+          { id, type: data.type, kind: data.kind },
+          { locale, name: data.name, pathname: localeData.pathname },
+          {
+            meta,
+            content: localeData.content,
+            now,
+            publishAt:
+              localeData.publishAt && typeof localeData.publishAt === 'string' ? localeData.publishAt : undefined,
+            unpublishAt:
+              localeData.unpublishAt && typeof localeData.unpublishAt === 'string' ? localeData.unpublishAt : undefined,
+          },
+        );
       },
     );
 
@@ -269,6 +221,83 @@ export class InMemoryContentAPI implements ContentAPI {
       etag: firstLocaleEtag,
       created: new Date(now),
     };
+  }
+
+  /** A new locale's version as a create stores it, with the etag of the file it would be. */
+  private newLocaleVersion(
+    entry: Pick<ContentIdentity, 'id' | 'type' | 'kind'>,
+    at: LocalePathData,
+    file: { meta: ContentMeta; content: ContentData; now: string; publishAt?: string; unpublishAt?: string },
+  ): LocaleVersion {
+    const { id, type, kind } = entry;
+    const { meta, content, now, publishAt, unpublishAt } = file;
+
+    // Calculate dual ETag for this locale
+    const fileData: VXJSONFile = { id, type, created: now, modified: now, publishAt, unpublishAt, meta, content };
+
+    // Serialize to buffer and calculate ETags based on content type
+    let buffer: Uint8Array;
+    let etag: string;
+
+    if (type === 'mdx') {
+      // For MDX content, serialize as frontmatter + content
+      const frontmatterData = {
+        id,
+        created: now,
+        modified: now,
+        ...(publishAt && { publishAt }),
+        ...(unpublishAt && { unpublishAt }),
+        ...meta, // Spread metadata fields directly, not nested
+      };
+
+      const mdxContent = serializeMdxWithFrontmatter(frontmatterData, content.mdx || '');
+      buffer = new TextEncoder().encode(mdxContent);
+
+      // Find content start position using shared utility
+      const contentPos = findMdxContentStartPosition(buffer);
+
+      // Calculate ETags using MDX-specific logic
+      const etagResult = calculateEtagsFromMdxBuffer(buffer, contentPos);
+      etag = `${etagResult.metaEtag}.${etagResult.contentEtag}`;
+    } else {
+      // For Puck content, serialize as VXJSON
+      const jsonStr = VXJSON.serialize(fileData);
+      buffer = Buffer.from(jsonStr, 'utf-8');
+      const etagResult = VXJSON.calculateETags(buffer);
+
+      if (!etagResult.success) {
+        throw new Error(`Invalid VXJSON format: ${etagResult.error}`);
+      }
+
+      etag = etagResult.contentEtag ? `${etagResult.metaEtag}.${etagResult.contentEtag}` : etagResult.metaEtag;
+    }
+
+    // Build locale manifest using shared function
+    return buildLocaleVersion({
+      locale: at.locale,
+      etag,
+      created: now,
+      modified: now,
+      meta,
+      kind,
+      pathname: at.pathname,
+      name: at.name,
+      publishAt,
+      unpublishAt,
+    });
+  }
+
+  async addLocale(input: AddLocaleInput): Promise<AddLocaleResult> {
+    const { id, content } = input;
+    const manifest = this.contentIndex.getManifest(id);
+    if (!manifest) return { success: false, reason: 'not_found' };
+    const checked = checkAddLocale(manifest, input, this.sites);
+    if (!checked.valid) return addLocaleRefusal(checked);
+
+    const now = getCurrentISODate();
+    const localeVersion = this.newLocaleVersion(manifest, checked.at, { meta: checked.meta, content, now });
+    this.contentIndex.addContent(manifest, localeVersion, content);
+    return { success: true, id, etag: localeVersion.etag };
   }
 
   async updateLocalized(input: UpdateLocaleInput): Promise<UpdateResult> {

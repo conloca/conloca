@@ -3,12 +3,18 @@ import { type Blocker, useBlocker } from 'react-router-dom';
 import { shouldBlockLeave } from '../components/dialogs/unsaved-guard.js';
 import { useLiveStatus } from '../live/use-live.js';
 
+/** Search parameters that open another editor on the same path: a locale, or the Data page's open or new entry. */
+const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
+
 /**
  * Guards against losing unsaved work via either browser-level navigations
  * (reload, tab close, manual URL change) or in-app SPA navigations (back
  * button, sidebar clicks, programmatic navigate()). Saving with Save, `isDirty`
  * decides; `live` (this editor writes into the shared doc), only work that is
  * neither synced nor kept on this device blocks (see {@link shouldBlockLeave}).
+ *
+ * `entry`: the data entry the editor edits; a move that only puts it in the address (Create's move from `?new=` to
+ * `?entry=`) leaves nothing, the editor goes on.
  *
  * Returns the react-router-dom v7 Blocker so the consumer can render its own
  * confirmation UI when `blocker.state === 'blocked'`. Call `blocker.proceed()`
@@ -18,7 +24,7 @@ import { useLiveStatus } from '../live/use-live.js';
  * `<RouterProvider>`); v7's `useBlocker` is a no-op under the legacy
  * `<BrowserRouter>` element.
  */
-export function useUnsavedChangesGuard(isDirty: boolean, live = false): Blocker {
+export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: string): Blocker {
   const status = useLiveStatus();
   useEffect(() => {
     // Held work is not React state, so the leave is judged when it happens.
@@ -32,12 +38,14 @@ export function useUnsavedChangesGuard(isDirty: boolean, live = false): Blocker 
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [status, isDirty, live]);
 
-  // A locale change opens another editor even when the page path stays the same.
-  return useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      shouldBlockLeave(status, isDirty, live) &&
-      (currentLocation.pathname !== nextLocation.pathname ||
-        (new URLSearchParams(currentLocation.search).get('locale') ?? '') !==
-          (new URLSearchParams(nextLocation.search).get('locale') ?? '')),
-  );
+  return useBlocker(({ currentLocation, nextLocation }) => {
+    if (!shouldBlockLeave(status, isDirty, live)) return false;
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    const current = new URLSearchParams(currentLocation.search);
+    const next = new URLSearchParams(nextLocation.search);
+    const opensOwnEntry = !!entry && next.get('entry') === entry;
+    return EDITOR_PARAMS.some(
+      (param) => !(opensOwnEntry && param !== 'locale') && (current.get(param) ?? '') !== (next.get(param) ?? ''),
+    );
+  });
 }

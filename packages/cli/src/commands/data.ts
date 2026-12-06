@@ -14,7 +14,8 @@ import { readJsonInput } from '../lib/json-input.js';
 import { messageOf } from '../lib/message-of.js';
 import { lockfileInstall, packageManagerCommands } from '../lib/package-manager.js';
 import { PageWriteError } from '../lib/page-write.js';
-import { gitText, terminalIo } from './connect.js';
+import { DATA_SCHEMAS_TEMPLATE } from '../templates/project-files.js';
+import { gitText, terminalIo, upgradeFirst } from './connect.js';
 
 export interface DataCreateOptions {
   site: string;
@@ -56,6 +57,11 @@ export async function ensureDataWiring(
   if (wiring.state !== 'changed') {
     fail(options.json, [wiring.message, ...(wiring.lines ?? []).map((line) => `  ${line}`)].join('\n'));
   }
+  // The starter schemas use helpers an older @conloca/astro-cms lacks, so such a site upgrades before it gets them.
+  if (wiring.edits.some((edit) => edit.after === DATA_SCHEMAS_TEMPLATE)) {
+    const upgrade = await upgradeFirst(dir, process.cwd());
+    if (upgrade) fail(options.json, [upgrade.message, ...upgrade.lines.map((line) => `  ${line}`)].join('\n'));
+  }
   await writeEdits(wiring.edits);
   const files = wiring.edits.map((edit) => relative(dir, edit.path));
   if (wiring.packages.length === 0) return { files };
@@ -87,7 +93,8 @@ async function undeclaredDataWarning(projectDir: string, collection: string): Pr
   if (text.includes(`${collection}:`)) return null;
   return (
     `${relative(projectDir, path)} declares no data collection "${collection}", so the build fails on this entry. ` +
-    'Add a type for it and a defineHostSchema entry to dataSchemas.'
+    'Add a type for it and a defineDataSchema entry to dataSchemas ' +
+    '(single: true for a shared thing such as a header or contact details).'
   );
 }
 

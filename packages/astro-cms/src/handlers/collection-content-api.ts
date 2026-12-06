@@ -18,6 +18,7 @@
  */
 
 import type {
+  AddLocaleResult,
   BatchResult,
   ContentAPI,
   ContentData,
@@ -196,6 +197,9 @@ export async function createCollectionBackedContentAPI(opts: CollectionBackedCon
       return { success: false, reason: 'write_error', error: new Error(WRITE_REJECTED) };
     },
     async updateLocalized(): Promise<UpdateResult> {
+      return { success: false, reason: 'write_error', error: new Error(WRITE_REJECTED) };
+    },
+    async addLocale(): Promise<AddLocaleResult> {
       return { success: false, reason: 'write_error', error: new Error(WRITE_REJECTED) };
     },
     async deleteContent(): Promise<DeleteResult> {

@@ -2,8 +2,15 @@ import { describe, expect, it } from 'bun:test';
 import fc from 'fast-check';
 import { defineHostSchema, hostSchemaFieldNames, isHostSchema } from '../src/host-schema.js';
 import { definePageSchema, toPageSchemaDescriptor } from '../src/page-schema-define.js';
-import { fieldsOfHostSchema } from '../src/utils/schema-fields.js';
-import { articleFields, profileFields, publishedAtFields, starlightFields } from './fixtures/typia/host-schemas.js';
+import { fieldsOfHostSchema, isReadOnlyField } from '../src/utils/schema-fields.js';
+import {
+  articleFields,
+  navigationFields,
+  profileFields,
+  publishedAtFields,
+  starlightFields,
+  teamMemberFields,
+} from './fixtures/typia/host-schemas.js';
 
 /**
  * Host schemas are generated validators + generated metadata. Everything below
@@ -18,13 +25,26 @@ describe('fieldsOfHostSchema — the form a generated host schema renders as', (
       order: { type: 'number', isOptional: true, isNullable: false },
       audience: { type: 'enum', enumValues: ['dev', 'ops'], isOptional: false, isNullable: false },
       readingTime: { type: 'number', isOptional: false, isNullable: true },
-      relatedSlugs: { type: 'array', isOptional: true, isNullable: false },
+      relatedSlugs: { type: 'array', stringItems: true, isOptional: true, isNullable: false },
       reviewedAt: { type: 'date', format: 'date-time', isOptional: true, isNullable: false },
       contact: { type: 'string', format: 'email', isOptional: true, isNullable: false },
       homepage: { type: 'string', format: 'url', isOptional: true, isNullable: false },
       rating: { type: 'number', isOptional: true, isNullable: false },
-      badge: { type: 'string', isOptional: true, isNullable: false },
+      badge: { type: 'object', isOptional: true, isNullable: false },
     });
+  });
+
+  it('says which lists hold only strings, and reads a group, alone or in a union, as an object', () => {
+    expect(fieldsOfHostSchema(navigationFields)).toMatchObject({
+      menu: { type: 'array', stringItems: false },
+      seo: { type: 'object' },
+      tags: { type: 'array', stringItems: true },
+    });
+    // A list beside other shapes holds what a text list cannot show.
+    const { footer } = fieldsOfHostSchema(navigationFields);
+    expect(footer && isReadOnlyField(footer)).toBe(true);
+    expect(fieldsOfHostSchema(starlightFields).sidebar).toMatchObject({ type: 'object' });
+    expect(fieldsOfHostSchema(teamMemberFields).office).toEqual({ type: 'object', isOptional: true, isNullable: true });
   });
 
   it('carries JSDoc descriptions and max lengths from the generated metadata', () => {

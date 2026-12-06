@@ -17,6 +17,20 @@ interface DeleteConfirmDialogProps {
   confirmDisabled?: boolean;
   /** Why the last confirm did not delete; the dialog stays open for another try or Cancel. */
   failure?: DialogFailure;
+  /** The confirm button's text. */
+  confirmLabel?: string;
+  /** Another way to delete, offered before the confirm button, e.g. one language of what the confirm deletes in all. */
+  alternative?: { label: string; onChoose: () => void; pending: boolean };
+}
+
+// A component, not a module constant: importing this file must not touch a ../ui export.
+function DeletingText() {
+  return (
+    <>
+      <Spinner decorative />
+      Deleting...
+    </>
+  );
 }
 
 export function DeleteConfirmDialog({
@@ -30,6 +44,8 @@ export function DeleteConfirmDialog({
   children,
   confirmDisabled = false,
   failure,
+  confirmLabel = 'Confirm Delete',
+  alternative,
 }: DeleteConfirmDialogProps) {
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => open || isDeleting || onCancel()}>
@@ -54,15 +70,13 @@ export function DeleteConfirmDialog({
           <Button variant="ghost" onClick={onCancel} disabled={isDeleting}>
             Cancel
           </Button>
+          {alternative && (
+            <Button variant="danger" onClick={alternative.onChoose} disabled={isDeleting || confirmDisabled}>
+              {alternative.pending ? <DeletingText /> : alternative.label}
+            </Button>
+          )}
           <Button variant="danger" onClick={onConfirm} disabled={isDeleting || confirmDisabled}>
-            {isDeleting ? (
-              <>
-                <Spinner decorative />
-                Deleting...
-              </>
-            ) : (
-              'Confirm Delete'
-            )}
+            {isDeleting && !alternative?.pending ? <DeletingText /> : confirmLabel}
           </Button>
         </Dialog.Footer>
       </Dialog.Content>

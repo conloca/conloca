@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { dataCollectionHints, type HostSchema } from '@conloca/astro-cms/page-schemas';
 import { isRecord } from '@conloca/content-api/component-vocabulary';
 import { DATA_SCHEMAS_FILE } from '@conloca/content-api/editor-host';
 import { runnerImport, type UserConfig } from 'vite';
@@ -32,7 +33,9 @@ export async function loadSchemasModule(input: {
 
 /**
  * Writes `<folder>/data-schemas.json`: the JSON schema `metadata` of each `dataSchemas` collection in the loaded
- * schemas module, in the module's order. A module that failed to load costs the file, not the build.
+ * schemas module, in the module's order, and under `hints` the editor hints of each such collection that has any
+ * (a single-entry collection, its label, title field and list columns). A module that failed to load costs the file,
+ * not the build.
  */
 export async function emitDataSchemas(input: {
   folder: string;
@@ -57,5 +60,13 @@ export async function emitDataSchemas(input: {
         : [];
     }),
   );
-  await writeFile(join(input.folder, DATA_SCHEMAS_FILE), `${JSON.stringify({ collections }, null, 2)}\n`);
+  const hints = Object.fromEntries(
+    Object.keys(collections).flatMap((name) => {
+      // SAFETY: each kept collection is a record, and dataCollectionHints type-checks every hint key it reads.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+      const collectionHints = dataCollectionHints(dataSchemas[name] as HostSchema);
+      return Object.keys(collectionHints).length > 0 ? [[name, collectionHints] as const] : [];
+    }),
+  );
+  await writeFile(join(input.folder, DATA_SCHEMAS_FILE), `${JSON.stringify({ collections, hints }, null, 2)}\n`);
 }

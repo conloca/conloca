@@ -1,4 +1,6 @@
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   BatchResult,
   ContentAPI,
   ContentEntry,
@@ -272,6 +274,10 @@ export class PreviewContentAPI implements ContentAPI {
   }
 
   async updateLocalized(_input: UpdateLocaleInput): Promise<UpdateResult> {
+    return { success: false, reason: 'write_error', error: new Error(WRITE_REJECTED_MESSAGE) };
+  }
+
+  async addLocale(_input: AddLocaleInput): Promise<AddLocaleResult> {
     return { success: false, reason: 'write_error', error: new Error(WRITE_REJECTED_MESSAGE) };
   }
 

@@ -162,7 +162,10 @@ export interface EditorPageInfo {
   componentManifest: { path: string; sha256: string } | null;
 }
 
-/** The file beside conloca.json holding each `dataSchemas` collection's JSON schema, as `{ collections }`. */
+/**
+ * The file beside conloca.json, as `{ collections, hints }`: each `dataSchemas` collection's JSON schema, and the
+ * hints (label, single, titleField, columns) of each collection that has any, published with the deploy.
+ */
 export const DATA_SCHEMAS_FILE = 'data-schemas.json';
 
 export const EDITOR_PAGE_INFO_FORMATS = {

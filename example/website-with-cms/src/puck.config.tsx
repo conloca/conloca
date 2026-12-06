@@ -1,5 +1,7 @@
 import type { Config } from '@puckeditor/core';
 // Import types
+import type { AuthorsProps } from './components/puck/Authors';
+import { Authors } from './components/puck/Authors';
 import type { ButtonProps } from './components/puck/Button';
 import { Button } from './components/puck/Button';
 import type { CardProps } from './components/puck/Card';
@@ -16,11 +18,14 @@ import type { SpaceProps } from './components/puck/Space';
 import { Space } from './components/puck/Space';
 import type { StatsProps } from './components/puck/Stats';
 import { Stats } from './components/puck/Stats';
+import type { TestimonialsProps } from './components/puck/Testimonials';
+import { Testimonials } from './components/puck/Testimonials';
 import type { TextProps } from './components/puck/Text';
 import { Text } from './components/puck/Text';
 
 // Define component types
 type Components = {
+  Authors: AuthorsProps;
   Button: ButtonProps;
   Card: CardProps;
   Grid: GridProps;
@@ -28,6 +33,7 @@ type Components = {
   Heading: HeadingProps;
   Flex: FlexProps;
   Stats: StatsProps;
+  Testimonials: TestimonialsProps;
   Text: TextProps;
   Space: SpaceProps;
 };
@@ -47,10 +53,11 @@ const puckConfig: Config<Components> = {
     },
     other: {
       title: 'Other',
-      components: ['Card', 'Hero', 'Stats'],
+      components: ['Authors', 'Card', 'Hero', 'Stats', 'Testimonials'],
     },
   },
   components: {
+    Authors,
     Button,
     Card,
     Grid,
@@ -58,6 +65,7 @@ const puckConfig: Config<Components> = {
     Heading,
     Flex,
     Stats,
+    Testimonials,
     Text,
     Space,
   },

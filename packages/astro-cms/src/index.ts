@@ -25,7 +25,11 @@ export {
 // and is wired by the schemasPath option (see ConlocaCMSOptions).
 export {
   type CoreFieldsMode,
+  type DataCollectionHints,
   type DataSchemas,
+  dataCollectionHints,
+  dataCollectionLabel,
+  defineDataSchema,
   defineHostSchema,
   definePageSchema,
   type FieldHint,

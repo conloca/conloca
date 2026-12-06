@@ -396,6 +396,17 @@ export interface DeleteLocaleInput {
   etag: string;
 }
 
+/**
+ * A new language of an existing entry: its version in `locale`, under the entry's id, name and collection. A page's
+ * new language is at `pathname`, else at its first language's path.
+ */
+export interface AddLocaleInput extends ContentProp {
+  id: string;
+  locale: string;
+  pathname?: string; // for pages, as on a create's locale
+  meta: Partial<ContentMeta>;
+}
+
 // Sites configuration
 export interface SitesConfig {
   sites: {
@@ -595,6 +606,27 @@ export interface CreateResult {
   existingId?: string;
   /** The input field a caller has to change, when the failure points at one. */
   field?: string;
+}
+
+/**
+ * As a create answers, with a create's reason for each mistake both can make: a missing title is
+ * `metadata_too_large`, and a page's language and path are refused as a create refuses them. Also
+ * `not_found` when no entry has the id, and `locale_exists` when the entry already has the
+ * language, in any capitals. `page_too_large` and `busy` as on {@link UpdateResult}.
+ */
+export interface AddLocaleResult extends Omit<CreateResult, 'reason'> {
+  reason?:
+    | 'not_found'
+    | 'locale_exists'
+    | 'invalid_locale'
+    | 'metadata_too_large'
+    | 'unknown_site'
+    | 'invalid_pathname'
+    | 'pathname_taken'
+    | 'pathname_in_redirects'
+    | 'write_error'
+    | 'page_too_large'
+    | 'busy';
 }
 
 export interface BatchOperationResult {

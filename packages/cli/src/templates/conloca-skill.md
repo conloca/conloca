@@ -146,8 +146,9 @@ writes, so the result is editable at `/__cms` right away. Each takes `--json` fo
 ```bash
 conloca page create --site default --collection pages --pathname /about --title 'About us' --content about.json
 conloca page update /about --description 'Who we are' --image /media/hero.jpg
-conloca data create site --name contact --data contact.json
-conloca data update site contact --data - < contact.json
+conloca data create contact --name contact --data contact.json
+conloca data update contact contact --data - < contact.json
+conloca data create testimonials --name acme --data acme.json
 conloca asset add ~/Pictures/hero.jpg --alt 'Fresh bread on the counter'
 ```
 
@@ -155,27 +156,48 @@ conloca asset add ~/Pictures/hero.jpg --alt 'Fresh bread on the counter'
   inline JSON; `--description`, `--image`, `--canonical` and `--robots` fill its page settings.
 - `page update` — change an existing page, found by id or pathname; only the flags given change, and an empty value
   (`--robots ''`) clears a field.
-- `data create` / `data update` — a shared entry (contact details, a header menu): a JSON object from a file or
-  `--data -`. `data update` replaces the entry's whole object: send every field, not just the changed one. Declare the
-  collection's type in `src/schemas/data.ts`; the first `data create` wires the data schemas.
+- `data create` / `data update` — an entry of a data collection: a JSON object from a file or `--data -`. `--name` is
+  required; for a single-entry collection pass its key (`--name contact`). The entry is titled `--title`, else from its
+  data, else its name. `data update` replaces the entry's whole object: send every field, not just the changed one.
+  Declare the collection's type in `src/schemas/data.ts`; the first `data create` wires the data schemas.
 - `asset add` — an image into the media folder; it prints the reference an image field stores, e.g. `/media/hero.jpg`.
 
-A layout reads a shared entry by name:
+Give each shared thing (`header`, `footer`, `contact`) its own single-entry collection, declared in
+`src/schemas/data.ts` with `single: true` and a `label`, the collection's display name:
+
+```ts
+import { defineDataSchema } from '@conloca/astro-cms/page-schemas';
+
+export const dataSchemas = {
+  contact: defineDataSchema<Contact>({
+    validate: typia.plain.createValidatePrune<Contact>(),
+    metadata: typia.json.schema<Contact>(),
+    label: 'Contact details',
+    single: true,
+  }),
+  // header, footer: the same, one collection each
+};
+```
+
+A layout reads it without naming the entry:
 
 ```ts
 import { getCollection } from 'astro:content';
-import { conlocaDataEntry } from '@conloca/astro-cms/collections';
+import { conlocaSingleDataEntry } from '@conloca/astro-cms/collections';
 import { dataSchemas } from '../schemas/data';
 
-const contact = conlocaDataEntry(dataSchemas, 'site', await getCollection('site'), 'contact', 'en');
-contact.phone; // typed by the `site` schema
+const contact = conlocaSingleDataEntry(dataSchemas, 'contact', await getCollection('contact'), 'en');
+contact.phone; // typed by the `contact` schema
 ```
 
-A missing name, or one saved in several locales with none given, throws and fails the build instead of rendering empty.
+An empty collection throws asking for it to be filled in, and a second entry fails the build, instead of rendering
+empty. A site that already keeps shared entries in one collection read with `conlocaDataEntry` keeps working: do not
+migrate it unless asked.
 
-Entries a page's blocks list (team, testimonials) bind to the route with
-`routing.routes.<name>.dataBindings.collections`; a block's Puck `resolveData` then reads them from
-`metadata.collections.<name>`.
+Lists that blocks show on a page (team, testimonials) are ordinary collections, declared with `defineDataSchema` and its
+`titleField` (the field that names an entry in the editor's list). Bind them to the route with
+`routing.routes.<name>.dataBindings: { collections: ['team', 'testimonials'] }`; a block's `render` then reads the
+published entries from `puck.metadata.collections.<name>`, each `{ id, name, data, meta }`.
 
 After writing content, run the build: it validates every entry against its schema.
 
@@ -237,10 +259,10 @@ Use this when the user names existing `src/pages` routes to make editable. Conve
    endpoints, browser components through props) then reads the same data entries, so there is one copy. Pages the user
    did not name may change only there, and their output must stay identical.
 8. The shared header and footer stay code in the layout. Their texts and links (menu items, footer links, contact
-   details) move into a data entry the layout reads. Fragments are for content blocks placed inside pages: markdown plus
-   the site's fragment components (see "Fragment components").
-9. Read a shared entry by a fixed name and fail the build when it is missing or duplicated:
-   `conlocaDataEntry(dataSchemas, 'site', await getCollection('site'), 'header', 'en').menu` throws in both cases.
+   details) move into data the layout reads: one single-entry collection each (`header`, `footer`, `contact`). Fragments
+   are for content blocks placed inside pages: markdown plus the site's fragment components (see "Fragment components").
+9. Read each with `conlocaSingleDataEntry` and fail the build when its entry is missing or duplicated:
+   `conlocaSingleDataEntry(dataSchemas, 'header', await getCollection('header'), 'en').menu` throws in both cases.
 10. Write all content through the CLI: `conloca page create` / `conloca page update` (with `--content` and the metadata
     flags), `conloca data create` / `conloca data update`, `conloca asset add`. Never hand-write content files.
 11. Delete the old `.astro` file in the same change that makes the Conloca page live. A `src/pages` file always wins

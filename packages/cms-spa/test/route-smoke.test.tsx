@@ -14,10 +14,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { JsonObject } from '@conloca/content-api';
 import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   createMemoryRouter,
   createRoutesFromElements,
@@ -181,25 +182,16 @@ async function seedFragment(title: string, name: string) {
   return idOf(created, 'fragment');
 }
 
-async function seedData(collection: string, name: string, title: string) {
+async function seedData(collection: string, name: string, title: string, data: JsonObject = {}) {
   const created = await testApi.createContent({
     kind: 'data',
     collection,
     type: 'json',
     name,
     meta: { title },
-    locales: { en: { meta: { title }, content: { data: {} } } },
+    locales: { en: { meta: { title }, content: { data } } },
   });
   return idOf(created, 'data entry');
-}
-
-/** Fill in and submit the New Entry dialog for an author titled Anna Schmidt; the entry's editor opens after it. */
-async function submitNewAuthor() {
-  await showingHeading('Data');
-  fireEvent.click(screen.getByTestId('new-data-button'));
-  await showing('create-data-dialog');
-  fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Anna Schmidt' } });
-  fireEvent.click(screen.getByTestId('create-data-submit'));
 }
 
 beforeEach(() => {
@@ -354,64 +346,99 @@ describeRoute('/fragments/:id', () => {
 });
 
 describeRoute('/data', () => {
-  test('lists the entries of the collections the site defines', async () => {
+  test('shows a table for each collection the site defines', async () => {
+    await seedData('authors', 'anna', 'Anna');
     openCms('/data');
 
     await showingHeading('Data');
-    await showing('new-data-button');
+    await settled(() => screen.getByRole('table', { name: 'Authors' }));
   });
 
-  test('New Entry opens an empty form and writes nothing until Save', async () => {
-    openCms('/data');
+  test('New entry opens the new-entry address and writes nothing', async () => {
+    const router = openCms('/data');
+    await showingHeading('Data');
 
-    await submitNewAuthor();
+    fireEvent.click(await settled(() => screen.getByRole('button', { name: 'New entry in Authors' })));
 
-    const editor = await showing('edit-data-dialog');
-    expect(editor.contains(await settled(() => screen.getByLabelText(/^Bio/)))).toBe(true);
+    expect(router.state.location.search).toBe('?new=authors');
     expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }))).toHaveLength(0);
   });
 
-  test('Save in the entry editor keeps what was typed', async () => {
-    openCms('/data');
-    await submitNewAuthor();
+  test('New entry creates the entry, its panel goes on as it, and Save keeps an edit', async () => {
+    const router = openCms('/data');
+    fireEvent.click(await settled(() => screen.getByRole('button', { name: 'New entry in Authors' })));
+    const panel = await showing('edit-data-dialog');
+    fireEvent.change(await settled(() => within(panel).getByLabelText(/^Bio/)), { target: { value: 'Writes.' } });
 
-    fireEvent.change(await settled(() => screen.getByLabelText(/^Bio/)), { target: { value: 'Writes about tests' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
 
-    // Not waitFor(() => expect(dialog).toBeNull()): each failing poll makes bun's expect pretty-print the
-    // happy-dom element, which blocked the event loop for seconds.
-    await waitForElementToBeRemoved(() => screen.queryByTestId('edit-data-dialog'));
-    // The removal also happens when the route crashes and the sentinel takes the page over.
-    failOnRouteCrash();
-    const [entry] = Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }));
-    if (!entry) throw new Error('the entry was not created');
-    expect((await savedEntry(entry.id)).content).toMatchObject({ data: { bio: 'Writes about tests' } });
+    await settled(() => expect(router.state.location.search).toMatch(/^\?entry=/));
+    const id = router.state.location.search.slice('?entry='.length);
+    const opened = await settled(() => {
+      const shown = screen.getByTestId('edit-data-dialog');
+      // With no field that names it, the entry is called by its ID.
+      expect(shown.getAttribute('aria-label')).toBe('Edit Authors: untitled');
+      return shown;
+    });
+    fireEvent.change(await settled(() => within(opened).getByLabelText(/^Bio/)), {
+      target: { value: 'Writes a lot.' },
+    });
+    fireEvent.click(within(opened).getByRole('button', { name: 'Save' }));
+
+    await settled(async () => expect((await savedEntry(id)).content.data).toEqual({ bio: 'Writes a lot.' }));
   });
 
-  test('New Entry on a collection whose schema is not a generated host schema shows a notice, not a crash', async () => {
+  test('a collection whose schema is not a generated host schema shows a notice, not a crash', async () => {
     // A site bundle built before the generated contract exports a validator-library object with no
     // `metadata`. The editor gets it from the bundle at runtime, so parsing JSON stands in for that
     // untyped boundary: the types promise a HostSchema that nothing checks.
     const outdatedSchema: HostSchema = JSON.parse('{"shape":{"name":{"type":"string"}}}');
     setDataSchemas({ authors: outdatedSchema });
+    await seedData('authors', 'anna', 'Anna');
     openCms('/data');
 
-    await submitNewAuthor();
-
-    // The crash came when the form rendered, so the dialog alone proves nothing: wait for the notice.
     await showing('schema-form-outdated-schema');
-    expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }))).toHaveLength(0);
+    await settled(() => screen.getByRole('button', { name: 'Anna' }));
   });
 
-  test('an entry of a collection with no schema explains that instead of showing a form', async () => {
-    const id = await seedData('notes', 'first-note', 'First note');
-    openCms('/data');
+  test('an entry of a collection with no schema opens by its address, says why it cannot be edited and shows its values', async () => {
+    const id = await seedData('notes', 'first-note', 'First note', { body: 'Bring snacks.' });
+    const router = openCms('/data');
     await showingHeading('Data');
 
-    fireEvent.click(await showing(`data-title-${id}`));
-    fireEvent.click(screen.getByTitle('Edit data'));
+    fireEvent.click(await settled(() => screen.getByRole('button', { name: 'First note' })));
 
-    await settled(() => expect(screen.getByTestId('edit-data-dialog').textContent).toContain('No Schema Defined'));
+    expect(router.state.location.search).toBe(`?entry=${id}`);
+    const panel = await showing('edit-data-dialog');
+    const body = await settled(() => within(panel).getByLabelText<HTMLInputElement>('Body'));
+    expect(body.value).toBe('Bring snacks.');
+    expect(body.readOnly).toBe(true);
+    expect(
+      within(panel).getByText("The site's code needs to describe this collection before it can be edited here."),
+    ).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/schema/i);
+  });
+});
+
+describeRoute('/data/:collection', () => {
+  test('shows the collection and goes back to Data', async () => {
+    const router = openCms('/data/authors');
+    await showingHeading('Authors');
+
+    fireEvent.click(screen.getByRole('link', { name: '← Data' }));
+
+    await showingHeading('Data');
+    expect(router.state.location.pathname).toBe('/data');
+  });
+
+  test('goes back to Data in the page language', async () => {
+    const router = openCms('/data/authors?locale=ka');
+    await showingHeading('Authors');
+
+    fireEvent.click(screen.getByRole('link', { name: '← Data' }));
+
+    await showingHeading('Data');
+    expect(router.state.location.search).toBe('?locale=ka');
   });
 });
 

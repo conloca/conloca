@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
-import type { ContentEntry, CreateContentInput, CreateResult, UpdateLocaleInput } from '@conloca/content-api';
+import type {
+  AddLocaleInput,
+  ContentEntry,
+  CreateContentInput,
+  CreateResult,
+  UpdateLocaleInput,
+} from '@conloca/content-api';
 import { APIClientError, ContentAPIClient, isRetryableReadFailure, StaleWriteError } from '../src/client.js';
 
 /** A refusal as the backend answers one, its `details` naming the limit it hit. */
@@ -329,6 +335,67 @@ describe('ContentAPIClient', () => {
       expect(await client.movePage('s', 'p1', '/new', 'en', 'e')).toEqual({
         moved: false,
         reason: 'busy',
+        error: new Error('refused'),
+      });
+    });
+  });
+
+  describe('addLocale', () => {
+    const GEORGIAN: AddLocaleInput = {
+      id: 'test-id',
+      locale: 'ka',
+      meta: { title: 'გუნდის ლიდერი' },
+      content: { data: { name: 'ანა' } },
+    };
+
+    it('posts the new language to the entry and answers what the server answered', async () => {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: true, id: 'test-id', etag: 'e2' }, { status: 201 }));
+
+      const result = await client.addLocale(GEORGIAN);
+
+      expect(fetchMock).toHaveBeenCalledWith('/__conloca/api/content/test-id/locales', {
+        method: 'POST',
+        body: JSON.stringify({ locale: 'ka', meta: GEORGIAN.meta, content: GEORGIAN.content }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect(result).toEqual({ success: true, id: 'test-id', etag: 'e2' });
+    });
+
+    it("sends a page's path beside its metadata", async () => {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: true, id: 'page-about' }, { status: 201 }));
+      const page = { locale: 'ka', pathname: '/chven', meta: { title: 'ჩვენ' }, content: { puckData: {} } };
+
+      await client.addLocale({ id: 'page-about', ...page });
+
+      expect(fetchMock).toHaveBeenCalledWith('/__conloca/api/content/page-about/locales', {
+        method: 'POST',
+        body: JSON.stringify(page),
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    it('maps a 503 with Retry-After to a busy failure', async () => {
+      fetchMock.mockResolvedValueOnce(refusal(503, undefined, { 'Retry-After': '5' }));
+      expect(await client.addLocale(GEORGIAN)).toEqual({ success: false, reason: 'busy', error: new Error('refused') });
+    });
+
+    it('throws a refusal with its code, such as a language the entry already has', async () => {
+      fetchMock.mockResolvedValueOnce(
+        Response.json(
+          { success: false, reason: 'locale_exists', error: { code: 'ALREADY_EXISTS', message: 'has it' } },
+          { status: 409 },
+        ),
+      );
+      const refused = await client.addLocale(GEORGIAN).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(APIClientError);
+      expect(refused).toMatchObject({ code: 'ALREADY_EXISTS', message: 'has it' });
+    });
+
+    it('maps a 413 whose limit is the page to a page_too_large failure, as createContent does', async () => {
+      fetchMock.mockResolvedValueOnce(refusal(413, { limit: 'page' }));
+      expect(await client.addLocale(GEORGIAN)).toEqual({
+        success: false,
+        reason: 'page_too_large',
         error: new Error('refused'),
       });
     });

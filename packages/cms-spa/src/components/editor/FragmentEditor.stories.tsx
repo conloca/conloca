@@ -314,6 +314,14 @@ async function openEditor(canvasElement: HTMLElement) {
   return { canvas, surface };
 }
 
+/**
+ * Waits until the locale list has closed. A press opens the list a frame later and a closed list leaves a frame later,
+ * so on a slow frame an option query right after the press would find the closing list, which takes no clicks.
+ */
+async function localeListClosed() {
+  await waitFor(() => expect(within(document.body).queryByRole('listbox')).toBeNull());
+}
+
 function compactFragmentChrome(view: SmallViewport, text: 100 | 200): Story {
   return {
     ...smallViewport(view),
@@ -1293,6 +1301,7 @@ export const DelayedLocaleLoadPreservesNewPrompt: Story = {
       await userEvent.click(await body.findByRole('option', { name: 'nl' }));
       await waitFor(() => expect(delayed.localeRequested).toBe(true));
       await userEvent.type(surface, ' edited while Dutch loads');
+      await localeListClosed();
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
       await clickWhenInteractive(() => body.getByRole('option', { name: 'de' }));
       await expect(await screen.findByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
@@ -1374,6 +1383,7 @@ export const HostDirtyRestoredAfterRevokedLocale: Story = {
       await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
       await waitFor(() => expect(delayed.localeRequested).toBe(true));
       await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees no unsaved edits');
+      await localeListClosed();
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
       await clickWhenInteractive(() => body.getByRole('option', { name: 'de' }));
       await userEvent.click(await screen.findByRole('button', { name: 'Stay' }));

@@ -89,6 +89,11 @@
       "import": "./dist/asset-naming.js",
       "default": "./dist/asset-naming.js"
     },
+    "./data-entry-naming": {
+      "types": "./dist/data-entry-naming.d.ts",
+      "import": "./dist/data-entry-naming.js",
+      "default": "./dist/data-entry-naming.js"
+    },
     "./lfs-attributes": {
       "types": "./dist/lfs-attributes.d.ts",
       "import": "./dist/lfs-attributes.js",

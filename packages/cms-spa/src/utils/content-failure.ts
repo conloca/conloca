@@ -11,6 +11,8 @@
 interface ContentFailure {
   reason?: string;
   error?: unknown;
+  /** The other entry a refusal names, such as the one that has the file a new language needs. */
+  existingId?: string;
 }
 
 /**
@@ -33,10 +35,10 @@ export function isStaleWrite(failure: ContentFailure): boolean {
  * `CreateFragmentDialog` already uses for the create-specific codes.
  */
 export function contentFailureMessage(failure: ContentFailure, fallback: string): string {
-  return reasonSentence(failure.reason) ?? serverMessage(failure.error) ?? fallback;
+  return reasonSentence(failure) ?? serverMessage(failure.error) ?? fallback;
 }
 
-function reasonSentence(reason: string | undefined): string | undefined {
+function reasonSentence({ reason, existingId }: ContentFailure): string | undefined {
   switch (reason) {
     case 'not_found':
       return 'This entry no longer exists. It may have already been deleted.';
@@ -46,6 +48,16 @@ function reasonSentence(reason: string | undefined): string | undefined {
       return 'That pathname is already in use. Please choose a different one.';
     case 'pathname_in_redirects':
       return 'That pathname redirects to another page. Please choose a different one.';
+    // Refusals whose messages may be status lines ("503 the branch is busy"), said as the page editor says them; the
+    // size one for any kind of content, not only a page.
+    case 'busy':
+      return 'Too many large pages are open on this branch. Try again in a moment.';
+    case 'page_too_large':
+      return 'This is too large to save. Remove some content, then try again.';
+    case 'locale_exists':
+      return existingId
+        ? 'Another entry already uses this name in this language.'
+        : 'A version in this language already exists under this name.';
     // write_error / delete_error say only "it broke" — the server's own message
     // carries whatever detail there is.
     default:

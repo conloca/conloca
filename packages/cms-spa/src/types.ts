@@ -1,4 +1,4 @@
-import type { DataEditable, FragmentEditable } from '@conloca/content-api-client';
+import type { FragmentEditable } from '@conloca/content-api-client';
 
 export interface Page {
   id: string;
@@ -20,17 +20,6 @@ export interface Fragment {
   etag: string;
   name?: string; // The filename for this fragment
   meta?: FragmentEditable;
-}
-
-export interface DataEntry {
-  id: string;
-  title: string;
-  description?: string;
-  collection: string;
-  locales: string[];
-  etag: string;
-  name?: string;
-  meta?: DataEditable;
 }
 
 export interface PageMetadata {

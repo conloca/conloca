@@ -1,4 +1,4 @@
-import type { DataEditable, FragmentEditable, PageEditable } from '@conloca/content-api-client';
+import type { FragmentEditable, PageEditable } from '@conloca/content-api-client';
 import typia, { type tags } from 'typia';
 import { defineHostSchema } from '../../../src/host-schema.js';
 
@@ -74,7 +74,6 @@ export const publishedAtFields = defineHostSchema<PublishedAtFields>({
 /** Generated metadata for the content-api shapes the CMS's own form records stand for. */
 export const pageEditableMetadata = typia.json.schema<PageEditable>();
 export const fragmentEditableMetadata = typia.json.schema<FragmentEditable>();
-export const dataEditableMetadata = typia.json.schema<DataEditable>();
 
 /** A site schema that owns the page title (coreFields `minimal`/`none`). */
 export interface TitleFields {
@@ -158,9 +157,107 @@ export interface StringFormatFields {
   summary?: string & tags.MaxLength<160>;
   link?: string & tags.Format<'url'> & tags.MaxLength<200>;
   mailbox?: string & tags.Format<'email'> & tags.MaxLength<100>;
+  birthday?: string & tags.Format<'date'>;
 }
 
 export const stringFormatFields = defineHostSchema<StringFormatFields>({
   validate: typia.createValidate<StringFormatFields>(),
   metadata: typia.json.schema<StringFormatFields>(),
+});
+
+/** A testimonial: its first field is long text, so a later field names the entry. */
+export interface TestimonialFields {
+  quote: string;
+  author: string;
+  company?: string;
+  photoImage?: string;
+}
+
+export const testimonialFields = defineHostSchema<TestimonialFields>({
+  validate: typia.createValidate<TestimonialFields>(),
+  metadata: typia.json.schema<TestimonialFields>(),
+});
+
+/** A team member: a short field before `name`, then a list, a group and every kind of column. */
+export interface TeamMemberFields {
+  role: string;
+  name: string;
+  links?: { label: string; url: string }[];
+  office?: { city: string } | null;
+  featured: boolean;
+  joined?: string & tags.Format<'date-time'>;
+  headshotImage?: string;
+  email?: string & tags.Format<'email'>;
+}
+
+export const teamMemberFields = defineHostSchema<TeamMemberFields>({
+  validate: typia.createValidate<TeamMemberFields>(),
+  metadata: typia.json.schema<TeamMemberFields>(),
+});
+
+/** Site settings: every field optional, the site's name first, then a long tagline. */
+export interface SiteSettingsFields {
+  siteName?: string;
+  tagline?: string & tags.MaxLength<500>;
+  footerNote?: string;
+}
+
+export const siteSettingsFields = defineHostSchema<SiteSettingsFields>({
+  validate: typia.createValidate<SiteSettingsFields>(),
+  metadata: typia.json.schema<SiteSettingsFields>(),
+});
+
+/** A banner: a picture field comes first, so a later short field names the entry. */
+export interface HeroFields {
+  heroImage: string;
+  headline: string;
+}
+
+export const heroFields = defineHostSchema<HeroFields>({
+  validate: typia.createValidate<HeroFields>(),
+  metadata: typia.json.schema<HeroFields>(),
+});
+
+/** A navigation block: a title, a menu of links and a group of fields, the last two beyond what the form edits. */
+export interface NavigationFields {
+  title: string;
+  menu: { label: string; href: string }[];
+  seo: { title: string };
+  tags?: ('news' | 'docs')[];
+  footer?: string | { href: string }[];
+}
+
+export const navigationFields = defineHostSchema<NavigationFields>({
+  validate: typia.createValidate<NavigationFields>(),
+  metadata: typia.json.schema<NavigationFields>(),
+});
+
+/** One field per kind of problem the form explains in plain words. */
+export interface FieldRuleFields {
+  name: string & tags.MinLength<1>;
+  code?: string & tags.MaxLength<5>;
+  slug?: string & tags.MinLength<3>;
+  contact?: string & tags.Format<'email'>;
+  homepage?: string & tags.Format<'url'>;
+  website?: string & tags.Format<'uri'>;
+  startsAt?: string & tags.Format<'date-time'>;
+  birthday?: string & tags.Format<'date'>;
+  rating?: number & tags.Minimum<1> & tags.Maximum<5>;
+  above?: number & tags.ExclusiveMinimum<0>;
+  below?: number & tags.ExclusiveMaximum<10>;
+  step?: number & tags.MultipleOf<5>;
+  count?: number & tags.Type<'uint32'>;
+  kind?: 'number' | 'boolean';
+  price?: number | null;
+  featured?: boolean;
+  audience?: 'dev' | 'ops';
+  sku?: string & tags.Pattern<'^[A-Z]+$'>;
+  labels?: string[];
+  note?: string;
+  seo?: { title: string };
+}
+
+export const fieldRuleFields = defineHostSchema<FieldRuleFields>({
+  validate: typia.createValidate<FieldRuleFields>(),
+  metadata: typia.json.schema<FieldRuleFields>(),
 });

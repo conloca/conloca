@@ -4,17 +4,18 @@
  *
  * The editor receives `dataSchemas` from the site's own bundle at runtime, so what arrives can
  * be an entry written before the generated-contract format (a validator-library object with no
- * `metadata`). Saving a new entry opens the data editor on that entry, and the form used to
- * throw "Cannot read properties of undefined (reading 'schema')", which unmounted the whole CMS.
+ * `metadata`). The data editor's form used to throw "Cannot read properties of undefined (reading
+ * 'schema')" on such an entry, which unmounted the whole CMS.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { DataOverview } from '../src/components/data/DataOverview.js';
 import { SchemaForm } from '../src/components/forms/SchemaForm.js';
-import { DataList } from '../src/components/pages/DataList.js';
 import type { HostSchema } from '../src/host-schema.js';
-import { configureUI } from '../src/ui-config.js';
 import { bioFields } from './fixtures/typia/host-schemas.js';
-import { renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { setupTestAPI, testApi } from './test-utils.js';
 
 /** What a site's bundle can export under a schema name: members of a generated schema, or none of them. */
 interface BundleExport {
@@ -42,23 +43,34 @@ afterEach(() => {
   testApi?.clear();
 });
 
-describe('saving a new data entry on a site whose schema is not a generated host schema', () => {
-  test('keeps the editor open, says the schema needs regenerating and writes nothing', async () => {
-    setupTestAPI('/__cms/api', { sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] });
-    configureUI({ apiBaseUrl: '/__cms/api', locales: { list: ['en'], defaultLocale: 'en' } });
+describe('an entry of a collection whose schema is not a generated host schema', () => {
+  test("opens in its panel, which says in a marketer's words that the site's code needs an update, with no Save", async () => {
+    setupTestAPI();
+    const created = await testApi.createContent({
+      kind: 'data',
+      collection: 'authors',
+      type: 'json',
+      name: 'anna',
+      meta: { title: 'Anna' },
+      locales: { en: { meta: { title: 'Anna' }, content: { data: { name: 'Anna' } } } },
+    });
+    const router = createMemoryRouter(
+      [{ path: '/data', element: <DataOverview dataSchemas={{ authors: outdatedSchema }} /> }],
+      { initialEntries: [`/data?entry=${created.id}`] },
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
 
-    renderWithProviders(<DataList dataSchemas={{ authors: outdatedSchema }} />, {}, false);
-    fireEvent.click(await screen.findByTestId('new-data-button'));
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Anna Schmidt' } });
-    fireEvent.click(screen.getByTestId('create-data-submit'));
-
-    const editor = await screen.findByTestId('edit-data-dialog');
-    const notice = await within(editor).findByTestId('schema-form-outdated-schema');
+    const panel = await screen.findByTestId('edit-data-dialog');
+    const notice = await within(panel).findByTestId('schema-form-outdated-schema');
     expect(notice.getAttribute('role')).toBe('alert');
-    expect(notice.textContent).toContain('not a generated host schema');
-    expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }))).toHaveLength(0);
-    const save = within(editor).getByRole('button', { name: 'Save' });
-    expect(save instanceof HTMLButtonElement && save.disabled).toBe(true);
+    expect(notice.textContent).toBe(
+      "This form cannot be shown.The site's code needs an update before these fields can be edited here.",
+    );
+    expect(within(panel).queryByRole('button', { name: 'Save' })).toBeNull();
   });
 });
 

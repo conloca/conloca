@@ -73,6 +73,9 @@ function fakeBaseline(): ContentAPI {
     async updateLocalized() {
       return { success: false, reason: 'write_error', error: new Error('baseline is read-only') };
     },
+    async addLocale() {
+      return { success: false, reason: 'write_error', error: new Error('baseline is read-only') };
+    },
     async deleteContent() {
       return { success: false, reason: 'delete_error', error: new Error('baseline is read-only') };
     },

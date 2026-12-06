@@ -2,6 +2,8 @@ import type { Data } from './data.js';
 import type { Fragments } from './fragments.js';
 import type { Site } from './site.js';
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   BatchResult,
   ContentEntry,
   ContentManifest,
@@ -75,6 +77,8 @@ export interface ContentAPI {
   verifyOwnWrite?(id: string, locale: string, etag: string): Promise<{ survived: boolean }>;
   createContent(data: CreateContentInput): Promise<CreateResult>;
   updateLocalized(input: UpdateLocaleInput): Promise<UpdateResult>;
+  /** Adds a language the entry does not have yet, keeping its id, name and collection; refuses one it has. */
+  addLocale(input: AddLocaleInput): Promise<AddLocaleResult>;
   /** Deletes all locales. A `contentEtag` token requires the complete observed locale set to still match. */
   deleteContent(id: string, etag: string): Promise<DeleteResult>;
   deleteLocalized(input: DeleteLocaleInput): Promise<DeleteResult>; // Deletes single locale

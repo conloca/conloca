@@ -15,6 +15,7 @@ export {
   conlocaFragments,
   conlocaPageEntries,
   conlocaPages,
+  conlocaSingleDataEntry,
   createConlocaCollections,
   type EntryParser,
   entryParserOf,

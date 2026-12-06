@@ -305,6 +305,53 @@ export function createContentAPIRouter(api: ContentAPI, options?: ContentAPIRout
     }
   });
 
+  // POST /content/:id/locales - Add a language to an existing entry, under its id and name
+  app.post('/content/:id/locales', async (c) => {
+    const id = c.req.param('id');
+    try {
+      const { locale, pathname, meta, content } = await c.req.json();
+      const result = await api.addLocale({ id, locale, pathname, meta, content });
+
+      if (!result.success) {
+        if (result.reason === 'not_found') {
+          return c.json(errorResponse(ErrorCodes.CONTENT_NOT_FOUND, 'Content not found', { id }), 404);
+        }
+        if (result.reason === 'locale_exists') {
+          return c.json(
+            {
+              ...result,
+              ...errorResponse(ErrorCodes.ALREADY_EXISTS, errorMessage(result.error, 'The entry has that language')),
+            },
+            409,
+          );
+        }
+        const refusal = refusalOf(result.reason);
+        if (refusal) {
+          return c.json(
+            { ...result, ...errorResponse(refusal.code, errorMessage(result.error, refusal.message)) },
+            refusal.status,
+          );
+        }
+        return c.json(
+          { ...result, ...errorResponse(ErrorCodes.WRITE_ERROR, errorMessage(result.error, 'Failed to add language')) },
+          500,
+        );
+      }
+
+      return c.json(result, 201);
+    } catch (error) {
+      console.error('[Content API] Failed to add language:', error);
+      return c.json(
+        {
+          success: false,
+          reason: 'write_error',
+          ...errorResponse(ErrorCodes.WRITE_ERROR, errorMessage(error, 'Failed to add language')),
+        },
+        500,
+      );
+    }
+  });
+
   // PUT /content/:id - Update content (full update); PATCH /content/:id - Partial update
   const updateContent = async (c: Context) => {
     const id = c.req.param('id') ?? '';

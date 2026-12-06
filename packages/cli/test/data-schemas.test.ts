@@ -122,6 +122,13 @@ describe('wireDataSchemas on a site connect set up', () => {
     expect(result.state).toBe('changed');
   });
 
+  test('the schema scaffold declares settings as a single-entry collection with defineDataSchema', () => {
+    expect(DATA_SCHEMAS_TEMPLATE).toContain("import { defineDataSchema } from '@conloca/astro-cms/page-schemas';");
+    expect(DATA_SCHEMAS_TEMPLATE).not.toContain('defineHostSchema');
+    expect(DATA_SCHEMAS_TEMPLATE).toContain("label: 'Site settings',\n    single: true,");
+    expect(DATA_SCHEMAS_TEMPLATE).toContain("titleField: 'name',");
+  });
+
   test('is done after its edits are written', async () => {
     await makeSite(CONNECTED);
     const result = await wireDataSchemas(dir);

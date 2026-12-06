@@ -1,4 +1,9 @@
-import type { DataSchemas, HostSchemaType, PageSchemas } from '@conloca/cms-spa/page-schema-define';
+import {
+  type DataSchemas,
+  dataCollectionLabel,
+  type HostSchemaType,
+  type PageSchemas,
+} from '@conloca/cms-spa/page-schema-define';
 import { describeEntryIssues } from './internal/entry-issues.js';
 import {
   type ConlocaDataEntry,
@@ -112,9 +117,56 @@ export function conlocaDataEntry<DS extends DataSchemas, K extends keyof DS & st
   name: string,
   locale?: string,
 ): HostSchemaType<DS[K]> {
-  const matches = conlocaDataEntries(dataSchemas, collection, entries).filter(
-    (entry) => entry.data.name === name && (locale === undefined || entry.data.locale === locale),
+  const named = conlocaDataEntries(dataSchemas, collection, entries).filter((entry) => entry.data.name === name);
+  return localePayload(collection, name, named, locale);
+}
+
+/**
+ * The validated payload of a single-entry collection's one entry (in `locale`, when given), read without naming
+ * it. A collection with no entry fails asking for it to be filled in; one with a second entry fails as the build does.
+ */
+export function conlocaSingleDataEntry<DS extends DataSchemas, K extends keyof DS & string>(
+  dataSchemas: DS,
+  collection: K,
+  entries: readonly CollectionEntryLike[],
+  locale?: string,
+): HostSchemaType<DS[K]> {
+  const typed = conlocaDataEntries(dataSchemas, collection, entries);
+  assertSingleDataEntry(
+    collection,
+    typed.map((entry) => entry.data),
   );
+  const [first] = typed;
+  if (!first) {
+    const label = dataCollectionLabel(collection, dataSchemas[collection]);
+    throw new Error(`[conloca] data collection "${collection}" has no entry. Fill in ${label} in the editor.`);
+  }
+  return localePayload(collection, first.data.name, typed, locale);
+}
+
+/**
+ * Fails naming every entry when a single-entry collection holds more than one; locales of one entry count once.
+ * When two entries share a name, each is listed with its id so they can be told apart.
+ */
+export function assertSingleDataEntry(collection: string, entries: readonly { id?: unknown; name?: unknown }[]): void {
+  const byId = new Map(entries.map((entry) => [String(entry.id), String(entry.name ?? entry.id)]));
+  if (byId.size < 2) return;
+  const ambiguous = new Set(byId.values()).size < byId.size;
+  const listed = [...byId].map(([id, name]) => (ambiguous ? `"${name}" (${id})` : `"${name}"`));
+  listed.sort();
+  throw new Error(
+    `[conloca] data collection "${collection}" holds one entry but has ${byId.size}: ${listed.join(', ')}; keep one and delete the others`,
+  );
+}
+
+/** The payload of the one entry among `named` (all named `name`) in `locale`, or the build error saying why not. */
+function localePayload<T>(
+  collection: string,
+  name: string,
+  named: readonly { data: ConlocaDataEntry<T> }[],
+  locale: string | undefined,
+): T {
+  const matches = named.filter((entry) => locale === undefined || entry.data.locale === locale);
   const [match] = matches;
   if (!match) {
     const where = locale === undefined ? '' : ` in locale "${locale}"`;

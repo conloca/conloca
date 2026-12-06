@@ -10,6 +10,7 @@ import { usePuckConfig } from '../../puck-config.js';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { slugify } from '../../utils/slugify.js';
+import { localeLabel } from '../data/locale-label.js';
 import * as Dialog from '../dialog.js';
 import { Banner, Button, ChoiceRow, Input, RadioGroup, Select } from '../ui/index.js';
 
@@ -23,20 +24,6 @@ interface CreatePageDialogProps {
 
 /** The answer of the latest pathname check; only 'available' lets the page be created. */
 type PathnameCheck = 'available' | 'taken' | 'failed';
-
-/**
- * Turn a BCP-47 code like 'en' into a human label like 'English' using
- * the browser's built-in language registry. Falls back to the raw code
- * on platforms where Intl.DisplayNames is unavailable or doesn't
- * recognize the code.
- */
-function formatLocaleLabel(code: string): string {
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code;
-  } catch {
-    return code;
-  }
-}
 
 /**
  * The path a new page is created at: the typed path, tidied, under the template's `pathPrefix`
@@ -440,7 +427,7 @@ function CreatePageForm({
                 <Select id="locale" value={locale} onChange={(e) => setLocale(e.target.value)}>
                   {configuredLocales.map((code) => (
                     <option key={code} value={code}>
-                      {formatLocaleLabel(code)}
+                      {localeLabel(code)}
                     </option>
                   ))}
                 </Select>

@@ -1,7 +1,16 @@
-import { useId } from 'react';
+import { isImageFieldName, isLongTextFieldName } from '@conloca/content-api/data-entry-naming';
+import { type ReactNode, useId } from 'react';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from '../../utils/pageMetadata.js';
-import { type FieldInfo, type FormFields, fieldsOfHostSchema, formatFieldLabel } from '../../utils/schema-fields.js';
+import {
+  type FieldInfo,
+  type FormFields,
+  fieldsOfHostSchema,
+  formatEnumLabel,
+  formatFieldLabel,
+  isReadOnlyField,
+  readOnlySummary,
+} from '../../utils/schema-fields.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
 import { Checkbox, ChipInput, Input, Select, Textarea } from '../ui/index.js';
 
@@ -20,35 +29,52 @@ interface SchemaFormProps {
   fields?: FormFields | null;
   values: Record<string, unknown>;
   onChange: (values: SchemaFormProps['values']) => void;
+  /** Why a field's value is refused, by field name; the message shows under that field. */
+  fieldErrors?: Record<string, string>;
+  /** What shows under a field, after its error, by field name. */
+  fieldNotes?: Record<string, ReactNode>;
   className?: string;
   /** The id of a note about every date field here; their controls name it in `aria-describedby`. */
   datesDescribedBy?: string;
 }
 
 /**
+ * Why a schema that is not a generated host schema (a stale site bundle) gets no form, in words for whoever edits the
+ * content: a data collection's fields or a page's settings.
+ */
+export function OutdatedSchemaNotice() {
+  return (
+    <div
+      role="alert"
+      data-testid="schema-form-outdated-schema"
+      className="text-center py-8 text-grey-04 dark:text-grey-07"
+    >
+      <p className="mb-2 font-medium text-grey-01 dark:text-grey-12">This form cannot be shown.</p>
+      <p>The site's code needs an update before these fields can be edited here.</p>
+    </div>
+  );
+}
+
+/**
  * Renders a form from a host schema or a field record.
  * Fields are rendered automatically based on their {@link FieldInfo}.
  */
-export function SchemaForm({ schema, fields, values, onChange, className, datesDescribedBy }: SchemaFormProps) {
+export function SchemaForm({
+  schema,
+  fields,
+  values,
+  onChange,
+  fieldErrors,
+  fieldNotes,
+  className,
+  datesDescribedBy,
+}: SchemaFormProps) {
+  const formId = useId();
   const handleFieldChange = (field: string, value: unknown) => {
     onChange({ ...values, [field]: value });
   };
 
-  if (!fields && schema && !isHostSchema(schema)) {
-    return (
-      <div
-        role="alert"
-        data-testid="schema-form-outdated-schema"
-        className="text-center py-8 text-grey-04 dark:text-grey-07"
-      >
-        <p className="mb-2 font-medium text-grey-01 dark:text-grey-12">This form cannot be shown.</p>
-        <p>
-          This schema is out of date: it is not a generated host schema. Ask whoever maintains the site to declare it
-          with defineHostSchema and Typia, then rebuild the site.
-        </p>
-      </div>
-    );
-  }
+  if (!fields && schema && !isHostSchema(schema)) return <OutdatedSchemaNotice />;
 
   const resolvedFields = fields ?? (schema ? fieldsOfHostSchema(schema) : null);
 
@@ -63,18 +89,29 @@ export function SchemaForm({ schema, fields, values, onChange, className, datesD
   return (
     <div className={className}>
       <div className="space-y-6">
-        {Object.entries(resolvedFields).map(([fieldName, fieldInfo]) => (
-          // Names the field, so a dialog can open at it (see PageMetadataDialog's focusField).
-          <div key={fieldName} data-field-name={fieldName}>
-            <SchemaField
-              name={fieldName}
-              fieldInfo={fieldInfo}
-              value={values[fieldName]}
-              onChange={(value) => handleFieldChange(fieldName, value)}
-              datesDescribedBy={datesDescribedBy}
-            />
-          </div>
-        ))}
+        {Object.entries(resolvedFields).map(([fieldName, fieldInfo], index) => {
+          const error = fieldErrors?.[fieldName];
+          const errorId = `${formId}-error-${index}`;
+          return (
+            // Names the field, so a dialog can open at it (see PageMetadataDialog's focusField).
+            <div key={fieldName} data-field-name={fieldName}>
+              <SchemaField
+                name={fieldName}
+                fieldInfo={fieldInfo}
+                value={values[fieldName]}
+                onChange={(value) => handleFieldChange(fieldName, value)}
+                errorId={error === undefined ? undefined : errorId}
+                datesDescribedBy={datesDescribedBy}
+              />
+              {error !== undefined && (
+                <p id={errorId} className="mt-1 text-sm text-danger">
+                  {error}
+                </p>
+              )}
+              {fieldNotes?.[fieldName]}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -85,14 +122,31 @@ interface SchemaFieldProps {
   fieldInfo: FieldInfo;
   value: unknown;
   onChange: (value: unknown) => void;
+  /** The id of the message saying why the value is refused, while it is. */
+  errorId?: string;
   datesDescribedBy?: string;
 }
 
-function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: SchemaFieldProps) {
+function SchemaField({ name, fieldInfo, value, onChange, errorId, datesDescribedBy }: SchemaFieldProps) {
   const label = formatFieldLabel(name);
   const inputId = useId();
   const description = fieldInfo.description;
   const required = !fieldInfo.isOptional;
+  const invalid = errorId === undefined ? {} : { 'aria-invalid': true, 'aria-describedby': errorId };
+
+  // A group of fields, or a list of anything but text: shown to read and never changed, so saving keeps it as stored.
+  if (isReadOnlyField(fieldInfo)) {
+    return (
+      <div>
+        <label htmlFor={inputId} className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
+          {label}
+          {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
+        </label>
+        <Input id={inputId} readOnly value={readOnlySummary(fieldInfo, value)} {...invalid} />
+        {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
+      </div>
+    );
+  }
 
   // Handle datetime fields
   if (fieldInfo.type === 'date' || fieldInfo.format === 'date-time') {
@@ -105,8 +159,10 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
         <Input
           id={inputId}
           type="datetime-local"
-          aria-describedby={datesDescribedBy}
           value={formatDateValue(value)}
+          {...invalid}
+          // After `invalid`: a refused date names both its error and the note about every date.
+          aria-describedby={[errorId, datesDescribedBy].filter(Boolean).join(' ') || undefined}
           // The input's wall-clock digits carry no zone or seconds; a host's `Format<'date-time'>`
           // validator needs a full timestamp, so the value saved is the instant those digits name.
           onChange={(e) => onChange(fromDatetimeLocalValue(e.target.value)?.toISOString())}
@@ -128,6 +184,7 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
           id={inputId}
           type="url"
           value={(value as string) || ''}
+          {...invalid}
           onChange={(e) => onChange(e.target.value || undefined)}
         />
         {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
@@ -147,6 +204,7 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
           id={inputId}
           type="email"
           value={(value as string) || ''}
+          {...invalid}
           onChange={(e) => onChange(e.target.value || undefined)}
         />
         {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
@@ -163,7 +221,12 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
             {label}
             {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
           </label>
-          <Select id={inputId} value={(value as string) || ''} onChange={(e) => onChange(e.target.value || undefined)}>
+          <Select
+            id={inputId}
+            value={typeof value === 'string' ? value : ''}
+            onChange={(e) => onChange(e.target.value || undefined)}
+            {...invalid}
+          >
             {!required && <option value="">Select...</option>}
             {fieldInfo.enumValues?.map((enumValue) => (
               <option key={enumValue} value={enumValue}>
@@ -186,6 +249,7 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
             id={inputId}
             type="number"
             value={(value as number) ?? ''}
+            {...invalid}
             onChange={(e) => onChange(e.target.value ? Number(e.target.value) : undefined)}
           />
           {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
@@ -198,6 +262,7 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
           <Checkbox
             checked={Boolean(value)}
             onChange={(e) => onChange(e.target.checked)}
+            {...invalid}
             label={
               <span className="font-medium">
                 {label}
@@ -221,15 +286,14 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
             placeholder="Type and press Enter to add"
             values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
             onValuesChange={(newValue) => onChange(newValue)}
+            {...invalid}
           />
           {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
         </div>
       );
 
     default: {
-      // Use ImageFieldRender for image URL fields (but not imageDescription, etc.)
-      const isImageField = name.toLowerCase().includes('image') && !name.toLowerCase().includes('description');
-      if (isImageField) {
+      if (isImageFieldName(name)) {
         return (
           <div>
             <label htmlFor={inputId} className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
@@ -240,70 +304,49 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
               inputId={inputId}
               value={(value as string) || ''}
               onChange={(newValue) => onChange(newValue || undefined)}
+              {...invalid}
             />
             {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
           </div>
         );
       }
 
-      // Use textarea for description-like fields (based on name heuristic as fallback)
-      const isTextarea =
-        name.toLowerCase().includes('description') ||
-        name.toLowerCase().includes('content') ||
-        name.toLowerCase().includes('body');
-
-      if (isTextarea) {
-        return (
-          <div>
-            <label htmlFor={inputId} className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
-              {label}
-              {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
-            </label>
-            <Textarea
-              id={inputId}
-              value={(value as string) || ''}
-              onChange={(e) => onChange(e.target.value || undefined)}
-              rows={3}
-            />
-            {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
-          </div>
-        );
-      }
-
-      // Default text input
+      // Long text (a description, a bio) gets a textarea; either control counts against a length limit.
+      // A number shows as typed (a `string | number` field), so a stored 5 is not shown blank and overwritten.
+      const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
       return (
         <div>
           <label htmlFor={inputId} className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
             {label}
             {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
           </label>
-          <Input
-            id={inputId}
-            type="text"
-            value={(value as string) || ''}
-            onChange={(e) => onChange(e.target.value || undefined)}
-          />
+          {isLongTextFieldName(name) ? (
+            <Textarea
+              id={inputId}
+              value={text}
+              onChange={(e) => onChange(e.target.value || undefined)}
+              rows={3}
+              {...invalid}
+            />
+          ) : (
+            <Input
+              id={inputId}
+              type="text"
+              value={text}
+              onChange={(e) => onChange(e.target.value || undefined)}
+              {...invalid}
+            />
+          )}
           {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
           {fieldInfo.maxLength && (
             <p className="mt-1 text-xs text-grey-06 dark:text-grey-05">
-              {((value as string) || '').length}/{fieldInfo.maxLength} characters
+              {text.length}/{fieldInfo.maxLength} characters
             </p>
           )}
         </div>
       );
     }
   }
-}
-
-function formatEnumLabel(value: string): string {
-  // Convert enum values like "PENDING", "in_progress", "camelCase" to readable labels
-  return value
-    .replace(/([A-Z])/g, ' $1')
-    .replace(/_/g, ' ')
-    .replace(/-/g, ' ')
-    .toLowerCase()
-    .replace(/^\w/, (c) => c.toUpperCase())
-    .trim();
 }
 
 function formatDateValue(value: unknown): string {

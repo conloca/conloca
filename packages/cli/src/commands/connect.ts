@@ -308,6 +308,30 @@ export async function olderPackages(projectDir: string, cli: CliManifest): Promi
   });
 }
 
+/**
+ * Why a site below the versions this CLI pins must upgrade before the CLI writes into it, and the commands to run:
+ * `upgrade`, then `then` (a subcommand to rerun) when given; null when no `@conloca/*` package is older.
+ */
+export async function upgradeFirst(
+  projectDir: string,
+  start: string,
+  then?: string,
+): Promise<{ message: string; lines: string[] } | null> {
+  const cli = await readCliManifest();
+  const { version } = cli;
+  const older = await olderPackages(projectDir, cli);
+  if (older.length === 0) return null;
+  const name = relative(start, projectDir) || '.';
+  const target = name === '.' ? '' : ` ${name}`;
+  return {
+    message: `this site's @conloca packages (${older.join(', ')}) are older than the versions this CLI (${version}) pins: upgrade them first`,
+    lines: [
+      `npx @conloca/cli@${version} upgrade${target}`,
+      ...(then ? [`npx @conloca/cli@${version} ${then}${target}`] : []),
+    ],
+  };
+}
+
 const HOST_QUESTION = 'Where does this site deploy? [vercel/netlify/cloudflare/node]';
 
 const STATIC_ONLY =
@@ -586,19 +610,14 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   };
 
   // A site below the versions this CLI pins goes through upgrade first, so connect never mixes CLI releases.
-  const cli = await readCliManifest();
-  const to = cli.version;
-  const older = await olderPackages(projectDir, cli);
-  if (older.length > 0) {
-    const name = relative(start, projectDir) || '.';
-    const target = name === '.' ? '' : ` ${name}`;
-    const message = `this site's @conloca packages (${older.join(', ')}) are older than the versions this CLI (${to}) pins: upgrade them first`;
+  const upgrade = await upgradeFirst(projectDir, start, 'connect');
+  if (upgrade) {
+    const { message, lines } = upgrade;
     console.log(`needs-you: ${message}`);
-    const lines = [`npx @conloca/cli@${to} upgrade${target}`, `npx @conloca/cli@${to} connect${target}`];
     for (const line of lines) console.log(`  ${line}`);
     return {
       ok: false,
-      project: name,
+      project: relative(start, projectDir) || '.',
       siteId: 'default',
       packageManager,
       steps: [

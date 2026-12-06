@@ -29,6 +29,7 @@ const optionalString = (description: string): FieldInfo => ({
 });
 const optionalStringArray = (description: string): FieldInfo => ({
   type: 'array',
+  stringItems: true,
   description,
   isOptional: true,
   isNullable: false,
@@ -67,13 +68,5 @@ export const fragmentEditableFields = {
   title: requiredString('Display name for the fragment'),
   description: optionalString('Brief description of this fragment'),
   category: optionalString('Category for organizing fragments (e.g., headers, cta, content)'),
-  tags: optionalStringArray('Tags for filtering and organization'),
-} satisfies FormFields;
-
-/** Editable data-entry metadata — replaces `dataEditableSchema`. */
-export const dataEditableFields = {
-  title: requiredString('Display name for the entry'),
-  description: optionalString('Brief description of this entry'),
-  category: optionalString('Category for organizing entries'),
   tags: optionalStringArray('Tags for filtering and organization'),
 } satisfies FormFields;

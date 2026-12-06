@@ -65,7 +65,7 @@ describe('emitDataSchemas', () => {
 
     const text = await readFile(join(folder, 'data-schemas.json'), 'utf8');
     // toEqual ignores key order, and the keys keep the dataSchemas order.
-    expect(JSON.parse(text)).toEqual({ collections: { team: UNIT, people: UNIT } });
+    expect(JSON.parse(text)).toEqual({ collections: { team: UNIT, people: UNIT }, hints: {} });
     expect(Object.keys(JSON.parse(text).collections)).toEqual(['team', 'people']);
     expect(logger.warnings).toEqual([]);
   });
@@ -93,6 +93,30 @@ describe('emitDataSchemas', () => {
 
     expect(JSON.parse(await readFile(join(folder, 'data-schemas.json'), 'utf8'))).toEqual({
       collections: { team: UNIT },
+      hints: {},
+    });
+  });
+
+  it('writes each collection’s hints next to its schema, leaving out collections without hints', async () => {
+    // What defineDataSchema returns: the schema object itself, hints included.
+    await writeFile(
+      schemasPath,
+      [
+        `const UNIT = ${JSON.stringify(UNIT)};`,
+        'const validate = () => ({ success: true });',
+        'export const dataSchemas = {',
+        "  settings: { validate, metadata: UNIT, single: true, label: 'Site settings' },",
+        '  team: { validate, metadata: UNIT },',
+        '  noMetadata: { validate, single: true },',
+        '};',
+      ].join('\n'),
+    );
+
+    await emit();
+
+    expect(JSON.parse(await readFile(join(folder, 'data-schemas.json'), 'utf8'))).toEqual({
+      collections: { settings: UNIT, team: UNIT },
+      hints: { settings: { single: true, label: 'Site settings' } },
     });
   });
 

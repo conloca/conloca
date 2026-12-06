@@ -1,9 +1,19 @@
 import sortKeys from 'sort-keys';
 import { invalidLocaleMessage, isContentLocale } from './content-path.js';
-import { generateContentId, isContentPublished, normalizeAndValidatePathname } from './content-utils.js';
+import { generateContentId, isContentPublished, localesOf, normalizeAndValidatePathname } from './content-utils.js';
 import type { Fragments } from './fragments.js';
 import type { Site } from './site.js';
-import type { ContentMeta, CreateContentInput, LocaleUpdateData, LocaleVersion } from './types.js';
+import type {
+  AddLocaleInput,
+  AddLocaleResult,
+  ContentManifest,
+  ContentMeta,
+  CreateContentInput,
+  JsonValue,
+  LocalePathData,
+  LocaleUpdateData,
+  LocaleVersion,
+} from './types.js';
 
 /**
  * Shared business logic for content operations
@@ -331,6 +341,99 @@ export function checkPageLocales(site: string, siteLocales: readonly string[], l
     error: `Invalid locale: ${unsupported}. Site ${site} is set up for ${siteLocales.join(', ')}.`,
     field: 'locales',
   };
+}
+
+/** Why an entry cannot get a new language, as {@link AddLocaleResult} names it. */
+export interface NewLocaleRefusal {
+  valid: false;
+  reason: NonNullable<AddLocaleResult['reason']>;
+  error: string;
+  /** The page that has the path, when it is taken. */
+  existingId?: string;
+}
+
+/**
+ * Why `manifest` cannot get a version in `locale`, or null when it can. The locale names the new
+ * file, so it must be one the file layout reads back, and not one the entry has in any capitals:
+ * 'EN' on a macOS or Windows disk is the 'en' file.
+ */
+export function checkNewLocale(manifest: ContentManifest, locale: string): NewLocaleRefusal | null {
+  if (!isContentLocale(locale)) return { valid: false, reason: 'invalid_locale', error: invalidLocaleMessage(locale) };
+  const lower = locale.toLowerCase();
+  if (Array.from(localesOf(manifest)).some((version) => version.locale.toLowerCase() === lower)) {
+    return { valid: false, reason: 'locale_exists', error: `Content ${manifest.id} already has locale ${locale}` };
+  }
+  return null;
+}
+
+/**
+ * What adding `input` to `manifest` stores, or why it is refused: the checked metadata and where
+ * the new language goes. Its name, and a page's path unless `input.pathname` names one, come from
+ * the entry's first language, as a rename applies to one language only. A page's language and path
+ * pass a create's checks.
+ */
+export function checkAddLocale(
+  manifest: ContentManifest,
+  input: AddLocaleInput,
+  sites: Record<string, Site>,
+): { valid: true; meta: ContentMeta; at: LocalePathData } | NewLocaleRefusal {
+  const { locale, meta } = input;
+  const first = localesOf(manifest).next().value;
+  let pathname: string | undefined;
+  if (manifest.kind === 'page') {
+    const placed = checkNewPageLocale(manifest, sites, locale, input.pathname ?? first?.pathname);
+    if (!placed.valid) return placed;
+    pathname = placed.pathname;
+  } else {
+    const refused = checkNewLocale(manifest, locale);
+    if (refused) return refused;
+  }
+  const checked = validateAndPrepareMetadata(meta);
+  if (!checked.valid || !checked.sortedMeta) {
+    // A create's reason for the same metadata.
+    return { valid: false, reason: 'metadata_too_large', error: checked.error ?? 'Invalid metadata' };
+  }
+  return { valid: true, meta: checked.sortedMeta, at: { locale, name: first?.name, pathname } };
+}
+
+/** A refused new language, as {@link AddLocaleResult} answers it. */
+export function addLocaleRefusal(refusal: NewLocaleRefusal): AddLocaleResult {
+  return { success: false, reason: refusal.reason, error: new Error(refusal.error), existingId: refusal.existingId };
+}
+
+/**
+ * The tidied path of a page's new language, or why it cannot have one, by a create's checks: its
+ * site is set up, with `locale` among its languages, the page does not have that language yet, and
+ * the path is well formed and no other page has it, or redirects from it, in that language.
+ */
+function checkNewPageLocale(
+  manifest: ContentManifest,
+  sites: Record<string, Site>,
+  locale: string,
+  pathname: JsonValue | undefined,
+): { valid: true; pathname: string } | NewLocaleRefusal {
+  const { site: siteName } = manifest;
+  // Own-key only, as a create checks it: an inherited key like `constructor` is no site.
+  const site = siteName !== undefined && Object.hasOwn(sites, siteName) ? sites[siteName] : undefined;
+  if (siteName === undefined || !site) {
+    return { valid: false, reason: 'unknown_site', error: `Site ${siteName} not found` };
+  }
+  const unsupported = checkPageLocales(siteName, site.locales, [locale]);
+  if (unsupported) return { valid: false, reason: 'invalid_locale', error: unsupported.error };
+  const exists = checkNewLocale(manifest, locale);
+  if (exists) return exists;
+  if (typeof pathname !== 'string') {
+    return { valid: false, reason: 'invalid_pathname', error: `Pathname is required for pages (locale: ${locale})` };
+  }
+  const checked = checkPagePathname(site, pathname, locale);
+  if (checked.valid && site.isPathnameInRedirects(checked.pathname, locale)) {
+    return {
+      valid: false,
+      reason: 'pathname_in_redirects',
+      error: `Pathname ${checked.pathname} is already in use as a redirect`,
+    };
+  }
+  return checked;
 }
 
 /** Why a name cannot be a fragment or data entry's name, and the entry that has it when it is taken. */

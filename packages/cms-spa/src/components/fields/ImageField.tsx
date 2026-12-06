@@ -9,6 +9,9 @@ interface ImageFieldRenderProps {
   inputId?: string;
   value: string;
   onChange: (value: string) => void;
+  'aria-invalid'?: boolean;
+  /** The id of a message about the value, which then describes the text field. */
+  'aria-describedby'?: string;
 }
 
 /**
@@ -20,7 +23,13 @@ interface ImageFieldRenderProps {
  * - Uses local state + onBlur to prevent Puck re-render focus loss
  * - No thumbnail preview (canvas already shows the image in the component)
  */
-export function ImageFieldRender({ value, onChange, inputId }: ImageFieldRenderProps) {
+export function ImageFieldRender({
+  value,
+  onChange,
+  inputId,
+  'aria-invalid': invalid,
+  'aria-describedby': describedBy,
+}: ImageFieldRenderProps) {
   const [modalOpen, setModalOpen] = useState(false);
 
   // Local state for text input to prevent Puck re-render focus loss
@@ -58,6 +67,8 @@ export function ImageFieldRender({ value, onChange, inputId }: ImageFieldRenderP
           onBlur={handleBlur}
           placeholder="Image URL or path"
           className="flex-1"
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
         />
         <IconButton
           icon={FolderIcon}

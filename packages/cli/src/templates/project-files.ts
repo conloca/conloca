@@ -118,7 +118,7 @@ export const TSCONFIG_TEMPLATE = `{
 `;
 
 /** The starter data schemas a site's data collections are declared and validated by. */
-export const DATA_SCHEMAS_TEMPLATE = `import { defineHostSchema } from '@conloca/astro-cms/page-schemas';
+export const DATA_SCHEMAS_TEMPLATE = `import { defineDataSchema } from '@conloca/astro-cms/page-schemas';
 import typia, { type tags } from 'typia';
 
 /**
@@ -135,6 +135,8 @@ import typia, { type tags } from 'typia';
  * - Optional properties (\`?\`) are optional fields
  * - Supported controls: string, number, boolean, date (\`string & tags.Format<'date-time'>\`),
  *   email / url (\`tags.Format\`), string literal unions (select), arrays
+ * - \`single: true\` marks a collection that holds one entry (site settings, a header);
+ *   a layout reads it with \`conlocaSingleDataEntry\` from '@conloca/astro-cms/collections'
  */
 
 /** Authors collection - blog post authors, team members, etc. */
@@ -160,13 +162,16 @@ export interface Settings {
 }
 
 export const dataSchemas = {
-  authors: defineHostSchema<Author>({
+  authors: defineDataSchema<Author>({
     validate: typia.plain.createValidatePrune<Author>(),
     metadata: typia.json.schema<Author>(),
+    titleField: 'name',
   }),
-  settings: defineHostSchema<Settings>({
+  settings: defineDataSchema<Settings>({
     validate: typia.plain.createValidatePrune<Settings>(),
     metadata: typia.json.schema<Settings>(),
+    label: 'Site settings',
+    single: true,
   }),
 };
 `;

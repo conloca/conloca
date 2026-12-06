@@ -1,4 +1,4 @@
-import { defineHostSchema } from '@conloca/astro-cms/page-schemas';
+import { defineDataSchema } from '@conloca/astro-cms/page-schemas';
 import typia, { type tags } from 'typia';
 
 /**
@@ -61,16 +61,20 @@ export interface Settings {
 }
 
 export const dataSchemas = {
-  authors: defineHostSchema<Author>({
+  authors: defineDataSchema<Author>({
     validate: typia.plain.createValidatePrune<Author>(),
     metadata: typia.json.schema<Author>(),
+    titleField: 'name',
   }),
-  testimonials: defineHostSchema<Testimonial>({
+  testimonials: defineDataSchema<Testimonial>({
     validate: typia.plain.createValidatePrune<Testimonial>(),
     metadata: typia.json.schema<Testimonial>(),
+    titleField: 'author',
   }),
-  settings: defineHostSchema<Settings>({
+  settings: defineDataSchema<Settings>({
     validate: typia.plain.createValidatePrune<Settings>(),
     metadata: typia.json.schema<Settings>(),
+    label: 'Site settings',
+    single: true,
   }),
 };

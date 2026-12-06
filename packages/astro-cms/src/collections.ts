@@ -1,8 +1,14 @@
 import { defineCollection } from 'astro:content';
-import type { DataSchemas, HostSchema, PageSchemas } from '@conloca/cms-spa/page-schema-define';
+import {
+  type DataSchemas,
+  dataCollectionHints,
+  type HostSchema,
+  type PageSchemas,
+} from '@conloca/cms-spa/page-schema-define';
 import { createContentAPI } from '@conloca/content-api/reader';
 import { parseLooseDataMeta } from '@conloca/content-api/schemas';
 import type { Loader } from 'astro/loaders';
+import { assertSingleDataEntry } from './entries.js';
 import { ALL_FRAGMENTS_COLLECTION } from './handlers/collection-names.js';
 import { declareConlocaCollection, withDeclarationCheck } from './internal/declared-collections.js';
 import {
@@ -22,6 +28,7 @@ export {
   conlocaDataEntry,
   conlocaFragmentEntries,
   conlocaPageEntries,
+  conlocaSingleDataEntry,
   type TypedCollectionEntry,
 } from './entries.js';
 export type { EntryParser };
@@ -229,13 +236,21 @@ export interface ConlocaDataOptions<DS extends DataSchemas> {
  */
 function conlocaDataCollection(name: string, payload: HostSchema, contentRoot: string, site: string) {
   const parseEntry = createDataEntryParser(payload);
-  return conlocaCollection(
-    withDeclarationCheck(conlocaLoader({ collection: name, contentRoot, site, kind: 'data', parseEntry }), {
-      contentRoot,
-      site,
-    }),
-    parseEntry,
+  const loader = withDeclarationCheck(
+    conlocaLoader({ collection: name, contentRoot, site, kind: 'data', parseEntry }),
+    { contentRoot, site },
   );
+  if (!dataCollectionHints(payload).single) return conlocaCollection(loader, parseEntry);
+  // Entries exist only once the loader has read them, so a second entry in a
+  // single-entry collection fails the load, not the content.config evaluation.
+  const load: Loader['load'] = async (context) => {
+    await loader.load(context);
+    assertSingleDataEntry(
+      name,
+      context.store.values().map((entry) => entry.data),
+    );
+  };
+  return conlocaCollection({ ...loader, load }, parseEntry);
 }
 
 /**
@@ -246,7 +261,8 @@ function conlocaDataCollection(name: string, payload: HostSchema, contentRoot: s
  * ```
  *
  * A stored entry whose payload fails its schema fails the build instead of
- * rendering blank. Read entries typed by that key's schema with
+ * rendering blank, and so does a second entry in a `single` collection. Read
+ * entries typed by that key's schema with
  * `conlocaDataEntries(dataSchemas, 'testimonials', await getCollection('testimonials'))`.
  */
 export function conlocaData<DS extends DataSchemas>(options: ConlocaDataOptions<DS>) {

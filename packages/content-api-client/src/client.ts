@@ -1,4 +1,6 @@
 import type {
+  AddLocaleInput,
+  AddLocaleResult,
   APIError,
   AssetEntry,
   AssetMetadataPatch,
@@ -242,6 +244,19 @@ export class ContentAPIClient {
       { method: 'PUT', body: JSON.stringify(data) },
       (response, body) => {
         const refused = writeRefusal(response, body);
+        return refused && { success: false, ...refused };
+      },
+    );
+  }
+
+  /** Adds a language the entry does not have yet, under its id and name; refusals answer as a create's do. */
+  async addLocale(input: AddLocaleInput): Promise<AddLocaleResult> {
+    const { id, ...body } = input;
+    return this.fetchAPI<AddLocaleResult>(
+      `${this.baseUrl}/content/${id}/locales`,
+      { method: 'POST', body: JSON.stringify(body) },
+      (response, refusal) => {
+        const refused = writeRefusal(response, refusal);
         return refused && { success: false, ...refused };
       },
     );

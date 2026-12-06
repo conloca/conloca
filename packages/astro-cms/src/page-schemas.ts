@@ -4,7 +4,11 @@
  */
 export {
   type CoreFieldsMode,
+  type DataCollectionHints,
   type DataSchemas,
+  dataCollectionHints,
+  dataCollectionLabel,
+  defineDataSchema,
   defineHostSchema,
   definePageSchema,
   type FieldHint,

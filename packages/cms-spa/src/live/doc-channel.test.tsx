@@ -4,7 +4,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import * as Y from 'yjs';
 import { createFakeDocChannel } from '../../test/fake-doc-channel.js';
 import { fakePortPair } from '../../test/fake-ports.js';
-import { openFrameChannel, RpcError } from '../frame/channel.js';
+import { type FrameChannel, openFrameChannel, RpcError } from '../frame/channel.js';
 import { configureUI } from '../ui-config.js';
 import {
   createDocChannel,
@@ -52,6 +52,61 @@ function mountLiveDoc(channel: DocChannel, req: DocOpenRequest = REQ) {
 function readyLive(state: LiveDocState): FrameLiveDoc {
   if (state.state !== 'ready') throw new Error(`not ready: ${state.state}`);
   return state.live;
+}
+
+/**
+ * A parent that, like the host, takes one of the frame's two doc slots as an open of a page arrives and refuses a third
+ * with `rate_limited` at once; another open of a page it holds answers that page's key and takes no slot. It answers an
+ * open a macrotask later, or on `releaseOpens()` with `holdOpen`; the open of `failing` fails then and frees its slot.
+ * `log` lists the opens (by id), closes and edits (by key) in arrival order; an edit under a closed key is dropped.
+ */
+function cappedParent(options: { holdOpen?: boolean; failing?: string } = {}) {
+  const log: string[] = [];
+  /** The open pages by id: each holds a slot under one key. */
+  const pages = new Map<string, { docKey: string; generation: number }>();
+  const isOpen = (docKey: string) => [...pages.values()].some((page) => page.docKey === docKey);
+  const waiting: (() => void)[] = [];
+  let generation = 0;
+  const frame: FrameChannel = {
+    async call(method, args = []) {
+      const [arg] = args;
+      if (typeof arg !== 'object' || arg === null) throw new Error(`${method} takes an object`);
+      if (method === 'doc.close' && 'docKey' in arg && typeof arg.docKey === 'string') {
+        log.push(`close ${arg.docKey}`);
+        for (const [id, page] of pages) if (page.docKey === arg.docKey) pages.delete(id);
+        return undefined;
+      }
+      if (method !== 'doc.open' || !('id' in arg) || typeof arg.id !== 'string')
+        throw new Error(`unexpected ${method}`);
+      log.push(`open ${arg.id}`);
+      let page = pages.get(arg.id);
+      if (!page) {
+        if (pages.size >= 2) throw new RpcError('at most 2 docs open at once', 'rate_limited');
+        generation += 1;
+        page = { docKey: `data:web:${arg.id}:en#${generation}`, generation };
+        pages.set(arg.id, page);
+      }
+      await (options.holdOpen ? new Promise<void>((resolve) => waiting.push(resolve)) : delivered());
+      if (arg.id === options.failing) {
+        pages.delete(arg.id);
+        throw new Error('Content not found');
+      }
+      return { ...page, update: Y.encodeStateAsUpdate(new Y.Doc()), user: { id: 'u1', name: 'Ann' } };
+    },
+    emit(name, payload) {
+      if (name !== 'doc.update' || typeof payload !== 'object' || payload === null || !('docKey' in payload)) return;
+      if (typeof payload.docKey === 'string') log.push(`${isOpen(payload.docKey) ? 'edit' : 'drop'} ${payload.docKey}`);
+    },
+    post() {},
+    close() {},
+  };
+  return {
+    channel: createDocChannel(frame),
+    log,
+    releaseOpens() {
+      for (const release of waiting.splice(0)) release();
+    },
+  };
 }
 
 afterEach(() => {
@@ -183,6 +238,134 @@ describe('frame doc channel', () => {
     await act(delivered);
     expect(seen.state).toEqual({ state: 'failed', message: 'Close the other open fragment to edit this one.' });
     expect(fake.updates()).toHaveLength(0);
+  });
+
+  it('three quick opens: the third succeeds once the cancelled ones are closed', async () => {
+    const parent = cappedParent();
+    const first = new AbortController();
+    const second = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, first.signal).catch(() => {});
+    void parent.channel.open({ ...REQ, id: 'b' }, second.signal).catch(() => {});
+    first.abort();
+    second.abort();
+    const live = await parent.channel.open({ ...REQ, id: 'c' });
+    expect(live.docKey).toBe('data:web:c:en#3');
+    // Refused while both cancelled opens held their slots, then sent once more after both closed.
+    expect(parent.log).toEqual([
+      'open a',
+      'open b',
+      'open c',
+      'close data:web:a:en#1',
+      'close data:web:b:en#2',
+      'open c',
+    ]);
+  });
+
+  it('sends the next open at once on a quick switch', async () => {
+    const parent = cappedParent();
+    const cancel = new AbortController();
+    const cancelled = parent.channel.open({ ...REQ, id: 'a' }, cancel.signal);
+    cancel.abort();
+    const next = parent.channel.open({ ...REQ, id: 'b' });
+    expect(parent.log).toEqual(['open a', 'open b']);
+    const [, opened] = await Promise.allSettled([cancelled, next]);
+    expect(opened).toMatchObject({ status: 'fulfilled', value: { docKey: 'data:web:b:en#2' } });
+    expect(parent.log).toEqual(['open a', 'open b', 'close data:web:a:en#1']);
+  });
+
+  it('sends no retry for an open cancelled while it waited, so the next open gets the slot', async () => {
+    const parent = cappedParent({ holdOpen: true });
+    const page = parent.channel.open({ ...REQ, id: 'p' });
+    parent.releaseOpens();
+    await page;
+    const clickA = new AbortController();
+    const clickB = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, clickA.signal).catch(() => {});
+    clickA.abort();
+    void parent.channel.open({ ...REQ, id: 'b' }, clickB.signal).catch(() => {});
+    await delivered();
+    // b was refused and waits for a to close; the user moves on before a answers.
+    clickB.abort();
+    const last = parent.channel.open({ ...REQ, id: 'c' });
+    await delivered();
+    parent.releaseOpens();
+    await delivered();
+    parent.releaseOpens();
+    expect((await last).docKey).toBe('data:web:c:en#3');
+    expect(parent.log).toEqual(['open p', 'open a', 'open b', 'open c', 'close data:web:a:en#2', 'open c']);
+  });
+
+  it('retries a refused open once a cancelled open failed instead of opening', async () => {
+    const parent = cappedParent({ failing: 'a' });
+    await parent.channel.open({ ...REQ, id: 'p' });
+    const cancel = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, cancel.signal).catch(() => {});
+    cancel.abort();
+    const live = await parent.channel.open({ ...REQ, id: 'c' });
+    expect(live.docKey).toBe('data:web:c:en#3');
+    expect(parent.log).toEqual(['open p', 'open a', 'open c', 'open c']);
+  });
+
+  it('shows the cap message when another open takes the slot a cancelled open freed', async () => {
+    const parent = cappedParent();
+    await parent.channel.open({ ...REQ, id: 'p' });
+    const cancel = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, cancel.signal).catch(() => {});
+    // Refused like the editor's open below, and first in line for the slot once a closes.
+    const rival = parent.channel.open({ ...REQ, id: 'b' });
+    const { seen } = mountLiveDoc(parent.channel, { ...REQ, id: 'c' });
+    cancel.abort();
+    await act(async () => {
+      await rival;
+    });
+    expect(seen.state).toEqual({ state: 'failed', message: 'Close the other open fragment to edit this one.' });
+    // One retry only: c went out exactly twice.
+    expect(parent.log).toEqual(['open p', 'open a', 'open b', 'open c', 'close data:web:a:en#2', 'open b', 'open c']);
+  });
+
+  it('keeps the key of a page the user went back to before its cancelled open answered', async () => {
+    const parent = cappedParent();
+    const leaveA = new AbortController();
+    const leaveB = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, leaveA.signal).catch(() => {});
+    leaveA.abort();
+    void parent.channel.open({ ...REQ, id: 'b' }, leaveB.signal).catch(() => {});
+    leaveB.abort();
+    const back = await parent.channel.open({ ...REQ, id: 'a' });
+    localEdit(back, 'title', 'kept');
+    // Both opens of a got its one key: the cancelled one leaves it to the open that holds it.
+    expect(parent.log).toEqual(['open a', 'open b', 'open a', 'close data:web:b:en#2', 'edit data:web:a:en#1']);
+  });
+
+  it('keeps the key of a live page when a second open of it is cancelled', async () => {
+    const parent = cappedParent();
+    const live = await parent.channel.open({ ...REQ, id: 'a' });
+    const cancel = new AbortController();
+    const second = parent.channel.open({ ...REQ, id: 'a' }, cancel.signal);
+    cancel.abort();
+    expect(
+      await second.then(
+        () => 'opened',
+        (error: Error) => error.name,
+      ),
+    ).toBe('AbortError');
+    localEdit(live, 'title', 'kept');
+    // The second open got the live replica's key: closing it would drop every later edit of the page.
+    expect(parent.log).toEqual(['open a', 'open a', 'edit data:web:a:en#1']);
+  });
+
+  it('fails at once, without a retry, an open refused for another reason while cancelled opens settle', async () => {
+    const parent = cappedParent({ holdOpen: true, failing: 'c' });
+    const cancel = new AbortController();
+    void parent.channel.open({ ...REQ, id: 'a' }, cancel.signal).catch(() => {});
+    cancel.abort();
+    const failed = parent.channel.open({ ...REQ, id: 'c' }).then(
+      () => 'opened',
+      (error: Error) => error.message,
+    );
+    parent.releaseOpens();
+    expect(await Promise.race([failed, delivered().then(() => 'still waiting')])).toBe('Content not found');
+    expect(parent.log).toEqual(['open a', 'open c', 'close data:web:a:en#1']);
   });
 
   it('fails the open with the error the channel gives otherwise', async () => {

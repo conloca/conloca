@@ -1,0 +1,382 @@
+/// <reference lib="dom" />
+/**
+ * Delete, from a row's menu or the entry panel's: the question names the row, and an entry with a version in the page
+ * language and another offers to delete that version alone or the entry in all languages. An entry in one language,
+ * or any entry on a one-language site, goes whole after a plain confirm. (A single-entry collection's form and panel
+ * offer no Delete, and its fallback table's rows keep theirs: data-collection-page and data-panel tests.)
+ */
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
+import type { JsonObject } from '@conloca/content-api';
+import { getContentAPIClient } from '@conloca/content-api-client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { DataCollectionPage } from '../src/components/data/DataCollectionPage.js';
+import { DataOverview } from '../src/components/data/DataOverview.js';
+import type { DataSchemas } from '../src/data-schemas.js';
+import { dropHeldDataValues, hasHeldDataValues } from '../src/live/data-binding.js';
+import { configureUI, type UIConfig } from '../src/ui-config.js';
+import { createFakeDocChannel } from './fake-doc-channel.js';
+import { requiredBio } from './fixtures/typia/host-schemas.js';
+import { setupTestAPI, testApi } from './test-utils.js';
+
+beforeEach(() => {
+  setupTestAPI('/__cms/api', {
+    // The content API takes French files too; the editor's site has only the languages each test gives it.
+    sites: { default: { locales: ['en', 'ka', 'fr'], defaultLocale: 'en' } },
+    globalLocales: ['en', 'ka', 'fr'],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  dropHeldDataValues();
+  testApi?.clear();
+  configureUI({ readOnly: undefined });
+});
+
+const authors: DataSchemas = { authors: requiredBio };
+
+/** The editor's site languages, the first its default. */
+function site(list: string[], more: Partial<UIConfig> = {}) {
+  configureUI({ locales: { list, defaultLocale: list[0] ?? 'en' }, ...more });
+}
+
+/** An author entry with a version in each language of `versions`; returns its id. */
+async function seed(name: string, versions: Record<string, JsonObject>) {
+  const created = await testApi.createContent({
+    kind: 'data',
+    collection: 'authors',
+    type: 'json',
+    name,
+    meta: { title: name },
+    locales: Object.fromEntries(
+      Object.entries(versions).map(([locale, data]) => [locale, { meta: { title: name }, content: { data } }]),
+    ),
+  });
+  if (!created.success || !created.id) throw new Error(`${name} was not created`);
+  return created.id;
+}
+
+/**
+ * The Data page at `path`; returns the router, to read where a move led, and the query client. `gcTime` keeps reads
+ * nothing observes, to tell whether something read them again.
+ */
+function openData(path: string, gcTime = 0) {
+  const router = createMemoryRouter(
+    [
+      { path: '/data', element: <DataOverview dataSchemas={authors} /> },
+      { path: '/data/:collection', element: <DataCollectionPage dataSchemas={authors} /> },
+    ],
+    { initialEntries: [path] },
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY, gcTime } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { router, queryClient };
+}
+
+const params = (router: ReturnType<typeof openData>['router']) => new URLSearchParams(router.state.location.search);
+
+/** The panel, once it shows `text`. */
+async function openPanel(text: RegExp | string) {
+  const panel = await screen.findByTestId('edit-data-dialog');
+  await within(panel).findByText(text);
+  // The panel starts listening for clicks outside it a tick after it opens.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  return panel;
+}
+
+const panelClosed = () => waitFor(() => expect(screen.queryByTestId('edit-data-dialog') === null).toBe(true));
+
+/** Opens Delete from the row menu of the row named `name` and returns the question. */
+async function deleteRow(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `More actions for ${name}` }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  return screen.findByRole('dialog', { name: 'Delete data entry' });
+}
+
+/** Opens Delete from the panel's menu and returns the question. */
+async function deleteInPanel(panel: HTMLElement) {
+  fireEvent.click(within(panel).getByRole('button', { name: 'Entry actions' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  return screen.findByRole('dialog', { name: 'Delete data entry' });
+}
+
+const dialogClosed = () =>
+  waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete data entry' }) === null).toBe(true));
+
+const localesOf = async (id: string) => Object.keys((await testApi.getContent(id))?.locales ?? {});
+
+/** Spies on both kinds of delete request; restored when the test ends. */
+function deleteRequests() {
+  const client = getContentAPIClient();
+  const whole = spyOn(client, 'deleteContent');
+  const version = spyOn(client, 'deleteLocalized');
+  onTestFinished(() => {
+    whole.mockRestore();
+    version.mockRestore();
+  });
+  return { whole, version };
+}
+
+describe('Delete in a row menu', () => {
+  test("offers the page language's version or all languages, and deletes only that version with its own tag", async () => {
+    site(['en', 'ka']);
+    const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    const etag = (await testApi.getLocalized(id, 'ka'))?.localized.etag;
+    const requests = deleteRequests();
+    openData('/data/authors?locale=ka');
+
+    const dialog = await deleteRow('ანა');
+    expect(within(dialog).getByTestId('delete-item-name').textContent).toBe('"ანა"');
+    expect(within(dialog).getByTestId('delete-confirm-message').textContent).toBe(
+      'Delete only the Georgian version, or this entry in all languages?',
+    );
+    expect(within(dialog).getByRole('button', { name: 'Delete in all languages' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Georgian version' }));
+
+    await dialogClosed();
+    expect(requests.version).toHaveBeenCalledWith({ id, locale: 'ka', etag });
+    expect(await localesOf(id)).toEqual(['en']);
+    // The row stays, read in English now, marked as not in Georgian.
+    const row = (await screen.findByRole('button', { name: 'Anna' })).closest('tr');
+    expect(row && within(row).getByText('Not in Georgian yet')).toBeTruthy();
+  });
+
+  test('deletes the entry in all languages', async () => {
+    site(['en', 'ka']);
+    await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    await seed('bob', { en: { name: 'Bob' } });
+    openData('/data/authors?locale=ka');
+
+    const dialog = await deleteRow('ანა');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete in all languages' }));
+
+    await dialogClosed();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'ანა' }) === null).toBe(true));
+    expect(Array.from(testApi.listAllContent({ kind: 'data' })).map((entry) => entry.id)).toHaveLength(1);
+  });
+
+  test.each([
+    ['Delete Georgian version', ['en']],
+    ['Delete in all languages', []],
+  ])('%s deletes what is there now, though the list read an older version', async (choice, left) => {
+    site(['en', 'ka']);
+    const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    openData('/data/authors?locale=ka');
+    const dialog = await deleteRow('ანა');
+    // Someone edits the Georgian version after the page read the list, as live typing does.
+    const etag = (await testApi.getLocalized(id, 'ka'))?.localized.etag ?? '';
+    await testApi.updateLocalized({ id, locale: 'ka', data: { content: { data: { name: 'ანი' } } }, etag });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual(left);
+  });
+
+  test.each([
+    [
+      'Delete Georgian version',
+      async (id: string) => {
+        const etag = (await testApi.getLocalized(id, 'ka'))?.localized.etag ?? '';
+        await testApi.deleteLocalized({ id, locale: 'ka', etag });
+      },
+    ],
+    ['Delete in all languages', async () => testApi.clear()],
+  ])(
+    '%s of what someone deleted meanwhile closes quietly, and the table catches up',
+    async (choice, deleteElsewhere) => {
+      site(['en', 'ka']);
+      const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+      const requests = deleteRequests();
+      openData('/data/authors?locale=ka');
+      const dialog = await deleteRow('ანა');
+      await deleteElsewhere(id);
+
+      fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+
+      await dialogClosed();
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'ანა' }) === null).toBe(true));
+      expect(requests.whole).not.toHaveBeenCalled();
+      expect(requests.version).not.toHaveBeenCalled();
+    },
+  );
+
+  test('says an entry with versions only in other languages goes in all of them', async () => {
+    site(['en', 'ka']);
+    const id = await seed('anna', { en: { name: 'Anna' }, fr: { name: 'Anne' } });
+    openData('/data/authors?locale=ka');
+
+    const dialog = await deleteRow('Anna');
+    expect(within(dialog).queryByRole('button', { name: /version$/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete in all languages' }));
+
+    await dialogClosed();
+    expect(await testApi.getContent(id)).toBeNull();
+  });
+
+  test.each([
+    ['an entry in one language', ['en', 'ka'], { en: { name: 'Anna' } }],
+    ['an entry on a one-language site', ['en'], { en: { name: 'Anna' }, ka: { name: 'ანა' } }],
+  ])('deletes %s whole after a plain confirm', async (_case, languages, versions) => {
+    site(languages);
+    const id = await seed('anna', versions);
+    openData('/data/authors');
+
+    const dialog = await deleteRow('Anna');
+    expect(within(dialog).queryByRole('button', { name: /version$|all languages$/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Delete' }));
+
+    await dialogClosed();
+    expect(await testApi.getContent(id)).toBeNull();
+  });
+
+  test('says why when the delete is refused, keeping the question open', async () => {
+    site(['en']);
+    const id = await seed('anna', { en: { name: 'Anna' } });
+    const refused = spyOn(getContentAPIClient(), 'deleteContent').mockResolvedValue({
+      success: false,
+      reason: 'delete_error',
+      error: new Error('The store is read-only'),
+    });
+    onTestFinished(() => refused.mockRestore());
+    openData('/data/authors');
+
+    const dialog = await deleteRow('Anna');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Delete' }));
+
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('The store is read-only');
+    expect(screen.getByRole('dialog', { name: 'Delete data entry' })).toBeTruthy();
+    expect(await localesOf(id)).toEqual(['en']);
+  });
+
+  test('says an entry that changed during the delete changed just now, and a second confirm deletes it', async () => {
+    site(['en']);
+    const id = await seed('anna', { en: { name: 'Anna' } });
+    // Someone's change lands between the read of the version and the delete.
+    const stale = spyOn(getContentAPIClient(), 'deleteContent').mockResolvedValueOnce({
+      success: false,
+      reason: 'stale_write',
+    });
+    onTestFinished(() => stale.mockRestore());
+    openData('/data/authors');
+
+    const dialog = await deleteRow('Anna');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Delete' }));
+
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toBe('This entry changed just now. Confirm Delete again to delete it as it is now.');
+    expect(within(alert).queryByRole('button', { name: 'Reload' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Delete' }));
+    await dialogClosed();
+    expect(await testApi.getContent(id)).toBeNull();
+  });
+});
+
+describe('Delete in the panel menu', () => {
+  test('deletes the page-language version and stays on the entry, closing its doc and reading it no more', async () => {
+    const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    const fake = createFakeDocChannel({ data: { name: 'ანა' } });
+    site(['en', 'ka'], { docChannel: fake.channel, siteId: 'web' });
+    const { router, queryClient } = openData(`/data/authors?entry=${id}&locale=ka`, Number.POSITIVE_INFINITY);
+    const panel = await openPanel(/^Name/);
+    fireEvent.change(await within(panel).findByLabelText(/^Name/), { target: { value: '' } });
+    await within(panel).findByText('Not saved: fix Name');
+    expect(hasHeldDataValues()).toBe(true);
+    const sent = fake.updates().length;
+
+    const dialog = await deleteInPanel(panel);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Georgian version' }));
+
+    expect(await within(panel).findByText('No Georgian version yet')).toBeTruthy();
+    expect(await localesOf(id)).toEqual(['en']);
+    expect(params(router).get('entry')).toBe(id);
+    expect(params(router).get('locale')).toBe('ka');
+    expect(hasHeldDataValues()).toBe(false);
+    expect(fake.closes().some((docKey) => docKey.startsWith(`data:web:${id}:ka`))).toBe(true);
+    // Nothing reads the Georgian version again, so nothing takes it for an entry deleted elsewhere.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(queryClient.getQueryCache().find({ queryKey: ['content', id, 'ka'], exact: true })).toBeUndefined();
+    expect(within(panel).queryByText('This entry was deleted or renamed outside the editor')).toBeNull();
+    expect(fake.updates()).toHaveLength(sent);
+    // The entry is still there to delete in English.
+    fireEvent.click(within(panel).getByRole('button', { name: 'Entry actions' }));
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+  });
+
+  test('keeps the deleted version out of the panel when a list read before the delete lands after it', async () => {
+    site(['en', 'ka']);
+    const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    const client = getContentAPIClient();
+    const deleteVersion = client.deleteLocalized.bind(client);
+    const answer = Promise.withResolvers<void>();
+    const request = spyOn(client, 'deleteLocalized').mockImplementation(async (input) => {
+      await answer.promise;
+      return deleteVersion(input);
+    });
+    onTestFinished(() => request.mockRestore());
+    const { queryClient } = openData(`/data/authors?entry=${id}&locale=ka`);
+    const panel = await openPanel(/^Name/);
+    const dialog = await deleteInPanel(panel);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Georgian version' }));
+
+    // The list reloads meanwhile, and its answer, read before the delete, still holds the Georgian version.
+    const getData = client.getData.bind(client);
+    const listed = Promise.withResolvers<void>();
+    const list = spyOn(client, 'getData').mockImplementation(async (collection) => {
+      const read = await getData(collection);
+      await listed.promise;
+      return read;
+    });
+    onTestFinished(() => list.mockRestore());
+    const reloaded = queryClient.refetchQueries({ queryKey: ['data'] });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    await act(async () => answer.resolve());
+    expect(await within(panel).findByText('No Georgian version yet')).toBeTruthy();
+    await act(async () => listed.resolve());
+    await act(() => reloaded);
+
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(panel).getByText('No Georgian version yet')).toBeTruthy();
+    expect(within(panel).queryByText('This entry was deleted or renamed outside the editor')).toBeNull();
+  });
+
+  test('deletes the entry in all languages and closes', async () => {
+    site(['en', 'ka']);
+    const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+    const { router } = openData(`/data/authors?entry=${id}&locale=ka`);
+    const panel = await openPanel(/^Name/);
+
+    const dialog = await deleteInPanel(panel);
+    expect(within(dialog).getByTestId('delete-item-name').textContent).toBe('"ანა"');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete in all languages' }));
+
+    await panelClosed();
+    expect(params(router).get('entry')).toBeNull();
+    expect(await testApi.getContent(id)).toBeNull();
+  });
+
+  test('deletes an entry it just created before the list has it, with its current tag', async () => {
+    openData('/data?new=authors');
+    const panel = await openPanel(/^Name/);
+    fireEvent.change(within(panel).getByLabelText(/^Name/), { target: { value: 'John Doe' } });
+    // The list does not answer again.
+    const getData = spyOn(getContentAPIClient(), 'getData').mockImplementation(() => new Promise(() => {}));
+    onTestFinished(() => getData.mockRestore());
+    fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
+    const created = await openPanel('ID: john-doe');
+
+    const dialog = await deleteInPanel(created);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm Delete' }));
+
+    await panelClosed();
+    expect(Array.from(testApi.listAllContent({ kind: 'data' }))).toEqual([]);
+  });
+});

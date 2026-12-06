@@ -3,6 +3,9 @@ import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { $ } from 'bun';
+import { readCliManifest } from '../src/lib/project-template.js';
+
+const VERSION = (await readCliManifest()).version;
 
 describe('Conloca CLI', () => {
   test('shows help when no arguments provided', async () => {
@@ -204,6 +207,42 @@ describe('Conloca CLI', () => {
 
       // init is now for the second site, not a step the first one depends on.
       expect(result.stdout.toString()).not.toContain('conloca init . <site-name>` to create content directory');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('astro setup writes the starter files on a site on the Conloca release this CLI pins', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'conloca-setup-current-'));
+    try {
+      await Bun.write(join(dir, 'package.json'), JSON.stringify({ dependencies: { '@conloca/astro-cms': VERSION } }));
+      const result = await $`./dist/conloca.js astro setup ${dir}`
+        .cwd(`${import.meta.dir}/..`)
+        .quiet()
+        .nothrow();
+      expect(result.exitCode).toBe(0);
+      expect(await readFile(join(dir, 'src', 'schemas', 'data.ts'), 'utf-8')).toContain('defineDataSchema');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('astro setup asks a site on an older Conloca release to upgrade, and writes nothing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'conloca-setup-older-'));
+    try {
+      await Bun.write(join(dir, 'package.json'), JSON.stringify({ dependencies: { '@conloca/astro-cms': '^0.2.1' } }));
+      const result = await $`./dist/conloca.js astro setup ${dir}`
+        .cwd(`${import.meta.dir}/..`)
+        .quiet()
+        .nothrow();
+      expect(result.exitCode).toBe(1);
+      const stderr = result.stderr.toString();
+      expect(stderr).toContain(
+        `this site's @conloca packages (@conloca/astro-cms 0.2.1) are older than the versions this CLI (${VERSION}) pins: upgrade them first`,
+      );
+      expect(stderr).toContain(`npx @conloca/cli@${VERSION} upgrade`);
+      expect(stderr).toContain(`npx @conloca/cli@${VERSION} astro setup`);
+      expect(await readdir(dir)).toEqual(['package.json']);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

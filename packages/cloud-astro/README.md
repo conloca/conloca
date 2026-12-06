@@ -190,8 +190,10 @@ still opens in this release and stops opening in the next.
 file), which the workspace editor offers when a site has no Conloca pages yet; they are public with the deploy, like the
 pages themselves.
 
-`/_conloca/editor/data-schemas.json` publishes the JSON schema of each `dataSchemas` collection, the metadata the
-editor's entry forms already use, so agents can write data entries that match.
+`/_conloca/editor/data-schemas.json` publishes `{ collections, hints }`: under `collections` the JSON schema of each
+`dataSchemas` collection, the metadata the editor's entry forms already use, so agents can write data entries that
+match; under `hints` each collection's `label`, `single`, `titleField` and `columns`, when it has any. Both are public
+with the deploy.
 
 ### CI example (GitHub Actions)
 

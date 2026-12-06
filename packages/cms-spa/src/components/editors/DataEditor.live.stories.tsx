@@ -9,7 +9,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { type ComponentProps, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { requiredBio } from '../../../test/fixtures/typia/host-schemas.js';
@@ -61,7 +61,7 @@ function holdCreate(): Promise<{ id: string; etag: string }> {
   return promise;
 }
 
-function DataEditorRoute({ id, onDelete }: Pick<ComponentProps<typeof DataEditor>, 'id' | 'onDelete'>) {
+function DataEditorRoute({ id }: Pick<ComponentProps<typeof DataEditor>, 'id'>) {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   // The live leave guard needs a data router.
   const [router] = useState(() =>
@@ -71,12 +71,11 @@ function DataEditorRoute({ id, onDelete }: Pick<ComponentProps<typeof DataEditor
         element: (
           <DataEditor
             id={id}
-            collection="authors"
-            initialLocale="en"
+            locale="en"
             existingLocales={['en']}
             schema={requiredBio}
+            title="Anna"
             create={holdCreate}
-            onDelete={onDelete}
           />
         ),
       },
@@ -128,45 +127,43 @@ export const AvatarsOnePerPerson: Story = {
   },
 };
 
-/** The first Save creates the entry; typing during the create lands in its doc, and there is no Save after it. */
+/** The row over the form shows only while it holds something: here, while someone else is on the entry. */
+export const ToolbarOnlyWhileSomeoneElseIsOn: Story = {
+  args: { id: 'anna' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByLabelText(/^Name/);
+    const docKey = openDocKey('anna');
+    live.channel.receive('presence.peers', { docKey, peers: [peer(2, 'u2', 'Maria Lopez')] });
+    const toolbar = (await canvas.findByRole('list', { name: 'People on this page' })).parentElement;
+    await expect(toolbar).toBeVisible();
+    live.channel.receive('presence.peers', { docKey, peers: [] });
+    await waitFor(() => expect(canvas.queryByRole('list', { name: 'People on this page' })).toBeNull());
+    await expect(toolbar).not.toBeVisible();
+  },
+};
+
+/** Create creates the entry; typing during the create lands in its doc, and there is no Save after it. */
 export const NewEntryGoesLiveOnceCreated: Story = {
   args: { id: '' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const name = await canvas.findByLabelText(/^Name/);
     await userEvent.type(name, 'Bo');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
-    // While the create is in flight Save keeps its name and says it is working.
-    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-busy', 'true');
+    await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+    // While the create is in flight Create keeps its name and says it is working.
+    await expect(canvas.getByRole('button', { name: 'Create' })).toHaveAttribute('aria-busy', 'true');
     await userEvent.type(canvas.getByLabelText(/^Name/), 'b');
     finishCreate({ id: 'new-1', etag: 'e1' });
-    await waitFor(() => expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull());
+    await waitFor(() => expect(canvas.queryByRole('button', { name: /^(Save|Create)$/ })).toBeNull());
     await waitFor(() => expect(serializeDoc(live.parent(openDocKey('new-1'))).data).toMatchObject({ name: 'Bob' }));
     await expect(canvas.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Bob');
   },
 };
 
-/** Delete asks first: Cancel keeps the entry, and only the dialog's Delete removes it. */
-export const DeleteAsks: Story = {
-  args: { id: 'anna', onDelete: fn(async () => undefined) },
-  play: async ({ args, canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByLabelText(/^Name/);
-    await userEvent.click(canvas.getByRole('button', { name: 'Delete' }));
-    const dialog = await within(document.body).findByRole('dialog', { name: 'Delete data entry' });
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(within(document.body).queryByRole('dialog')).toBeNull());
-    await expect(args.onDelete).not.toHaveBeenCalled();
-    await userEvent.click(canvas.getByRole('button', { name: 'Delete' }));
-    const again = await within(document.body).findByRole('dialog', { name: 'Delete data entry' });
-    await userEvent.click(within(again).getByRole('button', { name: 'Confirm Delete' }));
-    await waitFor(() => expect(args.onDelete).toHaveBeenCalledTimes(1));
-  },
-};
-
 /**
- * While the entry's doc opens, the editor shows its real locale row with the form's fields as skeletons under it and
- * no loading copy, then the form replaces them.
+ * While the entry's doc opens, the editor shows the form's fields as skeletons and no loading copy, then the form
+ * replaces them where they stood.
  */
 export const LoadingShowsTheFormSkeleton: Story = {
   args: { id: 'anna' },
@@ -183,12 +180,13 @@ export const LoadingShowsTheFormSkeleton: Story = {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText('Loading data')).toHaveAttribute('role', 'status');
     await expect(canvasElement.querySelectorAll('[aria-busy="true"] [data-slot="skeleton"]')).toHaveLength(8);
-    const row = canvas.getByText('Locale:').parentElement;
-    if (!row) throw new Error('No locale row.');
-    const rowWhileLoading = row.getBoundingClientRect();
+    const skeleton = canvasElement.querySelector('[aria-busy="true"]');
+    if (!skeleton) throw new Error('No form skeleton.');
+    const topWhileLoading = skeleton.getBoundingClientRect().top;
     live.releaseOpens();
-    await expect(await canvas.findByDisplayValue('Anna')).toBeVisible();
+    const name = await canvas.findByDisplayValue('Anna');
+    await expect(name).toBeVisible();
     await expect(canvasElement.querySelector('[aria-busy="true"]')).toBeNull();
-    await expect(row.getBoundingClientRect()).toEqual(rowWhileLoading);
+    await expect(name.closest('fieldset')?.getBoundingClientRect().top).toBe(topWhileLoading);
   },
 };

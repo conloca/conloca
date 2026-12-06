@@ -31,6 +31,25 @@ describe('contentFailureMessage', () => {
     );
   });
 
+  it('says a busy or too-large refusal in words, never its status line', () => {
+    expect(contentFailureMessage({ reason: 'busy', error: '503 the branch is busy' }, 'fallback')).toBe(
+      'Too many large pages are open on this branch. Try again in a moment.',
+    );
+    expect(contentFailureMessage({ reason: 'page_too_large', error: '413 page-too-large' }, 'fallback')).toBe(
+      'This is too large to save. Remove some content, then try again.',
+    );
+  });
+
+  it('tells a file another entry has in that language from a language the entry already has', () => {
+    const exists = 'data/authors/ana.ka.json already exists';
+    expect(contentFailureMessage({ reason: 'locale_exists', existingId: 'data-ana-ka', error: exists }, 'x')).toBe(
+      'Another entry already uses this name in this language.',
+    );
+    expect(contentFailureMessage({ reason: 'locale_exists', error: 'Content ana already has locale ka' }, 'x')).toBe(
+      'A version in this language already exists under this name.',
+    );
+  });
+
   it('falls back to the server message for the generic failure codes', () => {
     expect(contentFailureMessage({ reason: 'write_error', error: 'disk on fire' }, 'fallback')).toBe('disk on fire');
     expect(contentFailureMessage({ reason: 'delete_error', error: 'disk is read-only' }, 'fallback')).toBe(

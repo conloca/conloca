@@ -3,8 +3,10 @@ import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { $ } from 'bun';
+import { readCliManifest } from '../src/lib/project-template.js';
 
 const CLI = join(import.meta.dir, '..', 'dist', 'conloca.js');
+const VERSION = (await readCliManifest()).version;
 
 const SITE_DATA = { siteName: 'Corner Bakery', contactEmail: 'hello@example.com' };
 const NEW_DATA = { siteName: 'Corner Bakery', contactEmail: 'orders@example.com' };
@@ -114,16 +116,43 @@ describe('conloca data create on a site made with conloca create', () => {
     expect(result.stderr.toString()).not.toContain('declares no data collection');
     const entry = await readEntry(dir, 'settings', 'site');
     expect(entry.data).toEqual(SITE_DATA);
-    expect(entry.meta.title).toBe('site');
+    expect(entry.meta.title).toBe('Corner Bakery');
 
+    // settings holds one entry, so the second goes to a list collection.
+    await writeFile(join(dir, 'author.json'), JSON.stringify({ name: 'Ana Baker', bio: 'Bakes the bread' }));
     const json =
-      await $`${CLI} data create settings ${dir} --name other --title Other --data ${join(dir, 'site.json')} --json`.quiet();
+      await $`${CLI} data create authors ${dir} --name ana --title Ana --data ${join(dir, 'author.json')} --json`.quiet();
     const report = JSON.parse(json.stdout.toString());
     expect(report).toMatchObject({ ok: true, id: expect.stringMatching(/^vx-/) });
-    expect(report.path).toEndWith(join('content', 'data', 'settings', 'other.en.json'));
+    expect(report.path).toEndWith(join('content', 'data', 'authors', 'ana.en.json'));
     expect(report).not.toHaveProperty('wired');
     expect(report).not.toHaveProperty('command');
-    expect((await readEntry(dir, 'settings', 'other')).meta.title).toBe('Other');
+    expect((await readEntry(dir, 'authors', 'ana')).meta.title).toBe('Ana');
+  });
+
+  test('titles the entry from its data, else from its name', async () => {
+    const dir = await makeCreatedSite();
+    await writeFile(join(dir, 'ana.json'), JSON.stringify({ name: 'Ana' }));
+    await writeFile(join(dir, 'count.json'), JSON.stringify({ count: 3 }));
+    await $`${CLI} data create authors ${dir} --name ana --data ${join(dir, 'ana.json')}`.quiet();
+    await $`${CLI} data create authors ${dir} --name counted --data ${join(dir, 'count.json')}`.quiet();
+    expect((await readEntry(dir, 'authors', 'ana')).meta.title).toBe('Ana');
+    expect((await readEntry(dir, 'authors', 'counted')).meta.title).toBe('counted');
+  });
+
+  test('trims the stored title and cuts it to 120 characters, given or read from the data', async () => {
+    const dir = await makeCreatedSite();
+    await writeFile(join(dir, 'long.json'), JSON.stringify({ name: 'b'.repeat(150) }));
+    await $`${CLI} data create authors ${dir} --name given --title ${`  ${'a'.repeat(130)}`} --data ${join(dir, 'long.json')}`.quiet();
+    await $`${CLI} data create authors ${dir} --name derived --data ${join(dir, 'long.json')}`.quiet();
+    expect((await readEntry(dir, 'authors', 'given')).meta.title).toBe('a'.repeat(120));
+    expect((await readEntry(dir, 'authors', 'derived')).meta.title).toBe('b'.repeat(120));
+  });
+
+  test('titles the entry from its data when --title is blank', async () => {
+    const dir = await makeCreatedSite();
+    await $`${CLI} data create settings ${dir} --name site --title ${'   '} --data ${join(dir, 'site.json')}`.quiet();
+    expect((await readEntry(dir, 'settings', 'site')).meta.title).toBe('Corner Bakery');
   });
 
   test('reads --data - from stdin', async () => {
@@ -160,7 +189,9 @@ describe('conloca data create on a site made with conloca create', () => {
     const result = await $`${CLI} data create menus ${dir} --name lunch --data ${join(dir, 'site.json')}`.quiet();
     expect(result.exitCode).toBe(0);
     expect(result.stderr.toString()).toContain(
-      'Warning: src/schemas/data.ts declares no data collection "menus", so the build fails on this entry.',
+      'Warning: src/schemas/data.ts declares no data collection "menus", so the build fails on this entry. ' +
+        'Add a type for it and a defineDataSchema entry to dataSchemas ' +
+        '(single: true for a shared thing such as a header or contact details).',
     );
     expect((await readEntry(dir, 'menus', 'lunch')).data).toEqual(SITE_DATA);
   });
@@ -180,6 +211,32 @@ describe('conloca data create on a connected site without data schemas', () => {
     expect(report.command).toMatch(/^npm install '@ttsc\/unplugin@/);
     expect((await readEntry(dir, 'settings', 'site')).data).toEqual(SITE_DATA);
     expect(await readFile(join(dir, 'astro.config.mjs'), 'utf-8')).toContain("schemasPath: './src/schemas/data.ts'");
+  });
+
+  test('writes the starter schemas on a site on the Conloca release this CLI pins', async () => {
+    const manifest = { name: 'site', dependencies: { '@conloca/astro-cms': VERSION, astro: '^7.3.1' } };
+    const dir = await makeConnectedSite({ ...CONNECTED, 'package.json': JSON.stringify(manifest) });
+    const result =
+      await $`${CLI} data create settings ${dir} --name site --data ${join(dir, 'site.json')} --no-install --json`.quiet();
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(join(dir, 'src', 'schemas', 'data.ts'), 'utf-8')).toContain('defineDataSchema');
+    expect((await readEntry(dir, 'settings', 'site')).data).toEqual(SITE_DATA);
+  });
+
+  test('a site on an older Conloca release is asked to upgrade, and nothing is written', async () => {
+    const manifest = { name: 'site', dependencies: { '@conloca/astro-cms': '^0.2.1', astro: '^7.3.1' } };
+    const dir = await makeConnectedSite({ ...CONNECTED, 'package.json': JSON.stringify(manifest) });
+    const result = await $`${CLI} data create settings ${dir} --name site --data ${join(dir, 'site.json')} --no-install`
+      .quiet()
+      .nothrow();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(
+      `this site's @conloca packages (@conloca/astro-cms 0.2.1) are older than the versions this CLI (${VERSION}) pins: upgrade them first`,
+    );
+    expect(result.stderr.toString()).toContain(`npx @conloca/cli@${VERSION} upgrade`);
+    expect(await exists(join(dir, 'src', 'schemas'))).toBe(false);
+    expect(await exists(join(dir, 'content', 'data'))).toBe(false);
+    expect(await readFile(join(dir, 'astro.config.mjs'), 'utf-8')).toBe(CONNECTED_CONFIG);
   });
 
   test('a config it cannot edit stops before writing the entry', async () => {
@@ -203,7 +260,8 @@ describe('conloca data update', () => {
     expect(report.path).toEndWith(join('content', 'data', 'settings', 'site.en.json'));
     const entry = await readEntry(dir, 'settings', 'site');
     expect(entry.data).toEqual(NEW_DATA);
-    expect(entry.meta.title).toBe('site');
+    // Kept as create titled it: an update without --title leaves the title alone.
+    expect(entry.meta.title).toBe('Corner Bakery');
   });
 
   test('finds the entry by id too', async () => {
@@ -216,6 +274,25 @@ describe('conloca data update', () => {
     const entry = await readEntry(dir, 'settings', 'site');
     expect(entry.data).toEqual(NEW_DATA);
     expect(entry.meta.title).toBe('Site');
+  });
+
+  test('trims a new --title and cuts it to 120 characters', async () => {
+    const { dir } = await makeSiteWithEntry();
+    const title = `  ${'a'.repeat(130)}`;
+    await $`${CLI} data update settings site ${dir} --data ${join(dir, 'new.json')} --title ${title}`.quiet();
+    expect((await readEntry(dir, 'settings', 'site')).meta.title).toBe('a'.repeat(120));
+  });
+
+  test('refuses a blank --title, changing nothing', async () => {
+    const { dir } = await makeSiteWithEntry();
+    const result = await $`${CLI} data update settings site ${dir} --data ${join(dir, 'new.json')} --title ${'  '}`
+      .quiet()
+      .nothrow();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain('--title is blank');
+    const entry = await readEntry(dir, 'settings', 'site');
+    expect(entry.data).toEqual(SITE_DATA);
+    expect(entry.meta.title).toBe('Corner Bakery');
   });
 
   test('refuses an entry of another collection', async () => {

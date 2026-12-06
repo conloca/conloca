@@ -1,6 +1,6 @@
 import { type ContentMeta, type ContentMetaPatch, metaString } from '@conloca/content-api-client';
 
-/** The editable fields a properties dialog shows for a fragment or data entry. */
+/** The editable fields a fragment's properties dialog shows. */
 export interface EditableEntryMeta {
   title: string;
   description?: string;

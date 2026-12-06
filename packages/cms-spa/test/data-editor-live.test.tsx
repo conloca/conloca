@@ -3,13 +3,14 @@
  * The data editor bound to its entry's shared doc: every valid change is written as it is typed, so there is no Save,
  * and a refetch of the stored entry never puts old values back over what the user typed.
  */
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { serializeDoc } from '@conloca/content-api/ydoc';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { DataOverview } from '../src/components/data/DataOverview.js';
 import { DataEditor } from '../src/components/editors/DataEditor.js';
-import { setDataSchemas } from '../src/data-schemas.js';
+import type { DataSchemas } from '../src/data-schemas.js';
 import type { DraftToolsHost } from '../src/draft-tools.js';
 import {
   type EditorFlushResult,
@@ -23,7 +24,7 @@ import { dropHeldDataValues, hasHeldDataValues } from '../src/live/data-binding.
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannelOptions } from './fake-doc-channel.js';
 import { requiredBio } from './fixtures/typia/host-schemas.js';
-import { pressOption, renderAppWithDataRouter, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { setupTestAPI, testApi } from './test-utils.js';
 
 beforeEach(() => {
   setupTestAPI('/__cms/api', {
@@ -62,13 +63,11 @@ function renderEditor(
   schema: HostSchema | null = requiredBio,
   create: () => Promise<{ id?: string; etag?: string }> = async () => ({}),
   options: FakeDocChannelOptions = {},
-  tools?: DraftToolsHost,
 ) {
   const fake = createFakeDocChannel({ data: { name: 'Anna' } }, options);
   configureUI({
     docChannel: fake.channel,
     locales: { list: ['en', 'de'], defaultLocale: 'en' },
-    ...(tools && { draftTools: tools, siteId: 'web' }),
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // oxlint-disable-next-line no-underscore-dangle -- the browser global invalidateEditorQueries reads.
@@ -84,14 +83,7 @@ function renderEditor(
     {
       path: '/',
       element: (
-        <DataEditor
-          id={id}
-          collection="authors"
-          initialLocale="en"
-          existingLocales={['en', 'de']}
-          schema={schema}
-          create={create}
-        />
+        <DataEditor id={id} locale="en" existingLocales={['en', 'de']} schema={schema} title="Anna" create={create} />
       ),
     },
     { path: '/elsewhere', element: <p>elsewhere</p> },
@@ -102,6 +94,16 @@ function renderEditor(
     </QueryClientProvider>,
   );
   return { fake, opens, router };
+}
+
+/** What a site bundle built before the generated contract exports; the editor gets it unchecked by the types. */
+const outdatedSchema: HostSchema = JSON.parse('{"shape":{"name":{"type":"string"}}}');
+
+/** Waits for the screen of an entry that has no form: the outdated-schema notice, or the no-schema sentence. */
+function findFormless(schema: HostSchema | null, scope: Pick<typeof screen, 'findByTestId' | 'findByText'> = screen) {
+  return schema
+    ? scope.findByTestId('schema-form-outdated-schema')
+    : scope.findByText("The site's code needs to describe this collection before it can be edited here.");
 }
 
 /** Types Bo, saves, and types Bob while the create runs; the create then stores the entry. */
@@ -115,7 +117,7 @@ async function typeDuringCreate(options: FakeDocChannelOptions) {
   };
   const view = renderEditor('', requiredBio, create, options);
   fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Bo' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bob' } });
   await act(async () => created.resolve());
   await waitFor(() => expect(id).not.toBe(''));
@@ -144,10 +146,10 @@ describe('the data editor on a shared doc', () => {
     expect(screen.queryByRole('button', { name: /Save/ })).toBeNull();
   });
 
-  test('keeps the create path with a Save button for a new entry', async () => {
+  test('keeps the create path with a Create button for a new entry', async () => {
     const { opens } = renderEditor('');
     await screen.findByLabelText(/^Name/);
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDefined();
     expect(opens).toEqual([]);
   });
 
@@ -155,7 +157,7 @@ describe('the data editor on a shared doc', () => {
     const created = Promise.withResolvers<{ id: string; etag: string }>();
     const { fake, opens } = renderEditor('', requiredBio, () => created.promise);
     fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Bo' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Bob' } });
     await act(async () => created.resolve({ id: 'new-1', etag: 'e1' }));
     await screen.findByLabelText(/^Name/);
@@ -202,42 +204,6 @@ describe('the data editor on a shared doc', () => {
     expect(serializeDoc(fake.parent(docKey)).data).toMatchObject({ name: 'Bob' });
   });
 
-  test('discards the locale it shows from its draft menu after a locale switch', async () => {
-    const discardPage = mock(async () => ({ ok: true as const }));
-    const id = await createAuthor();
-    renderEditor(id, requiredBio, undefined, {}, draftTools(discardPage));
-    await screen.findByLabelText(/^Name/);
-    fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    pressOption(await screen.findByTestId('locale-option-de'));
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('de'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Page draft' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Discard changes' }));
-    await waitFor(() => expect(discardPage).toHaveBeenCalledWith({ site: 'web', id, locale: 'de' }));
-  });
-
-  test('asks before a locale switch drops values held invalid', async () => {
-    const id = await createAuthor();
-    const { fake, opens } = renderEditor(id);
-    fireEvent.change(await screen.findByLabelText(/^Email/), { target: { value: 'not-an-email' } });
-    fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    pressOption(await screen.findByTestId('locale-option-de'));
-    const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.textContent).toContain('email');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(screen.getByLabelText<HTMLInputElement>(/^Email/).value).toBe('not-an-email');
-    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toContain('en');
-    expect(opens).toEqual([`${id}:en`]);
-    fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    pressOption(await screen.findByTestId('locale-option-de'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Drop them and switch' }));
-    await screen.findByLabelText(/^Email/);
-    expect(opens).toEqual([`${id}:en`, `${id}:de`]);
-    expect(hasHeldDataValues()).toBe(false);
-    // The channel lets go too: flush answers ok and the leave guard stops asking.
-    expect(fake.channel.held()).toBeNull();
-  });
-
   test('drops held values only once the user leaves anyway', async () => {
     const id = await createAuthor();
     const { fake, router } = renderEditor(id);
@@ -255,19 +221,55 @@ describe('the data editor on a shared doc', () => {
     expect(hasHeldDataValues()).toBe(false);
   });
 
-  const unsynced = { connection: 'connected', pending: true, persisted: false, readOnly: null } as const;
-
-  test('asks before leaving unsynced work from the no-schema screen too', async () => {
+  test('says once which value is held when Sync and continue cannot sync it', async () => {
     const id = await createAuthor();
-    const { fake, router } = renderEditor(id, null);
-    await screen.findByText('No Schema Defined');
+    const { fake, router } = renderEditor(id);
     act(() => {
-      fake.channel.receive('live.status', unsynced);
+      fake.channel.receive('live.status', { connection: 'connected', pending: false, persisted: true, readOnly: null });
     });
+    fireEvent.change(await screen.findByLabelText(/^Email/), { target: { value: 'not-an-email' } });
     await act(() => router.navigate('/elsewhere'));
     await screen.findByText('Changes not synced yet');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sync and continue' })).toBeEnabled());
+    expect(screen.getAllByText("Email isn't valid yet, so it hasn't been saved.")).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(router.state.location.pathname).toBe('/');
   });
+
+  const unsynced = { connection: 'connected', pending: true, persisted: false, readOnly: null } as const;
+
+  const formless = [
+    ['no schema', null],
+    ['an outdated schema', outdatedSchema],
+  ] as const;
+
+  test.each(formless)('opens no shared doc for an entry whose collection has %s', async (_what, schema) => {
+    const id = await createAuthor();
+    const { opens } = renderEditor(id, schema);
+
+    await findFormless(schema);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(opens).toEqual([]);
+  });
+
+  test.each(formless)(
+    'asks before leaving unsynced work from the screen of an entry whose collection has %s too',
+    async (_what, schema) => {
+      const id = await createAuthor();
+      const { fake, router } = renderEditor(id, schema);
+      await findFormless(schema);
+      act(() => {
+        fake.channel.receive('live.status', unsynced);
+      });
+      await act(() => router.navigate('/elsewhere'));
+      await screen.findByText('Changes not synced yet');
+      expect(router.state.location.pathname).toBe('/');
+    },
+  );
 
   test('a new entry leaves without the live question', async () => {
     const { fake, router } = renderEditor('');
@@ -294,25 +296,6 @@ describe('the data editor on a shared doc', () => {
   });
 });
 
-describe('the data editor saving with Save', () => {
-  // The legacy element router, which `AppRoutes` and the plain test harness use, offers no blocker.
-  test('opens under a router without data APIs', async () => {
-    const id = await createAuthor();
-    renderWithProviders(
-      <DataEditor
-        id={id}
-        collection="authors"
-        initialLocale="en"
-        existingLocales={['en', 'de']}
-        schema={requiredBio}
-      />,
-      undefined,
-      false,
-    );
-    expect(await screen.findByRole('button', { name: 'Save' })).toBeDefined();
-  });
-});
-
 function draftTools(discardPage: DraftToolsHost['discardPage']): DraftToolsHost {
   return {
     listConflicts: async () => [],
@@ -324,53 +307,70 @@ function draftTools(discardPage: DraftToolsHost['discardPage']): DraftToolsHost 
   };
 }
 
-/** The app's own routes at `/data`, with the editor of entry `id` opened from its card; returns the Name field. */
-async function openFromList(id: string) {
-  renderAppWithDataRouter(['/data'], undefined, false);
-  fireEvent.click(await screen.findByTestId(`data-title-${id}`));
-  fireEvent.click(screen.getByTitle('Edit data'));
+/** The Data page with the panel of entry `id` open, as `App` mounts it; returns the panel. */
+function renderPanel(id: string, dataSchemas: DataSchemas = { authors: requiredBio }) {
+  const router = createMemoryRouter([{ path: '/data', element: <DataOverview dataSchemas={dataSchemas} /> }], {
+    initialEntries: [`/data?entry=${id}`],
+  });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return screen.findByTestId('edit-data-dialog');
+}
+
+/** The Data page with the panel of entry `id` open, as `App` mounts it; returns the panel's Name field. */
+async function openPanel(id: string) {
+  await renderPanel(id);
   return screen.findByLabelText<HTMLInputElement>(/^Name/);
 }
 
-describe('the data editor under the app routes', () => {
-  // The data router every real entry builds (`App`): its editor opens with the doc channel on and off.
-  beforeEach(() => setDataSchemas({ authors: requiredBio }));
-  afterEach(() => setDataSchemas({}));
+describe('the data editor in the entry panel', () => {
+  // The editor opens with the doc channel on and off.
 
   test('opens with Save without a doc channel', async () => {
     const id = await createAuthor();
-    expect((await openFromList(id)).value).toBe('Anna');
+    expect((await openPanel(id)).value).toBe('Anna');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDefined();
   });
 
   test('opens bound to the shared doc with the channel on', async () => {
     const id = await createAuthor();
     configureUI({ docChannel: createFakeDocChannel({ data: { name: 'Anna' } }).channel });
-    expect((await openFromList(id)).value).toBe('Anna');
+    expect((await openPanel(id)).value).toBe('Anna');
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   });
 
-  test('Escape in the draft menu closes the menu, not the edit dialog', async () => {
+  test.each([
+    ['no schema', {}, null],
+    ['an outdated schema', { authors: outdatedSchema }, outdatedSchema],
+  ] as const)(
+    'says nothing about saving, bound to the shared docs, for an entry whose collection has %s',
+    async (_what, dataSchemas, schema) => {
+      const id = await createAuthor();
+      configureUI({ docChannel: createFakeDocChannel({ data: { name: 'Anna' } }).channel });
+      const panel = await renderPanel(id, dataSchemas);
+      await findFormless(schema, within(panel));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+      expect(within(panel).queryByText('Saved')).toBeNull();
+      expect(within(panel).queryByRole('button', { name: 'Save' })).toBeNull();
+    },
+  );
+
+  test("Escape in the entry's menu closes the menu, not the panel", async () => {
     const id = await createAuthor();
     configureUI({
       docChannel: createFakeDocChannel({ data: { name: 'Anna' } }).channel,
       draftTools: draftTools(async () => ({ ok: true })),
       siteId: 'web',
     });
-    await openFromList(id);
+    await openPanel(id);
     expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
-    fireEvent.click(await screen.findByRole('button', { name: 'Page draft' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Entry actions' }));
     fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Discard changes' }), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menuitem') === null).toBe(true));
-    expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
-  });
-
-  test('Escape in the locale list closes the list, not the edit dialog', async () => {
-    const id = await createAuthor();
-    await openFromList(id);
-    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-    fireEvent.keyDown(await screen.findByRole('listbox'), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('listbox') === null).toBe(true));
     expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
   });
 });

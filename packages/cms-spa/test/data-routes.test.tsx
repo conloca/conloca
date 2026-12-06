@@ -1,0 +1,242 @@
+/// <reference lib="dom" />
+/**
+ * The Data page's addresses: a collection has its own page, and the entry panel follows `?entry=`, `?new=` and
+ * `?locale=`, so a link opens the same view and leaving an entry with unsaved edits asks first.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { type DataUrl, useDataUrl } from '../src/components/data/data-url.js';
+import { setDataSchemas } from '../src/data-schemas.js';
+import { useUnsavedChangesGuard } from '../src/hooks/useUnsavedChangesGuard.js';
+import { defineDataSchema } from '../src/host-schema.js';
+import { bioFields } from './fixtures/typia/host-schemas.js';
+import { mockAPIError, renderAppWithDataRouter, setupTestAPI, testApi } from './test-utils.js';
+
+beforeEach(() => {
+  setupTestAPI();
+});
+
+afterEach(() => {
+  cleanup();
+  testApi?.clear();
+  setDataSchemas({});
+});
+
+describe('the collection page', () => {
+  test('shows the collection by its label with a link back to Data', async () => {
+    setDataSchemas({ authors: defineDataSchema({ ...bioFields, label: 'Writers' }) });
+    renderAppWithDataRouter(['/data/authors'], undefined, false);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Writers' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: '← Data' }).getAttribute('href')).toBe('/data');
+  });
+
+  test('shows a folder the site does not describe under its key in sentence case', async () => {
+    await testApi.createContent({
+      kind: 'data',
+      collection: 'site_notes',
+      type: 'json',
+      name: 'first-note',
+      meta: { title: 'First note' },
+      locales: { en: { meta: { title: 'First note' }, content: { data: {} } } },
+    });
+    renderAppWithDataRouter(['/data/site_notes'], undefined, false);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Site notes' })).toBeTruthy();
+  });
+
+  test('says the data list failed, not that the collection was not found', async () => {
+    mockAPIError('/data', 500, 'FETCH_ERROR', 'Server error');
+    renderAppWithDataRouter(['/data/speakers'], undefined, false);
+
+    expect((await screen.findByRole('alert')).textContent).toContain("Couldn't load your data entries.");
+    expect(screen.queryByText('Not found — it may have been deleted or renamed outside the editor')).toBeNull();
+  });
+
+  test.each(['speakers', 'constructor'])(
+    'says a collection named %s, which does not exist, was not found',
+    async (name) => {
+      setDataSchemas({ authors: bioFields });
+      renderAppWithDataRouter([`/data/${name}`], undefined, false);
+
+      expect(
+        await screen.findByText('Not found — it may have been deleted or renamed outside the editor'),
+      ).toBeTruthy();
+      expect(screen.getByRole('link', { name: '← Data' }).getAttribute('href')).toBe('/data');
+    },
+  );
+});
+
+/** Shows what `useDataUrl` reads and offers its moves as buttons. */
+function DataUrlProbe() {
+  const url = useDataUrl();
+  return (
+    <>
+      <output data-testid="read">{JSON.stringify([url.collection, url.entry, url.newIn, url.locale])}</output>
+      <button type="button" onClick={() => url.open('vx-anna')}>
+        open
+      </button>
+      <button type="button" onClick={() => url.open('vx-anna', 'nl')}>
+        open in Dutch
+      </button>
+      <button type="button" onClick={() => url.openNew('authors')}>
+        new
+      </button>
+      <button type="button" onClick={() => url.close()}>
+        close
+      </button>
+      <button type="button" onClick={() => url.setLocale('nl')}>
+        Dutch
+      </button>
+    </>
+  );
+}
+
+function openProbe(path: string) {
+  const router = createMemoryRouter(
+    [
+      { path: '/data', element: <DataUrlProbe /> },
+      { path: '/data/:collection', element: <DataUrlProbe /> },
+    ],
+    { initialEntries: [path] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+const at = (router: ReturnType<typeof openProbe>) => router.state.location.pathname + router.state.location.search;
+
+describe('useDataUrl', () => {
+  test('reads the collection, the open entry, the new-entry collection and the page language', () => {
+    openProbe('/data/authors?entry=vx-anna&locale=nl');
+    expect(screen.getByTestId('read').textContent).toBe(JSON.stringify(['authors', 'vx-anna', null, 'nl']));
+
+    cleanup();
+    openProbe('/data?new=authors');
+    expect(screen.getByTestId('read').textContent).toBe(JSON.stringify([null, null, 'authors', null]));
+  });
+
+  test('opening an entry replaces a new-entry panel and keeps the page language unless given one', () => {
+    const router = openProbe('/data?new=authors&locale=de');
+
+    fireEvent.click(screen.getByRole('button', { name: 'open' }));
+    expect(at(router)).toBe('/data?locale=de&entry=vx-anna');
+
+    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'open in Dutch' }));
+    expect(at(router)).toBe('/data?locale=nl&entry=vx-anna');
+  });
+
+  test('keeps search parameters it does not own', () => {
+    const router = openProbe('/data/authors?page=2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'open' }));
+    expect(at(router)).toBe('/data/authors?page=2&entry=vx-anna');
+
+    fireEvent.click(screen.getByRole('button', { name: 'new' }));
+    expect(at(router)).toBe('/data/authors?page=2&new=authors');
+
+    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    expect(at(router)).toBe('/data/authors?page=2');
+  });
+
+  test('gives the same moves on every render of one address', () => {
+    const seen: DataUrl[] = [];
+    function Rerendering() {
+      const [, rerender] = useState(0);
+      seen.push(useDataUrl());
+      return (
+        <button type="button" onClick={() => rerender((count) => count + 1)}>
+          rerender
+        </button>
+      );
+    }
+    render(
+      <RouterProvider
+        router={createMemoryRouter([{ path: '/data', element: <Rerendering /> }], { initialEntries: ['/data'] })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'rerender' }));
+
+    const [first, last] = [seen[0], seen.at(-1)];
+    if (!first || !last || first === last) throw new Error(`expected two renders, got ${seen.length}`);
+    expect([last.open, last.openNew, last.close, last.setLocale]).toEqual([
+      first.open,
+      first.openNew,
+      first.close,
+      first.setLocale,
+    ]);
+  });
+
+  test('a new entry replaces the open entry, and closing keeps the page language', () => {
+    const router = openProbe('/data/authors?entry=vx-anna');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dutch' }));
+    expect(at(router)).toBe('/data/authors?entry=vx-anna&locale=nl');
+
+    fireEvent.click(screen.getByRole('button', { name: 'new' }));
+    expect(at(router)).toBe('/data/authors?locale=nl&new=authors');
+
+    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    expect(at(router)).toBe('/data/authors?locale=nl');
+  });
+});
+
+/** Stands in for the panel of entry vx-anna holding edits: shows whether the guard stopped the last move. */
+function DirtyPanel({ dirty }: { dirty: boolean }) {
+  const blocker = useUnsavedChangesGuard(dirty, false, 'vx-anna');
+  return <output data-testid="blocker">{blocker.state}</output>;
+}
+
+function openPanel(path: string, dirty = true) {
+  const router = createMemoryRouter([{ path: '/data/:collection', element: <DirtyPanel dirty={dirty} /> }], {
+    initialEntries: [path],
+  });
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+describe('leaving an entry with unsaved edits', () => {
+  test.each([
+    ['another entry', '/data/authors?entry=vx-bob'],
+    ['a new entry', '/data/authors?new=authors'],
+    ['no entry', '/data/authors'],
+    ['another language', '/data/authors?entry=vx-anna&locale=nl'],
+  ])('opening %s asks first', async (_move, next) => {
+    const router = openPanel('/data/authors?entry=vx-anna');
+
+    await act(() => router.navigate(next));
+
+    expect(screen.getByTestId('blocker').textContent).toBe('blocked');
+    expect(at(router)).toBe('/data/authors?entry=vx-anna');
+  });
+
+  test("putting the panel's own entry in place of a new one is not leaving", async () => {
+    const router = openPanel('/data/authors?new=authors');
+
+    await act(() => router.navigate('/data/authors?entry=vx-anna'));
+
+    expect(screen.getByTestId('blocker').textContent).toBe('unblocked');
+    expect(at(router)).toBe('/data/authors?entry=vx-anna');
+  });
+
+  test('another search parameter is not leaving', async () => {
+    const router = openPanel('/data/authors?entry=vx-anna');
+
+    await act(() => router.navigate('/data/authors?entry=vx-anna&page=2'));
+
+    expect(screen.getByTestId('blocker').textContent).toBe('unblocked');
+    expect(at(router)).toBe('/data/authors?entry=vx-anna&page=2');
+  });
+
+  test('an entry with nothing unsaved closes without asking', async () => {
+    const router = openPanel('/data/authors?entry=vx-anna', false);
+
+    await act(() => router.navigate('/data/authors'));
+
+    expect(at(router)).toBe('/data/authors');
+  });
+});

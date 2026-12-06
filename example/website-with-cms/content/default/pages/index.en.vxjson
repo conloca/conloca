@@ -8,7 +8,22 @@
 	"type": "puck",
 	"content": {
 		"puckData": {
-			"content": [],
+			"content": [
+				{
+					"props": {
+						"heading": "What our customers say",
+						"id": "Testimonials-home"
+					},
+					"type": "Testimonials"
+				},
+				{
+					"props": {
+						"heading": "Meet the authors",
+						"id": "Authors-home"
+					},
+					"type": "Authors"
+				}
+			],
 			"root": {},
 			"zones": {}
 		}
