@@ -371,7 +371,8 @@ describe('FragmentEditor bound to a shared doc', () => {
       expect(fake.channel.held()).toBe(NOT_APPLIED);
       expect(await copiedHeldText('replaced')).toContain('Unknown');
       await waitFor(() => expect(fake.channel.held()).toBeNull());
-      expect(screen.queryByTestId('held-edit-not-applied')).toBeNull();
+      // The copy lets go of the held edit at once; the notice goes on the render after it.
+      await waitFor(() => expect(screen.queryByTestId('held-edit-not-applied') === null).toBe(true));
       const updates = fake.updates().length;
       await nextFrame();
       await nextFrame();

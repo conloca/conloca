@@ -1031,8 +1031,6 @@ export const LiveTwoEditorsSourceViewFollowsTeammate: Story = {
 
     await focusPeer(0, { block: 0, offset: 3 });
     await userEvent.keyboard('A');
-    // Both editors share this page: the teammate's caret, put back when this user's keys reach it, would take focus.
-    peers[0].editor?.update(() => $setSelection(null), { discrete: true });
     await waitFor(() => expect(view.state.doc.toString()).toContain('oneA'));
     await expect(content.isConnected).toBe(true);
     await expect(view.state.selection.main.head).toBe(caret + 1);
@@ -1040,8 +1038,13 @@ export const LiveTwoEditorsSourceViewFollowsTeammate: Story = {
     view.focus();
     await userEvent.keyboard('C');
     await waitFor(() => expect(peers[0].text.toJSON()).toBe('oneA\n\ntwoBC\n'));
-    await userEvent.keyboard(`{${MOD}>}z{/${MOD}}`);
-    await userEvent.keyboard(`{${MOD}>}z{/${MOD}}`);
+    // Both editors share this page: the teammate's editor, showing a change, puts back its caret and takes focus with
+    // it, and this user's undo would go there. It shows this key first; then focus comes back here and its caret goes,
+    // so its next change, once this user's undo is written, takes nothing.
+    await waitFor(() => expect(peers[0].editor?.getRootElement()?.textContent).toContain('twoBC'));
+    view.focus();
+    peers[0].editor?.update(() => $setSelection(null), { discrete: true });
+    await userEvent.keyboard(`{${MOD}>}zz{/${MOD}}`);
     await waitFor(() => expect(peers[0].text.toJSON()).toBe('oneA\n\ntwo\n'));
     await expect(peers[1].text.toJSON()).toBe('oneA\n\ntwo\n');
   },
