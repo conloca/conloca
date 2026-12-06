@@ -150,21 +150,31 @@ export const OpensWithOptionsAndChangesValue: Story = {
 
 /**
  * A native popup needs trusted browser input, so this story runs in the browser test runner only.
- * Synthetic selectOptions can change the value without ever opening the dropdown.
+ * Synthetic selectOptions can change the value without ever opening the dropdown. Chromium on macOS hands the
+ * open menu to the system, outside the page, so keys sent to the page never reach it (Escape included): there
+ * the story proves a click opens the menu and a second click closes it unchanged, and the keyboard pick runs
+ * where Chromium draws the menu in the page (Linux, Windows).
  */
 export const NativeMenuOpensAndSelectsByKeyboard: Story = {
   tags: ['!dev', '!autodocs'],
   play: async ({ canvasElement }) => {
     const select = await expectsDropdownAffordance(canvasElement, '#57534e');
     const { userEvent: browserUserEvent } = await import('vitest/browser');
+    const systemDrawsMenu = /Mac/.test(navigator.platform);
     await expect(select.matches(':open')).toBe(false);
     try {
       await browserUserEvent.click(select);
       await expect(select.matches(':open')).toBe(true);
-      await browserUserEvent.keyboard('{ArrowDown}{Enter}');
-      await expect(select.matches(':open')).toBe(false);
-      await expect(select).toHaveValue('blog');
-      await expect(select).toHaveDisplayValue('Blog Post');
+      if (systemDrawsMenu) {
+        await browserUserEvent.click(select);
+        await expect(select.matches(':open')).toBe(false);
+        await expect(select).toHaveValue('blank');
+      } else {
+        await browserUserEvent.keyboard('{ArrowDown}{Enter}');
+        await expect(select.matches(':open')).toBe(false);
+        await expect(select).toHaveValue('blog');
+        await expect(select).toHaveDisplayValue('Blog Post');
+      }
     } finally {
       await browserUserEvent.keyboard('{Escape}');
       // Park the real pointer away from centered content in subsequent stories.
