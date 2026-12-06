@@ -10,11 +10,12 @@ import type {
   ResolveConflictOutcome,
   RestoreVersionOutcome,
 } from '../draft-tools.js';
+import { EDITOR_CHROME_CHANGED_EVENT, openEditorChrome, requestEditorChrome } from '../editor-chrome.js';
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../editor-flush.js';
 import { invalidateEditorQueries } from '../editor-queries.js';
 import { createDocChannel, type FrameDocChannel } from '../live/doc-channel.js';
 import type { AssetScope, MediaIssue } from '../media/types.js';
-import { THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
+import { applyTheme, resolveTheme, THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { setEditorReadOnly, setPageConversion, setPreviewCapability, type UIConfig } from '../ui-config.js';
 import { type FrameChannel, type FramePort, openFrameChannel, RpcError } from './channel.js';
 import {
@@ -182,6 +183,8 @@ interface FrameConfigFields {
   pageConversion?: unknown;
   previewCapability?: unknown;
   theme?: unknown;
+  locale?: unknown;
+  action?: unknown;
 }
 
 /** Keeps the mount configuration and the running editor on the same preview observation. */
@@ -206,6 +209,45 @@ function applyPageConversion(payload: FrameConfigFields, config: Partial<UIConfi
   setPageConversion(facts ?? null);
 }
 
+/** The page shrank to the room above the keyboard: keep the edited field, or a rich editor's caret block, in it. */
+export function revealEditedField(doc: Document): void {
+  const active = doc.activeElement;
+  const caret = active instanceof HTMLElement && active.isContentEditable ? doc.getSelection()?.focusNode : null;
+  const target = caret ? (caret instanceof Element ? caret : caret.parentElement) : active;
+  target?.scrollIntoView?.({ block: 'nearest' });
+}
+
+function editableFocus(win: Window): boolean {
+  const element = win.document.activeElement;
+  if (!element) return false;
+  if (element instanceof HTMLElement && element.isContentEditable) return true;
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName);
+}
+
+/** Reports child-document editable focus over the frame channel; parent-document focus events cannot see it. */
+export function installEditorFocusReporter(win: Window, report: (editable: boolean) => void): () => void {
+  let last = false;
+  const set = (editable: boolean) => {
+    if (editable === last) return;
+    last = editable;
+    report(editable);
+  };
+  const update = () => set(editableFocus(win));
+  const afterFocusOut = () => queueMicrotask(update);
+  const onBlur = () => set(false);
+  win.addEventListener('focus', update);
+  win.addEventListener('blur', onBlur);
+  win.addEventListener('focusin', update);
+  win.addEventListener('focusout', afterFocusOut);
+  update();
+  return () => {
+    win.removeEventListener('focus', update);
+    win.removeEventListener('blur', onBlur);
+    win.removeEventListener('focusin', update);
+    win.removeEventListener('focusout', afterFocusOut);
+  };
+}
+
 function applyFrameConfig(name: string, payload: FrameConfigFields, config: Partial<UIConfig> | undefined): void {
   switch (name) {
     case 'readOnly.changed':
@@ -223,9 +265,39 @@ function applyFrameConfig(name: string, payload: FrameConfigFields, config: Part
         window.dispatchEvent(new Event(THEME_CHANGED_EVENT));
       }
       break;
+    case 'viewport.keyboard':
+      if ('open' in payload && payload.open === true) {
+        document.documentElement.dataset.keyboard = 'open';
+        revealEditedField(document);
+      } else if ('open' in payload && payload.open === false) {
+        delete document.documentElement.dataset.keyboard;
+      }
+      break;
     case 'queries.stale':
       if ('queries' in payload && (payload.queries === 'content' || payload.queries === 'media')) {
         invalidateEditorQueries(payload.queries);
+      }
+      break;
+    case 'chrome.preview':
+      requestEditorChrome({ action: 'preview' });
+      break;
+    case 'chrome.locale':
+      if ('locale' in payload && typeof payload.locale === 'string') {
+        requestEditorChrome({ action: 'locale', locale: payload.locale });
+      }
+      break;
+    case 'chrome.pageSettings':
+      requestEditorChrome({ action: 'pageSettings' });
+      break;
+    case 'chrome.exit':
+      requestEditorChrome({ action: 'exit' });
+      break;
+    case 'chrome.save':
+      requestEditorChrome({ action: 'save' });
+      break;
+    case 'chrome.drafts':
+      if ('action' in payload && (payload.action === 'discard' || payload.action === 'versions')) {
+        requestEditorChrome({ action: payload.action });
       }
       break;
   }
@@ -269,7 +341,8 @@ function draftTools(channel: FrameChannel): DraftToolsHost {
  * Opens the channel on the port the parent handed over and resolves on the parent's first `init`; later ones are
  * ignored. From then on the parent can flush the open editor, and dirty state and Cmd/Ctrl+S go to the parent.
  * Route, read-only, preview capability, theme and page conversion facts follow the parent's events, and the parent's
- * Save marks the caches it changed stale.
+ * Save marks the caches it changed stale. With `hostChrome` the page editor's header goes to the parent's toolbar:
+ * its state as `chrome.state`, and the toolbar's `chrome.*` requests back to the open editor.
  */
 export function connectEditorFrame(port: FramePort): Promise<EditorFrame> {
   const routeListeners = new Set<(path: string) => void>();
@@ -313,6 +386,8 @@ function start(
     channel.emit(name, payload);
 
   localStorage.setItem(THEME_STORAGE_KEY, init.theme);
+  // Before the page renders, so its first paint is already in the parent's scheme.
+  applyTheme(resolveTheme(init.theme));
   let dirty = false;
   window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, () => {
     const next = isOpenEditorDirty();
@@ -325,6 +400,17 @@ function start(
     event.preventDefault();
     emit('shortcut.save', null);
   });
+  installEditorFocusReporter(window, (editable) => emit('editor.focus', { editable }));
+  if (init.hostChrome) {
+    let sent = JSON.stringify(openEditorChrome());
+    window.addEventListener(EDITOR_CHROME_CHANGED_EVENT, () => {
+      const state = openEditorChrome();
+      const next = JSON.stringify(state);
+      if (next === sent) return;
+      sent = next;
+      emit('chrome.state', state);
+    });
+  }
 
   const config: Partial<UIConfig> = {
     contentClient: new RpcContentClient(channel),
@@ -332,6 +418,7 @@ function start(
     readOnly: init.readOnly ?? undefined,
     previewCapability: init.previewCapability,
     ...(init.locales ? { locales: init.locales } : {}),
+    ...(init.hostChrome ? { embeddedChrome: true } : {}),
     ...(init.pageConversion ? { pageConversion: init.pageConversion } : {}),
     previewTab: 'parent',
     openSiteUrl: async (input) => {

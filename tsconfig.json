@@ -22,6 +22,9 @@
       "path": "./packages/mdx"
     },
     {
+      "path": "./packages/ui"
+    },
+    {
       "path": "./packages/cloud-astro"
     }
   ]

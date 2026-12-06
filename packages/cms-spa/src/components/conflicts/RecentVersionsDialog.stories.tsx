@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
 import type {
   DiscardOutcome,
   DraftToolsHost,
@@ -174,5 +175,20 @@ export const Empty: Story = {
   play: async ({ canvasElement }) => {
     const view = await dialog(canvasElement);
     await expect(await view.findByText('No saved versions in the last 30 days.')).toBeInTheDocument();
+  },
+};
+
+/** While a restore runs, its Restore keeps focus and ignores click, Enter and Space. */
+export const RestoreBusyIgnoresPresses: Story = {
+  beforeEach: setUp([NEWER]),
+  play: async ({ canvasElement }) => {
+    const view = await dialog(canvasElement);
+    const held = Promise.withResolvers<RestoreVersionOutcome>();
+    tools.restoreVersion.mockImplementationOnce(() => held.promise);
+    const restore = await view.findByRole('button', { name: 'Restore' });
+    await userEvent.click(restore);
+    await expectBusyIgnoresPresses(restore, () => tools.restoreVersion.mock.calls.length);
+    held.resolve({ ok: true, kept: [] });
+    await expect(await view.findByRole('status')).toHaveTextContent('Restored Pricing.');
   },
 };

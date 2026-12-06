@@ -27,7 +27,7 @@ import { getSelectedBlock, setSelectedBlock } from '../../selected-block.js';
 import { useSiteRender } from '../../site-render.js';
 import { readAttrs } from '../../utils/mdast-tree.js';
 import { preventLinkNavigation } from './InlinePreviewFrame.js';
-import { useOfferedMdxComponents } from './offered-mdx-components.js';
+import { offeredMdxComponents } from './offered-mdx-components.js';
 
 interface BoundaryProps {
   name: string;
@@ -76,26 +76,32 @@ export function FragmentComponentBlock({ mdastNode }: JsxEditorProps) {
   const { lexicalNode } = useNestedEditorContext();
   const { vocabulary } = useSiteRender();
   const realm = useRealm();
-  const offered = useOfferedMdxComponents().find((d) => d.name === name);
+  const known = useMdxComponents();
+  const offered = offeredMdxComponents(known, vocabulary).find((d) => d.name === name);
   const descriptor = offered && isJsxDescriptor(offered) ? offered : undefined;
-  const registered = useMdxComponents().some((d) => d.name === name);
+  const registered = known.some((d) => d.name === name);
   const SiteComponent = Object.keys(vocabulary.components).includes(name) ? vocabulary.components[name] : undefined;
   const block = mdastNode.type === 'mdxJsxFlowElement';
   const Wrapper = block ? 'div' : 'span';
 
-  /** `attributes` with the outline anchor made from the contents label if missing; the document is read only then. */
+  /**
+   * `attributes` with the outline anchor made from the contents label if missing; the document is read only then. `own`
+   * is an anchor in the document being made again, which the new one may take.
+   */
   const withAnchor = useCallback(
-    (attributes: typeof node.attributes) => {
+    (attributes: typeof node.attributes, own?: string) => {
       const outline = vocabulary.outline?.[name];
       if (!outline) return attributes;
       return withOutlineId(
         attributes,
         outline,
-        takenAnchors(() => realm.getValue(markdown$), vocabulary),
+        takenAnchors(() => realm.getValue(markdown$), vocabulary, own),
       );
     },
     [name, realm, vocabulary],
   );
+  // The anchor a field's visit made as the window lost focus, the label maybe not whole yet, and that visit.
+  const visitAnchor = useRef<{ visit: symbol; id: string } | null>(null);
   // The callbacks read the latest node and updater, so a prop edit after typing in the body, a second prop edit, or a
   // body written back twice before the block re-renders never builds on a stale snapshot.
   const bindings = useRef({ node, updater });
@@ -168,18 +174,42 @@ export function FragmentComponentBlock({ mdastNode }: JsxEditorProps) {
       attrs: readAttrs({ type: 'mdxJsxFlowElement', name, attributes: bindings.current.node.attributes, children: [] }),
       onPropChange: (propName: string, value: JsonValue | null | undefined) => {
         const current = bindings.current.node;
-        const attributes = withAnchor(writeAttribute(current.attributes, propName, value));
+        const attributes = writeAttribute(current.attributes, propName, value);
         // Until the block re-renders, a second edit in the same tick builds on this one.
+        bindings.current.node = { ...current, attributes };
+        bindings.current.updater({ attributes });
+      },
+      // The anchor waits for the whole label: made as it is typed, it would keep the first letters for good.
+      onFieldLeft: (propName: string, value: JsonValue | null | undefined, visit: symbol) => {
+        const current = bindings.current.node;
+        // A value written already (each key while co-editing, or as the window lost focus) leaves only the anchor.
+        const written =
+          value === readStringAttribute(current, propName)
+            ? current.attributes
+            : writeAttribute(current.attributes, propName, value);
+        const idName = vocabulary.outline?.[name]?.id ?? '';
+        const anchorOf = (attributes: typeof written) => readStringAttribute({ ...current, attributes }, idName);
+        const id = anchorOf(current.attributes);
+        // An anchor this visit made follows the label until the visit ends; one from before the visit never changes.
+        const own = id && visitAnchor.current?.visit === visit && visitAnchor.current.id === id ? id : '';
+        const remade = own && withAnchor(writeAttribute(written, idName, null), own);
+        const attributes = remade && anchorOf(remade) !== own ? remade : withAnchor(written);
+        if (attributes === current.attributes) return;
+        if (anchorOf(attributes) !== id) visitAnchor.current = { visit, id: anchorOf(attributes) };
         bindings.current.node = { ...current, attributes };
         bindings.current.updater({ attributes });
       },
       onRemove: removeNode,
     });
-  }, [descriptor, blockKey, name, removeNode, withAnchor]);
-  // A component made in the editor gets its anchor at once. One read from the file keeps its tag as written until it
-  // is edited, so opening and saving changes nothing.
+  }, [descriptor, blockKey, name, removeNode, withAnchor, vocabulary]);
+  // A component made in the editor gets its anchor as it mounts, once: run again on later edits, it would make one from
+  // a label still being typed. One read from the file keeps its tag as written until it is edited, so opening and
+  // saving changes nothing.
   const made = node.type === 'mdxJsxFlowElement' && !node.data?.sourceLayout;
+  const anchoredOnMount = useRef(false);
   useEffect(() => {
+    if (anchoredOnMount.current) return;
+    anchoredOnMount.current = true;
     if (!made) return;
     const attributes = withAnchor(node.attributes);
     if (attributes !== node.attributes) bindings.current.updater({ attributes });
@@ -251,7 +281,14 @@ function anchorIdsIn(markdown: string, vocabulary: FragmentVocabulary): string[]
   return ids;
 }
 
-/** `anchorIdsIn`, parsed only once iterated: `withOutlineId` reads it only when it makes an anchor, not on each edit. */
-function* takenAnchors(markdown: () => string, vocabulary: FragmentVocabulary): Generator<string> {
-  yield* anchorIdsIn(markdown(), vocabulary);
+/**
+ * `anchorIdsIn`, less one `own`, parsed only once iterated: `withOutlineId` reads it only when it makes an anchor, not
+ * on each edit.
+ */
+function* takenAnchors(markdown: () => string, vocabulary: FragmentVocabulary, own?: string): Generator<string> {
+  let skip = own;
+  for (const id of anchorIdsIn(markdown(), vocabulary)) {
+    if (id === skip) skip = undefined;
+    else yield id;
+  }
 }

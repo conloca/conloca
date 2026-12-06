@@ -1,10 +1,11 @@
 import { APIClientError, ErrorCodes, getContentAPIClient, useCreateContent } from '@conloca/content-api-client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getUIConfig } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { untitledName, untitledNameNote } from '../../utils/entry-name.js';
 import { slugify } from '../../utils/slugify.js';
-import { Button, Input } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Button, Field, Input } from '../ui/index.js';
 
 // Friendly inline copy for the typed failures the server can return when
 // creating a fragment. The dialog renders the result under the title field and
@@ -83,6 +84,7 @@ export function CreateFragmentDialog({ isOpen, onClose, onCreated }: CreateFragm
   const defaultLocale = localeConfig?.defaultLocale ?? localeConfig?.list[0] ?? 'en';
   const [titleInput, setTitleInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   // From the Create click until the create answers, including while a title with no a–z or 0–9
   // waits for the fragment names: a second click then would create a second fragment.
   const [submitting, setSubmitting] = useState(false);
@@ -95,10 +97,6 @@ export function CreateFragmentDialog({ isOpen, onClose, onCreated }: CreateFragm
       setError(null);
     }
   }, [isOpen]);
-
-  if (!isOpen) {
-    return null;
-  }
 
   const isPending = submitting;
   const canSubmit = !!titleInput.trim() && !isPending;
@@ -167,61 +165,53 @@ export function CreateFragmentDialog({ isOpen, onClose, onCreated }: CreateFragm
   };
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="create-fragment-dialog-title"
-    >
-      <div className="bg-overlay rounded-lg p-6 w-full max-w-md" data-testid="create-fragment-dialog">
-        <h2 id="create-fragment-dialog-title" className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-4">
-          Create New Fragment
-        </h2>
-        <div className="mb-4">
-          <label htmlFor="fragment-title" className="block text-sm font-medium mb-2 text-grey-01 dark:text-grey-12">
-            Fragment Title
-          </label>
-          <Input
-            id="fragment-title"
-            type="text"
-            value={titleInput}
-            onChange={(e) => {
-              setTitleInput(e.target.value);
-              // Clear stale error as soon as the user edits the field —
-              // otherwise the "name taken" message lingers even after the
-              // user has typed a different title.
-              if (error) setError(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                if (canSubmit) void handleSubmit();
-              }
-            }}
-            placeholder="Enter fragment title..."
-            autoFocus
-            error={!!error}
-            data-testid="fragment-title-input"
-            disabled={isPending}
-          />
-          <p className="mt-2 text-sm text-grey-04 dark:text-grey-07">
-            This will be used as the display name for your fragment
-          </p>
-        </div>
-        {error ? (
-          <p className="mb-4 text-sm text-red-04 dark:text-red-08" role="alert" data-testid="create-fragment-error">
-            {error}
-          </p>
-        ) : null}
-        <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={onClose} disabled={isPending}>
+    <Dialog.Root open={isOpen} onOpenChange={(open) => open || isPending || onClose()}>
+      <Dialog.Content size="sm" initialFocus={inputRef} data-testid="create-fragment-dialog">
+        <Dialog.Header title="Create New Fragment" closeDisabled={isPending} />
+        <Dialog.Body>
+          <Field
+            label="Fragment Title"
+            help="This will be used as the display name for your fragment"
+            error={error ? <span data-testid="create-fragment-error">{error}</span> : undefined}
+          >
+            <Input
+              ref={inputRef}
+              type="text"
+              value={titleInput}
+              onChange={(e) => {
+                setTitleInput(e.target.value);
+                // Clear stale error as soon as the user edits the field —
+                // otherwise the "name taken" message lingers even after the
+                // user has typed a different title.
+                if (error) setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (canSubmit) void handleSubmit();
+                }
+              }}
+              placeholder="Enter fragment title..."
+              data-testid="fragment-title-input"
+              disabled={isPending}
+            />
+          </Field>
+        </Dialog.Body>
+        <Dialog.Footer>
+          <Button variant="ghost" onClick={onClose} disabled={isPending}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleSubmit} disabled={!canSubmit} data-testid="create-fragment-submit">
+          <Button
+            variant="primary"
+            onClick={handleSubmit}
+            disabled={!canSubmit}
+            focusableWhenDisabled={isPending}
+            data-testid="create-fragment-submit"
+          >
             {isPending ? 'Creating...' : 'Create'}
           </Button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

@@ -13,7 +13,6 @@ export {
   useUpdateAssetMetadata,
   useUploadAsset,
 } from '@conloca/content-api-client';
-export { useClickOutside } from './useClickOutside.js';
 export { useDialogState } from './useDialogState.js';
 export { useErrorModal } from './useErrorModal.js';
 export type { PageConversionOffer } from './usePageConversion.js';

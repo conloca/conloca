@@ -1,50 +1,44 @@
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { MoreHorizontal } from 'lucide-react';
+import { Button, DotsHorizontalIcon, IconButton, MenuContent, MenuItem, MenuRoot, MenuTrigger } from '@conloca/ui';
+import cn from 'clsx';
 import { useState } from 'react';
 import type { PageRef } from '../../draft-tools.js';
 import { getUIConfig } from '../../ui-config.js';
+import { HEADER_FOLDED_ONLY, HEADER_WIDE_ONLY } from '../editor/EditorHeader.js';
 import { RecentVersionsDialog } from './RecentVersionsDialog.js';
-
-const ITEM = 'block px-3 py-1.5 cursor-default outline-none data-[highlighted]:bg-selected';
 
 /**
  * One page's draft actions: discard its changes (the host confirms other people's work and offers Undo), or open its
  * recent versions, where a discarded draft can be restored. `label` names the page there. Renders only with the
- * host's draft tools.
+ * host's draft tools. `inHeader` (in an EditorHeader): where the header folds its actions into More actions, the two
+ * actions show there as buttons, so the header has one ⋯.
  */
-export function PageDraftMenu({ page, label }: { page: PageRef; label: string }) {
+export function PageDraftMenu({ page, label, inHeader = false }: { page: PageRef; label: string; inHeader?: boolean }) {
   const tools = getUIConfig().draftTools;
   const [versionsOpen, setVersionsOpen] = useState(false);
   if (!tools) return null;
   return (
     <>
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <button
-            type="button"
-            aria-label="Page draft"
-            title="Page draft"
-            className="inline-flex items-center justify-center h-7 w-7 rounded hover:bg-hover"
-          >
-            <MoreHorizontal size={16} aria-hidden />
-          </button>
-        </DropdownMenu.Trigger>
-        {/* Semantic palette classes only: Radix portals this into the host page's body (see InsertMdxComponentButton). */}
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            sideOffset={4}
-            align="end"
-            className="z-50 min-w-[12rem] rounded-md border border-line bg-panel shadow-md py-1 text-sm text-foreground"
-          >
-            <DropdownMenu.Item className={ITEM} onSelect={() => void tools.discardPage(page)}>
-              Discard changes
-            </DropdownMenu.Item>
-            <DropdownMenu.Item className={ITEM} onSelect={() => setVersionsOpen(true)}>
-              Recent versions
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
+      <span className={cn('inline-flex', inHeader && HEADER_WIDE_ONLY)}>
+        <MenuRoot>
+          <MenuTrigger
+            render={<IconButton icon={DotsHorizontalIcon} label="Page draft" size="sm" tooltipAlign="end" />}
+          />
+          <MenuContent align="end">
+            <MenuItem onClick={() => void tools.discardPage(page)}>Discard changes</MenuItem>
+            <MenuItem onClick={() => setVersionsOpen(true)}>Recent versions</MenuItem>
+          </MenuContent>
+        </MenuRoot>
+      </span>
+      {inHeader && (
+        <span className={cn('inline-flex gap-2', HEADER_FOLDED_ONLY)}>
+          <Button variant="secondary" onClick={() => void tools.discardPage(page)}>
+            Discard changes
+          </Button>
+          <Button variant="secondary" onClick={() => setVersionsOpen(true)}>
+            Recent versions
+          </Button>
+        </span>
+      )}
       <RecentVersionsDialog page={page} label={label} open={versionsOpen} onOpenChange={setVersionsOpen} />
     </>
   );

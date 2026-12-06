@@ -1,0 +1,2 @@
+# Icon artwork is reviewed as images, not path data.
+icons/*.svg -diff linguist-generated=true

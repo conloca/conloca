@@ -1,10 +1,26 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { Database, FileText, ImageIcon, LayoutDashboard, Monitor, Moon, Package, Sun, X } from 'lucide-react';
+import {
+  ConlocaLogo,
+  Count,
+  Database01Icon,
+  DialogClose,
+  DialogRoot,
+  DialogTitle,
+  File01Icon,
+  IconButton,
+  Image03Icon,
+  Layout01Icon,
+  Monitor01Icon,
+  MoonStarIcon,
+  PackageIcon,
+  SheetContent,
+  Sun01Icon,
+  X01Icon,
+} from '@conloca/ui';
+import { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useTheme } from '../hooks/useTheme.js';
 import { getUIConfig } from '../ui-config.js';
 import { cn } from '../utils/cn.js';
-import { ConlocaLogo } from './ConlocaLogo.js';
 import { GitStatusPanel } from './GitStatusPanel.js';
 import { UserAvatar } from './UserAvatar.js';
 
@@ -24,27 +40,24 @@ function NavItem({ to, icon: Icon, label, end, badge }: NavItemProps) {
       end={end}
       className={({ isActive }) =>
         cn(
-          'relative flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors',
+          'relative flex h-8 items-center gap-3 rounded-[8px] px-3 text-sm leading-5 font-medium transition-colors duration-[110ms] ease-linear',
           isActive
-            ? 'text-grey-01 dark:text-grey-12 font-medium bg-grey-11 dark:bg-grey-03 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:bg-azure-04 before:dark:bg-azure-06 before:rounded-r-full'
-            : 'font-medium text-grey-04 hover:bg-grey-11 hover:text-grey-01 dark:text-grey-07 dark:hover:bg-grey-03 dark:hover:text-grey-12',
+            ? 'bg-selected text-foreground before:absolute before:inset-y-2 before:left-0 before:w-[2px] before:rounded-full before:bg-primary'
+            : 'text-muted hover:bg-hover hover:text-foreground',
         )
       }
     >
-      <Icon className="h-4 w-4 flex-shrink-0" />
+      <Icon className="h-4 w-4 flex-shrink-0 text-muted" />
       <span className="flex-1">{label}</span>
       {badge !== undefined && badge > 0 ? (
-        <span className="ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-xs font-semibold bg-red-04 text-white">
-          <span aria-hidden="true">{badge}</span>
-          <span className="sr-only">{badge} pages need review</span>
-        </span>
+        <Count value={badge} label={`${badge} pages need review`} className="ml-auto" />
       ) : null}
     </NavLink>
   );
 }
 
 const themeOrder = ['system', 'light', 'dark'] as const;
-const themeIcons = { system: Monitor, light: Sun, dark: Moon } as const;
+const themeIcons = { system: Monitor01Icon, light: Sun01Icon, dark: MoonStarIcon } as const;
 const themeLabels = { system: 'System', light: 'Light', dark: 'Dark' } as const;
 
 function ThemeToggle() {
@@ -60,7 +73,7 @@ function ThemeToggle() {
     <button
       type="button"
       onClick={cycleTheme}
-      className="flex items-center justify-center p-2 rounded-md text-grey-04 hover:bg-grey-11 hover:text-grey-01 dark:text-grey-07 dark:hover:bg-grey-03 dark:hover:text-grey-12 transition-colors"
+      className="flex items-center justify-center p-2 rounded-md text-muted hover:bg-hover hover:text-foreground transition-colors"
       title={`Theme: ${themeLabels[theme]} (click to cycle)`}
       aria-label={`Theme: ${themeLabels[theme]}`}
     >
@@ -76,16 +89,16 @@ function SidebarContent() {
   const hosted = getUIConfig().hosted === true;
   return (
     <>
-      <div className="px-4 py-5 border-b border-grey-09 dark:border-grey-03">
+      <div className="px-4 py-5 border-b border-line">
         <ConlocaLogo />
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        <NavItem to="/" icon={LayoutDashboard} label="Dashboard" end />
-        <NavItem to="/pages" icon={FileText} label="Pages" />
-        <NavItem to="/media" icon={ImageIcon} label="Media" />
-        <NavItem to="/fragments" icon={Package} label="Fragments" />
-        <NavItem to="/data" icon={Database} label="Data" />
+        <NavItem to="/" icon={Layout01Icon} label="Dashboard" end />
+        <NavItem to="/pages" icon={File01Icon} label="Pages" />
+        <NavItem to="/media" icon={Image03Icon} label="Media" />
+        <NavItem to="/fragments" icon={PackageIcon} label="Fragments" />
+        <NavItem to="/data" icon={Database01Icon} label="Data" />
       </nav>
 
       {/* GitStatusPanel is standalone-only: it talks to the local
@@ -94,13 +107,13 @@ function SidebarContent() {
           status surface. Do NOT try to unify them via shared hooks — the
           `hosted` flag is the seam, and it stays the seam. */}
       {!hosted && (
-        <div className="px-3 py-3 border-t border-grey-09 dark:border-grey-03">
+        <div className="px-3 py-3 border-t border-line">
           <GitStatusPanel />
         </div>
       )}
 
       {!hosted && (
-        <div className="px-3 py-3 border-t border-grey-09 dark:border-grey-03 flex items-center justify-between">
+        <div className="px-3 py-3 border-t border-line flex items-center justify-between">
           <UserAvatar />
           <ThemeToggle />
         </div>
@@ -111,7 +124,7 @@ function SidebarContent() {
 
 export function Sidebar() {
   return (
-    <aside className="hidden md:flex w-60 flex-shrink-0 h-full min-h-0 flex-col border-r border-grey-09 bg-white dark:border-grey-03 dark:bg-grey-02">
+    <aside className="hidden md:flex w-60 flex-shrink-0 h-full min-h-0 flex-col border-r border-line bg-panel">
       <SidebarContent />
     </aside>
   );
@@ -123,24 +136,24 @@ interface SidebarDrawerProps {
 }
 
 export function SidebarDrawer({ open, onOpenChange }: SidebarDrawerProps) {
+  // From md up the static sidebar shows; a drawer still open there would leave its backdrop over the page.
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 768px)');
+    const close = () => wide.matches && onOpenChange(false);
+    wide.addEventListener('change', close);
+    return () => wide.removeEventListener('change', close);
+  }, [onOpenChange]);
+
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="md:hidden fixed inset-0 z-40 bg-black/50 backdrop-blur-sm data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          className="md:hidden fixed inset-y-0 left-0 z-50 w-72 max-w-[80vw] flex flex-col border-r border-grey-09 dark:border-grey-03 bg-white dark:bg-grey-02 shadow-2xl data-[state=open]:animate-slide-in-left data-[state=closed]:animate-slide-out-left"
-        >
-          <Dialog.Title className="sr-only">Navigation</Dialog.Title>
-          <Dialog.Close
-            className="absolute top-3 right-3 z-10 p-1 rounded-md text-grey-04 hover:bg-grey-11 hover:text-grey-01 dark:text-grey-07 dark:hover:bg-grey-03 dark:hover:text-grey-12 transition-colors"
-            aria-label="Close navigation"
-          >
-            <X className="h-5 w-5" />
-          </Dialog.Close>
-          <SidebarContent />
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <DialogRoot open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="left" width="nav" className="md:hidden">
+        <DialogTitle className="sr-only">Navigation</DialogTitle>
+        <DialogClose
+          className="absolute top-3 right-3 z-10"
+          render={<IconButton icon={X01Icon} label="Close navigation" size="sm" tooltipSide="bottom" />}
+        />
+        <SidebarContent />
+      </SheetContent>
+    </DialogRoot>
   );
 }

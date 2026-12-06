@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { configureUI, getUIConfig } from '../../ui-config.js';
+import { contrast } from '../editor/wcag-contrast.js';
 import { CreatePageDialog } from './CreatePageDialog.js';
 
 /**
@@ -57,7 +58,7 @@ export const TemplateSelectorClosed: Story = {
 };
 
 /**
- * The selector carries the hover ring (its rule is checked in the Select stories) and takes the focus ring.
+ * The selector carries the kit hover edge (its rule is checked in the Select stories) and takes the focus outline.
  * The browser test runner reuses one page for many story files, and an earlier file can leave the real
  * pointer where this selector renders; the browser then hovers it a moment later. So the story parks the
  * real pointer on the dialog title before checking the selector at rest, which needs the test runner.
@@ -71,10 +72,10 @@ export const TemplateSelectorHoverAndFocus: Story = {
     await real.hover(dialog.getByRole('heading', { name: 'Create New Page' }));
     await expect(select.matches(':hover')).toBe(false);
     await expect(getComputedStyle(select).boxShadow).toBe('none');
-    await expect(select).toHaveClass('enabled:hover:not-focus:ring-1');
+    await expect(select.className).toContain('outline-hover-edge');
     select.focus();
     await expect(select).toHaveFocus();
-    await expect(getComputedStyle(select).boxShadow).not.toBe('none');
+    await expect(getComputedStyle(select).outlineWidth).toBe('2px');
   },
 };
 
@@ -103,7 +104,7 @@ export const SelectingTemplateChangesValueAndPath: Story = {
   },
 };
 
-/** Tab from the path field lands on the Template selector, then on the Create button. */
+/** Tab from the path field lands on the Template selector, then on the footer's Cancel and Create (primary last). */
 export const TemplateSelectorKeyboardOrder: Story = {
   play: async () => {
     const dialog = within(document.body);
@@ -113,6 +114,8 @@ export const TemplateSelectorKeyboardOrder: Story = {
     await userEvent.click(dialog.getByTestId('page-path-input'));
     await userEvent.tab();
     await expect(dialog.getByRole('combobox', { name: 'Template' })).toHaveFocus();
+    await userEvent.tab();
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await userEvent.tab();
     await expect(dialog.getByTestId('create-page-submit')).toHaveFocus();
   },
@@ -128,5 +131,69 @@ export const TemplateDialogFitsOnPhone: Story = {
     await expect(rect.left).toBeGreaterThanOrEqual(0);
     await expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
     await expect(Math.abs(rect.left - (window.innerWidth - rect.right))).toBeLessThanOrEqual(1);
+  },
+};
+
+/**
+ * The keyboard focus ring on the selected Format row's radio shows in both themes: the focus role at 2px, and the
+ * filled radio stands out from the dialog's surface (WCAG 2.4.7, 1.4.11's 3:1).
+ */
+export const SelectedFormatShowsItsFocusRing: Story = {
+  tags: ['!dev', '!autodocs'],
+  beforeEach: () => {
+    const previousConfig = getUIConfig();
+    configureUI({ ...previousConfig, mdxPagesEnabled: true });
+    const root = document.documentElement;
+    const wasDark = root.classList.contains('dark');
+    return () => {
+      configureUI(previousConfig);
+      root.classList.toggle('dark', wasDark);
+    };
+  },
+  play: async () => {
+    const body = within(document.body);
+    const radio = await body.findByRole('radio', { name: 'Visual page' });
+    const row = radio.closest('label');
+    if (!row) throw new Error('the format radio has no choice row');
+    radio.focus();
+    await expect(radio).toBeChecked();
+    await expect(radio.matches(':focus-visible')).toBe(true);
+    const probe = document.createElement('div');
+    probe.style.color = 'var(--conloca-ds-role-focus)';
+    document.body.appendChild(probe);
+    const themes = [false, true].map((dark) => {
+      document.documentElement.classList.toggle('dark', dark);
+      const style = getComputedStyle(radio);
+      return {
+        ring: { width: style.outlineWidth, colour: style.outlineColor },
+        focus: getComputedStyle(probe).color,
+        ratio: contrast(getComputedStyle(row).backgroundColor, style.outlineColor),
+      };
+    });
+    probe.remove();
+    await expect(themes.map(({ ring }) => ring)).toEqual(themes.map(({ focus }) => ({ width: '2px', colour: focus })));
+    await expect(Math.min(...themes.map(({ ratio }) => ratio))).toBeGreaterThanOrEqual(3);
+  },
+};
+
+/** The Template selector's focus outline, the dialog body's last field, is drawn whole: its scrolling body clips none of it. */
+export const TemplateFocusOutlineIsWhole: Story = {
+  play: async () => {
+    const dialog = within(document.body);
+    const select = await dialog.findByRole('combobox', { name: 'Template' });
+    select.focus();
+    await expect(select).toHaveFocus();
+    const style = getComputedStyle(select);
+    const reach = Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+    await expect(reach).toBeGreaterThan(0);
+    let clip = select.parentElement;
+    while (clip && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
+    if (!clip) throw new Error('the dialog body does not scroll');
+    const ring = select.getBoundingClientRect();
+    const box = clip.getBoundingClientRect();
+    await expect({
+      top: ring.top - reach >= box.top,
+      bottom: ring.bottom + reach <= box.top + clip.clientHeight,
+    }).toEqual({ top: true, bottom: true });
   },
 };

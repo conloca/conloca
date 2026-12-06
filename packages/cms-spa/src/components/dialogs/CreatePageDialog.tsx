@@ -3,20 +3,21 @@ import {
   normalizeAndValidatePathname,
   type PathnameValidationResult,
 } from '@conloca/content-api-client';
-import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, X } from 'lucide-react';
+import { Alert01Icon } from '@conloca/ui';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { usePuckConfig } from '../../puck-config.js';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { slugify } from '../../utils/slugify.js';
-import { Button, IconButton, Input, Select } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Banner, Button, ChoiceRow, Input, RadioGroup, Select } from '../ui/index.js';
 
 interface CreatePageDialogProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
-  onCreatePage?: (data: CreatePageData) => void;
+  /** Rejects with why the page was not created; the dialog stays open, shows it, and closes once it resolves. */
+  onCreatePage?: (data: CreatePageData) => void | Promise<void>;
   site?: string; // Site identifier for pathname validation
 }
 
@@ -82,7 +83,22 @@ function warnUnknownTemplateComponentOnce(key: string, component: string, regist
   );
 }
 
-export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'default' }: CreatePageDialogProps) {
+/**
+ * Each opening starts a new form: a draft left with Escape, Cancel or the close button does not come back. The form is
+ * made afresh once the dialog has finished closing, so the next opening mounts it closed and its opening animation runs.
+ */
+export function CreatePageDialog(props: CreatePageDialogProps) {
+  const [closings, setClosings] = useState(0);
+  return <CreatePageForm key={closings} {...props} onClosed={() => setClosings((count) => count + 1)} />;
+}
+
+function CreatePageForm({
+  open,
+  onOpenChange,
+  onCreatePage,
+  site = 'default',
+  onClosed,
+}: CreatePageDialogProps & { onClosed: () => void }) {
   // Get config once so format/locale defaults can read from it
   const config = getUIConfig();
   const templates = config.templates || {};
@@ -105,6 +121,7 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
   const defaultLocale = config.locales?.defaultLocale ?? configuredLocales[0] ?? 'en';
 
   const [title, setTitle] = useState('');
+  const titleRef = useRef<HTMLInputElement>(null);
   const [path, setPath] = useState('');
   // Whether the author typed the path: it is theirs then, and a later title or template change must
   // not replace it. Clearing the field hands the path back to the title.
@@ -115,6 +132,7 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
   // 'puck' to match prior behavior; the MDX option only renders when
   // at least one site in `sites.json` declares an `mdxPages` path.
   const [format, setFormat] = useState<'puck' | 'mdx'>('puck');
+  const formatLabelId = useId();
   // Only collected/shown for MDX pages. Optional — leaving it empty is
   // valid; renderers that surface a description use it when present.
   const [description, setDescription] = useState('');
@@ -125,6 +143,8 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
   const [pathShapeError, setPathShapeError] = useState<string | null>(null);
   // Bumped by "Try again" to repeat a failed check for the same path.
   const [pathnameRetries, setPathnameRetries] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [createFailure, setCreateFailure] = useState<string | null>(null);
 
   // Only a visual page takes a template, so only its path takes the template's prefix.
   const pathPrefix = format === 'puck' ? templates[template]?.pathPrefix : undefined;
@@ -226,25 +246,34 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
     setTemplate(newTemplate);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating) return;
     // Submit the path that was checked: tidied (missing leading slash,
     // doubled slashes, trailing slash) and under the template's prefix.
     if (!newPathValid) {
       setPathShapeError(newPathMessage ?? 'Invalid path');
       return;
     }
-    onCreatePage?.({
-      title,
-      path: newPathValue,
-      template,
-      locale,
-      format,
-      // Only forward description when MDX is chosen — Puck pages don't
-      // use it today and we want the payload to stay clean.
-      ...(format === 'mdx' && description ? { description } : {}),
-    });
-    onOpenChange?.(false);
+    setCreating(true);
+    setCreateFailure(null);
+    try {
+      await onCreatePage?.({
+        title,
+        path: newPathValue,
+        template,
+        locale,
+        format,
+        // Only forward description when MDX is chosen — Puck pages don't
+        // use it today and we want the payload to stay clean.
+        ...(format === 'mdx' && description ? { description } : {}),
+      });
+      onOpenChange?.(false);
+    } catch (error) {
+      setCreateFailure(error instanceof Error ? error.message : 'Failed to create page. Please try again.');
+    } finally {
+      setCreating(false);
+    }
   };
 
   const pathError = Boolean(pathShapeError || (pathnameCheck === 'taken' && path));
@@ -252,70 +281,48 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
   const titleMakesNoPath = title.trim() !== '' && !slugify(title);
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/50 backdrop-blur-sm" />
-        <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-overlay rounded-lg shadow-lg p-6 w-[calc(100vw-2rem)] max-w-md max-h-[90vh] overflow-y-auto"
-          data-testid="create-page-dialog"
-        >
-          <div className="flex items-center justify-between mb-4">
-            <Dialog.Title className="text-lg font-semibold">Create New Page</Dialog.Title>
-            <Dialog.Close asChild>
-              <IconButton icon={X} ariaLabel="Close" variant="ghost" />
-            </Dialog.Close>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        // The create's answer belongs to this dialog: it shows here, so the dialog stays until it arrives.
+        if (creating) return;
+        setCreateFailure(null);
+        onOpenChange?.(next);
+      }}
+      onOpenChangeComplete={(isOpen) => {
+        if (!isOpen) onClosed();
+      }}
+    >
+      <Dialog.Content size="md" initialFocus={titleRef} data-testid="create-page-dialog">
+        <Dialog.Header title="Create New Page" closeDisabled={creating} />
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-col">
+          {/* The bottom padding is the last field's focus outline (2px, 2px out), which the scrolling body would clip. */}
+          <Dialog.Body className="space-y-4 pb-1">
             {mdxEnabled && (
-              <fieldset>
-                <legend className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">Format</legend>
-                <div className="inline-flex rounded-md border border-grey-09 dark:border-grey-05 overflow-hidden">
-                  <label className="cursor-pointer">
-                    <input
-                      className="peer sr-only"
-                      type="radio"
-                      name="format"
-                      value="puck"
-                      checked={format === 'puck'}
-                      onChange={() => setFormat('puck')}
-                      data-testid="page-format-puck"
-                    />
-                    <span
-                      className={`block px-3 py-1.5 text-sm transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-azure-04 ${
-                        format === 'puck'
-                          ? 'bg-azure-04 text-white dark:bg-azure-06'
-                          : 'bg-transparent text-grey-01 dark:text-grey-12 hover:bg-grey-11 dark:hover:bg-grey-04/40'
-                      }`}
-                    >
-                      Visual page
-                    </span>
-                  </label>
-                  <label className="cursor-pointer">
-                    <input
-                      className="peer sr-only"
-                      type="radio"
-                      name="format"
-                      value="mdx"
-                      checked={format === 'mdx'}
-                      onChange={() => setFormat('mdx')}
-                      data-testid="page-format-mdx"
-                    />
-                    <span
-                      className={`block px-3 py-1.5 text-sm transition-colors border-l border-grey-09 dark:border-grey-05 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-04 ${
-                        format === 'mdx'
-                          ? 'bg-azure-04 text-white dark:bg-azure-06'
-                          : 'bg-transparent text-grey-01 dark:text-grey-12 hover:bg-grey-11 dark:hover:bg-grey-04/40'
-                      }`}
-                    >
-                      Document page (MDX)
-                    </span>
-                  </label>
-                </div>
-                <p className="text-xs text-grey-04 dark:text-grey-07 mt-1">
-                  {format === 'puck' ? 'Drag-and-drop blocks on a canvas.' : 'Markdown page rendered by the host site.'}
-                </p>
-              </fieldset>
+              <div className="flex flex-col gap-[6px]">
+                <span id={formatLabelId} className="text-sm font-medium text-foreground">
+                  Format
+                </span>
+                <RadioGroup
+                  aria-labelledby={formatLabelId}
+                  name="format"
+                  value={format}
+                  onValueChange={(value) => setFormat(value === 'mdx' ? 'mdx' : 'puck')}
+                >
+                  <ChoiceRow
+                    value="puck"
+                    title="Visual page"
+                    meta="Drag-and-drop blocks on a canvas."
+                    data-testid="page-format-puck"
+                  />
+                  <ChoiceRow
+                    value="mdx"
+                    title="Document page (MDX)"
+                    meta="Markdown page rendered by the host site."
+                    data-testid="page-format-mdx"
+                  />
+                </RadioGroup>
+              </div>
             )}
 
             <div>
@@ -323,6 +330,7 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
                 Title
               </label>
               <Input
+                ref={titleRef}
                 id="title"
                 type="text"
                 value={title}
@@ -363,13 +371,13 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
                     setPath(e.target.value);
                     pathTyped.current = e.target.value !== '';
                   }}
-                  error={pathError}
+                  aria-invalid={pathError}
                   required
                   data-testid="page-path-input"
                 />
                 {pathError && (
                   <div className="absolute right-2 top-1/2 -translate-y-1/2">
-                    <AlertCircle className="h-5 w-5 text-red-04 dark:text-red-08" />
+                    <Alert01Icon className="h-5 w-5 text-red-04 dark:text-red-08" />
                   </div>
                 )}
               </div>
@@ -438,28 +446,33 @@ export function CreatePageDialog({ open, onOpenChange, onCreatePage, site = 'def
                 </Select>
               </div>
             )}
-
-            <div className="flex gap-2 pt-4">
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={
-                  Boolean(pathShapeError) || pathnameCheck !== 'available' || pathnameLoading || !title || !path
-                }
-                className="flex-1"
-                data-testid="create-page-submit"
-              >
-                Create
-              </Button>
-              <Dialog.Close asChild>
-                <Button variant="outline" className="flex-1">
-                  Cancel
-                </Button>
-              </Dialog.Close>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
+            {createFailure && (
+              <Banner variant="danger" layout="inline">
+                {createFailure}
+              </Banner>
+            )}
+          </Dialog.Body>
+          <Dialog.Footer>
+            <Dialog.Close disabled={creating} render={<Button variant="ghost">Cancel</Button>} />
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={
+                Boolean(pathShapeError) ||
+                pathnameCheck !== 'available' ||
+                pathnameLoading ||
+                !title ||
+                !path ||
+                creating
+              }
+              focusableWhenDisabled={creating}
+              data-testid="create-page-submit"
+            >
+              {creating ? 'Creating...' : 'Create'}
+            </Button>
+          </Dialog.Footer>
+        </form>
+      </Dialog.Content>
     </Dialog.Root>
   );
 }

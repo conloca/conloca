@@ -1,11 +1,10 @@
 import { APIClientError, useCreateContent } from '@conloca/content-api-client';
 import { useNavigate } from 'react-router-dom';
-import { useErrorModal } from '../../hooks/index.js';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
+import type { PageOpenHint } from '../editor/EditorBodySkeleton.js';
 import { CreatePageDialog } from './CreatePageDialog.js';
-import { ErrorModal } from './ErrorModal.js';
 
 interface CreatePageFlowProps {
   open: boolean;
@@ -23,16 +22,16 @@ const createTemplateContent = (componentName: string) => [
 ];
 
 /**
- * The create-page dialog together with what happens after Create: the page is created, its editor opens, and a
- * refusal is shown in an error modal. Shared by the Dashboard and the Pages list, so both New Page buttons
- * behave the same.
+ * The create-page dialog together with what happens after Create: the page is created and its editor opens; a
+ * refusal shows in the dialog, which stays open. Shared by the Dashboard and the Pages list, so both New Page
+ * buttons behave the same.
  */
 export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps) {
-  const { showError, errorModalProps } = useErrorModal();
   const navigate = useNavigate();
   const createContent = useCreateContent();
 
   const handleCreatePage = async (data: CreatePageData) => {
+    let failure: string;
     try {
       const config = getUIConfig();
       const templateConfig = config.templates?.[data.template];
@@ -94,24 +93,20 @@ export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps
         // Navigate to the new page editor with the actual ID.
         // PageEditorWrapper dispatches by content.type so MDX pages
         // land on MdxPageEditor and Puck pages on the Puck canvas.
-        void navigate(`/pages/${result.id}`);
-      } else {
-        // The dialog has already closed, so this is the author's only answer:
-        // say why (a path taken since the check), not just "try again".
-        showError(contentFailureMessage(result, 'Failed to create page. Please try again.'), result.error);
+        const hint: PageOpenHint = { type: data.format === 'mdx' ? 'mdx' : 'puck', pathname: data.path };
+        void navigate(`/pages/${result.id}`, { state: { page: hint } });
+        return;
       }
+      // Say why (a path taken since the check), not just "try again".
+      failure = contentFailureMessage(result, 'Failed to create page. Please try again.');
     } catch (error) {
       console.error('Failed to create page:', error);
       // The content-API router answers a refusal, such as a path another page took since the check,
       // with an error status, which the client throws: say why, as for a refusal the result carries.
-      showError(error instanceof APIClientError ? error.message : 'Failed to create page. Please try again.', error);
+      failure = error instanceof APIClientError ? error.message : 'Failed to create page. Please try again.';
     }
+    throw new Error(failure);
   };
 
-  return (
-    <>
-      <CreatePageDialog open={open} onOpenChange={onOpenChange} onCreatePage={handleCreatePage} site={site} />
-      <ErrorModal {...errorModalProps} />
-    </>
-  );
+  return <CreatePageDialog open={open} onOpenChange={onOpenChange} onCreatePage={handleCreatePage} site={site} />;
 }

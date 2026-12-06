@@ -4,7 +4,17 @@ import {
   useLocalizedContent,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
-import { AlertCircle, Code2, Loader2, Save } from 'lucide-react';
+import {
+  Alert01Icon,
+  Banner,
+  Button,
+  CodeSquare01Icon,
+  InlineCode,
+  SaveIcon,
+  Skeleton,
+  SkeletonGroup,
+  Spinner,
+} from '@conloca/ui';
 import { useEffect, useRef, useState } from 'react';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
@@ -17,9 +27,34 @@ import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
+import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
+import type { DialogFailure } from '../dialogs/DialogFailure.js';
 import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { LocaleSelector } from '../editor/LocaleSelector.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
+
+/**
+ * The entry's form while it loads: four label-and-field pairs in the form's spacing, under the locale row's shape
+ * when that row is not on screen yet (`toolbar`).
+ */
+function DataEditorSkeleton({ toolbar = false }: { toolbar?: boolean }) {
+  return (
+    <SkeletonGroup label="Loading data" className="space-y-6">
+      {toolbar && (
+        <div data-testid="data-skeleton-toolbar" className="flex items-center gap-3 border-b border-line pb-4">
+          <Skeleton className="w-1/4" />
+          <Skeleton shape="block" className="ml-auto h-[34px] w-20" />
+        </div>
+      )}
+      {[0, 1, 2, 3].map((field) => (
+        <div key={field} className="space-y-1">
+          <Skeleton className="w-1/4" />
+          <Skeleton shape="row" />
+        </div>
+      ))}
+    </SkeletonGroup>
+  );
+}
 
 interface DataEditorProps {
   /** The entry's id, or '' for a new entry, which `create` writes on the first Save. */
@@ -28,10 +63,55 @@ interface DataEditorProps {
   initialLocale: string;
   existingLocales: string[];
   schema: HostSchema | null;
-  /** Writes a new entry holding `data`; resolves its id and etag once created, null when refused. */
-  create?: (data: DataCollectionEntry['data']) => Promise<{ id?: string; etag?: string } | null>;
+  /** Writes a new entry holding `data`; resolves its id and etag once created, rejects with why it was refused. */
+  create?: (data: DataCollectionEntry['data']) => Promise<{ id?: string; etag?: string }>;
   onSave?: () => void;
   onCancel?: () => void;
+  /** Deletes the entry; resolves why it did not, or nothing once deleted. Without it there is no Delete. */
+  onDelete?: () => Promise<DialogFailure | undefined>;
+}
+
+/** Delete, which asks first; a failed delete keeps the question open with the reason. */
+function DeleteEntryButton({
+  itemName,
+  onDelete,
+}: {
+  itemName: string;
+  onDelete: NonNullable<DataEditorProps['onDelete']>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [failure, setFailure] = useState<DialogFailure>();
+  return (
+    <>
+      <Button
+        variant="danger"
+        size="sm"
+        onClick={() => {
+          setFailure(undefined);
+          setOpen(true);
+        }}
+      >
+        Delete
+      </Button>
+      <DeleteConfirmDialog
+        isOpen={open}
+        title="Delete data entry"
+        message="Are you sure you want to delete this data entry?"
+        itemName={itemName}
+        isDeleting={deleting}
+        failure={failure}
+        onCancel={() => setOpen(false)}
+        onConfirm={async () => {
+          setDeleting(true);
+          const failed = await onDelete();
+          setDeleting(false);
+          setFailure(failed);
+          if (!failed) setOpen(false);
+        }}
+      />
+    </>
+  );
 }
 
 /**
@@ -72,6 +152,7 @@ function EntryEditor({
   create,
   onSave,
   onCancel,
+  onDelete,
   carrying,
   onCreated,
   onCarried,
@@ -149,7 +230,13 @@ function EntryEditor({
     setSaving(true);
     try {
       if (isNew) {
-        const created = (await create?.(values)) ?? null;
+        let created: { id?: string; etag?: string } | undefined;
+        try {
+          created = await create?.(values);
+        } catch (refused) {
+          setSaveError(refused instanceof Error ? refused.message : 'Failed to create data entry. Please try again.');
+          return false;
+        }
         if (!created) return false;
         savedValuesRef.current = values;
         // Typing during the create is not stored yet: keep it open; bound, the doc takes it, else the next save does.
@@ -304,13 +391,10 @@ function EntryEditor({
     setPendingLocaleSwitch(null);
   };
 
-  // Loading state; an entry just created here keeps its unsaved form while it loads.
-  if (isLoading && !hasChanges) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-azure-04 dark:text-azure-08" />
-      </div>
-    );
+  // Loading state; an entry just created here keeps its unsaved form while it loads. A bound entry shows its own
+  // locale row at once, with the form's skeleton under it until the doc is ready.
+  if (isLoading && !hasChanges && !bound) {
+    return <DataEditorSkeleton toolbar />;
   }
 
   // Error state - show if we have an error and no entry loaded
@@ -326,7 +410,7 @@ function EntryEditor({
   if (!schema) {
     return (
       <div className="text-center py-8">
-        <Code2 className="h-12 w-12 text-grey-04 dark:text-grey-07 mx-auto mb-4" />
+        <CodeSquare01Icon className="h-12 w-12 text-grey-04 dark:text-grey-07 mx-auto mb-4" />
         <h3 className="text-lg font-medium text-grey-01 dark:text-grey-12 mb-2">No Schema Defined</h3>
         <p className="text-grey-04 dark:text-grey-07 mb-4">
           The "{collection}" collection doesn't have a schema defined.
@@ -334,8 +418,8 @@ function EntryEditor({
         <p className="text-xs text-grey-04 dark:text-grey-07">
           To enable form editing, add a schema for "{collection}" in your
           <br />
-          <code className="bg-grey-11 dark:bg-grey-03 px-1 rounded-md">dataSchemas</code> config file and set{' '}
-          <code className="bg-grey-11 dark:bg-grey-03 px-1 rounded-md">schemasPath</code> in astro.config.mjs
+          <InlineCode>dataSchemas</InlineCode> config file and set <InlineCode>schemasPath</InlineCode> in
+          astro.config.mjs
         </p>
       </div>
     );
@@ -357,8 +441,8 @@ function EntryEditor({
           locale={currentLocale}
           docKey={liveDoc.state === 'ready' ? liveDoc.live.docKey : undefined}
         />
-        <div className="flex items-center gap-3 pb-4 border-b border-grey-09 dark:border-grey-03">
-          <span className="text-sm text-grey-04 dark:text-grey-07">Locale:</span>
+        <div className="flex items-center gap-3 pb-4 border-b border-line">
+          <span className="text-sm text-muted">Locale:</span>
           <LocaleSelector
             currentLocale={currentLocale}
             availableLocales={existingLocales}
@@ -367,6 +451,7 @@ function EntryEditor({
           <div className="ml-auto flex items-center gap-2">
             {liveDoc.state === 'ready' && <PeerAvatars live={liveDoc.live} />}
             {draftPage && <PageDraftMenu page={draftPage} label={entry?.localized?.meta?.title || id} />}
+            {onDelete && <DeleteEntryButton itemName={entry?.localized?.meta?.title || id} onDelete={onDelete} />}
           </div>
         </div>
         {liveDoc.state === 'ready' ? (
@@ -380,17 +465,13 @@ function EntryEditor({
         ) : liveDoc.state === 'failed' ? (
           <p className="text-red-04 dark:text-red-08">{liveDoc.message}</p>
         ) : (
-          <Loader2 className="h-6 w-6 animate-spin text-azure-04 dark:text-azure-08" />
+          <DataEditorSkeleton />
         )}
         {onCancel && (
-          <div className="flex justify-end pt-4 border-t border-grey-09 dark:border-grey-03">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="px-4 py-2 border border-grey-09 dark:border-grey-03 rounded-md hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors"
-            >
+          <div className="flex justify-end pt-4 border-t border-line">
+            <Button variant="secondary" onClick={onCancel}>
               Close
-            </button>
+            </Button>
           </div>
         )}
         {dropSwitch && (
@@ -400,20 +481,20 @@ function EntryEditor({
               {dropSwitch.keys.join(', ')}
             </p>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setDropSwitch(null)} className="px-3 py-1 border rounded-md">
+              <Button variant="secondary" size="sm" onClick={() => setDropSwitch(null)}>
                 Cancel
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
                 onClick={() => {
                   dropHeldDataValues(`${id}:${currentLocale}`);
                   setDropSwitch(null);
                   setCurrentLocale(dropSwitch.locale);
                 }}
-                className="px-3 py-1 bg-red-04 text-white rounded-md"
               >
                 Drop them and switch
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -426,72 +507,64 @@ function EntryEditor({
     <>
       <div className="space-y-6">
         {!isNew && <DraftNoticeStrip id={id} locale={currentLocale} />}
-        {/* Locale selector header - only show existing locales; a new entry has one, the one it is created in */}
-        {!isNew && (
-          <div className="flex items-center gap-3 pb-4 border-b border-grey-09 dark:border-grey-03">
-            <span className="text-sm text-grey-04 dark:text-grey-07">Locale:</span>
-            <LocaleSelector
-              currentLocale={currentLocale}
-              availableLocales={existingLocales}
-              onChange={handleLocaleChange}
-            />
+        <div className="flex items-center gap-3 pb-4 border-b border-line">
+          {/* Only existing locales; a new entry has one, the one it is created in */}
+          {!isNew && (
+            <>
+              <span className="text-sm text-muted">Locale:</span>
+              <LocaleSelector
+                currentLocale={currentLocale}
+                availableLocales={existingLocales}
+                onChange={handleLocaleChange}
+              />
+            </>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            {onDelete && !isNew && (
+              <DeleteEntryButton itemName={entry?.localized?.meta?.title || id} onDelete={onDelete} />
+            )}
+            {/* Always says Save, so it neither resizes nor changes name mid-save; the spinner and aria-busy say it is
+                working, and the footer says whether anything is left to save. */}
+            <Button
+              onClick={save}
+              disabled={(!hasChanges && !isNew) || saving || !isHostSchema(schema)}
+              aria-busy={saving}
+            >
+              {saving ? <Spinner decorative /> : <SaveIcon />}
+              Save
+            </Button>
           </div>
-        )}
+        </div>
 
         <SchemaForm schema={schema} values={values} onChange={handleChange} />
 
         {saveError && (
-          <div className="flex items-center gap-2 p-3 bg-red-11 dark:bg-red-02 border border-red-08 dark:border-red-03 rounded-md text-red-04 dark:text-red-08 text-sm">
-            <AlertCircle className="h-4 w-4 flex-shrink-0" />
-            <span>{saveError}</span>
-          </div>
+          <Banner variant="danger" layout="inline">
+            {saveError}
+          </Banner>
         )}
 
-        <div className="flex items-center justify-between pt-4 border-t border-grey-09 dark:border-grey-03">
-          <div className="text-sm text-grey-04 dark:text-grey-07">
+        <div className="flex items-center justify-between pt-4 border-t border-line">
+          <div className="text-sm text-muted">
             {hasChanges ? (
-              <span className="text-yellow-05 dark:text-yellow-07">Unsaved changes</span>
+              <span className="text-warning">Unsaved changes</span>
             ) : (
               <span>{isNew ? 'Not saved yet' : 'No changes'}</span>
             )}
           </div>
 
-          <div className="flex gap-3">
-            {onCancel && (
-              <button
-                type="button"
-                onClick={onCancel}
-                disabled={saving}
-                className="px-4 py-2 border border-grey-09 dark:border-grey-03 rounded-md hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors disabled:opacity-50"
-              >
-                Cancel
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={save}
-              disabled={(!hasChanges && !isNew) || saving || !isHostSchema(schema)}
-              className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
-            >
-              {saving ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <Save className="h-4 w-4" />
-                  Save
-                </>
-              )}
-            </button>
-          </div>
+          {onCancel && (
+            <Button variant="secondary" onClick={onCancel} disabled={saving}>
+              Cancel
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Unsaved changes dialog */}
       {showUnsavedDialog && (
         <UnsavedChangesDialog
+          pageName={entry?.localized?.meta?.title || id}
           onSave={handleUnsavedDialogSave}
           onDiscard={handleUnsavedDialogDiscard}
           onCancel={handleUnsavedDialogCancel}
@@ -529,7 +602,7 @@ function LiveDataForm({
       <SchemaForm schema={schema} values={values} onChange={change} />
       {messages.length > 0 && (
         <div className="flex items-center gap-2 p-3 bg-red-11 dark:bg-red-02 border border-red-08 dark:border-red-03 rounded-md text-red-04 dark:text-red-08 text-sm">
-          <AlertCircle className="h-4 w-4 flex-shrink-0" />
+          <Alert01Icon className="h-4 w-4 flex-shrink-0" />
           <span>Not saved until fixed. {messages.join(' ')}</span>
         </div>
       )}

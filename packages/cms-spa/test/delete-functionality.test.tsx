@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { localesOf } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { FragmentList } from '../src/components/pages/FragmentList.js';
 import { PageList } from '../src/components/pages/PageList.js';
@@ -210,10 +210,11 @@ describe('Delete Functionality', () => {
       const confirmButton = await screen.findByRole('button', { name: /confirm delete/i });
       fireEvent.click(confirmButton);
 
-      // Should close the dialog after error
-      await waitFor(() => {
-        expect(screen.queryByRole('heading', { name: /are you sure/i })).toBeNull();
-      });
+      // The dialog stays open, says the fragment changed since it was read, and offers the reload
+      const alert = await within(screen.getByRole('dialog')).findByRole('alert');
+      expect(alert.textContent).toContain('modified by someone else');
+      expect(within(alert).getByRole('button', { name: 'Reload' })).toBeTruthy();
+      expect(screen.getByTestId('delete-confirm-message')).toBeTruthy();
     });
 
     it('should remove fragment from list after successful deletion', async () => {
@@ -339,7 +340,7 @@ describe('Delete Functionality', () => {
 
       await screen.findByText('Single Locale Page');
 
-      fireEvent.keyDown(screen.getByTestId(`page-actions-${pageId}`), { key: 'ArrowDown' });
+      fireEvent.click(screen.getByTestId(`page-actions-${pageId}`));
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
 
       // Should show confirmation dialog for deleting the entire page
@@ -394,7 +395,7 @@ describe('Delete Functionality', () => {
           </MemoryRouter>,
         );
         await screen.findByTestId(`page-title-${pageId}`);
-        fireEvent.keyDown(screen.getByTestId(`page-actions-${pageId}`), { key: 'ArrowDown' });
+        fireEvent.click(screen.getByTestId(`page-actions-${pageId}`));
         fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
 
         const current = await testApi.getContent(pageId);
@@ -416,7 +417,10 @@ describe('Delete Functionality', () => {
         }
 
         fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
-        await screen.findByText('Failed to delete page. Please try again.');
+        // Changed since the dialog read it: the delete dialog says so and offers the reload, not a retry.
+        const alert = await within(screen.getByRole('dialog')).findByRole('alert');
+        expect(alert.textContent).toContain('modified by someone else');
+        expect(within(alert).getByRole('button', { name: 'Reload' })).toBeTruthy();
         const remaining = await testApi.getContent(pageId);
         expect(remaining).not.toBeNull();
         expect(remaining ? new Set(Array.from(localesOf(remaining), (version) => version.locale)) : null).toEqual(
@@ -475,9 +479,10 @@ describe('Delete Functionality', () => {
 
       await waitFor(() => {
         expect(Array.from(testApi.listAllContent())).toHaveLength(0);
-        expect(screen.queryByTestId('delete-confirm-message')).toBeNull();
-        expect(screen.queryByText('Multi-locale Page')).toBeNull();
-        expect(screen.queryByText('Meertalige Pagina')).toBeNull();
+        // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+        expect(screen.queryByTestId('delete-confirm-message') === null).toBe(true);
+        expect(screen.queryByText('Multi-locale Page') === null).toBe(true);
+        expect(screen.queryByText('Meertalige Pagina') === null).toBe(true);
       });
     });
   });

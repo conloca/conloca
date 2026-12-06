@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 
 import { QueryClient } from '@tanstack/react-query';
 import { type FakePort, fakePortPair } from '../../test/fake-ports.js';
 import type { PageConflict } from '../draft-tools.js';
+import { type EditorChromeRequest, onEditorChromeRequest, reportEditorChrome, reportNoPage } from '../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../editor-flush.js';
 import type { LiveStatus } from '../live/messages.js';
 import type { MediaIssue } from '../media/types.js';
@@ -9,7 +10,7 @@ import { THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { configureUI, getUIConfig } from '../ui-config.js';
 import { type FrameChannel, openFrameChannel, RpcError } from './channel.js';
 import { connectEditorFrame } from './editor-frame.js';
-import type { ControlMessage, Init, PreviewOpenResult, SiteOpenResult } from './protocol.js';
+import type { ChromeState, ControlMessage, Init, PreviewOpenResult, SiteOpenResult } from './protocol.js';
 import { RpcContentClient } from './rpc-content-client.js';
 
 const INIT: Init = {
@@ -21,6 +22,7 @@ const INIT: Init = {
   mediaEnabled: true,
 };
 const PAGE_REF = { site: 'default', id: 'p', locale: 'en' };
+const HOME = { title: 'Home', path: '/', back: 'Back to pages', settings: true };
 
 let page: FakePort;
 let outer: FrameChannel;
@@ -72,6 +74,11 @@ afterEach(() => {
   outer.close();
   configureUI({ readOnly: undefined });
   localStorage.clear();
+  // Every init applies its theme to the shared root; other test files need it clean.
+  const root = document.documentElement;
+  root.classList.remove('dark');
+  delete root.dataset.theme;
+  root.style.colorScheme = '';
 });
 
 async function connected(init: Init = INIT) {
@@ -96,6 +103,39 @@ describe('connecting the editor to its parent frame', () => {
     expect(config.mediaBridge).toBeDefined();
     expect('locales' in config).toBe(false);
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+  });
+
+  describe("init writes the parent's theme to <html> before connect resolves", () => {
+    const root = document.documentElement;
+    const expectDark = () => {
+      expect(root.classList.contains('dark')).toBe(true);
+      expect(root.dataset.theme).toBe('dark');
+      expect(root.style.colorScheme).toBe('dark');
+    };
+
+    test('dark', async () => {
+      await connected();
+      expectDark();
+    });
+
+    test('system, with the system in dark', async () => {
+      const matchMedia = spyOn(window, 'matchMedia').mockImplementation((media) => ({
+        matches: media === '(prefers-color-scheme: dark)',
+        media,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => false,
+      }));
+      try {
+        await connected({ ...INIT, theme: 'system' });
+      } finally {
+        matchMedia.mockRestore();
+      }
+      expectDark();
+    });
   });
 
   test('a later init changes nothing', async () => {
@@ -260,6 +300,182 @@ describe('connecting the editor to its parent frame', () => {
     outer.emit('readOnly.changed', { readOnly: null });
     await delivered();
     expect(getUIConfig().readOnly).toBeUndefined();
+  });
+
+  test('mirrors viewport.keyboard to the page', async () => {
+    await connected();
+    const input = document.body.appendChild(document.createElement('input'));
+    input.focus();
+    const scrolls: unknown[] = [];
+    input.scrollIntoView = (options) => scrolls.push(options);
+
+    outer.emit('viewport.keyboard', { open: true });
+    await delivered();
+    expect(document.documentElement.dataset.keyboard).toBe('open');
+    expect(scrolls).toEqual([{ block: 'nearest' }]);
+
+    outer.emit('viewport.keyboard', { open: false });
+    await delivered();
+    expect(document.documentElement.dataset.keyboard).toBeUndefined();
+    input.remove();
+  });
+
+  test('reports editable focus transitions to the parent', async () => {
+    await connected();
+    const input = document.body.appendChild(document.createElement('input'));
+    const button = document.body.appendChild(document.createElement('button'));
+    try {
+      input.focus();
+      await delivered();
+      expect(events).toContainEqual(['editor.focus', { editable: true }]);
+
+      window.dispatchEvent(new FocusEvent('blur'));
+      await delivered();
+      expect(document.activeElement).toBe(input);
+      expect(events.at(-1)).toEqual(['editor.focus', { editable: false }]);
+
+      window.dispatchEvent(new FocusEvent('focus'));
+      await delivered();
+      expect(events.at(-1)).toEqual(['editor.focus', { editable: true }]);
+
+      button.focus();
+      await delivered();
+      expect(events.at(-1)).toEqual(['editor.focus', { editable: false }]);
+    } finally {
+      input.remove();
+      button.remove();
+    }
+  });
+
+  test('scrolls the caret block of a contenteditable into view', async () => {
+    await connected();
+    const editable = document.body.appendChild(document.createElement('div'));
+    editable.contentEditable = 'true';
+    const block = editable.appendChild(document.createElement('p'));
+    block.textContent = 'caret here';
+    editable.focus();
+    const firstChild = block.firstChild;
+    if (!firstChild) throw new Error('no text');
+    getSelection()?.collapse(firstChild, 3);
+    const scrolled: string[] = [];
+    editable.scrollIntoView = () => scrolled.push('root');
+    block.scrollIntoView = () => scrolled.push('block');
+
+    outer.emit('viewport.keyboard', { open: true });
+    await delivered();
+    expect(scrolled).toEqual(['block']);
+    editable.remove();
+  });
+
+  test('routes chrome.locale to the open editor and emits chrome.state', async () => {
+    const { config } = await connected({ ...INIT, hostChrome: true });
+    expect(config.embeddedChrome).toBe(true);
+    const requests: EditorChromeRequest[] = [];
+    const stop = onEditorChromeRequest((request) => requests.push(request));
+
+    outer.emit('chrome.locale', { locale: 'de' });
+    outer.emit('chrome.preview', {});
+    outer.emit('chrome.pageSettings', {});
+    outer.emit('chrome.exit', {});
+    outer.emit('chrome.drafts', { action: 'discard' });
+    outer.emit('chrome.drafts', { action: 'versions' });
+    // Malformed requests reach no editor.
+    outer.emit('chrome.locale', { locale: 7 });
+    outer.emit('chrome.drafts', { action: 'delete' });
+    await delivered();
+    stop();
+    outer.emit('chrome.preview', {});
+    await delivered();
+
+    expect(requests).toEqual([
+      { action: 'locale', locale: 'de' },
+      { action: 'preview' },
+      { action: 'pageSettings' },
+      { action: 'exit' },
+      { action: 'discard' },
+      { action: 'versions' },
+    ]);
+
+    const open: ChromeState = {
+      page: HOME,
+      save: { state: 'idle', dirty: true },
+      preview: { pending: false },
+      locale: { current: 'en', available: ['en', 'de'] },
+      peers: [{ name: 'Ana' }],
+      drafts: true,
+    };
+    reportEditorChrome(open);
+    // An unchanged report is not sent again.
+    reportEditorChrome({ ...open });
+    reportEditorChrome(null);
+    await delivered();
+
+    expect(events).toEqual([
+      ['chrome.state', open],
+      ['chrome.state', { page: null, save: null, preview: null, locale: null, peers: [], drafts: false }],
+    ]);
+  });
+
+  test('routes chrome.save to the open editor', async () => {
+    await connected({ ...INIT, hostChrome: true });
+    const requests: EditorChromeRequest[] = [];
+    const stop = onEditorChromeRequest((request) => requests.push(request));
+    outer.emit('chrome.save', {});
+    await delivered();
+    stop();
+    expect(requests).toEqual([{ action: 'save' }]);
+  });
+
+  test('reportNoPage emits noPage and clears on the last undo', async () => {
+    await connected({ ...INIT, hostChrome: true });
+    const closed = { page: null, save: null, preview: null, locale: null, peers: [], drafts: false };
+    // A route and its failure screen may both hold it; the screen going leaves the route's.
+    const releaseRoute = reportNoPage();
+    const releaseFailure = reportNoPage();
+    releaseFailure();
+    await delivered();
+    expect(events).toEqual([['chrome.state', { ...closed, noPage: true }]]);
+    releaseRoute();
+    await delivered();
+    expect(events.at(-1)).toEqual(['chrome.state', closed]);
+    // A page editor's report wins over a late release: it is not cleared.
+    const release = reportNoPage();
+    const open: ChromeState = { ...closed, page: HOME, preview: { pending: false } };
+    reportEditorChrome(open);
+    release();
+    await delivered();
+    expect(events.at(-1)).toEqual(['chrome.state', open]);
+    reportEditorChrome(null);
+  });
+
+  test('chrome.state carries no title', async () => {
+    await connected({ ...INIT, hostChrome: true });
+    const closed = { page: null, save: null, preview: null, locale: null, peers: [], drafts: false };
+    // Every editor names its page in its header; a route that did not load names nothing.
+    const release = reportNoPage();
+    reportEditorChrome({ ...closed, page: HOME, preview: { pending: false } });
+    await delivered();
+    const states = events.filter(([name]) => name === 'chrome.state').map(([, state]) => Object(state));
+    expect(states.map((state) => 'title' in state)).toEqual([false, false]);
+    reportEditorChrome(null);
+    release();
+  });
+
+  test('without hostChrome in init the page keeps its own header and sends no chrome.state', async () => {
+    const { config } = await connected();
+    reportEditorChrome({
+      page: HOME,
+      save: null,
+      preview: null,
+      locale: null,
+      peers: [],
+      drafts: false,
+    });
+    await delivered();
+    reportEditorChrome(null);
+
+    expect('embeddedChrome' in config).toBe(false);
+    expect(events).toEqual([]);
   });
 
   test('page conversion facts come with the init and follow the parent', async () => {

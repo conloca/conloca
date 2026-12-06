@@ -9,7 +9,7 @@ import {
   getContentAPIClient,
   setContentAPIClient,
 } from '@conloca/content-api-client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { Page } from '../../types.js';
@@ -61,6 +61,10 @@ let deleteResult: DeleteResult;
 const readEntries = new Map<string, ContentManifest>();
 /** While set, fresh reads wait on it, so a test can act during the pre-delete read. */
 let readGate: Promise<void> | undefined;
+/** While set, the listing fails with it; `listGate` holds the listing back. */
+let listFailure: string | undefined;
+let listGate: Promise<void> | undefined;
+let listReads = 0;
 
 function CurrentLocation() {
   const location = useLocation();
@@ -86,6 +90,9 @@ function servePages(items: ContentManifest[]) {
         ? new Response(JSON.stringify(entry), { status: 200, headers: { 'Content-Type': 'application/json' } })
         : new Response('Not found', { status: 404 });
     }
+    listReads++;
+    await listGate;
+    if (listFailure) return new Response(JSON.stringify({ error: listFailure }), { status: 500 });
     const body: ContentListResult = { items: listedPages, total: listedPages.length };
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
@@ -100,6 +107,9 @@ beforeEach(() => {
   deleteResult = { success: true };
   readEntries.clear();
   readGate = undefined;
+  listFailure = undefined;
+  listGate = undefined;
+  listReads = 0;
   servePages(PAGES);
 });
 
@@ -110,7 +120,7 @@ afterEach(() => {
   configureUI({ hosted: undefined, readOnly: undefined });
 });
 
-async function renderPageList(selectedLocale?: string) {
+async function renderPageList(selectedLocale?: string, settled = () => screen.findByTestId('page-title-live')) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
@@ -120,7 +130,8 @@ async function renderPageList(selectedLocale?: string) {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  await screen.findByTestId('page-title-live');
+  await settled();
+  return queryClient;
 }
 
 /** The status the Status column shows for the row of `id`. */
@@ -131,8 +142,18 @@ function statusOf(id: string): string {
   return cells[2]?.textContent?.trim() ?? '';
 }
 
+/** The value the Status filter option labelled `name` filters to. */
+function statusOptionValue(name: string) {
+  const group = screen.getByRole('group', { name: 'Status' });
+  return within(group).getByRole('button', { name }).getAttribute('data-segmented-control-value');
+}
+
 function filterByStatus(value: 'all' | 'published' | 'draft' | 'scheduled') {
-  fireEvent.change(screen.getByDisplayValue('All Status'), { target: { value } });
+  const option = screen
+    .getByRole('group', { name: 'Status' })
+    .querySelector(`[data-segmented-control-value="${value}"]`);
+  if (!option) throw new Error(`no ${value} status option`);
+  fireEvent.click(option);
 }
 
 describe('Pages list status', () => {
@@ -153,31 +174,32 @@ describe('Pages list status', () => {
 
     configureUI({
       hosted: true,
-      pageStatusLabels: { published: 'Pushed to Github', draft: 'Needs publishing', scheduled: 'Ready later' },
+      pageStatusLabels: { published: 'Published to GitHub', draft: 'Needs publishing', scheduled: 'Ready later' },
     });
     await renderPageList();
     const row = screen.getByTestId('page-title-live').closest('tr');
     if (!row) throw new Error('Expected the row of the published page');
-    expect(within(row).getAllByText('Pushed to Github')).toHaveLength(2);
-    expect(screen.getByRole('option', { name: 'Pushed to Github' }).getAttribute('value')).toBe('published');
+    expect(within(row).getAllByText('Published to GitHub')).toHaveLength(2);
+    expect(statusOptionValue('Published to GitHub')).toBe('published');
     expect(statusOf('fresh')).toBe('Needs publishing');
     expect(statusOf('launch')).toBe('Ready later');
-    expect(screen.getByRole('option', { name: 'Needs publishing' }).getAttribute('value')).toBe('draft');
-    expect(screen.getByRole('option', { name: 'Ready later' }).getAttribute('value')).toBe('scheduled');
+    expect(statusOptionValue('Needs publishing')).toBe('draft');
+    expect(statusOptionValue('Ready later')).toBe('scheduled');
     filterByStatus('published');
-    await waitFor(() => expect(screen.queryByTestId('page-title-fresh')).toBeNull());
+    // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByTestId('page-title-fresh') === null).toBe(true));
     expect(screen.getByTestId('page-title-live')).toBeTruthy();
     cleanup();
 
     configureUI({ hosted: false });
     await renderPageList();
     expect(statusOf('live')).toBe('Published');
-    expect(screen.queryByText('Pushed to Github')).toBeNull();
-    expect(screen.getByRole('option', { name: 'Published' }).getAttribute('value')).toBe('published');
+    expect(screen.queryByText('Published to GitHub')).toBeNull();
+    expect(statusOptionValue('Published')).toBe('published');
     expect(statusOf('fresh')).toBe('Draft');
     expect(statusOf('launch')).toBe('Scheduled');
-    expect(screen.getByRole('option', { name: 'Draft' }).getAttribute('value')).toBe('draft');
-    expect(screen.getByRole('option', { name: 'Scheduled' }).getAttribute('value')).toBe('scheduled');
+    expect(statusOptionValue('Draft')).toBe('draft');
+    expect(statusOptionValue('Scheduled')).toBe('scheduled');
   });
 
   test('a page whose publish time is ahead reads Scheduled and one past its unpublish time reads Draft', async () => {
@@ -187,11 +209,46 @@ describe('Pages list status', () => {
   });
 });
 
+describe('Pages list load failure', () => {
+  // A refresh on focus or after a change that fails keeps the error beside the pages already shown.
+  test('error with cached data keeps the list', async () => {
+    const queryClient = await renderPageList();
+    listFailure = 'The pages folder could not be read';
+    await act(() => queryClient.refetchQueries());
+    // The query tells its readers on the next tick; wait for that, so the list shows the failed refresh.
+    await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)));
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.state.status),
+    ).toContain('error');
+    expect(screen.getByTestId('page-title-live')).toBeTruthy();
+    expect(screen.queryByTestId('page-list-error')).toBeNull();
+  });
+
+  // Asked again, a list with no pages yet is loading again: its placeholder rows show until the answer.
+  test('Try again asks for the list again in place, loading until it answers', async () => {
+    listFailure = 'The pages folder could not be read';
+    await renderPageList(undefined, () => screen.findByTestId('page-list-error'));
+    const reads = listReads;
+    listFailure = undefined;
+    const gate = Promise.withResolvers<void>();
+    listGate = gate.promise;
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Loading pages')).toBeTruthy();
+    expect(listReads).toBe(reads + 1);
+    gate.resolve();
+    await screen.findByTestId('page-title-live');
+  });
+});
+
 describe('Pages list Status filter', () => {
   test('Draft lists the never-published page and leaves the published one out', async () => {
     await renderPageList();
     filterByStatus('draft');
-    await waitFor(() => expect(screen.queryByTestId('page-title-live')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('page-title-live') === null).toBe(true));
     expect(screen.getByTestId('page-title-fresh')).toBeTruthy();
     expect(screen.getByTestId('page-title-expired')).toBeTruthy();
   });
@@ -199,8 +256,13 @@ describe('Pages list Status filter', () => {
   test('Published leaves the never-published page out', async () => {
     await renderPageList();
     filterByStatus('published');
-    await waitFor(() => expect(screen.queryByTestId('page-title-fresh')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('page-title-fresh') === null).toBe(true));
     expect(screen.getByTestId('page-title-live')).toBeTruthy();
+  });
+
+  test('the sort select is named', async () => {
+    await renderPageList();
+    expect(screen.getByRole('combobox', { name: 'Sort pages' })).toBeTruthy();
   });
 });
 
@@ -240,7 +302,7 @@ function multilingualPage(): ContentManifest {
 }
 
 function openMenu(testId: string) {
-  fireEvent.keyDown(screen.getByTestId(testId), { key: 'ArrowDown' });
+  fireEvent.click(screen.getByTestId(testId));
 }
 
 describe('Pages list action menus', () => {
@@ -441,16 +503,17 @@ describe('Pages list action menus', () => {
     expect(screen.getByTestId('page-title-live')).toBeTruthy();
   });
 
-  test('a refused whole-page deletion keeps the page and reports the stale write', async () => {
+  test('a refused whole-page deletion keeps the page and reports the stale write in the delete dialog', async () => {
     listedPages = [multilingualPage()];
     deleteResult = { success: false, reason: 'stale_write' };
     await renderPageList();
     openMenu('page-actions-live');
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
-    await waitFor(() => expect(screen.queryByTestId('delete-confirm-message')).toBeNull());
+    const alert = await within(screen.getByRole('dialog')).findByRole('alert');
+    expect(alert.textContent).toContain('modified by someone else');
+    expect(within(alert).getByRole('button', { name: 'Reload' })).toBeTruthy();
     expect(screen.getByTestId('page-title-live')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
     expect(deleteRequests).toEqual([{ locale: null, etag: contentEtag({ fr: 'live.fr.1', en: 'live.1' }) }]);
   });
 });
@@ -558,9 +621,10 @@ describe('Pages list row actions', () => {
       await renderPageListWithEditorRoute();
       const copy = screen.getByRole('button', { name: 'Copy path for Live page' });
       fireEvent.click(copy);
-      await waitFor(() => expect(copy.nextElementSibling?.textContent).toContain('Could not copy'));
+      // The status region follows the button's tooltip wrapper.
+      await waitFor(() => expect(copy.parentElement?.nextElementSibling?.textContent).toContain('Could not copy'));
       fireEvent.click(copy);
-      await waitFor(() => expect(copy.nextElementSibling?.textContent).toContain('Copied'));
+      await waitFor(() => expect(copy.parentElement?.nextElementSibling?.textContent).toContain('Copied'));
       expect(attempts).toBe(2);
       expect(screen.queryByTestId('editor-route')).toBeNull();
     } finally {
@@ -665,7 +729,10 @@ describe('PageRow clipboard identity', () => {
       );
       view.rerender(clipboardRow('/nl/over-ons'));
       expect(screen.getAllByRole('status').every((region) => region.textContent === '')).toBe(true);
-      expect(screen.getByRole('button', { name: 'Copy path for Shared page' }).title).toBe('Copy path');
+      expect(
+        screen.getByRole('button', { name: 'Copy path for Shared page' }).parentElement?.nextElementSibling
+          ?.textContent,
+      ).toBe('');
     } finally {
       if (original) Object.defineProperty(navigator, 'clipboard', original);
       else Reflect.deleteProperty(navigator, 'clipboard');
@@ -688,7 +755,10 @@ describe('PageRow clipboard identity', () => {
         await pending;
       });
       expect(screen.getAllByRole('status').every((region) => region.textContent === '')).toBe(true);
-      expect(screen.getByRole('button', { name: 'Copy path for Shared page' }).title).toBe('Copy path');
+      expect(
+        screen.getByRole('button', { name: 'Copy path for Shared page' }).parentElement?.nextElementSibling
+          ?.textContent,
+      ).toBe('');
     } finally {
       finish();
       if (original) Object.defineProperty(navigator, 'clipboard', original);
@@ -728,7 +798,7 @@ describe('PageRow clipboard feedback', () => {
       try {
         await renderPageList();
         const copy = screen.getByRole('button', { name: 'Copy path for Live page' });
-        const status = copy.nextElementSibling;
+        const status = copy.parentElement?.nextElementSibling;
         expect(status?.getAttribute('role')).toBe('status');
         expect(status?.getAttribute('aria-live')).toBe('polite');
         expect(status?.textContent).toBe('');
@@ -821,7 +891,7 @@ describe('PageRow clipboard feedback', () => {
         const expireFirst = timers.get(1);
         if (!expireFirst) throw new Error('Missing first feedback timer');
         act(() => expireFirst());
-        expect(first.title).toBe('Copy path');
+        expect(first.parentElement?.nextElementSibling?.textContent).toBe('');
         expect(screen.getAllByRole('status').filter((status) => status.textContent !== '')).toHaveLength(1);
         await act(async () => {
           fireEvent.click(first);
@@ -833,7 +903,10 @@ describe('PageRow clipboard feedback', () => {
         firstPage.path = '/changed';
         view.rerender(table());
         expect(timers.size).toBe(1);
-        expect(screen.getByRole('button', { name: 'Copy path for Live page' }).title).toBe('Copy path');
+        expect(
+          screen.getByRole('button', { name: 'Copy path for Live page' }).parentElement?.nextElementSibling
+            ?.textContent,
+        ).toBe('');
         cleanup();
         expect(timers.size).toBe(0);
       } finally {

@@ -44,7 +44,7 @@ import type { MdxJsxComponentDescriptor } from '../../mdx-components.js';
 const COMPONENT = 'jsx:';
 
 /** A block-type component the caret is in: its node in the parent editor, and the component's own editor. */
-interface Host {
+export interface Host {
   name: string;
   key: string;
   parent: LexicalEditor;
@@ -57,17 +57,21 @@ interface Host {
  * component. (`editorInFocus$` names the outermost component instead: a nested body's selection change bubbles up to
  * every enclosing body.)
  */
-function hostOf(body: LexicalEditor | null, names: ReadonlySet<string>): Host | null {
+export function hostOf(body: LexicalEditor | null, names: ReadonlySet<string>): Host | null {
   const element = body?.getRootElement();
   const wrapper = element?.closest('[data-mdx-block]');
   const name = wrapper?.getAttribute('data-mdx-block');
   const parent = wrapper?.parentElement ? getNearestEditorFromDOMNode(wrapper.parentElement) : null;
   if (!body || !wrapper || !name || !names.has(name) || !parent) return null;
-  // Finding a node from the DOM needs the editor the state belongs to.
-  const key = parent.read(() => {
-    const node = $getNearestNodeFromDOMNode(wrapper);
-    return node && $blockOf(node) ? node.getKey() : null;
-  });
+  // Finding a node from the DOM needs the editor the state belongs to. The committed state: read during a render, a
+  // flushing read would commit pending updates midway.
+  const key = parent.getEditorState().read(
+    () => {
+      const node = $getNearestNodeFromDOMNode(wrapper);
+      return node && $blockOf(node) ? node.getKey() : null;
+    },
+    { editor: parent },
+  );
   return key ? { name, key, parent, body } : null;
 }
 
@@ -75,7 +79,7 @@ function hostOf(body: LexicalEditor | null, names: ReadonlySet<string>): Host | 
  * The block a component stands for: itself, or, for a one-line `<Eyebrow>text</Eyebrow>` (inline JSX alone in its
  * paragraph, the way the posts write it), that paragraph. Null for a component inside a line of other text.
  */
-function $blockOf(node: LexicalNode): LexicalNode | null {
+export function $blockOf(node: LexicalNode): LexicalNode | null {
   if (!node.isInline()) return node;
   const paragraph = node.getParent();
   return paragraph && !$isRootOrShadowRoot(paragraph) && paragraph.getChildrenSize() === 1 ? paragraph : null;

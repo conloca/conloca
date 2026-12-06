@@ -91,7 +91,7 @@ describe('retrying a failed new folder', () => {
 
     const submit = await screen.findByTestId('create-folder-submit');
     expect(submit.textContent).toBe('Creating...');
-    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect(submit.getAttribute('aria-disabled')).toBe('true');
     // Enter bypasses the disabled button; it must not start a second request either
     const input = screen.getByTestId('folder-name-input');
     fireEvent.change(input, { target: { value: 'Other' } });
@@ -103,7 +103,8 @@ describe('retrying a failed new folder', () => {
       await slow.promise;
     });
 
-    await waitFor(() => expect(screen.queryByTestId('create-folder-dialog')).toBeNull());
+    // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByTestId('create-folder-dialog') === null).toBe(true));
     expect(server.requests).toEqual(['/Slow']);
     expect(await screen.findByTitle('Slow')).toBeDefined();
   });

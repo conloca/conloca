@@ -13,11 +13,13 @@ import {
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import type { FragmentOutlineComponent } from '@conloca/mdx/render';
+import { Button, EmptyState } from '@conloca/ui';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { resolveAllData } from '@puckeditor/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { reportNoPage } from '../../editor-chrome.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { readPuckData } from '../../live/puck-binding.js';
 import { useLiveDoc } from '../../live/use-live.js';
@@ -27,9 +29,19 @@ import { getUIConfig } from '../../ui-config.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { type ContentFragmentOption, ContentFragmentSelectorField } from '../fields/ContentFragmentSelectorField.js';
+import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
+import type { FrameNotice } from '../notices/frame-notices.js';
 import { useFragmentRender } from '../puck/use-fragment-render.js';
+import {
+  HoldPageSkeleton,
+  PageRouteSkeleton,
+  PageSkeletonHolds,
+  readPageOpenHint,
+  usePageSkeletonHolds,
+} from './EditorBodySkeleton.js';
 import { FragmentContentWrapper, FragmentFieldWrapper } from './FragmentWrappers.js';
 import { preventLinkNavigation } from './InlinePreviewFrame.js';
+import { loadFailureMessage } from './load-failure-message.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
 import { PageEditor } from './PageEditor.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
@@ -256,21 +268,28 @@ function PageLoadFailure({
   retrying?: boolean;
 }) {
   const navigate = useNavigate();
+  // No page editor follows, so an embedding shell's toolbar holds no places for its actions.
+  useEffect(reportNoPage, []);
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-4">
-      <div className="text-red-04 dark:text-red-08">Failed to load page: {message || 'Not found'}</div>
-      {onRetry && (
-        <button type="button" onClick={onRetry} disabled={retrying} className="underline disabled:opacity-50">
-          {retrying ? 'Trying again...' : 'Try again'}
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => navigate('/pages')}
-        className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-      >
-        Back to Pages
-      </button>
+    <div className="flex h-full items-center justify-center p-6">
+      <EmptyState
+        eyebrow="ERROR"
+        tone="danger"
+        title="This page didn't load"
+        description={message ? loadFailureMessage(message) : 'Not found'}
+        actions={
+          <>
+            {onRetry && (
+              <Button onClick={onRetry} disabled={retrying}>
+                {retrying ? 'Trying again...' : 'Try again'}
+              </Button>
+            )}
+            <Button variant={onRetry ? 'secondary' : 'primary'} onClick={() => navigate('/pages')}>
+              Back to pages
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }
@@ -309,6 +328,8 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const openHint = readPageOpenHint(useLocation().state);
+  const skeletonHolds = usePageSkeletonHolds();
   // Use the kind-level hook so dispatch works regardless of which locales
   // exist for the page (a previous `useLocalizedContent(id, 'en')` would
   // stall on the loading branch for any page that exists only in non-en
@@ -328,6 +349,8 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
   const readyRouteKey = readyRoute?.key;
   const routeReady = readyRouteKey === editorKey;
   const entryDeadline = useEntryDeadline(editorKey, routeReady, isFetching);
+  // Try again on a failed open mounts the Puck editor afresh, which opens the page's doc again.
+  const [openAttempt, setOpenAttempt] = useState(0);
   const localeRefresh = useRef<{ key: string; request: ReturnType<typeof refetch> } | null>(null);
   const [settledLocaleRefresh, setSettledLocaleRefresh] = useState<ReturnType<typeof refetch> | null>(null);
   const retryableFailure = isRetryableReadFailure(error);
@@ -402,6 +425,8 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     // Drop the read that never answered: without cached data a plain refetch would wait on it again.
     void queryClient.cancelQueries({ queryKey: ['content', id], exact: true }).then(() => refetch());
   };
+  // The page's kind, from the page once read, else from the link that opened it.
+  const pageType = content?.type ?? openHint?.type;
   // A failed refresh cannot decide that an uncached locale is absent. An already mounted
   // editor keeps its draft; a known cached locale can open with an explicit stale-versions notice.
   if (
@@ -428,33 +453,52 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     return <PageLoadFailure message="The page took too long to load." onRetry={retryEntry} />;
   }
 
-  if (isLoading || !content || readyRoute?.key !== editorKey) {
-    return <div className="flex items-center justify-center h-full">Loading...</div>;
-  }
-
-  const pageLocales = Array.from(localesOf(content), (version) => version.locale);
+  const ready = !isLoading && content && readyRoute?.key === editorKey ? { content, readyRoute } : null;
+  const versions = ready ? Array.from(localesOf(ready.content)) : [];
+  const pageLocales = versions.map((version) => version.locale);
+  const pathname = ready
+    ? versions.find((version) => version.locale === ready.readyRoute.locale)?.pathname
+    : openHint?.pathname;
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <CachedPageVersionsNotice
-        visible={refreshUnavailable}
-        paused={refreshPaused}
-        retrying={isFetching}
-        onRetry={retryManifest}
-      />
-      <div className="min-h-0 flex-1">
-        {content.type === 'mdx' ? (
-          <MdxPageEditor key={editorKey} initialLocale={readyRoute.locale} existingLocales={pageLocales} />
-        ) : (
-          <PuckPageEditorInner
-            key={editorKey}
-            puckConfig={puckConfig}
-            locale={readyRoute.locale}
-            availableLocales={pageLocales}
+    <PageSkeletonHolds.Provider value={skeletonHolds}>
+      <FrameNoticeScope>
+        <div className="flex h-full min-h-0 flex-col">
+          <FrameNoticeOutlet />
+          <CachedPageVersionsNotice
+            visible={refreshUnavailable}
+            paused={refreshPaused}
+            retrying={isFetching}
+            onRetry={retryManifest}
           />
-        )}
-      </div>
-    </div>
+          <div className="relative min-h-0 flex-1">
+            {ready &&
+              (ready.content.type === 'mdx' ? (
+                <MdxPageEditor key={editorKey} initialLocale={ready.readyRoute.locale} existingLocales={pageLocales} />
+              ) : (
+                <PuckPageEditorInner
+                  key={`${editorKey}#${openAttempt}`}
+                  onRetry={() => setOpenAttempt((count) => count + 1)}
+                  puckConfig={puckConfig}
+                  locale={ready.readyRoute.locale}
+                  availableLocales={pageLocales}
+                />
+              ))}
+            <PageRouteSkeleton
+              ready={ready !== null}
+              holds={skeletonHolds}
+              header={pageType === 'puck' ? puckHeader() : pageType === 'mdx' ? 'mdx' : 'unknown'}
+              page={{ pathname, existingLocales: pageLocales }}
+            />
+          </div>
+        </div>
+      </FrameNoticeScope>
+    </PageSkeletonHolds.Provider>
   );
+}
+
+/** The header a Puck page shows: Puck's own, or none when the shell's toolbar carries it. */
+function puckHeader(): 'puck' | 'none' {
+  return getUIConfig().embeddedChrome ? 'none' : 'puck';
 }
 
 function shouldShowPageEntryFailure({
@@ -492,20 +536,20 @@ function CachedPageVersionsNotice({
   retrying: boolean;
   onRetry: () => void;
 }) {
-  if (!visible) return null;
-  return (
-    <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-sm">
-      <span>
-        Showing cached page versions.{' '}
-        {paused ? 'Reconnect to check for changes.' : 'The latest versions could not be loaded.'}
-      </span>
-      {!paused && (
-        <button type="button" onClick={onRetry} disabled={retrying} className="shrink-0 underline disabled:opacity-50">
-          {retrying ? 'Trying again...' : 'Try again'}
-        </button>
-      )}
-    </div>
-  );
+  const notices: FrameNotice[] = visible
+    ? [
+        {
+          id: 'cached-page-versions',
+          kind: 'cached',
+          tone: 'neutral',
+          text: `Showing cached page versions. ${paused ? 'Reconnect to check for changes.' : 'The latest versions could not be loaded.'}`,
+          ...(paused
+            ? {}
+            : { action: { label: retrying ? 'Trying again...' : 'Try again', run: onRetry, disabled: retrying } }),
+        },
+      ]
+    : [];
+  return <FrameNotices notices={notices} />;
 }
 
 function hasPageLocale(locales: ContentManifest['locales'], locale: string): boolean {
@@ -554,7 +598,7 @@ function getPuckPageLoadScreen(
 
   // Show loading while fetching or resolving.
   if (isLoadingContent || isLoadingDataContext || isResolving) {
-    return <div className="flex items-center justify-center h-full">Loading...</div>;
+    return <HoldPageSkeleton header={puckHeader()} />;
   }
   return null;
 }
@@ -563,7 +607,8 @@ function PuckPageEditorInner({
   puckConfig,
   locale: currentLocale,
   availableLocales,
-}: PageEditorWrapperProps & { locale: string; availableLocales: string[] }) {
+  onRetry,
+}: PageEditorWrapperProps & { locale: string; availableLocales: string[]; onRetry: () => void }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -643,6 +688,7 @@ function PuckPageEditorInner({
   dataContextRef.current = dataContext;
   const routeCollections = dataContext?.collections;
   const routePages = dataContext?.pages;
+  const dataContextLoading = dataContextQuery.isLoading;
 
   // Pre-resolve component data using resolveAllData.
   // This runs each component's resolveData with the data context as its
@@ -655,6 +701,8 @@ function PuckPageEditorInner({
       setResolvedPuckData(null);
       return;
     }
+    // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
+    if (dataContextLoading) return;
 
     const mergedData = mergeDefaultProps(puckData, enhancedConfig);
 
@@ -681,17 +729,17 @@ function PuckPageEditorInner({
     return () => {
       cancelled = true;
     };
-  }, [blockChanges, enhancedConfig, routeCollections, routePages]);
+  }, [blockChanges, enhancedConfig, routeCollections, routePages, dataContextLoading]);
 
   const pageMetadata = useMemo(() => (content?.localized ? extractPageMetadata(content) : null), [content]);
 
   const loadScreen = getPuckPageLoadScreen(contentQuery, dataContextQuery, isResolving);
   if (loadScreen) return loadScreen;
   if (liveDoc.state === 'failed') {
-    return <PageLoadFailure message={liveDoc.message} />;
+    return <PageLoadFailure message={liveDoc.message} onRetry={onRetry} />;
   }
   if (!resolvedPuckData) {
-    return <div className="flex items-center justify-center h-full">Loading...</div>;
+    return <HoldPageSkeleton header={puckHeader()} />;
   }
 
   if (!content?.localized) {

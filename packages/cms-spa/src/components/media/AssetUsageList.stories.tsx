@@ -58,3 +58,18 @@ export const UsedByTwoPages: Story = {
     await waitFor(() => expect(args.onSettled).toHaveBeenLastCalledWith(true));
   },
 };
+
+/** A warning banner leads; each using page is a list row with the linking field as its meta line. */
+export const UsageListsPagesAsRows: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const about = await canvas.findByText('/about (en)');
+    const row = about.closest('[data-slot="list-row"]');
+    if (!(row instanceof HTMLElement)) throw new Error('the page is no list row');
+    await expect(within(row).getByText('content.mdx')).toBeVisible();
+    const banner = canvas.getByText(/Their links are not changed/).closest('[data-slot="banner"]');
+    await expect(banner).toHaveClass('bg-warning-subtle');
+    // The banner comes before the rows.
+    await expect(banner?.compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  },
+};

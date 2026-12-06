@@ -104,18 +104,12 @@ describe('Astro CMS Integration', () => {
       </QueryClientProvider>,
     );
 
-    // Wait for dashboard to load and display stats using new section-card test IDs
+    // The dashboard lists the one page the InMemoryContentAPI holds as a recent-activity row.
     await waitFor(() => {
-      const pagesCard = screen.getByTestId('section-card-pages');
-      expect(pagesCard).toHaveTextContent('1');
-
-      // Verify the fragments count
-      const fragmentsCard = screen.getByTestId('section-card-fragments');
-      expect(fragmentsCard).toHaveTextContent('1');
+      const rows = screen.getAllByTestId('recent-activity-row');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveTextContent('Page 1');
     });
-
-    // Verify the content is displayed correctly
-    // The dashboard should show the counts from the InMemoryContentAPI
   });
 
   test('page editor uses correct API endpoints', async () => {
@@ -206,8 +200,8 @@ describe('Astro CMS Integration', () => {
     await waitFor(() => {
       // Check for the page heading
       expect(screen.getByRole('heading', { name: 'Pages' })).toBeDefined();
-      // Should show the empty state with its Create Page button
-      expect(screen.getByRole('button', { name: 'Create Page' })).toBeDefined();
+      // Only the empty state offers New page; the header hides its own
+      expect(screen.getAllByRole('button', { name: 'New page' })).toHaveLength(1);
     });
   });
 });

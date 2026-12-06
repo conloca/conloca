@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useState } from 'react';
+import { getUIConfig } from '../ui-config.js';
+import { useTheme } from './useTheme.js';
 
 type CanvasTheme = 'light' | 'dark';
 
@@ -18,8 +20,11 @@ function getStoredTheme(): CanvasTheme {
   return stored === 'dark' ? 'dark' : 'light';
 }
 
+/** The canvas theme the author picked; with `embeddedChrome`, which has no canvas toggle, the admin theme. */
 export function CanvasThemeProvider({ children }: { children: React.ReactNode }) {
-  const [canvasTheme, setCanvasThemeState] = useState<CanvasTheme>(getStoredTheme);
+  const [picked, setCanvasThemeState] = useState<CanvasTheme>(getStoredTheme);
+  const { resolvedTheme } = useTheme();
+  const canvasTheme = getUIConfig().embeddedChrome ? resolvedTheme : picked;
 
   const setCanvasTheme = useCallback((next: CanvasTheme) => {
     setCanvasThemeState(next);

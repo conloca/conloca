@@ -1,4 +1,4 @@
-import { Eye, EyeOff } from 'lucide-react';
+import { EyeIcon, EyeOffIcon, IconButton } from '@conloca/ui';
 
 interface EditorChromeTogglesProps {
   /** Omit (or pass `false`) on surfaces where live preview isn't supported,
@@ -18,18 +18,16 @@ export function EditorChromeToggles({ previewOpen, onTogglePreview }: EditorChro
   const showPreviewToggle = previewOpen !== undefined && onTogglePreview !== undefined;
   if (!showPreviewToggle) return null;
   const previewLabel = previewOpen ? 'Hide live preview' : 'Show live preview';
-  const PreviewIcon = previewOpen ? EyeOff : Eye;
+  const PreviewIcon = previewOpen ? EyeOffIcon : EyeIcon;
 
   return (
-    <button
-      type="button"
+    <IconButton
+      icon={PreviewIcon}
+      label={previewLabel}
+      tooltipSide="bottom"
       onClick={onTogglePreview}
       aria-pressed={previewOpen}
-      aria-label={previewLabel}
-      title={previewLabel}
-      className={`p-2 rounded text-muted hover:bg-hover ${previewOpen ? 'bg-hover text-foreground' : ''}`}
-    >
-      <PreviewIcon size={16} aria-hidden />
-    </button>
+      className="aria-pressed:bg-selected aria-pressed:text-foreground"
+    />
   );
 }

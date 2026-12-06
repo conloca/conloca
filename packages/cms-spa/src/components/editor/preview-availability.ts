@@ -23,6 +23,9 @@ export const PREVIEW_UNAVAILABLE_DETAIL =
 /** What the Preview control on a docs (MDX) page says until docs pages render drafts. */
 export const DOCS_PREVIEW_UNAVAILABLE = "Full-page preview isn't available for docs pages yet";
 
+/** Why the Preview control on an MDX page is off while the page has no published address. */
+export const MDX_PREVIEW_NO_ADDRESS = 'This page has no published address yet';
+
 /**
  * The neutral next step when only an unavailable capability is known. A host's refusal carries its own next step,
  * since confirmation or an upgrade may be needed instead. Names no host button: this editor also runs without one.

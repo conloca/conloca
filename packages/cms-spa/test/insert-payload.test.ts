@@ -1,9 +1,11 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { createEditor } from 'lexical';
 import {
   buildInsertPayload,
   dispatchInsert,
   type InsertJsxPayload,
 } from '../src/components/editor/insert-menu/insert-payload.js';
+import { canInsert, type InsertTarget, insertKindOf } from '../src/components/editor/insert-menu/insert-placement.js';
 import type { MdxJsxComponentDescriptor, MdxSnippetDescriptor } from '../src/mdx-components.js';
 
 describe('buildInsertPayload', () => {
@@ -152,5 +154,40 @@ describe('dispatchInsert', () => {
     dispatchInsert(d, publishers);
     expect(markdownCalls).toEqual(['> A short, sharp takeaway.\n']);
     expect(jsxCalls).toHaveLength(0);
+  });
+});
+
+/** Where the author is: an editor taking blocks, or only a line of text. */
+const target = (blocks: boolean): InsertTarget => ({ editor: createEditor(), line: null, blocks, inOutline: false });
+
+describe('canInsert', () => {
+  test('a block cannot go where only a line of text fits; inline content can', () => {
+    expect(canInsert('block', target(false), false)).toBe(false);
+    expect(canInsert('inline', target(false), false)).toBe(true);
+    expect(canInsert('block', target(true), false)).toBe(true);
+  });
+
+  test('nothing inserts into a read-only editor', () => {
+    for (const kind of ['block', 'inline'] as const) {
+      for (const t of [target(true), target(false), null]) expect(canInsert(kind, t, true)).toBe(false);
+    }
+  });
+});
+
+describe('insertKindOf', () => {
+  test('text components insert inline; flow components and snippets insert as blocks', () => {
+    const jsx: MdxJsxComponentDescriptor[] = [
+      { name: 'Icon', kind: 'text' },
+      { name: 'Callout', kind: 'flow', hasChildren: true },
+    ];
+    const snippet: MdxSnippetDescriptor = {
+      name: 'Note',
+      kind: 'snippet',
+      insert: { label: 'Note' },
+      content: 'A note',
+    };
+    expect([...jsx, snippet].map(insertKindOf)).toEqual(['inline', 'block', 'block']);
+    // The payload built from a descriptor inserts the same way: the menus place by one rule.
+    expect(jsx.map((d) => insertKindOf(buildInsertPayload(d)))).toEqual(['inline', 'block']);
   });
 });

@@ -82,7 +82,7 @@ describe('the page editor opens a page in a locale the page has', () => {
     });
     renderInDataRouter(<PageEditorWrapper puckConfig={{ components: {} }} />, '/pages/:id', `/pages/${created.id!}`);
     expect(await screen.findByTestId('mock-puck-editor')).toBeTruthy();
-    expect(screen.queryByText(/Failed to load page/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull();
   });
 
   test('opens the next page in its own locale after navigating from a page with no English variant', async () => {
@@ -125,7 +125,7 @@ describe('the page editor opens a page in a locale the page has', () => {
     await act(() => router.navigate(`/pages/${english.id!}`));
 
     await waitFor(() => expect(canvasContext().page?.pathname).toBe('/only-en'));
-    expect(screen.queryByText(/Failed to load page/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull();
   });
 });
 

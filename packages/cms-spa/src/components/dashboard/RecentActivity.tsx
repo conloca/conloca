@@ -1,9 +1,8 @@
 import { localesOf, type PageStatus, pageStatusOf, useSitePages } from '@conloca/content-api-client';
-import { AlertCircle, Clock, FileText, Loader2 } from 'lucide-react';
+import { Alert01Icon, File01Icon, List, ListRow, Skeleton, SkeletonGroup, StatusDot } from '@conloca/ui';
 import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { useHref, useLinkClickHandler } from 'react-router-dom';
 import { pageStatusLabel } from '../../ui-config.js';
-import { cn } from '../../utils/cn.js';
 import { relativeTime } from '../../utils/format-date.js';
 
 interface RecentPage {
@@ -49,17 +48,27 @@ export function RecentActivity() {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-5 w-5 animate-spin text-grey-05 dark:text-grey-06" />
-      </div>
+      // The loaded rows' anatomy: status dot, title line and meta line, divided as the list divides them.
+      <SkeletonGroup label="Loading recent activity">
+        <List>
+          {[0, 1, 2, 3, 4].map((row) => (
+            <ListRow
+              key={row}
+              leading={<Skeleton className="size-[6px] rounded-full" />}
+              title={<Skeleton className="my-0.5 w-40 max-w-full" />}
+              meta={<Skeleton className="my-0.5 h-3 w-56 max-w-full" />}
+            />
+          ))}
+        </List>
+      </SkeletonGroup>
     );
   }
 
   if (error) {
     return (
       <div className="text-center py-8">
-        <AlertCircle className="h-8 w-8 text-red-04 dark:text-red-08 mx-auto mb-2" />
-        <p className="text-sm text-grey-05 dark:text-grey-06">Failed to load recent activity</p>
+        <Alert01Icon className="h-8 w-8 text-red-04 dark:text-red-08 mx-auto mb-2" />
+        <p className="text-sm text-muted">Failed to load recent activity</p>
       </div>
     );
   }
@@ -67,45 +76,47 @@ export function RecentActivity() {
   if (recentPages.length === 0) {
     return (
       <div className="text-center py-8">
-        <FileText className="h-8 w-8 text-grey-06 dark:text-grey-05 mx-auto mb-2" />
-        <p className="text-sm text-grey-05 dark:text-grey-06">No pages yet</p>
+        <File01Icon className="h-8 w-8 text-grey-06 dark:text-grey-05 mx-auto mb-2" />
+        <p className="text-sm text-muted">No pages yet</p>
       </div>
     );
   }
 
-  const statusDot = {
-    published: 'bg-green-05',
-    draft: 'bg-grey-06',
-    scheduled: 'bg-yellow-05',
-  };
-
   return (
-    <div className="space-y-1">
+    <List aria-label="Recent activity">
       {recentPages.map((page) => (
-        <Link
-          key={page.id}
-          to={`/pages/${page.id}`}
-          className="flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors group"
-        >
-          <span
-            aria-hidden="true"
-            className={cn('h-2 w-2 rounded-full flex-shrink-0', statusDot[page.status])}
-            title={pageStatusLabel(page.status)}
-          />
-          <span className="sr-only">Status: {pageStatusLabel(page.status)}</span>
-          <FileText className="h-4 w-4 text-grey-06 dark:text-grey-05 flex-shrink-0" />
-          <div className="flex-1 min-w-0">
-            <span className="block text-[15px] font-medium text-grey-01 dark:text-grey-12 truncate group-hover:text-azure-04 dark:group-hover:text-azure-06 transition-colors">
-              {page.title}
-            </span>
-            <span className="text-xs text-grey-05 dark:text-grey-07 truncate block font-mono">{page.path}</span>
-          </div>
-          <div className="flex items-center gap-1 text-xs text-grey-05 dark:text-grey-06 flex-shrink-0">
-            <Clock className="h-3 w-3" />
-            <span>{relativeTime(page.modified)}</span>
-          </div>
-        </Link>
+        <RecentRow key={page.id} page={page} />
       ))}
-    </div>
+    </List>
+  );
+}
+
+const statusTone = { published: 'success', draft: 'neutral', scheduled: 'warning' } as const;
+
+/** One page as a router link: `useLinkClickHandler` keeps the click in the app's router. */
+function RecentRow({ page }: { page: RecentPage }) {
+  const to = `/pages/${page.id}`;
+  const href = useHref(to);
+  const onClick = useLinkClickHandler<HTMLElement>(to);
+  return (
+    <ListRow
+      data-testid="recent-activity-row"
+      href={href}
+      onClick={onClick}
+      // The status reads in the meta line, whole: a column for it before the title would wrap a longer configured
+      // label and take a phone row's room.
+      leading={<StatusDot tone={statusTone[page.status]} className="block" />}
+      title={page.title}
+      meta={
+        <>
+          <span className="whitespace-nowrap">
+            <span className="sr-only">Status: </span>
+            {pageStatusLabel(page.status)}
+          </span>
+          {' · '}
+          <span className="font-mono">{page.path}</span> · {relativeTime(page.modified)}
+        </>
+      }
+    />
   );
 }

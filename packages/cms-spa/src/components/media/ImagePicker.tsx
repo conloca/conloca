@@ -1,8 +1,9 @@
-import { Upload, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Upload01Icon } from '@conloca/ui';
+import { useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
 import { getUIConfig } from '../../ui-config.js';
-import { Button, IconButton } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Button } from '../ui/index.js';
 import { FolderTreeSidebar } from './FolderTreeSidebar.js';
 import { MediaLibrary } from './MediaLibrary.js';
 import { UploadModal } from './UploadModal.js';
@@ -11,6 +12,10 @@ interface ImagePickerProps {
   isOpen: boolean;
   onSelect: (asset: AssetEntry) => void;
   onClose: () => void;
+  /** Opened from the text editor: moving into the picker or its upload dialog is not leaving the text. */
+  editorDialog?: boolean;
+  /** Where focus goes as the picker closes; by default, back where it was when the picker opened. */
+  finalFocus?: Dialog.ContentProps['finalFocus'];
 }
 
 /**
@@ -18,30 +23,12 @@ interface ImagePickerProps {
  * Renders a 3-panel modal: folder tree sidebar, image grid, and header with Upload button.
  * Callers are responsible for path construction from the selected AssetEntry.
  */
-export function ImagePicker({ isOpen, onSelect, onClose }: ImagePickerProps) {
+export function ImagePicker({ isOpen, onSelect, onClose, editorDialog = false, finalFocus }: ImagePickerProps) {
   const [currentFolder, setCurrentFolder] = useState('/');
   const [showUpload, setShowUpload] = useState(false);
   // Host-injected serve base for thumbnails; undefined in astro-cms /
   // local dev so the grid's AssetCards keep their built-in default.
   const assetsBasePath = getUIConfig().assetsBasePath;
-
-  // Handle Escape key to close
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
 
   // Handle asset selection - delegate to caller
   const handleAssetSelect = (asset: AssetEntry) => {
@@ -49,28 +36,23 @@ export function ImagePicker({ isOpen, onSelect, onClose }: ImagePickerProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <button
-        type="button"
-        aria-label="Close image picker"
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-        onClick={onClose}
-      />
-      <div className="relative bg-overlay rounded-lg shadow-xl w-full max-w-5xl max-h-[85vh] mx-4 flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-line flex-shrink-0">
-          <h2 className="text-lg font-semibold text-grey-01 dark:text-grey-12">Select Image</h2>
-          <div className="flex items-center gap-2">
-            <Button variant="primary" size="sm" onClick={() => setShowUpload(true)} className="flex items-center gap-2">
-              <Upload className="w-4 h-4" />
-              Upload
-            </Button>
-            <IconButton icon={X} ariaLabel="Close" onClick={onClose} variant="ghost" />
-          </div>
+    <Dialog.Root open={isOpen} onOpenChange={(open) => open || onClose()}>
+      <Dialog.Content
+        size="lg"
+        className="h-[calc(var(--conloca-ds-visual-height,100dvh)-2rem)]"
+        data-editor-dialog={editorDialog ? '' : undefined}
+        finalFocus={finalFocus}
+      >
+        <Dialog.Header title="Select Image" />
+        <div className="flex justify-end px-6 pt-4">
+          <Button variant="primary" size="sm" onClick={() => setShowUpload(true)}>
+            <Upload01Icon className="w-4 h-4" />
+            Upload
+          </Button>
         </div>
 
-        {/* Content - three-panel layout */}
-        <div className="flex flex-1 min-h-0">
+        {/* Content - two-panel layout */}
+        <div className="flex flex-1 min-h-[4.5rem] mt-4 border-t border-line">
           {/* Left sidebar - folder tree */}
           <FolderTreeSidebar currentFolder={currentFolder} onFolderSelect={setCurrentFolder} />
 
@@ -85,18 +67,19 @@ export function ImagePicker({ isOpen, onSelect, onClose }: ImagePickerProps) {
             />
           </div>
         </div>
-      </div>
 
-      {/* Upload Modal */}
-      <UploadModal
-        isOpen={showUpload}
-        folder={currentFolder}
-        onClose={() => setShowUpload(false)}
-        onUploadComplete={() => {
-          setShowUpload(false);
-          // MediaLibrary will auto-refresh via React Query invalidation
-        }}
-      />
-    </div>
+        {/* Upload Modal, nested: it stacks on top and returns focus here. */}
+        <UploadModal
+          isOpen={showUpload}
+          editorDialog={editorDialog}
+          folder={currentFolder}
+          onClose={() => setShowUpload(false)}
+          onUploadComplete={() => {
+            setShowUpload(false);
+            // MediaLibrary will auto-refresh via React Query invalidation
+          }}
+        />
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

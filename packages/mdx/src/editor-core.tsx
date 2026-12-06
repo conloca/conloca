@@ -1,3 +1,4 @@
+import { Maximize03Icon, MinimizeIcon } from '@conloca/ui';
 import {
   BlockTypeSelect,
   BoldItalicUnderlineToggles,
@@ -34,9 +35,9 @@ import {
   thematicBreakPlugin,
   toolbarPlugin,
 } from '@mdxeditor/editor';
-import { Maximize2, Minimize2 } from 'lucide-react';
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from 'react';
 import { conlocaCodeBlockDescriptor } from './code-block-frame.js';
+import { iconComponentFor } from './editor-icons.js';
 import { joinEsm, type PreservedEsm, splitEsm } from './esm-passthrough.js';
 import { markdownFidelityPlugin } from './markdown-fidelity/plugin.js';
 import { TO_MARKDOWN_OPTIONS } from './markdown-options.js';
@@ -82,7 +83,7 @@ function setFocusMode(next: boolean): void {
 function FocusModeToggle() {
   const focusMode = useSyncExternalStore(subscribeFocusMode, readFocusMode, () => false);
   const onClick = useCallback(() => setFocusMode(!focusMode), [focusMode]);
-  const Icon = focusMode ? Minimize2 : Maximize2;
+  const Icon = focusMode ? MinimizeIcon : Maximize03Icon;
   return (
     <ButtonWithTooltip
       title={focusMode ? 'Exit focus mode (wider column)' : 'Enter focus mode (narrow column)'}
@@ -110,10 +111,15 @@ export interface BaseMDXEditorProps {
   onChange: (value: string, initialMarkdownNormalize?: boolean) => void;
   onSave?: (value: string) => void;
   readOnly?: boolean;
+  /** Shows the narrow-screen formatting toolbar overlay. Wide editors always show the toolbar. */
+  toolbarOpen?: boolean;
   imageDialog?: React.FC | null;
   disableImageSettingsButton?: boolean;
-  onImageShortcut?: () => void;
-  imageButtonRef?: React.Ref<HTMLButtonElement>;
+  /**
+   * Shows the toolbar's Insert image, Insert table, Insert thematic break and Insert code block buttons (default
+   * `true`). Pass `false` when the host offers those inserts its own way.
+   */
+  insertButtons?: boolean;
   /**
    * Upload handler for images pasted or dropped directly into the editor. When
    * provided, the underlying imagePlugin will route those events through this
@@ -132,9 +138,8 @@ export interface BaseMDXEditorProps {
    */
   extraPlugins?: RealmPlugin[];
   /**
-   * Extra toolbar buttons inserted between `<InsertAdmonition />` and the
-   * separator preceding focus mode. Pass `null` (default) to keep the
-   * stock toolbar.
+   * Extra toolbar buttons, placed after the insert buttons (after Create link without them) and before the separator
+   * ahead of focus mode. Omit to keep the stock toolbar.
    */
   extraToolbarItems?: React.ReactNode;
   /** Replaces the toolbar's Block type dropdown. Omit it for the stock one. */
@@ -187,16 +192,6 @@ const wildcardJsxDescriptors: JsxComponentDescriptor[] = [
   { name: '*', kind: 'text', props: [], hasChildren: true, Editor: GenericJsxEditor },
 ];
 
-function renderInsertImageButton(imageButtonRef?: React.Ref<HTMLButtonElement>) {
-  if (!imageButtonRef) {
-    return <InsertImage />;
-  }
-
-  return React.createElement(InsertImage as unknown as React.FC<{ ref: React.Ref<HTMLButtonElement> }>, {
-    ref: imageButtonRef,
-  });
-}
-
 /**
  * Restore the persisted focus-mode preference on first import. Runs once at
  * module load so the class is in place before any editor mounts — avoids a
@@ -231,10 +226,10 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
       onChange,
       onSave,
       readOnly = false,
+      toolbarOpen = false,
       imageDialog,
       disableImageSettingsButton = false,
-      onImageShortcut,
-      imageButtonRef,
+      insertButtons = true,
       imageUploadHandler,
       imagePreviewHandler,
       jsxComponentDescriptors,
@@ -306,24 +301,29 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
           event.preventDefault();
           onSave?.(value);
         }
-
-        if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'i') {
-          if (!onImageShortcut) {
-            return;
-          }
-
-          event.preventDefault();
-          onImageShortcut();
-        }
       };
 
       document.addEventListener('keydown', handleKeyDown);
       return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [onImageShortcut, onSave, value]);
+    }, [onSave, value]);
+
+    // A narrow editor's toolbar scrolls sideways, and the browser leaves a focused control the row cuts in half where
+    // it is; bring it fully into view.
+    useEffect(() => {
+      const reveal = (event: FocusEvent) => {
+        if (event.target instanceof Element && event.target.closest('.mdxeditor-toolbar-wrap')) {
+          event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      };
+      document.addEventListener('focusin', reveal);
+      return () => document.removeEventListener('focusin', reveal);
+    }, []);
 
     return (
       <MDXEditorLib
         ref={innerRef}
+        // The library hard-codes this name for component bodies, and Lexical pastes rich nodes only between equal names.
+        lexicalEditorNamespace="NestedEditor"
         markdown={seededRef.current.body}
         toMarkdownOptions={TO_MARKDOWN_OPTIONS}
         onChange={handleChange}
@@ -335,8 +335,9 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
           console.error('[MDXEditor] parse error:', error, '\nsource:', source);
         }}
         readOnly={readOnly}
-        className={className}
+        className={toolbarOpen ? `${className ?? ''} mdxeditor-toolbar-open`.trim() : className}
         placeholder={placeholder}
+        iconComponentFor={iconComponentFor}
         autoFocus={autoFocus}
         contentEditableClassName="conloca-prose conloca-prose--editor"
         plugins={[
@@ -380,9 +381,6 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
           }),
           ...(extraPlugins ?? []),
           toolbarPlugin({
-            // flex-wrap so the toolbar reflows on narrow viewports instead of
-            // overflowing horizontally — workaround documented in
-            // mdx-editor/editor#908.
             toolbarClassName: 'mdxeditor-toolbar-wrap',
             toolbarContents: () => (
               <DiffSourceToggleWrapper>
@@ -409,11 +407,15 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
                           {blockTypeSelect ?? <BlockTypeSelect />}
                           <Separator />
                           <CreateLink />
-                          {renderInsertImageButton(imageButtonRef)}
-                          <InsertTable />
-                          <InsertThematicBreak />
-                          <Separator />
-                          <InsertCodeBlock />
+                          {insertButtons && (
+                            <>
+                              <InsertImage />
+                              <InsertTable />
+                              <InsertThematicBreak />
+                              <Separator />
+                              <InsertCodeBlock />
+                            </>
+                          )}
                           {extraToolbarItems}
                           <Separator />
                           <FocusModeToggle />

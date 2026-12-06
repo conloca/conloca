@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { $, build } from 'bun';
 import { processTailwindCSS, TAILWIND_CONFIG } from './tailwind-config.js';
 
@@ -15,9 +16,20 @@ await processTailwindCSS({
   minify: !isDev,
 });
 
+// Ship @conloca/ui's font files in dist/spa/files, beside every stylesheet written there, and point the CSS at
+// them. Never loaded remotely, so the editor works offline wherever it is served. Tailwind keeps fonts.css's URLs as written.
+const uiFiles = join(dirname(Bun.resolveSync('@conloca/ui/package.json', import.meta.dir)), 'dist/files');
+await $`cp -R ${uiFiles} ./dist/spa/files`;
+const compiledCss = await Bun.file(TAILWIND_CONFIG.outputCompiled).text();
+await Bun.write(
+  TAILWIND_CONFIG.outputCompiled,
+  compiledCss.replace(/url\(\s*(['"]?)[^'")]*?([^/'")]+\.woff2)\1\s*\)/g, 'url(./files/$2)'),
+);
+
 // Dev mode: CSS only - Vite loads source directly via virtual module
 if (isDev) {
-  // Copy CSS to dist/spa for serving
+  // Copy CSS to dist/spa for serving (astro-cms serves the directory under its own base path; an app that embeds the
+  // editor imports it through Vite).
   await $`cp ${TAILWIND_CONFIG.outputCompiled} ./dist/spa/main.css`;
   await $`rm -f ${TAILWIND_CONFIG.outputCompiled}`;
   console.log('Dev build complete (CSS assets)');
@@ -37,9 +49,12 @@ const bundleResult = await build({
     asset: '[name].[hash].[ext]',
   },
   publicPath: '/__cms/',
+  // Font URLs stay as written: the files are copied above. Bundled, they would be inlined as data URIs, and each
+  // unicode-range subset would no longer load only when a page needs it.
   // Externalize dependencies that the consumer must provide
   // Note: Bun requires explicit strings, not regex patterns
   external: [
+    '*.woff2',
     // React ecosystem
     'tailwindcss',
     'react',

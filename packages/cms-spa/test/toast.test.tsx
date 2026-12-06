@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cleanup, render, waitFor } from '@testing-library/react';
-import type { ReactElement } from 'react';
+import { cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { isValidElement } from 'react';
 import { Toaster as SonnerToaster } from 'sonner';
 import { Toaster, type ToasterProps, toast } from '../src/components/toast.js';
 
@@ -23,8 +23,11 @@ describe('toast wrapper', () => {
     test('passes the cms-spa defaults (position, theme, richColors) to sonner', () => {
       // Sonner's own position fallback is also bottom-right, so a rendered-DOM
       // assertion would pass even with our default deleted. Inspect the element
-      // the wrapper builds instead — that observes our code, not sonner's fallback.
-      const element = Toaster({}) as ReactElement<ToasterProps>;
+      // the wrapper builds instead — that observes our code, not sonner's fallback. It reads the screen width, a hook,
+      // so it is called inside a component.
+      const wrapper = renderHook(() => Toaster({})).result.current;
+      const element = isValidElement<{ children: unknown }>(wrapper) ? wrapper.props.children : null;
+      if (!isValidElement<ToasterProps>(element)) throw new Error('Toaster wraps no element.');
       expect(element.type).toBe(SonnerToaster);
       expect(element.props.position).toBe('bottom-right');
       expect(element.props.theme).toBe('system');

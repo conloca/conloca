@@ -82,26 +82,45 @@
    container, and the responsive breakpoint adjustments. Nothing visual,
    nothing decorative, nothing host-mirrored. */
 
-/* Workaround for mdx-editor/editor#908: the toolbar root is flex-row by
-   default and overflows horizontally on narrow viewports. Wrapping is the
-   library author's recommended workaround until the upstream offers a
-   responsive primitive — applied via `toolbarClassName` in editor-core.tsx. */
+/* Wide editors wrap the toolbar so every control shows with no extra disclosure; a narrow editor keeps it one row that
+   scrolls sideways (below). */
 .mdxeditor-toolbar-wrap {
   flex-wrap: wrap;
   row-gap: 4px;
-  /* Pin to top inside the flex-column layout below; the content area
-     absorbs the remaining height. Without this the toolbar can shrink
-     when the editor is mounted in a constrained-height column. */
   flex-shrink: 0;
 }
 
-/* Editor layout for page-route mounts (CMS `/pages/:id`, `/fragments/:id`).
-   MDXEditor's root defaults to `display: block`, so when the consumer
-   parks it in a fixed-height column, the toolbar floats on top and the
-   tall content has no scroll container. Turn the root into a flex
-   column so the toolbar pins to the top and the rich-text body scrolls
-   inside its allotted slice. */
+/* The toolbar takes the host app's panel and text roles where it defines them (light and dark), the library's own
+   colours elsewhere. Two classes: outranks the library's single-class toolbar rule whatever order the sheets load in. */
+.mdxeditor .mdxeditor-toolbar-wrap {
+  background-color: var(--conloca-ds-role-panel, var(--baseBg));
+  color: var(--conloca-ds-role-foreground, var(--baseTextContrast));
+}
+
+/* The library greys a select's placeholder ("Block type") with its border colour, under 4.5:1; take the muted text
+   role instead. Three classes outrank the library's class-plus-attribute rule. */
+.mdxeditor .mdxeditor-toolbar-wrap [data-placeholder] > span:first-child {
+  color: var(--conloca-ds-role-muted, var(--baseText));
+}
+
+/* MDXEditor's own sheet turns the outline off on its toolbar toggles (Bold draws only a grey fill); this rule outranks
+   it, so every toolbar control shows the focus role. */
+.mdxeditor-toolbar-wrap :is(button, select, [role="button"], [role="radio"], [role="combobox"]):focus-visible {
+  outline: 2px solid var(--conloca-ds-role-focus, currentColor);
+  outline-offset: 2px;
+}
+
+/* Whether the header folds formatting behind its toggle follows the full route width, not an editor surface narrowed by
+   the fragment preview. */
+.conloca-editor-route {
+  container-name: mdx-editor-route;
+  container-type: inline-size;
+}
+
+/* Editor layout for page-route mounts (CMS `/pages/:id`, `/fragments/:id`). The toolbar's row follows the editor's own
+   width, so a surface narrowed by a preview beside it scrolls its toolbar instead of clipping it. */
 .mdxeditor {
+  container: mdx-editor / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -116,6 +135,17 @@
   overflow-y: auto;
 }
 
+/* A narrow route shows the toolbar only while the header's toggle has it open, in the flow above the text. */
+@container mdx-editor-route (max-width: 40em) {
+  .mdxeditor .mdxeditor-toolbar-wrap {
+    display: none;
+  }
+
+  .mdxeditor.mdxeditor-toolbar-open .mdxeditor-toolbar-wrap {
+    display: flex;
+  }
+}
+
 /* @mdxeditor/editor's BlockTypeSelect renders an empty label when the
    cursor sits inside a custom JSX block (currentBlockType$ stays "" until
    selection moves back into a paragraph/heading). Surface a visible
@@ -125,27 +155,25 @@
   opacity: 0.6;
 }
 
-/* Compress the toolbar on narrow viewports so all controls remain reachable
-   instead of wrapping below the visible row. Targets sm breakpoint. */
-@media (max-width: 640px) {
-  .mdxeditor-toolbar-wrap {
+/* A narrow editor keeps the toolbar one row the user scrolls sideways (the library's own `overflow-x: auto`), with a
+   thin scrollbar showing there is more; wrapping instead stacked up to four rows over the text on a phone. */
+@container mdx-editor (max-width: 40em) {
+  .mdxeditor .mdxeditor-toolbar-wrap {
+    flex-wrap: nowrap;
     gap: 2px;
-    row-gap: 2px;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  .mdxeditor-toolbar-wrap > * {
+    flex-shrink: 0;
+  }
+  /* The library pins the rich-text/source switch to the row's right edge, where it covers the controls scrolled under
+     it; in a scrolling row it is the row's last item instead. */
+  .mdxeditor-toolbar-wrap > [class*="diffSourceToggleWrapper"] {
+    position: static;
   }
   .mdxeditor-toolbar-wrap button {
     padding-inline: 4px;
-  }
-  /* Hide visual group separators on narrow screens; wrap rows still convey grouping. */
-  .mdxeditor-toolbar-wrap [data-orientation="vertical"] {
-    display: none;
-  }
-  /* @mdxeditor/editor groups the formatting controls inside a flex-nowrap
-     row that overflows past the viewport on phones, clipping ~17 buttons
-     (Block, link, image, table, hr, code-block, …). Force that inner row
-     to wrap so every control stays tappable without horizontal scroll. */
-  .mdxeditor-toolbar-wrap > div:first-child {
-    flex-wrap: wrap;
-    row-gap: 2px;
   }
 }
 

@@ -1,15 +1,15 @@
-import { Image } from 'lucide-react';
+import { Banner, Button, DialogRoot, FolderIcon, IconButton, SheetContent, Upload01Icon, X01Icon } from '@conloca/ui';
 import { useEffect, useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
 import { useAssetFolders, useBulkDeleteAssets, useMoveAssets } from '../../hooks/index.js';
 import { getUIConfig } from '../../ui-config.js';
 import { assetPath, buildAssetPath } from '../../utils/asset-url.js';
-import { cn } from '../../utils/cn.js';
 import { DeleteConfirmDialog, MoveFolderDialog } from '../dialogs/index.js';
 import {
   AssetDetailSidebar,
   AssetUsageList,
   BulkActionBar,
+  FolderNav,
   FolderTreeSidebar,
   MediaLibrary,
   MediaToolbar,
@@ -18,10 +18,8 @@ import {
 import type { FileTypeFilter, SortOption } from '../media/MediaToolbar.js';
 
 /**
- * Full-page media management layout with three-panel view:
- * - Left: Folder tree sidebar
- * - Center: Asset grid
- * - Right: Asset detail sidebar (conditional)
+ * Full-page media management: the folder tree on the left (from 1280px; below that a "Folders" button opens it as a
+ * sheet), the asset grid, and an asset's details as a sheet over the grid.
  */
 export function MediaPage() {
   // Host-injected serve base for thumbnails; undefined in astro-cms /
@@ -51,8 +49,10 @@ export function MediaPage() {
   // Whether the pages using the selected images are known: a bulk move or delete waits until they are shown.
   const [usageSettled, setUsageSettled] = useState(false);
 
-  // Bulk delete state
-  const [bulkDeleteResult, setBulkDeleteResult] = useState<{ success: number; failed: number } | null>(null);
+  // Bulk delete state: how many went, and the paths that did not
+  const [bulkDeleteResult, setBulkDeleteResult] = useState<{ success: number; failed: string[] } | null>(null);
+  const [showFailed, setShowFailed] = useState(false);
+  const [foldersOpen, setFoldersOpen] = useState(false);
 
   // Queries and mutations
   const folderListing = useAssetFolders(currentFolder);
@@ -86,6 +86,7 @@ export function MediaPage() {
 
   // A selection and the open details belong to the folder on screen: bulk move and delete act on that folder
   const handleFolderChange = (folder: string) => {
+    setFoldersOpen(false);
     if (folder === currentFolder) return;
     setCurrentFolder(folder);
     setSelectedAssets(new Set());
@@ -116,9 +117,10 @@ export function MediaPage() {
   // Bulk delete selected assets
   const handleBulkDelete = async () => {
     setBulkDeleteResult(null);
+    setShowFailed(false);
 
     const result = await bulkDelete.mutateAsync(selectedPaths);
-    setBulkDeleteResult({ success: result.successCount, failed: result.failCount });
+    setBulkDeleteResult({ success: result.successCount, failed: result.failed });
 
     if (result.successCount > 0) {
       setSelectedAssets(new Set());
@@ -161,28 +163,54 @@ export function MediaPage() {
     setDetailPath(null);
   };
 
-  // Auto-dismiss bulk delete result banner after 5 seconds
+  // A full success goes away by itself after 5 seconds; a partial failure stays until dismissed.
   useEffect(() => {
-    if (!bulkDeleteResult) return;
+    if (!bulkDeleteResult || bulkDeleteResult.failed.length > 0) return;
     const timer = setTimeout(() => setBulkDeleteResult(null), 5000);
     return () => clearTimeout(timer);
   }, [bulkDeleteResult]);
 
   return (
     <div className="flex h-full">
-      {/* Left: Folder tree sidebar */}
-      <FolderTreeSidebar currentFolder={currentFolder} onFolderSelect={handleFolderChange} />
+      {/* Left: Folder tree sidebar, from 1280px; `max-[1280px]` is width < 1280px, the exact complement of the
+          Folders button's `min-[1280px]`, so one of the two always shows */}
+      <div className="h-full max-[1280px]:hidden">
+        <FolderTreeSidebar currentFolder={currentFolder} onFolderSelect={handleFolderChange} />
+      </div>
+      <DialogRoot open={foldersOpen} onOpenChange={setFoldersOpen}>
+        <SheetContent side="left" width="nav" aria-label="Folders">
+          <FolderTreeSidebar
+            fill
+            currentFolder={currentFolder}
+            onFolderSelect={handleFolderChange}
+            onClose={() => setFoldersOpen(false)}
+          />
+        </SheetContent>
+      </DialogRoot>
 
       {/* Center: Main content area */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-6 pb-0">
-          <div className="flex items-center gap-3 mb-6">
-            <Image className="h-6 w-6 text-grey-04 dark:text-grey-07" />
-            <h1 className="text-2xl font-semibold text-grey-01 dark:text-grey-12">Media</h1>
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-2xl leading-8 font-semibold text-foreground">Media</h1>
+            <Button size="sm" variant="secondary" className="min-[1280px]:hidden" onClick={() => setFoldersOpen(true)}>
+              <FolderIcon />
+              Folders
+            </Button>
+            <span className="flex-1" />
+            <Button size="md" onClick={() => setShowUploadModal(true)}>
+              <Upload01Icon />
+              Upload
+            </Button>
           </div>
 
-          {/* Toolbar with Select/Done toggle and Upload button */}
+          {/* Below 1280px the tree is behind the Folders button: the path says which folder the grid shows. */}
+          <div className="mb-4 min-[1280px]:hidden" data-testid="current-folder">
+            <FolderNav currentFolder={currentFolder} onNavigate={handleFolderChange} />
+          </div>
+
+          {/* Toolbar with Select/Done toggle */}
           <MediaToolbar
             search={search}
             onSearchChange={setSearch}
@@ -193,32 +221,42 @@ export function MediaPage() {
             isSelectMode={isSelectMode}
             onEnterSelectMode={handleEnterSelectMode}
             onExitSelectMode={handleExitSelectMode}
-            onUploadClick={() => setShowUploadModal(true)}
           />
         </div>
 
         {/* Bulk delete result banner */}
         {bulkDeleteResult && (
-          <div
-            className={cn(
-              'mx-6 mt-2 px-4 py-2 rounded-md text-sm flex items-center justify-between',
-              bulkDeleteResult.failed > 0
-                ? 'bg-yellow-11 text-yellow-02 border border-yellow-08'
-                : 'bg-green-11 text-green-02 border border-green-08',
-            )}
+          <Banner
+            variant={bulkDeleteResult.failed.length > 0 ? 'warning' : 'success'}
+            layout="inline"
+            className="mx-6 mt-2"
+            actions={
+              <>
+                {bulkDeleteResult.failed.length > 0 ? (
+                  <Button size="sm" variant="secondary" onClick={() => setShowFailed((shown) => !shown)}>
+                    {showFailed ? 'Hide failed' : 'Show failed'}
+                  </Button>
+                ) : null}
+                <IconButton
+                  icon={X01Icon}
+                  label="Dismiss"
+                  size="sm"
+                  tooltipAlign="end"
+                  onClick={() => setBulkDeleteResult(null)}
+                />
+              </>
+            }
           >
-            <span>
-              {bulkDeleteResult.success} deleted
-              {bulkDeleteResult.failed > 0 ? `, ${bulkDeleteResult.failed} failed` : ''}
-            </span>
-            <button
-              type="button"
-              onClick={() => setBulkDeleteResult(null)}
-              className="ml-4 text-current opacity-60 hover:opacity-100"
-            >
-              Dismiss
-            </button>
-          </div>
+            {bulkDeleteResult.success} deleted
+            {bulkDeleteResult.failed.length > 0 ? `, ${bulkDeleteResult.failed.length} failed` : ''}
+            {showFailed ? (
+              <ul className="mt-1">
+                {bulkDeleteResult.failed.map((path) => (
+                  <li key={path}>{path.slice(path.lastIndexOf('/') + 1)}</li>
+                ))}
+              </ul>
+            ) : null}
+          </Banner>
         )}
 
         {/* Media Library (grid) - flex-1 to fill space */}
@@ -227,7 +265,7 @@ export function MediaPage() {
             mode="page"
             folder={currentFolder}
             assetsBasePath={assetsBasePath}
-            selectedAssets={isSelectMode ? selectedAssets : new Set()}
+            selectedAssets={isSelectMode ? selectedAssets : undefined}
             onAssetClick={handleAssetClick}
             showToolbar={false}
             search={search}

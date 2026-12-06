@@ -10,7 +10,7 @@
 
 import { injectPreviewBanner } from './banner.js';
 import { applyPreviewHeaders } from './headers.js';
-import { renderNoPreviewLanding } from './landing.js';
+import { renderNoPreviewLanding, renderPage } from './landing.js';
 import { isNavigation, movedSrcset, previewHref } from './links.js';
 import { handlePreviewRequest, type PreviewContext, type PreviewMiddlewareOptions } from './middleware.js';
 import {
@@ -57,9 +57,12 @@ export interface DispatcherEnv {
   CONLOCA_SAAS?: { fetch(input: Request | string | URL, init?: RequestInit): Promise<Response> };
 }
 
-const TOO_MANY =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Too many preview requests</title></head>' +
-  '<body><p>Too many preview requests — try again in a few seconds.</p></body></html>';
+const TOO_MANY = renderPage({
+  title: 'Too many preview requests',
+  heading: 'Too many preview requests',
+  text: 'Too many preview requests — try again in a few seconds.',
+  links: [],
+});
 
 /** The answer over the preview route's rate limit: the limit's window is 10 s. */
 export function renderTooManyPreviewRequests(): Response {

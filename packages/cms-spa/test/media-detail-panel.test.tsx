@@ -6,6 +6,8 @@ import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { ImagePicker } from '../src/components/media/ImagePicker.js';
 import { MediaPage } from '../src/components/pages/MediaPage.js';
 
 /**
@@ -87,6 +89,21 @@ describe('the details panel of the media library', () => {
   async function savedBeach(): Promise<{ alt?: string; tags?: string[] } | undefined> {
     return (await client.getAsset('beach.png')) ?? undefined;
   }
+
+  test('tiles are toggle buttons only in select mode, plain buttons when browsing or picking', async () => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const page = render(<MediaPage />, { wrapper });
+    const browsing = await screen.findByRole('button', { name: 'beach.png' });
+    expect(browsing.hasAttribute('aria-pressed')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    expect(screen.getByRole('button', { name: 'beach.png' }).getAttribute('aria-pressed')).toBe('false');
+    page.unmount();
+    render(<ImagePicker isOpen onSelect={() => {}} onClose={() => {}} />, { wrapper });
+    expect((await screen.findByRole('button', { name: 'beach.png' })).hasAttribute('aria-pressed')).toBe(false);
+  });
 
   test('saves alt text changed back to what it was', async () => {
     const alt = await openBeach();

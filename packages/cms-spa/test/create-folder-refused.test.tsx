@@ -46,7 +46,7 @@ describe('a new folder name the server refuses', () => {
     fireEvent.change(screen.getByTestId('folder-name-input'), { target: { value: 'secret' } });
 
     expect(screen.queryByText(REFUSAL)).toBeNull();
-    expect(screen.getByTestId('folder-name-input').getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByTestId('folder-name-input').getAttribute('aria-invalid')).toBeNull();
   });
 
   test('shows no earlier refusal when the dialog is opened again, even for the same name', async () => {
@@ -61,6 +61,6 @@ describe('a new folder name the server refuses', () => {
     fireEvent.change(await screen.findByTestId('folder-name-input'), { target: { value: '.secret' } });
 
     expect(screen.queryByText(REFUSAL)).toBeNull();
-    expect(screen.getByTestId('folder-name-input').getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByTestId('folder-name-input').getAttribute('aria-invalid')).toBeNull();
   });
 });

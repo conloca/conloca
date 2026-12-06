@@ -26,7 +26,7 @@ import { pendingFragmentSave, trackFragmentSave } from '../src/components/editor
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { configureUI, setEditorReadOnly } from '../src/ui-config.js';
-import { setupTestAPI, testApi } from './test-utils.js';
+import { pressOption, setupTestAPI, testApi } from './test-utils.js';
 
 function fragmentTextarea(): HTMLTextAreaElement {
   const surface = screen.getByLabelText('Fragment markdown');
@@ -189,17 +189,20 @@ describe('fragmentStatusText', () => {
   });
 });
 
+/** The header's save badge, which carries the save state now that Save always says Save. */
+const saveBadge = () => screen.getByRole('status', { name: 'Save status' });
+
 describe('FragmentEditor header actions', () => {
   test('new edits remain savable during saved feedback', async () => {
     configureUI({ locales: { list: ['en'], defaultLocale: 'en' }, hosted: true });
     const { surface, id } = await openFragment();
     fireEvent.change(surface, { target: { value: '# Footer saved once' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-    await screen.findByRole('button', { name: 'Saved' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saveBadge().textContent).toBe('Saved'));
 
     fireEvent.change(surface, { target: { value: '# Footer corrected immediately' } });
-    const saveAgain = screen.getByRole('button', { name: 'Save edits' });
-    expect(saveAgain.hasAttribute('disabled')).toBe(false);
+    const saveAgain = screen.getByRole('button', { name: 'Save' });
+    expect(saveAgain.getAttribute('aria-disabled')).toBe('false');
     fireEvent.click(saveAgain);
     await waitFor(async () => {
       expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
@@ -208,12 +211,12 @@ describe('FragmentEditor header actions', () => {
     });
   });
 
-  test('Back is the only exit and Save edits waits for an edit', async () => {
+  test('Back is the only exit and Save waits for an edit', async () => {
     configureUI({ locales: { list: ['en'], defaultLocale: 'en' }, hosted: true });
     await openFragment();
     expect(screen.getAllByRole('button', { name: /^Back to/ })).toHaveLength(1);
     expect(screen.queryAllByRole('button', { name: /^(Done|Cancel)$/ })).toHaveLength(0);
-    expect(screen.getByRole('button', { name: 'Save edits' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByTestId('fragment-editor-status').textContent).toBe('No unsaved changes.');
   });
 
@@ -233,7 +236,7 @@ describe('FragmentEditor header actions', () => {
         destination: 'dest-page',
       },
     ]) {
-      for (const action of ['Continue editing', 'Discard changes', 'Save and go back']) {
+      for (const action of ['Stay', 'Discard changes', 'Save and go back']) {
         test(`dirty Back offers ${action} without an implicit save or exit (${origin.label}, basename ${basename})`, async () => {
           configureUI({ locales: { list: ['en'], defaultLocale: 'en' }, hosted: true, basename });
           const { id, surface, router } = await openFragment(origin.search, undefined, TextareaSurface, basename);
@@ -241,16 +244,21 @@ describe('FragmentEditor header actions', () => {
           fireEvent.change(surface, { target: { value: '# Footer\n\nnew' } });
           fireEvent.click(screen.getByRole('button', { name: origin.label }));
           await waitFor(() =>
-            expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toContain('Discard changes?'),
+            expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toContain(
+              'Save changes to footer?',
+            ),
           );
           expect(router.state.location.pathname).not.toBe(destination);
           expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Footer' });
-          for (const name of ['Continue editing', 'Discard changes', 'Save and go back']) {
+          for (const name of ['Stay', 'Discard changes', 'Save and go back']) {
             expect(screen.getByRole('button', { name })).toBeTruthy();
           }
           fireEvent.click(screen.getByRole('button', { name: action }));
-          if (action === 'Continue editing') {
-            await waitFor(() => expect(screen.queryByRole('heading', { name: 'Discard changes?' })).toBeNull());
+          if (action === 'Stay') {
+            // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+            await waitFor(() =>
+              expect(screen.queryByRole('heading', { name: 'Save changes to footer?' }) === null).toBe(true),
+            );
             expect(router.state.location.pathname).not.toBe(destination);
             expect(fragmentTextarea().value).toBe('# Footer\n\nnew');
           } else {
@@ -265,15 +273,15 @@ describe('FragmentEditor header actions', () => {
     }
   }
 
-  test('an embedded editor saves changes and settles to a disabled Saved', async () => {
+  test('an embedded editor saves changes and settles to Saved with Save disabled', async () => {
     configureUI({ locales: { list: ['en'], defaultLocale: 'en' }, hosted: true });
     const { id, surface } = await openFragment();
 
     fireEvent.change(surface, { target: { value: '# Footer\n\nnew' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Save edits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
 
-    const saved = await screen.findByRole('button', { name: 'Saved' });
-    expect(saved.hasAttribute('disabled')).toBe(true);
+    await waitFor(() => expect(saveBadge().textContent).toBe('Saved'));
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByTestId('fragment-editor-status').textContent).toBe('All changes saved.');
     const stored = await testApi.getLocalized(id, 'en');
     expect(JSON.stringify(stored?.localized.content)).toContain('new');
@@ -329,11 +337,11 @@ describe('FragmentEditor header actions', () => {
     }
   });
 
-  test('standalone: Save edits keeps the shared-fragment banner without a separate Publish step', async () => {
+  test('standalone: Save keeps the shared-fragment banner without a separate Publish step', async () => {
     await openFragment('?from=page&pageId=home');
 
-    expect(screen.getByRole('button', { name: 'Save edits' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^(Save|Save draft)$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^(Save|Save draft|Publish)/ })).toHaveLength(1);
     expect(screen.getByTestId('shared-fragment-banner').textContent).toBe(
       'This is a shared fragment. Saving updates every page that uses it.',
     );
@@ -376,11 +384,11 @@ test('an interrupted fragment render cannot invalidate the committed fragment sa
     });
     await waitFor(() => expect(screen.getByTestId('fragment-editor-status').textContent).toBe('All changes saved.'));
     expect(await pending).toEqual({ ok: true });
-    expect(screen.getByRole('button', { name: 'Saved' }).hasAttribute('disabled')).toBe(true);
-    await waitFor(
-      () => expect(screen.getByRole('button', { name: 'Save edits' }).hasAttribute('disabled')).toBe(true),
-      { timeout: 3000 },
-    );
+    expect(saveBadge().textContent).toBe('Saved');
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
+    // The Saved feedback ends; Save stays disabled with nothing to save.
+    await waitFor(() => expect(saveBadge().textContent).toBe(''), { timeout: 3000 });
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByLabelText('Fragment markdown')).toBe(surface);
     expect(save.mock.calls).toHaveLength(2);
     expect(save.mock.calls.every(([input]) => input.id === id && input.locale === 'en')).toBe(true);
@@ -414,7 +422,7 @@ test('unmount invalidates a late host save even when the original fragment is re
     await waitFor(() => expect(fragmentTextarea().value).toBe('# Footer pending'));
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Footer pending' });
     expect(screen.getByTestId('fragment-editor-status').textContent).toBe('No unsaved changes.');
-    expect(screen.getByRole('button', { name: 'Save edits' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
     const reopenedEtag = (await testApi.getLocalized(id, 'en'))?.localized.etag;
     if (reopenedEtag === undefined) throw new Error('The saved fragment must exist before the next write.');
     fireEvent.change(fragmentTextarea(), { target: { value: '# Reopened edit' } });
@@ -487,7 +495,7 @@ test('a default-priority remount waits for an old flush write queued before pass
     view = render(<Host />);
     const surface = await screen.findByLabelText('Fragment markdown');
     fireEvent.change(surface, { target: { value: '# First write' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(writes.mock.calls).toHaveLength(1));
     fireEvent.change(surface, { target: { value: '# Queued second write' } });
     flushing = flushOpenEditor();
@@ -599,7 +607,8 @@ test('a remount waits for the first old-editor write started after its idle arri
     await waitFor(() => expect(handoffResult).toBeDefined());
     expect(pendingFragmentSave(client, id, 'en')).not.toBeNull();
     expect(handoffResult).toEqual({ ok: false, message: 'Fragment changes are still loading.' });
-    await waitFor(() => expect(screen.queryByText('Loading fragment…')).toBeNull());
+    // The skeleton stays under the save notice, so wait for the notice itself.
+    await screen.findByText('Finishing previous save…');
     const waitingMessage = screen.queryByText('Finishing previous save…');
     const editorShownDuringWrite = screen.queryByLabelText('Fragment markdown');
     await act(async () => {
@@ -813,13 +822,13 @@ for (const failure of ['missing', 'error'] as const) {
     const writes = spyOn(client, 'updateLocalized');
     try {
       await act(async () => remount(new QueryClient({ defaultOptions: { queries: { retry: false } } })));
-      await screen.findByText('Loading fragment…');
+      await screen.findByText('Loading fragment');
       expect(await flushOpenEditor()).toEqual({ ok: true });
       await act(async () => reply.resolve());
-      await screen.findByText(/Failed to load fragment:/);
+      await screen.findByRole('heading', { name: "This fragment didn't load" });
       expect(await flushOpenEditor()).toEqual({ ok: true });
       expect(writes.mock.calls).toHaveLength(0);
-      fireEvent.click(screen.getByRole('button', { name: 'Back to Fragments' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
       expect(await screen.findByTestId('dest-fragments')).toBeTruthy();
     } finally {
       reply.resolve();
@@ -864,7 +873,7 @@ for (const editDuringWait of [false, true]) {
       const expectedText = editDuringWait ? '# English typed while waiting' : '# Voettekst pending';
       const expectedLocale = editDuringWait ? 'en' : 'nl';
       await waitFor(() => expect(fragmentTextarea().value).toBe(expectedText));
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe(expectedLocale);
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe(expectedLocale);
       expect((await testApi.getLocalized(id, 'nl'))?.localized.content).toEqual({ mdx: '# Voettekst pending' });
       const currentEtag = (await testApi.getLocalized(id, expectedLocale))?.localized.etag;
       if (currentEtag === undefined) throw new Error('The reopened locale must exist before its next write.');
@@ -928,7 +937,7 @@ for (const stalledStage of ['write', 'read'] as const) {
       expect(screen.getByRole('alert')).toBeTruthy();
       await act(async () => jest.advanceTimersByTime(0));
       jest.useRealTimers();
-      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       await waitFor(() => expect(fragmentTextarea().value).toBe('# Earlier write finally stored'));
       expect(reads).toBe(2);
       expect(write.mock.calls).toHaveLength(1);
@@ -963,15 +972,17 @@ test('a stalled destination save retains the current locale and exposes its fail
     await act(async () => jest.advanceTimersByTime(30_001));
     expect(screen.getByRole('heading', { name: 'Locale Switch Failed' })).toBeTruthy();
     expect(fragmentTextarea().value).toBe('# Footer');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
-    jest.useRealTimers();
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     await act(async () => {
       deferred.resolve();
       await pending;
     });
     expect(fragmentTextarea().value).toBe('# Footer');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
   } finally {
+    // The error dialog's open transition queued timers on the fake clock: run them before the real one returns, even
+    // when an assertion failed, or they hang the next tests.
+    await act(async () => jest.runOnlyPendingTimers());
     jest.useRealTimers();
     deferred.resolve();
     await pending;
@@ -998,7 +1009,7 @@ test('a cached locale handoff keeps its chrome and keyboard focus', async () => 
   const selector = screen.getByRole('combobox', { name: 'Locale' });
   selector.focus();
   fireEvent.keyDown(selector, { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId('locale-option-en'));
+  pressOption(await screen.findByTestId('locale-option-en'));
   await waitFor(() => expect(fragmentTextarea().value).toBe('# Footer'));
   expect(screen.getByRole('combobox', { name: 'Locale' })).toBe(selector);
   expect(document.activeElement).toBe(selector);
@@ -1106,7 +1117,7 @@ test('a saved navigation proceeds once while its destination remains suspended',
   await act(async () => {
     void router.navigate('/fragments/suspended-fragment');
   });
-  fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
   await waitFor(() => expect(route.attempted).toBe(true));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 2200));
@@ -1184,7 +1195,7 @@ test('hiding and revealing the same fragment does not strand its owned save', as
       reveal.resolve();
     });
     expect(await pending).toEqual({ ok: true });
-    expect(screen.getByRole('button', { name: 'Saved' })).toBeTruthy();
+    expect(saveBadge().textContent).toBe('Saved');
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Footer saved while hidden' });
   } finally {
     deferred.resolve();
@@ -1213,8 +1224,10 @@ async function createHeader() {
 }
 
 async function selectDutch() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId('locale-option-nl'));
+  // `hidden`: "navigation precedes locale" asks for the locale while the leave prompt hides the page, as a locale
+  // request from outside the selector would; the race it pins is the editor's, not the selector's.
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale', hidden: true }), { key: 'ArrowDown' });
+  pressOption(await screen.findByTestId('locale-option-nl'));
 }
 
 for (const localeFirst of [true, false]) {
@@ -1237,7 +1250,7 @@ for (const localeFirst of [true, false]) {
         void router.navigate(`/fragments/${headerId}`);
       });
       if (!localeFirst) await selectDutch();
-      const saveButton = screen.getAllByRole('button', { name: 'Save & Continue' })[0];
+      const saveButton = screen.getAllByRole('button', { name: 'Save and leave' })[0];
       if (!saveButton) throw new Error('Missing unsaved-changes action.');
       fireEvent.click(saveButton);
       await act(async () => {
@@ -1255,7 +1268,7 @@ for (const localeFirst of [true, false]) {
       const header = await screen.findByLabelText('Fragment markdown');
       if (!(header instanceof HTMLTextAreaElement)) throw new Error('Missing header textarea.');
       expect(header.value).toBe('# Header');
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
       expect(save.mock.calls[0]?.[0]).toEqual({
         id,
         locale: 'en',
@@ -1303,7 +1316,7 @@ test('a delayed locale reply cannot overwrite a different fragment buffer or eta
     });
     if (!(surface instanceof HTMLTextAreaElement)) throw new Error('Missing header textarea.');
     expect(surface.value).toBe('# Header draft');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     await act(async () => {
       await flushOpenEditor();
     });
@@ -1356,8 +1369,8 @@ for (const newerPrompt of [false, true]) {
       fireEvent.change(surface, { target: { value: '# English draft during locale load' } });
       if (newerPrompt) {
         fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-        fireEvent.click(await screen.findByTestId('locale-option-de'));
-        await screen.findByRole('heading', { name: 'Unsaved Changes' });
+        pressOption(await screen.findByTestId('locale-option-de'));
+        await screen.findByRole('heading', { name: 'Save changes to footer?' });
       }
       await act(async () => {
         reply.resolve();
@@ -1367,13 +1380,13 @@ for (const newerPrompt of [false, true]) {
       if (!(currentSurface instanceof HTMLTextAreaElement)) throw new Error('Missing current textarea.');
       expect(currentSurface.value).toBe('# English draft during locale load');
       expect(currentSurface === surface).toBe(true);
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
       if (newerPrompt) {
         await act(async () => {
-          fireEvent.click(screen.getByRole('button', { name: 'Save & Continue' }));
+          fireEvent.click(screen.getByRole('button', { name: 'Save and leave' }));
         });
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('de'));
-        expect(screen.queryByRole('heading', { name: 'Unsaved Changes' }) === null).toBe(true);
+        expect(screen.queryByRole('heading', { name: 'Save changes to footer?' }) === null).toBe(true);
       } else {
         const { result } = await flushEditor();
         expect(result).toEqual({ ok: true });
@@ -1416,7 +1429,7 @@ test('a host flush during the first B layout commit never saves the discarded A 
       void router.navigate(`/fragments/${headerId}`);
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     });
     await waitFor(() => expect(pending).toBeDefined());
     await act(async () => {
@@ -1440,7 +1453,7 @@ test('a host flush during the first B layout commit never saves the discarded A 
   }
 });
 
-for (const action of ['Discard Changes', 'Save & Continue']) {
+for (const action of ['Discard changes', 'Save and leave']) {
   test(`navigation ${action} consumes the dialog before a suspended destination commits`, async () => {
     const route = { id: 'suspended-fragment', attempted: false, pending: new Promise<void>(() => {}) };
     const { surface, router } = await openFragment('', route);
@@ -1453,7 +1466,7 @@ for (const action of ['Discard Changes', 'Save & Continue']) {
     });
     await waitFor(() => expect(route.attempted).toBe(true));
     expect(screen.getByLabelText('Fragment markdown') === surface).toBe(true);
-    expect(screen.queryByRole('heading', { name: 'Unsaved Changes' }) === null).toBe(true);
+    expect(screen.queryByRole('heading', { name: 'Save changes to footer?' }) === null).toBe(true);
     const { result } = await flushEditor();
     expect(result).toEqual({ ok: true });
     expect(screen.getByLabelText('Fragment markdown') === surface).toBe(true);
@@ -1472,10 +1485,10 @@ test('Continue editing revokes a navigation before the actual RouterProvider res
     await act(async () => {
       void router.navigate('/fragments');
     });
-    await screen.findByRole('heading', { name: 'Discard changes?' });
+    await screen.findByRole('heading', { name: 'Save changes to footer?' });
     const { pending } = await act(async () => ({ pending: flushOpenEditor() }));
     reset.armed = true;
-    fireEvent.click(screen.getByRole('button', { name: 'Continue editing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await waitFor(() => expect(reset.attempted).toBe(true));
     expect([...router.state.blockers.values()].every((blocker) => blocker.state === 'unblocked')).toBe(true);
     await act(async () => {
@@ -1485,15 +1498,15 @@ test('Continue editing revokes a navigation before the actual RouterProvider res
     expect(await pending).toEqual({ ok: true });
     expect(screen.getByLabelText('Fragment markdown') === surface).toBe(true);
     expect(router.state.location.pathname).toBe(`/fragments/${id}`);
-    expect(screen.queryByRole('heading', { name: 'Discard changes?' }) === null).toBe(true);
+    expect(screen.queryByRole('heading', { name: 'Save changes to footer?' }) === null).toBe(true);
     reset.armed = false;
     await act(async () => {
       reveal.resolve();
     });
     fireEvent.change(surface, { target: { value: '# Another edit' } });
     fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
-    expect(await screen.findByRole('heading', { name: 'Discard changes?' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Continue editing' }));
+    expect(await screen.findByRole('heading', { name: 'Save changes to footer?' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
   } finally {
     reset.armed = false;
     await act(async () => {
@@ -1514,7 +1527,7 @@ test('Discard and a later host save share one navigation continuation', async ()
       void router.navigate('/fragments/suspended-fragment');
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     });
     await waitFor(() => expect(route.attempted).toBe(true));
     const { result } = await flushEditor();
@@ -1542,7 +1555,7 @@ test('a current delayed locale read still completes when the buffer stays clean'
     const surface = screen.getByLabelText('Fragment markdown');
     if (!(surface instanceof HTMLTextAreaElement)) throw new Error('Missing Dutch textarea.');
     expect(surface.value).toBe('# Voettekst');
-    expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Save changes to footer?' })).toBeNull();
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Footer' });
   } finally {
     reply.resolve();
@@ -1569,7 +1582,7 @@ for (const failedRead of [false, true]) {
       fireEvent.change(surface, { target: { value: '# Discarded English draft' } });
       await selectDutch();
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
       });
       await waitFor(() => expect(reads.mock.calls.some(([, locale]) => locale === 'nl')).toBe(true));
       const { result } = await flushEditor();
@@ -1581,7 +1594,7 @@ for (const failedRead of [false, true]) {
       });
       if (failedRead) {
         // A failed destination read restores ownership of the still-visible draft for explicit recovery.
-        expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+        expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
         const current = screen.getByLabelText('Fragment markdown');
         if (!(current instanceof HTMLTextAreaElement)) throw new Error('Missing restored editor.');
         expect(current.value).toBe('# Discarded English draft');
@@ -1618,7 +1631,7 @@ test('typing after locale Discard owns a new flushable buffer and revokes the ol
     fireEvent.change(surface, { target: { value: '# Discarded draft' } });
     await selectDutch();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     });
     const current = screen.getByLabelText('Fragment markdown');
     fireEvent.change(current, { target: { value: '# New owned draft' } });
@@ -1626,7 +1639,7 @@ test('typing after locale Discard owns a new flushable buffer and revokes the ol
     await act(async () => {
       reply.resolve();
     });
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     expect(save.mock.calls[0]?.[0]).toEqual({
       id,
       locale: 'en',
@@ -1676,7 +1689,7 @@ for (const typing of [false, true]) {
         reply.resolve();
       });
       await waitFor(() =>
-        expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe(typing ? 'en' : 'nl'),
+        expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe(typing ? 'en' : 'nl'),
       );
       const current = screen.getByLabelText('Fragment markdown');
       if (!(current instanceof HTMLTextAreaElement)) throw new Error('Missing current editor.');
@@ -1707,7 +1720,7 @@ for (const cancel of [false, true]) {
       });
       if (cancel) reset.armed = true;
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: cancel ? 'Cancel' : 'Discard Changes' }));
+        fireEvent.click(screen.getByRole('button', { name: cancel ? 'Stay' : 'Discard changes' }));
       });
       await waitFor(() => expect(cancel ? reset.attempted : route.attempted).toBe(true));
       expect([...router.state.blockers.values()].every((blocker) => blocker.state === 'unblocked')).toBe(true);
@@ -1723,13 +1736,15 @@ for (const cancel of [false, true]) {
       });
       expect(remote.success).toBe(true);
       expect((await flushEditor()).result).toEqual({ ok: false, message: 'Could not save editor changes.' });
-      await screen.findByRole('dialog', { name: 'Conflict Detected' });
+      await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Force Save' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Overwrite theirs' }));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       });
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Conflict Detected' })).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' }) === null).toBe(true),
+      );
       expect(screen.getByLabelText('Fragment markdown') === surface).toBe(true);
       expect(screen.queryAllByText(/Invalid blocker state transition/)).toHaveLength(0);
       expect(router.state.location.pathname).toBe(cancel ? `/fragments/${id}` : '/fragments/suspended-fragment');
@@ -1770,13 +1785,13 @@ test('a mismatched locale reply restores ownership of the visible draft without 
     fireEvent.change(surface, { target: { value: '# Visible English draft' } });
     await selectDutch();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     });
     await act(async () => {
       reply.resolve();
     });
     expect(await screen.findByText('Failed to switch locale. Your changes are still here.')).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     expect((await flushEditor()).result).toEqual({ ok: true });
     expect(save.mock.calls[0]?.[0]).toEqual({
       id,
@@ -1816,11 +1831,11 @@ test('a pending navigation cancelled by conflict stays cancelled while its reset
     });
     reset.armed = true;
     expect((await flushEditor()).result).toEqual({ ok: false, message: 'Could not save editor changes.' });
-    await screen.findByRole('dialog', { name: 'Conflict Detected' });
+    await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
     await waitFor(() => expect(reset.attempted).toBe(true));
     expect([...router.state.blockers.values()].every((blocker) => blocker.state === 'unblocked')).toBe(true);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Force Save' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Overwrite theirs' }));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
@@ -1840,7 +1855,7 @@ test('a pending navigation cancelled by conflict stays cancelled while its reset
   }
 }, 12000);
 
-for (const action of ['typing', 'Back then Continue editing', 'German then Cancel'] as const) {
+for (const action of ['typing', 'Back then Stay', 'German then Stay'] as const) {
   test(`host ownership returns after locale Discard and ${action} before any flush`, async () => {
     configureUI({ locales: { list: ['en', 'nl', 'de'], defaultLocale: 'en' }, hosted: true });
     const events: boolean[] = [];
@@ -1854,7 +1869,7 @@ for (const action of ['typing', 'Back then Continue editing', 'German then Cance
       fireEvent.change(surface, { target: { value: '# Visible English draft' } });
       expect(events.at(-1)).toBe(true);
       await selectDutch();
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
       await waitFor(() => expect(reads.mock.calls.some(([, locale]) => locale === 'nl')).toBe(true));
       expect(isOpenEditorDirty()).toBe(false);
       expect(events.at(-1)).toBe(false);
@@ -1862,16 +1877,12 @@ for (const action of ['typing', 'Back then Continue editing', 'German then Cance
       if (action === 'typing') {
         fireEvent.change(surface, { target: { value: '# New English draft' } });
       } else {
-        if (action === 'Back then Continue editing') fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
+        if (action === 'Back then Stay') fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
         else {
           fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-          fireEvent.click(await screen.findByTestId('locale-option-de'));
+          pressOption(await screen.findByTestId('locale-option-de'));
         }
-        fireEvent.click(
-          await screen.findByRole('button', {
-            name: action === 'Back then Continue editing' ? 'Continue editing' : 'Cancel',
-          }),
-        );
+        fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
       }
       expect(isOpenEditorDirty()).toBe(true);
       expect(events.slice(discardedEvents)).toContain(true);
@@ -1880,7 +1891,7 @@ for (const action of ['typing', 'Back then Continue editing', 'German then Cance
       await act(async () => {
         reply.resolve();
       });
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
       expect(router.state.location.pathname).toBe(`/fragments/${id}`);
       expect((await flushEditor()).result).toEqual({ ok: true });
       expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
@@ -1914,7 +1925,7 @@ for (const dirty of [false, true]) {
     try {
       if (dirty) fireEvent.change(surface, { target: { value: '# Recoverable draft' } });
       await selectDutch();
-      if (dirty) fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      if (dirty) fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
       await act(async () => {
         reply.reject(readError);
       });
@@ -1944,7 +1955,7 @@ test('same-value editor emission preserves Discard and the pending locale read',
   try {
     fireEvent.change(surface, { target: { value: '# Discarded English draft' } });
     await selectDutch();
-    fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     expect(isOpenEditorDirty()).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Repeat current value' }));
     fireEvent.click(screen.getByRole('button', { name: /live preview/ }));
@@ -1983,14 +1994,14 @@ test('a revoked locale discard cannot mark the next fragment dirty after its ide
   try {
     fireEvent.change(surface, { target: { value: '# Discarded before leaving A' } });
     await selectDutch();
-    fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(reads.mock.calls.some(([, locale]) => locale === 'nl')).toBe(true));
     expect(isOpenEditorDirty()).toBe(false);
     await act(async () => {
       void router.navigate(`/fragments/${destination}`);
     });
-    await screen.findByRole('heading', { name: 'Unsaved Changes' });
-    fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+    await screen.findByRole('heading', { name: 'Save changes to footer?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(fragmentTextarea().value).toBe('# Header'));
     expect(firstDirtyReads.length).toBeGreaterThan(0);
     expect(firstDirtyReads.every((dirty) => !dirty)).toBe(true);

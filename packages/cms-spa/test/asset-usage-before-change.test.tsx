@@ -135,7 +135,7 @@ describe('the pages using an image, before it is moved or deleted', () => {
     fireEvent.click(await screen.findByTitle('team.png'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
-    expect(await screen.findByText('Checking which pages use this image…')).toBeTruthy();
+    expect(await screen.findByText('Checking which pages use this image')).toBeTruthy();
     expect(buttonDisabled('Confirm Delete')).toBe(true);
 
     for (const release of held) release(json({ error: { code: 'INTERNAL_ERROR', message: 'boom' } }, 500));
@@ -143,7 +143,7 @@ describe('the pages using an image, before it is moved or deleted', () => {
     expect(buttonDisabled('Confirm Delete')).toBe(true);
 
     answerUsage = () => json({ usage: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(buttonDisabled('Confirm Delete')).toBe(false));
     expect(deleteCalls).toBe(0);
   });

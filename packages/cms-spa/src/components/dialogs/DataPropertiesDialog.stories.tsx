@@ -1,6 +1,7 @@
 import type { FieldConflict } from '@conloca/content-api';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
 import '../../main.css';
 import { ApplyClashError } from '../../utils/apply-clash.js';
 import { DataPropertiesDialog } from './DataPropertiesDialog.js';
@@ -31,7 +32,7 @@ type Story = StoryObj<typeof meta>;
 /** A clash on the title loads the other value into the field, says so, and keeps the dialog open for another Save. */
 export const ClashReloadsField: Story = {
   play: async ({ args, canvasElement }) => {
-    const canvas = within(canvasElement);
+    const canvas = within(canvasElement.ownerDocument.body);
     const title = canvas.getByRole('textbox', { name: /^Title/ });
     await userEvent.clear(title);
     await userEvent.type(title, 'Plans');
@@ -44,5 +45,14 @@ export const ClashReloadsField: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(args.onSave).toHaveBeenCalledTimes(2));
     await expect(args.onSave).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Pricing for teams' }));
+  },
+};
+
+/** While the list writes the properties, Save keeps focus and ignores click, Enter and Space. */
+export const SavingIgnoresPresses: Story = {
+  args: { isPending: true },
+  play: async ({ args, canvasElement }) => {
+    const save = await within(canvasElement.ownerDocument.body).findByRole('button', { name: 'Saving...' });
+    await expectBusyIgnoresPresses(save, () => args.onSave.mock.calls.length);
   },
 };

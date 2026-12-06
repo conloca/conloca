@@ -8,38 +8,61 @@ import {
   useFragments,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
-import { AlertCircle, Edit2, FileEdit, Loader2, MoreVertical, Package, Plus, Settings, Trash2 } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  Alert01Icon,
+  DotsVerticalIcon,
+  Edit01Icon,
+  FileEditIcon,
+  IconButton,
+  MenuContent,
+  MenuItem,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+  PackageIcon,
+  Plus01Icon,
+  Settings01Icon,
+  Skeleton,
+  SkeletonGroup,
+  Trash01Icon,
+} from '@conloca/ui';
+import cn from 'clsx';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useClickOutside, useDialogState, useErrorModal } from '../../hooks/index.js';
+import { useDialogState } from '../../hooks/index.js';
 import type { Fragment } from '../../types.js';
 import { ApplyClashError } from '../../utils/apply-clash.js';
-import { cn } from '../../utils/cn.js';
-import { contentFailureMessage, isStaleWrite } from '../../utils/content-failure.js';
 import { editableEntryMeta, entryMetaPatch } from '../../utils/entry-meta.js';
-import { menuOpensUp } from '../../utils/menu-placement.js';
 import { slugify } from '../../utils/slugify.js';
+import * as Dialog from '../dialog.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
-import { ErrorModal } from '../dialogs/ErrorModal.js';
+import { type DialogFailure, DialogFailureBanner, resultFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import { FragmentPropertiesDialog } from '../dialogs/FragmentPropertiesDialog.js';
 import { CreateFragmentDialog } from '../editor/CreateFragmentDialog.js';
-import { Button, Input, Select } from '../ui/index.js';
+import { Button, Field, Input, Select } from '../ui/index.js';
+
+const FRAGMENT_GRID_CLASS = 'grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3';
+// A column, so the footer can sit on the bottom of a card the grid row stretched to its tallest card.
+const FRAGMENT_CARD_CLASS = 'flex flex-col rounded-md border border-line bg-white p-4 dark:bg-grey-02';
 
 export function FragmentList() {
   const [selectedCategory, setSelectedCategory] = useState<string | 'all'>('all');
   const [createDialog, openCreateDialog, closeCreateDialog] = useDialogState({});
-  const [deleteDialog, openDeleteDialog, closeDeleteDialog] = useDialogState({
-    fragmentId: '',
-    fragmentTitle: '',
-    etag: '',
-  });
+  const [deleteDialog, openDeleteDialog, closeDeleteDialog] = useDialogState<{
+    fragmentId: string;
+    fragmentTitle: string;
+    etag: string;
+    failure?: DialogFailure;
+  }>({ fragmentId: '', fragmentTitle: '', etag: '' });
 
-  const [renameDialog, openRenameDialog, closeRenameDialog] = useDialogState({
-    fragmentId: '',
-    currentName: '',
-    etag: '',
-  });
+  const [renameDialog, openRenameDialog, closeRenameDialog] = useDialogState<{
+    fragmentId: string;
+    currentName: string;
+    etag: string;
+    failure?: DialogFailure;
+  }>({ fragmentId: '', currentName: '', etag: '' });
   const [newName, setNewName] = useState('');
+  const renameInputRef = useRef<HTMLInputElement>(null);
 
   const [propertiesDialog, openPropertiesDialog, closePropertiesDialog] = useDialogState({
     fragmentId: '',
@@ -48,19 +71,17 @@ export function FragmentList() {
     currentMeta: { title: '' } as FragmentEditable,
   });
 
-  // Dropdown menu state
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [menuUp, setMenuUp] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  const { showError, showStaleWriteError, errorModalProps } = useErrorModal();
-
   const navigate = useNavigate();
   const deleteContent = useDeleteContent();
   const updateLocalized = useUpdateLocalized();
 
   // Fetch fragments entries
-  const { data, isLoading, error } = useFragments();
+  const { data, isLoading, error: loadError, isPaused, refetch } = useFragments();
+  // Offline before the first answer the listing waits paused, neither loading nor failed: it is no empty list. A failed
+  // refresh keeps the fragments already shown.
+  const loadFailure = data
+    ? null
+    : (loadError?.message ?? (isPaused ? 'You are offline. Reconnect to load the fragments.' : null));
 
   // Transform entries into Fragment objects
   const fragments = useMemo<Fragment[]>(() => {
@@ -125,42 +146,6 @@ export function FragmentList() {
     return fragments.filter((fragment) => fragment.category === selectedCategory);
   }, [fragments, selectedCategory]);
 
-  // Click outside handler to close menu
-  const closeMenu = useCallback(() => setOpenMenuId(null), []);
-  useClickOutside(menuRef, closeMenu, !!openMenuId);
-
-  // Loading state
-  if (isLoading) {
-    return (
-      <div className="p-6 flex items-center justify-center min-h-[400px]">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-azure-04 dark:text-azure-08 mx-auto mb-4" />
-          <p className="text-grey-04 dark:text-grey-07">Loading fragments...</p>
-        </div>
-      </div>
-    );
-  }
-
-  // Error state
-  if (error) {
-    return (
-      <div className="p-6 flex items-center justify-center min-h-[400px]">
-        <div className="text-center max-w-md">
-          <AlertCircle className="h-12 w-12 text-red-04 dark:text-red-08 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-2">Failed to load fragments</h2>
-          <p className="text-grey-04 dark:text-grey-07 mb-4">{error.message}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const handleNewFragment = () => {
     openCreateDialog({});
   };
@@ -196,19 +181,13 @@ export function FragmentList() {
         id: deleteDialog.fragmentId,
         etag: deleteDialog.etag,
       });
-
-      closeDeleteDialog();
-
-      if (!result.success) {
-        if (isStaleWrite(result)) {
-          showStaleWriteError(result.error);
-        } else {
-          showError(contentFailureMessage(result, 'Failed to delete fragment'), result.error);
-        }
-      }
+      if (result.success) closeDeleteDialog();
+      else openDeleteDialog({ ...deleteDialog, failure: resultFailure(result, 'Failed to delete fragment') });
     } catch (error) {
-      closeDeleteDialog();
-      showError('Failed to delete fragment. Please try again.', error);
+      openDeleteDialog({
+        ...deleteDialog,
+        failure: thrownFailure(error, 'Failed to delete fragment. Please try again.'),
+      });
     }
   };
 
@@ -247,24 +226,22 @@ export function FragmentList() {
         etag: renameDialog.etag,
       });
 
-      closeRenameDialog();
-      setNewName('');
-
-      if (!result.success) {
-        if (isStaleWrite(result)) {
-          showStaleWriteError(result.error);
-        } else {
-          showError(contentFailureMessage(result, 'Failed to rename fragment'), result.error);
-        }
+      if (result.success) {
+        closeRenameDialog();
+        setNewName('');
+      } else {
+        openRenameDialog({ ...renameDialog, failure: resultFailure(result, 'Failed to rename fragment') });
       }
-    } catch (error) {
-      closeRenameDialog();
+    } catch (err) {
       // The content-API router answers a refusal, such as a name another fragment has, with an
       // error status, which the client throws. Trying the same name again never works: say why.
-      showError(
-        error instanceof APIClientError ? error.message : 'Failed to rename fragment. Please try again.',
-        error,
-      );
+      openRenameDialog({
+        ...renameDialog,
+        failure: thrownFailure(
+          err,
+          err instanceof APIClientError ? err.message : 'Failed to rename fragment. Please try again.',
+        ),
+      });
     }
   };
 
@@ -288,8 +265,8 @@ export function FragmentList() {
     description?: string;
     category?: string;
     tags?: string[];
-  }) => {
-    if (!propertiesDialog.fragmentId || !meta.title.trim()) return;
+  }): Promise<DialogFailure | undefined> => {
+    if (!propertiesDialog.fragmentId || !meta.title.trim()) return undefined;
 
     const fragment = fragments.find((f) => f.id === propertiesDialog.fragmentId);
     const locale = fragment?.locales[0] || 'en';
@@ -310,48 +287,80 @@ export function FragmentList() {
         if (result.currentEtag) openPropertiesDialog({ ...propertiesDialog, etag: result.currentEtag });
         throw new ApplyClashError(clash, result.conflictDetails?.changedBy);
       }
+      if (!result.success) return resultFailure(result, 'Failed to save properties');
       closePropertiesDialog();
-
-      if (!result.success) {
-        if (isStaleWrite(result)) {
-          showStaleWriteError(result.error);
-        } else {
-          showError(contentFailureMessage(result, 'Failed to save properties'), result.error);
-        }
-      }
-    } catch (error) {
-      if (error instanceof ApplyClashError) throw error;
-      closePropertiesDialog();
-      showError('Failed to save properties. Please try again.', error);
+    } catch (err) {
+      if (err instanceof ApplyClashError) throw err;
+      return thrownFailure(err, 'Failed to save properties. Please try again.');
     }
+    return undefined;
   };
 
   return (
     <div className="p-6">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold text-grey-01 dark:text-grey-12">Fragments</h1>
-        <div className="flex items-center gap-4">
-          {categories.length > 2 && (
-            <Select value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)} className="w-auto">
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat === 'all' ? 'All Categories' : cat}
-                </option>
-              ))}
-            </Select>
-          )}
-          <Button onClick={handleNewFragment} className="gap-2" data-testid="new-fragment-button">
-            <Plus className="h-4 w-4" />
-            New Fragment
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl leading-8 font-semibold text-foreground">Fragments</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Always in place, so the header holds still; disabled while there is nothing to choose. */}
+          <Select
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+            disabled={categories.length <= 2}
+            aria-label="Category"
+            className="w-auto"
+          >
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat === 'all' ? 'All categories' : cat}
+              </option>
+            ))}
+          </Select>
+          <Button size="md" onClick={handleNewFragment} data-testid="new-fragment-button">
+            <Plus01Icon />
+            New fragment
           </Button>
         </div>
       </div>
 
-      {/* Empty state */}
-      {fragments.length === 0 ? (
+      {loadFailure ? (
+        <div className="flex min-h-[400px] items-center justify-center">
+          <div className="max-w-md text-center">
+            <Alert01Icon className="mx-auto mb-4 h-12 w-12 text-red-04 dark:text-red-08" />
+            <h2 className="mb-2 text-xl font-semibold text-grey-01 dark:text-grey-12">Failed to load fragments</h2>
+            <p className="mb-4 text-grey-04 dark:text-grey-07">{loadFailure}</p>
+            <Button onClick={() => refetch()}>Try again</Button>
+          </div>
+        </div>
+      ) : isLoading ? (
+        <SkeletonGroup label="Loading fragments">
+          <div className={FRAGMENT_GRID_CLASS} data-testid="fragment-grid">
+            {[0, 1, 2].map((card) => (
+              <div key={card} className={FRAGMENT_CARD_CLASS}>
+                <div className="mb-3 flex h-6 items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-4 w-4 shrink-0 rounded-full" />
+                    <Skeleton className="w-24" />
+                  </div>
+                  <Skeleton className="h-6 w-16" />
+                </div>
+                <div className="mb-3 flex h-5 items-center">
+                  <Skeleton className="w-32" />
+                </div>
+                <div className="flex h-7 items-center justify-between">
+                  <Skeleton className="h-6 w-10" />
+                  <div className="flex gap-2">
+                    <Skeleton className="h-7 w-7 rounded-[8px]" />
+                    <Skeleton className="h-7 w-7 rounded-[8px]" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SkeletonGroup>
+      ) : fragments.length === 0 ? (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-center">
-          <Package className="h-12 w-12 text-grey-06 dark:text-grey-05 mb-4" />
+          <PackageIcon className="h-12 w-12 text-grey-06 dark:text-grey-05 mb-4" />
           <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-2" data-testid="no-fragments-message">
             No fragments yet
           </h2>
@@ -366,15 +375,12 @@ export function FragmentList() {
         </div>
       ) : (
         /* Card Grid */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className={FRAGMENT_GRID_CLASS} data-testid="fragment-grid">
           {filteredFragments.map((fragment) => (
-            <div
-              key={fragment.id}
-              className="bg-white dark:bg-grey-02 border border-line rounded-md p-4 hover:border-azure-04 transition-colors"
-            >
-              <div className="flex items-start justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <Package className="h-4 w-4 text-grey-04 dark:text-grey-07" />
+            <div key={fragment.id} className={cn(FRAGMENT_CARD_CLASS, 'transition-colors hover:border-grey-07')}>
+              <div className="flex items-start justify-between gap-2 mb-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <PackageIcon className="h-4 w-4 shrink-0 text-grey-04 dark:text-grey-07" />
                   <h3
                     className="font-medium text-grey-01 dark:text-grey-12"
                     data-testid={`fragment-title-${fragment.id}`}
@@ -382,7 +388,9 @@ export function FragmentList() {
                     {fragment.title}
                   </h3>
                 </div>
-                <span className="px-2 py-1 text-xs bg-grey-11 dark:bg-grey-03 rounded-md">{fragment.category}</span>
+                <span className="shrink-0 px-2 py-1 text-xs bg-grey-11 dark:bg-grey-03 rounded-md">
+                  {fragment.category}
+                </span>
               </div>
 
               <p
@@ -392,7 +400,7 @@ export function FragmentList() {
                 {fragment.preview}
               </p>
 
-              <div className="flex items-center justify-between">
+              <div className="mt-auto flex items-center justify-between">
                 <div className="flex gap-1">
                   {fragment.locales.map((locale) => (
                     <span
@@ -405,73 +413,35 @@ export function FragmentList() {
                   ))}
                 </div>
 
-                <div className="flex gap-2 relative">
+                <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => handleEditFragment(fragment.id)}
                     className="p-1 hover:bg-hover rounded-md transition-colors"
                     title="Edit fragment content"
                   >
-                    <Edit2 className="h-4 w-4 text-azure-04 dark:text-azure-08" />
+                    <Edit01Icon className="h-4 w-4 text-foreground" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      setMenuUp(menuOpensUp(e.currentTarget.getBoundingClientRect(), window.innerHeight));
-                      setOpenMenuId(openMenuId === fragment.id ? null : fragment.id);
-                    }}
-                    className="p-1 hover:bg-hover rounded-md transition-colors"
-                    title="More actions"
-                    aria-label="More actions"
-                  >
-                    <MoreVertical className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                  </button>
-
-                  {/* Dropdown Menu */}
-                  {openMenuId === fragment.id && (
-                    <div
-                      ref={menuRef}
-                      className={cn(
-                        'absolute right-0 w-48 bg-overlay border border-line rounded-md shadow-lg z-10',
-                        menuUp ? 'bottom-8' : 'top-8',
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleEditProperties(fragment.id);
-                          setOpenMenuId(null);
-                        }}
-                        className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-hover transition-colors"
-                      >
-                        <Settings className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                        <span>Properties</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleRenameFragment(fragment.id);
-                          setOpenMenuId(null);
-                        }}
-                        className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-hover transition-colors"
-                      >
-                        <FileEdit className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                        <span>Rename</span>
-                      </button>
-                      <div className="border-t border-line my-1" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleDeleteFragment(fragment.id);
-                          setOpenMenuId(null);
-                        }}
-                        className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-red-11 dark:hover:bg-red-02 transition-colors text-red-04 dark:text-red-08"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  )}
+                  <MenuRoot>
+                    <MenuTrigger
+                      render={<IconButton icon={DotsVerticalIcon} label="More actions" size="sm" tooltipAlign="end" />}
+                    />
+                    <MenuContent align="end">
+                      <MenuItem onClick={() => handleEditProperties(fragment.id)}>
+                        <Settings01Icon size={16} aria-hidden />
+                        Properties
+                      </MenuItem>
+                      <MenuItem onClick={() => handleRenameFragment(fragment.id)}>
+                        <FileEditIcon size={16} aria-hidden />
+                        Rename
+                      </MenuItem>
+                      <MenuSeparator />
+                      <MenuItem danger onClick={() => handleDeleteFragment(fragment.id)}>
+                        <Trash01Icon size={16} aria-hidden />
+                        Delete
+                      </MenuItem>
+                    </MenuContent>
+                  </MenuRoot>
                 </div>
               </div>
             </div>
@@ -487,29 +457,36 @@ export function FragmentList() {
       />
 
       {/* Rename Fragment Dialog */}
-      {renameDialog.isOpen && (
-        <div
-          className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rename-fragment-dialog-title"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              closeRenameDialog();
-              setNewName('');
-            }
-          }}
-        >
-          <div className="bg-overlay rounded-lg p-6 w-full max-w-md" data-testid="rename-fragment-dialog">
-            <h2 id="rename-fragment-dialog-title" className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-4">
-              Rename Fragment
-            </h2>
-            <div className="mb-4">
-              <label htmlFor="fragment-name" className="block text-sm font-medium mb-2 text-grey-01 dark:text-grey-12">
-                Fragment Name (filename)
-              </label>
+      <Dialog.Root
+        open={renameDialog.isOpen}
+        onOpenChange={(open) => {
+          if (open || updateLocalized.isPending) return;
+          closeRenameDialog();
+          setNewName('');
+        }}
+      >
+        <Dialog.Content size="sm" initialFocus={renameInputRef} data-testid="rename-fragment-dialog">
+          <Dialog.Header title="Rename Fragment" closeDisabled={updateLocalized.isPending} />
+          <Dialog.Body>
+            <Field
+              label="Fragment Name (filename)"
+              error={
+                newName && !newFileName
+                  ? "The name needs letters a–z or digits: it is the fragment's file name."
+                  : undefined
+              }
+              help={
+                newName && !newFileName
+                  ? undefined
+                  : renameUnchanged
+                    ? `The file name is already ${renameDialog.currentName}.`
+                    : newFileName
+                      ? `Will be saved as ${newFileName}`
+                      : 'Filename will be auto-formatted (lowercase, hyphens).'
+              }
+            >
               <Input
-                id="fragment-name"
+                ref={renameInputRef}
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
@@ -520,46 +497,34 @@ export function FragmentList() {
                   }
                 }}
                 placeholder="Enter new fragment name..."
-                autoFocus
                 data-testid="fragment-name-input"
               />
-              {newName && !newFileName ? (
-                <p className="mt-2 text-sm text-red-04 dark:text-red-08">
-                  The name needs letters a–z or digits: it is the fragment's file name.
-                </p>
-              ) : (
-                <p className="mt-2 text-sm text-grey-04 dark:text-grey-07">
-                  {renameUnchanged
-                    ? `The file name is already ${renameDialog.currentName}.`
-                    : newFileName
-                      ? `Will be saved as ${newFileName}`
-                      : 'Filename will be auto-formatted (lowercase, hyphens).'}
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-3">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  closeRenameDialog();
-                  setNewName('');
-                }}
-                disabled={updateLocalized.isPending}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                onClick={handleConfirmRename}
-                disabled={!newFileName || renameUnchanged || updateLocalized.isPending}
-                data-testid="rename-fragment-submit"
-              >
-                {updateLocalized.isPending ? 'Renaming...' : 'Rename'}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+            </Field>
+            {renameDialog.failure && <DialogFailureBanner failure={renameDialog.failure} className="mt-4" />}
+          </Dialog.Body>
+          <Dialog.Footer>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                closeRenameDialog();
+                setNewName('');
+              }}
+              disabled={updateLocalized.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleConfirmRename}
+              disabled={!newFileName || renameUnchanged || updateLocalized.isPending}
+              focusableWhenDisabled={updateLocalized.isPending}
+              data-testid="rename-fragment-submit"
+            >
+              {updateLocalized.isPending ? 'Renaming...' : 'Rename'}
+            </Button>
+          </Dialog.Footer>
+        </Dialog.Content>
+      </Dialog.Root>
 
       {/* Edit Properties Dialog */}
       <FragmentPropertiesDialog
@@ -580,10 +545,8 @@ export function FragmentList() {
         message="Are you sure you want to delete this fragment?"
         itemName={deleteDialog.fragmentTitle}
         isDeleting={deleteContent.isPending}
+        failure={deleteDialog.failure}
       />
-
-      {/* Error Modal */}
-      <ErrorModal {...errorModalProps} />
     </div>
   );
 }

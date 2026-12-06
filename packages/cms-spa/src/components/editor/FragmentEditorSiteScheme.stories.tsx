@@ -10,6 +10,7 @@ import { setSiteRender } from '../../site-render.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
+import { contrast } from './wcag-contrast.js';
 
 /**
  * The fragment editor shows a fragment in the site's own colours, whatever theme the editor's chrome is in: a site
@@ -72,19 +73,19 @@ const PUBLISHED_BODY = `<main><div class="site-prose">
  * no dark rules and no colour scheme of its own.
  */
 const LIGHT_ONLY_CSS = `
-:root { color: rgb(28, 25, 23); background: rgb(255, 255, 255); font-family: sans-serif; }
-.site-prose p { color: rgb(41, 37, 36); }
-.site-prose .site-eyebrow { color: rgb(120, 113, 108); }
-.site-prose h2 { color: rgb(28, 25, 23); }
-.site-table dd { color: rgb(87, 83, 78); }
+:root { color: rgb(15, 23, 42); background: rgb(255, 255, 255); font-family: sans-serif; }
+.site-prose p { color: rgb(51, 65, 85); }
+.site-prose .site-eyebrow { color: rgb(100, 116, 139); }
+.site-prose h2 { color: rgb(15, 23, 42); }
+.site-table dd { color: rgb(71, 85, 105); }
 `;
 
 /** A site with a dark mode keyed off `data-theme`, as Starlight's is, declaring the colour scheme of each. */
 const DARK_CAPABLE_CSS = `
-:root { --ink: rgb(41, 37, 36); --muted: rgb(120, 113, 108); --heading: rgb(28, 25, 23); --soft: rgb(87, 83, 78);
-  color: rgb(28, 25, 23); background: rgb(255, 255, 255); color-scheme: light; font-family: sans-serif; }
-:root[data-theme="dark"] { --ink: rgb(214, 211, 209); --muted: rgb(168, 162, 158); --heading: rgb(250, 250, 249);
-  --soft: rgb(231, 229, 228); color: rgb(250, 250, 249); background: rgb(12, 10, 9); color-scheme: dark; }
+:root { --ink: rgb(51, 65, 85); --muted: rgb(100, 116, 139); --heading: rgb(15, 23, 42); --soft: rgb(71, 85, 105);
+  color: rgb(15, 23, 42); background: rgb(255, 255, 255); color-scheme: light; font-family: sans-serif; }
+:root[data-theme="dark"] { --ink: rgb(203, 213, 225); --muted: rgb(148, 163, 184); --heading: rgb(248, 250, 252);
+  --soft: rgb(226, 232, 240); color: rgb(248, 250, 252); background: rgb(2, 6, 23); color-scheme: dark; }
 .site-prose p { color: var(--ink); }
 .site-prose .site-eyebrow { color: var(--muted); }
 .site-prose h2 { color: var(--heading); }
@@ -93,15 +94,15 @@ const DARK_CAPABLE_CSS = `
 
 /** Ink on every paragraph by tag, and on the eyebrow paragraph by its class. */
 const CLASS_OVER_TAG_CSS = `
-:root { color: rgb(28, 25, 23); background: rgb(255, 255, 255); font-family: sans-serif; }
-p { color: #292524; }
-.site-eyebrow { color: #78716c; }
-.site-table dd { color: rgb(87, 83, 78); }
+:root { color: rgb(15, 23, 42); background: rgb(255, 255, 255); font-family: sans-serif; }
+p { color: #334155; }
+.site-eyebrow { color: #64748b; }
+.site-table dd { color: rgb(71, 85, 105); }
 `;
 
 /** Typography on every paragraph and heading by tag, and on the eyebrow and the quiet title by their classes. */
 const CLASS_OVER_TAG_TYPOGRAPHY_CSS = `
-:root { color: rgb(28, 25, 23); background: rgb(255, 255, 255); font-family: sans-serif; }
+:root { color: rgb(15, 23, 42); background: rgb(255, 255, 255); font-family: sans-serif; }
 p { font: 16px serif; }
 .site-eyebrow { font: 12px monospace; text-transform: uppercase; }
 h2 { font: 700 24px/1.2 sans-serif; letter-spacing: -1px; }
@@ -270,24 +271,6 @@ async function fontsMatchPublished(canvasElement: HTMLElement): Promise<void> {
   );
 }
 
-/** WCAG relative luminance of an opaque `rgb(…)` colour. */
-function luminance(color: string): number {
-  const match = color.match(/rgba?\(([^)]+)\)/);
-  if (!match?.[1]) throw new Error(`not an rgb colour: ${color}`);
-  const [r = 0, g = 0, b = 0] = match[1].split(',').map((part) => {
-    const c = Number.parseFloat(part) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** WCAG contrast ratio of two opaque `rgb(…)` colours. */
-function contrast({ color, background }: Look): number {
-  const ink = luminance(color);
-  const paper = luminance(background);
-  return (Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05);
-}
-
 /** Every sample in the editor looks as it does on the published page: same ink, same paper, same colour scheme. */
 async function matchesPublished(canvasElement: HTMLElement, expectedPaper: string): Promise<void> {
   const published = await waitFor(
@@ -306,7 +289,9 @@ async function matchesPublished(canvasElement: HTMLElement, expectedPaper: strin
       await expect(expected.paragraph?.background).toBe(expectedPaper);
       const actual = looks(editable);
       await expect(actual).toEqual(expected);
-      await expect(Math.min(...Object.values(actual).map(contrast))).toBeGreaterThan(3);
+      await expect(
+        Math.min(...Object.values(actual).map((sample) => contrast(sample.color, sample.background))),
+      ).toBeGreaterThan(3);
     },
     { timeout: 9000 },
   );
@@ -332,7 +317,7 @@ export const DarkCapableSiteInADarkEditor: Story = {
   name: 'a dark-capable site in a dark editor looks like its published dark page',
   args: { css: DARK_CAPABLE_CSS, siteFollowsTheme: true },
   beforeEach: editorIn('dark'),
-  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(12, 10, 9)'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
 };
 
 export const DarkCapableSiteInALightEditor: Story = {
@@ -344,12 +329,12 @@ export const DarkCapableSiteInALightEditor: Story = {
 
 /** A site that follows the visitor's scheme with `color-scheme: light dark` and `light-dark()`, and no class switch. */
 const LIGHT_DARK_CSS = `
-:root { color-scheme: light dark; color: light-dark(rgb(28, 25, 23), rgb(250, 250, 249));
-  background: light-dark(rgb(255, 255, 255), rgb(12, 10, 9)); font-family: sans-serif; }
-.site-prose p { color: light-dark(rgb(41, 37, 36), rgb(214, 211, 209)); }
-.site-prose .site-eyebrow { color: light-dark(rgb(120, 113, 108), rgb(168, 162, 158)); }
-.site-prose h2 { color: light-dark(rgb(28, 25, 23), rgb(250, 250, 249)); }
-.site-table dd { color: light-dark(rgb(87, 83, 78), rgb(231, 229, 228)); }
+:root { color-scheme: light dark; color: light-dark(rgb(15, 23, 42), rgb(248, 250, 252));
+  background: light-dark(rgb(255, 255, 255), rgb(2, 6, 23)); font-family: sans-serif; }
+.site-prose p { color: light-dark(rgb(51, 65, 85), rgb(203, 213, 225)); }
+.site-prose .site-eyebrow { color: light-dark(rgb(100, 116, 139), rgb(148, 163, 184)); }
+.site-prose h2 { color: light-dark(rgb(15, 23, 42), rgb(248, 250, 252)); }
+.site-table dd { color: light-dark(rgb(71, 85, 105), rgb(226, 232, 240)); }
 `;
 
 /** A site that follows the visitor's scheme follows the editor into dark, with its own dark colours. */
@@ -357,7 +342,7 @@ export const LightDarkSiteInADarkEditor: Story = {
   name: 'a light-dark() site in a dark editor looks like its published dark page',
   args: { css: LIGHT_DARK_CSS, siteFollowsTheme: true },
   beforeEach: editorIn('dark'),
-  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(12, 10, 9)'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
 };
 
 export const LightDarkSiteInALightEditor: Story = {
@@ -372,7 +357,7 @@ export const DarkOnlySiteInALightEditor: Story = {
   name: 'a dark-only site in a light editor looks like its published dark page',
   args: { css: LIGHT_DARK_CSS.replace('color-scheme: light dark', 'color-scheme: dark'), siteFollowsTheme: false },
   beforeEach: editorIn('light'),
-  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(12, 10, 9)'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
 };
 
 /** The site's class colour on a paragraph beats its tag colour, as on the published page, in either editor theme. */
@@ -383,7 +368,7 @@ export const ClassColourOverTagColourInALightEditor: Story = {
   play: async ({ canvasElement }) => {
     await matchesPublished(canvasElement, 'rgb(255, 255, 255)');
     const eyebrow = canvasElement.querySelector('.conloca-prose--editor .site-eyebrow');
-    await expect(eyebrow && getComputedStyle(eyebrow).color).toBe('rgb(120, 113, 108)');
+    await expect(eyebrow && getComputedStyle(eyebrow).color).toBe('rgb(100, 116, 139)');
   },
 };
 
@@ -394,7 +379,7 @@ export const ClassColourOverTagColourInADarkEditor: Story = {
   play: async ({ canvasElement }) => {
     await matchesPublished(canvasElement, 'rgb(255, 255, 255)');
     const eyebrow = canvasElement.querySelector('.conloca-prose--editor .site-eyebrow');
-    await expect(eyebrow && getComputedStyle(eyebrow).color).toBe('rgb(120, 113, 108)');
+    await expect(eyebrow && getComputedStyle(eyebrow).color).toBe('rgb(100, 116, 139)');
   },
 };
 

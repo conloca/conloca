@@ -174,7 +174,10 @@ it('shows the error and re-enables the buttons when the flush rejects', async ()
     render(<UnsavedChangesDialog live onSave={() => {}} onDiscard={onDiscard} onCancel={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Socket gone.');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Sync and continue' })).toBeEnabled());
+    // A plain property: a failing toBeEnabled() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Sync and continue' })).toHaveProperty('disabled', false),
+    );
     expect(screen.getByRole('button', { name: 'Leave anyway' })).toBeEnabled();
     expect(onDiscard).not.toHaveBeenCalled();
   } finally {

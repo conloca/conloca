@@ -1,8 +1,7 @@
-import { useId, useRef } from 'react';
+import { createContext, useContext, useId, useRef } from 'react';
 import type { FieldHint, FieldHintVariant, PageSchemaGroup } from '../../page-schemas.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
-import { Input, Select, Textarea } from '../ui/index.js';
-import { ChipArrayField } from './ChipArrayField.js';
+import { ChipInput, Input, Radio, RadioGroup, Repeater, Select, Switch, Textarea } from '../ui/index.js';
 
 interface HintFormProps {
   hints: Record<string, FieldHint>;
@@ -10,7 +9,12 @@ interface HintFormProps {
   values: Record<string, unknown>;
   onChange: (values: Record<string, unknown>) => void;
   className?: string;
+  /** Shows every control as disabled, as a disabled `<fieldset>` around the form does only for native inputs. */
+  disabled?: boolean;
 }
+
+// Base UI controls ignore an enclosing disabled fieldset, so the form hands the state down itself.
+const DisabledContext = createContext(false);
 
 /**
  * Renders a page-settings form driven by host-declared field hints.
@@ -23,7 +27,7 @@ interface HintFormProps {
  * When `groups` is provided, fields are bucketed by `hint.group`; fields
  * without a group go into a default section rendered first.
  */
-export function HintForm({ hints, groups, values, onChange, className }: HintFormProps) {
+export function HintForm({ hints, groups, values, onChange, className, disabled = false }: HintFormProps) {
   const setField = (name: string, value: unknown) => onChange({ ...values, [name]: value });
 
   // A hidden field renders nothing, and its wrapper below would still add a gap to space-y.
@@ -32,7 +36,9 @@ export function HintForm({ hints, groups, values, onChange, className }: HintFor
   // The wrapper names the field, so a dialog can open at it (see PageMetadataDialog's focusField).
   const renderField = (name: string, hint: FieldHint) => (
     <div key={name} data-field-name={name}>
-      <HintField name={name} hint={hint} value={values[name]} onChange={(v) => setField(name, v)} />
+      <DisabledContext.Provider value={disabled}>
+        <HintField name={name} hint={hint} value={values[name]} onChange={(v) => setField(name, v)} />
+      </DisabledContext.Provider>
     </div>
   );
 
@@ -83,6 +89,7 @@ interface HintFieldProps {
 
 function HintField({ name, hint, value, onChange }: HintFieldProps) {
   const inputId = useId();
+  const disabled = useContext(DisabledContext);
   if (hint.hidden) {
     if (typeof hint.hidden === 'function') {
       // Caller passes `values` so this check is best-effort against the field
@@ -147,19 +154,18 @@ function HintField({ name, hint, value, onChange }: HintFieldProps) {
     case 'switch':
       return (
         <div>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={value === true}
-              onChange={(e) => onChange(e.target.checked)}
-              className="w-4 h-4 rounded-md border-grey-09 text-azure-04 focus:ring-azure-04"
-            />
-            <span className="text-sm font-medium text-grey-01 dark:text-grey-12">
-              {label}
-              {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
-            </span>
-          </label>
-          {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07 ml-6">{description}</p>}
+          <Switch
+            checked={value === true}
+            onCheckedChange={onChange}
+            disabled={disabled}
+            label={
+              <span className="font-medium">
+                {label}
+                {required && <span className="ml-1 text-danger">*</span>}
+              </span>
+            }
+          />
+          {description && <p className="mt-1 text-sm text-muted">{description}</p>}
         </div>
       );
     case 'image':
@@ -188,10 +194,11 @@ function HintField({ name, hint, value, onChange }: HintFieldProps) {
     case 'chips':
       return (
         <Wrapper inputId={inputId} label={label} required={required} description={description}>
-          <ChipArrayField
-            inputId={inputId}
-            value={Array.isArray(value) ? (value as string[]) : []}
-            onChange={(v) => onChange(v)}
+          <ChipInput
+            id={inputId}
+            placeholder="Type and press Enter to add"
+            values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
+            onValuesChange={(v) => onChange(v)}
           />
         </Wrapper>
       );
@@ -248,31 +255,25 @@ interface VariantFieldProps {
 
 function VariantField({ name, variants, value, onChange }: VariantFieldProps) {
   const active = pickVariant(variants, value) ?? variants[0];
-  const radioName = `${name}-variant`;
+  const disabled = useContext(DisabledContext);
 
   return (
     <div>
-      <div className="flex flex-wrap gap-3 mb-3">
+      <RadioGroup
+        name={`${name}-variant`}
+        disabled={disabled}
+        value={active.id}
+        onValueChange={(id) => {
+          const v = variants.find((candidate) => candidate.id === id);
+          // A variant with a control starts empty; a fixed variant writes its value.
+          if (v) onChange(v.control === undefined && 'value' in v ? v.value : undefined);
+        }}
+        className="mb-3 flex-row flex-wrap gap-3"
+      >
         {variants.map((v) => (
-          <label key={v.id} className="flex items-center gap-1.5 text-sm">
-            <input
-              type="radio"
-              name={radioName}
-              checked={active.id === v.id}
-              onChange={() => {
-                if (v.control === undefined && 'value' in v) {
-                  onChange(v.value);
-                } else if (v.control) {
-                  onChange(undefined);
-                } else {
-                  onChange(undefined);
-                }
-              }}
-            />
-            <span>{v.label}</span>
-          </label>
+          <Radio key={v.id} value={v.id} label={v.label} />
         ))}
-      </div>
+      </RadioGroup>
       {active.control && (
         <HintField
           name={`${name}.${active.id}`}
@@ -335,46 +336,31 @@ function ArrayField({ hint, value, onChange }: ArrayFieldProps) {
   }
 
   return (
-    <div className="space-y-2">
-      {itemIds.current.map((itemId, i) => (
-        <div key={itemId} className="flex items-start gap-2 border-l-2 border-grey-09 pl-3">
-          <div className="flex-1">
-            <HintField
-              name={`item-${i}`}
-              hint={hint}
-              value={value[i]}
-              onChange={(v) => {
-                const next = value.slice();
-                next[i] = v;
-                onChange(next);
-              }}
-            />
-          </div>
-          <button
-            type="button"
-            className="text-xs text-grey-04 dark:text-grey-07 hover:text-red-04 dark:hover:text-red-08 mt-1"
-            onClick={() => {
-              itemIds.current.splice(i, 1);
-              const next = value.slice();
-              next.splice(i, 1);
-              onChange(next);
-            }}
-          >
-            Remove
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        className="text-sm text-azure-04 dark:text-azure-08 hover:underline"
-        onClick={() => {
-          itemIds.current.push(allocateItemId());
-          onChange([...value, undefined]);
-        }}
-      >
-        + Add item
-      </button>
-    </div>
+    <Repeater
+      items={itemIds.current}
+      renderItem={(_, i) => (
+        <HintField
+          name={`item-${i}`}
+          hint={hint}
+          value={value[i]}
+          onChange={(v) => {
+            const next = value.slice();
+            next[i] = v;
+            onChange(next);
+          }}
+        />
+      )}
+      onRemove={(i) => {
+        itemIds.current.splice(i, 1);
+        const next = value.slice();
+        next.splice(i, 1);
+        onChange(next);
+      }}
+      onAdd={() => {
+        itemIds.current.push(allocateItemId());
+        onChange([...value, undefined]);
+      }}
+    />
   );
 }
 

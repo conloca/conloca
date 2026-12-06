@@ -1,6 +1,14 @@
 import { useCommitChanges, useGitStatus, usePullChanges, usePushChanges } from '@conloca/content-api-client';
-import { AlertCircle, ArrowDownToLine, Check, GitBranch, Loader2, Upload } from 'lucide-react';
-import { cn } from '../utils/cn.js';
+import {
+  Alert01Icon,
+  Button,
+  Check01Icon,
+  Count,
+  Download01Icon,
+  GitBranchIcon,
+  Spinner,
+  Upload01Icon,
+} from '@conloca/ui';
 
 /**
  * Standalone-only git status surface.
@@ -53,7 +61,7 @@ export function GitStatusPanel() {
   if (status && !status.isRepo) {
     return (
       <div className="flex items-center gap-2 text-grey-06 dark:text-grey-05 text-sm">
-        <GitBranch className="h-4 w-4" />
+        <GitBranchIcon className="h-4 w-4" />
         <span>Not a git repo</span>
       </div>
     );
@@ -63,7 +71,7 @@ export function GitStatusPanel() {
   if (isLoading) {
     return (
       <div className="flex items-center gap-2 text-grey-06 dark:text-grey-05">
-        <Loader2 className="h-4 w-4 animate-spin" />
+        <Spinner />
       </div>
     );
   }
@@ -72,25 +80,28 @@ export function GitStatusPanel() {
   if (error) {
     return (
       <div className="flex items-center gap-2 text-red-04 dark:text-red-08 text-sm">
-        <AlertCircle className="h-4 w-4" />
+        <Alert01Icon className="h-4 w-4" />
         <span>Git error</span>
       </div>
     );
   }
 
-  const btnBase = 'flex items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors';
-  const btnSize = 'flex-1 px-2 py-1.5';
-
-  // Subtle (ghost) styling for non-actionable states — keeps the toolbar from
-  // looking like 3 chunky colored bars. Color only when the action is meaningful.
-  const ghostClasses =
-    'bg-grey-11 dark:bg-grey-03 text-grey-04 dark:text-grey-07 hover:bg-grey-10 dark:hover:bg-grey-02';
+  // Only the next step of the git workflow (pull, then commit, then push) is primary; the rest stay quiet.
+  const next =
+    status?.isRepo && status.behind > 0
+      ? 'pull'
+      : status?.hasChanges
+        ? 'commit'
+        : status && status.ahead > 0
+          ? 'push'
+          : undefined;
+  const variant = (step: typeof next) => (next === step ? 'primary' : 'secondary');
 
   return (
     <div className="space-y-2">
       {/* Branch name */}
-      <div className="flex items-center gap-1.5 text-grey-05 dark:text-grey-06 text-xs min-w-0">
-        <GitBranch className="h-3.5 w-3.5 flex-shrink-0" />
+      <div className="flex items-center gap-1.5 text-muted text-xs min-w-0">
+        <GitBranchIcon className="h-3.5 w-3.5 flex-shrink-0" />
         <span className="truncate font-mono flex-1 min-w-0" title={status?.branch || 'unknown'}>
           {status?.branch || 'unknown'}
         </span>
@@ -101,82 +112,43 @@ export function GitStatusPanel() {
 
       {/* 2-row grid in sidebar: Pull/Commit on row 1, Push spans row 2 (matches git workflow) */}
       <div className="grid grid-cols-2 gap-1">
-        {/* Pull button — color only when behind */}
-        <button
-          type="button"
+        <Button
+          size="sm"
+          variant={variant('pull')}
           onClick={handlePull}
           disabled={!status?.isRepo || pullMutation.isPending}
           title="Pull from remote"
-          className={cn(
-            btnBase,
-            btnSize,
-            status?.isRepo && status.behind > 0
-              ? 'bg-yellow-05 text-white hover:bg-yellow-04'
-              : status?.isRepo
-                ? ghostClasses
-                : 'bg-grey-11 dark:bg-grey-03 text-grey-06 dark:text-grey-05 cursor-not-allowed',
-          )}
         >
-          {pullMutation.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <ArrowDownToLine className="h-3.5 w-3.5" />
-          )}
+          {pullMutation.isPending ? <Spinner decorative /> : <Download01Icon />}
           <span>Pull</span>
-        </button>
+        </Button>
 
-        {/* Commit button — color only when there are changes */}
-        <button
-          type="button"
+        <Button
+          size="sm"
+          variant={variant('commit')}
           onClick={handleCommit}
           disabled={!status?.hasChanges || commitMutation.isPending}
           title="Commit local changes"
-          className={cn(
-            btnBase,
-            btnSize,
-            status?.hasChanges
-              ? 'bg-azure-04 text-white hover:bg-azure-03'
-              : 'bg-grey-11 dark:bg-grey-03 text-grey-06 dark:text-grey-05 cursor-not-allowed',
-          )}
         >
-          {commitMutation.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Check className="h-3.5 w-3.5" />
-          )}
+          {commitMutation.isPending ? <Spinner decorative /> : <Check01Icon />}
           <span>Commit</span>
           {status?.changedFiles ? (
-            <span className="px-1 bg-black/10 dark:bg-white/20 rounded-md text-xs tabular-nums">
-              {status.changedFiles}
-            </span>
+            <Count value={status.changedFiles} inverted={variant('commit') === 'primary'} />
           ) : null}
-        </button>
+        </Button>
 
-        {/* Push button — color only when there are commits to push; spans both columns in sidebar */}
-        <button
-          type="button"
+        <Button
+          size="sm"
+          variant={variant('push')}
           onClick={handlePush}
           disabled={!status || status.ahead === 0 || pushMutation.isPending}
           title="Push to remote"
-          className={cn(
-            btnBase,
-            btnSize,
-            'col-span-2',
-            status && status.ahead > 0
-              ? 'bg-green-05 text-white hover:bg-green-04'
-              : 'bg-grey-11 dark:bg-grey-03 text-grey-06 dark:text-grey-05 cursor-not-allowed',
-          )}
+          className="col-span-2"
         >
-          {pushMutation.isPending ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Upload className="h-3.5 w-3.5" />
-          )}
+          {pushMutation.isPending ? <Spinner decorative /> : <Upload01Icon />}
           <span>Push</span>
-          {status && status.ahead > 0 ? (
-            <span className="px-1 bg-black/10 dark:bg-white/20 rounded-md text-xs tabular-nums">{status.ahead}</span>
-          ) : null}
-        </button>
+          {status && status.ahead > 0 ? <Count value={status.ahead} inverted={variant('push') === 'primary'} /> : null}
+        </Button>
       </div>
 
       {/* Error feedback */}

@@ -1,41 +1,97 @@
 /// <reference lib="dom" />
 import { afterAll, afterEach, beforeEach, describe, expect, type Mock, mock, spyOn, test } from 'bun:test';
 import { defineFragmentComponents, EMPTY_FRAGMENT_VOCABULARY, evaluateMDXToComponent } from '@conloca/mdx/render';
-import { insertJsx$, type MDXEditorMethods, type RealmPlugin, realmPlugin } from '@mdxeditor/editor';
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
+import {
+  activeEditor$,
+  insertJsx$,
+  type MDXEditorMethods,
+  type Realm,
+  type RealmPlugin,
+  realmPlugin,
+} from '@mdxeditor/editor';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   $createNodeSelection,
+  $createParagraphNode,
+  $createRangeSelection,
   $createTextNode,
   $getRoot,
+  $getSelection,
   $isElementNode,
   $isParagraphNode,
+  $isRangeSelection,
   $setSelection,
+  type BaseSelection,
   BLUR_COMMAND,
+  COMMAND_PRIORITY_CRITICAL,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
+  type LexicalNode,
   type ParagraphNode,
   SELECTION_CHANGE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
+  type TextNode,
+  UNDO_COMMAND,
 } from 'lexical';
-import { createRef, type ReactNode } from 'react';
+import { createRef, type ReactNode, useEffect, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import * as Y from 'yjs';
 import { CMSMDXEditor } from '../src/components/editor/CMSMDXEditor.js';
 import { checkFragmentSave } from '../src/components/editor/fragment-save-check.js';
+import { insertTargetOf, placeForInsert } from '../src/components/editor/insert-menu/insert-placement.js';
 import { JsxPropsPanel } from '../src/components/editor/JsxPropsPanel.js';
 import { offeredMdxComponents } from '../src/components/editor/offered-mdx-components.js';
+import { markdownLivePlugin } from '../src/live/markdown-live-plugin.js';
 import { type MdxComponents, setMdxComponents } from '../src/mdx-components.js';
 import { getSelectedBlock, setSelectedBlock } from '../src/selected-block.js';
 import { setSiteRender } from '../src/site-render.js';
 
-// The suite preload stubs the typeahead plugin; this one lists the options the slash menu would show.
-await mock.module('@lexical/react/LexicalTypeaheadMenuPlugin', () => ({
-  LexicalTypeaheadMenuPlugin: ({ options }: { options: { key: string }[] }) => (
+/** The typed `/query` before the caret, split off as Lexical's menu does when an entry is picked. Call inside an update. */
+function $splitQuery(): TextNode | null {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection) || selection.anchor.type !== 'text') return null;
+  const { offset } = selection.anchor;
+  const node = selection.anchor.getNode();
+  const start = node.getTextContent().lastIndexOf('/', offset);
+  if (start < 0) return null;
+  const parts = node.splitText(start, offset);
+  return (start === 0 ? parts[0] : parts[1]) ?? null;
+}
+
+interface TypeaheadProps {
+  options: { key: string }[];
+  onQueryChange: (query: string | null) => void;
+  onSelectOption: (option: { key: string }, query: TextNode | null, close: () => void, match: string) => void;
+}
+
+/**
+ * The slash menu, open with nothing typed after `/` yet: its entries, each a button that picks it as Lexical's menu does,
+ * in an update of the editor.
+ */
+function TypeaheadDouble({ options, onQueryChange, onSelectOption }: TypeaheadProps) {
+  const [editor] = useLexicalComposerContext();
+  useEffect(() => onQueryChange(''), [onQueryChange]);
+  return (
     <ul data-testid="slash-options">
       {options.map((option) => (
-        <li key={option.key}>{option.key}</li>
+        <li key={option.key}>
+          <button
+            type="button"
+            onClick={() => editor.update(() => onSelectOption(option, $splitQuery(), () => {}, ''))}
+          >
+            {option.key}
+          </button>
+        </li>
       ))}
     </ul>
-  ),
+  );
+}
+
+// The suite preload stubs the typeahead plugin; this one lists the options the slash menu would show.
+await mock.module('@lexical/react/LexicalTypeaheadMenuPlugin', () => ({
+  LexicalTypeaheadMenuPlugin: TypeaheadDouble,
   MenuOption: class MenuOption {
     key: string;
     constructor(key: string) {
@@ -92,8 +148,10 @@ const Eyebrow = ({ children }: { children?: ReactNode }) => <span className="sit
 const Group = ({ children }: { children?: ReactNode }) => <div className="site-group">{children}</div>;
 const QuietTitle = ({ children }: { children?: ReactNode }) => <h2 className="site-quiet">{children}</h2>;
 const TextTable = ({ items }: { items?: unknown }) => <dl data-rows={JSON.stringify(items)} />;
+const Kicker = ({ children }: { children?: ReactNode }) => <span className="site-kicker">{children}</span>;
 const siteVocabulary = defineFragmentComponents({
-  components: { Section: SiteSection, Eyebrow, Group, QuietTitle, TextTable },
+  components: { Section: SiteSection, Eyebrow, Group, QuietTitle, TextTable, Callout, Kicker },
+  outline: { Section: { id: 'id', text: 'label' } },
 });
 // The site's fragment descriptors: defaults that hold component tags, lists and list-of-object props.
 const siteDescriptors: MdxComponents = [
@@ -109,7 +167,10 @@ const siteDescriptors: MdxComponents = [
     name: 'Section',
     kind: 'flow',
     hasChildren: true,
-    props: [{ name: 'id', type: 'string' }],
+    props: [
+      { name: 'id', type: 'string', label: 'Anchor', hidden: true },
+      { name: 'label', type: 'string', label: 'Contents label' },
+    ],
     defaults: { children: '<Eyebrow>01 — Section label</Eyebrow>\n\n## Section title\n\nSection text.\n' },
   },
   {
@@ -126,6 +187,13 @@ const siteDescriptors: MdxComponents = [
     ],
     defaults: { attributes: { items: [{ title: 'Term.', text: 'What it means.' }] } },
   },
+  // A text style: a line of text, written `<Kicker>text</Kicker>`.
+  { name: 'Kicker', kind: 'flow', hasChildren: true, blockType: true },
+];
+// The same, with a snippet: markdown pasted in as it is.
+const withNote: MdxComponents = [
+  ...siteDescriptors,
+  { name: 'Note', kind: 'snippet', insert: { label: 'Note' }, content: 'A note' },
 ];
 
 let fetchSpy: Mock<typeof fetch>;
@@ -174,6 +242,33 @@ function place(editor: LexicalEditor, select: () => void): void {
   });
 }
 
+/** The editor's own Lexical caret, null when it holds none. */
+function caretOf(editor: LexicalEditor): BaseSelection | null {
+  return editor.getEditorState().read(() => $getSelection());
+}
+
+/** Tells every listener the page's caret moved, as the browser does after a click or a key. */
+function caretMoved(): void {
+  document.dispatchEvent(new Event('selectionchange'));
+}
+
+/** Moves the caret to the end of one editor, then reports the move as the browser does. */
+function moveCaret(editor: LexicalEditor): void {
+  act(() => {
+    editor.update(() => $getRoot().selectEnd(), { discrete: true });
+    caretMoved();
+  });
+}
+
+/** Stands in for a caret Lexical failed to clear: it skips that when it takes a move for one of its own. */
+function leaveCaret(...editors: LexicalEditor[]): void {
+  act(() => {
+    for (const editor of editors) {
+      editor.update(() => $getRoot().selectStart(), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+    }
+  });
+}
+
 /** The editor's first paragraph with text: in a component body, inserts split the body around it. */
 function $firstTextParagraph(): ParagraphNode {
   const paragraph = $getRoot()
@@ -184,8 +279,8 @@ function $firstTextParagraph(): ParagraphNode {
 }
 
 async function openInsertMenu(): Promise<string[]> {
-  const trigger = await screen.findByRole('button', { name: 'Insert component' });
-  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  const trigger = await screen.findByRole('button', { name: 'Insert' });
+  fireEvent.click(trigger);
   const items = await screen.findAllByRole('menuitem');
   return items.map((item) => item.textContent ?? '');
 }
@@ -280,6 +375,68 @@ describe('fragment mode', () => {
     });
     await waitFor(() => expect(ref.current?.getMarkdown()).toContain('Hello world'));
     expect(ref.current?.getMarkdown()).toMatch(/<Callout tone="info">[\s\S]*Hello world[\s\S]*<\/Callout>/);
+  });
+
+  test('the caret moving into a nested editor clears the one left in each editor around it, and typing brings none back', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+    let realm: Realm | undefined;
+    const { container, ref } = renderEditor(
+      'Lead\n\n<Section id="s" label="S">\n\nText\n\n<Group>\n\nx\n\n</Group>\n\n</Section>\n\n| a | b |\n| - | - |\n| c | d |',
+      undefined,
+      [
+        realmPlugin({
+          init: (r) => {
+            realm = r;
+          },
+        })(),
+      ],
+    );
+    const main = await editorIn(container);
+    const section = await editorIn(container, 'section.site-section');
+    const group = await editorIn(container, 'section.site-section .site-group');
+    const cell = await editorIn(container, 'td');
+    // Lexical saw the caret in the body last, so from here on it clears neither editor around it.
+    moveCaret(group);
+    leaveCaret(main, section);
+    // With focus elsewhere (the Insert menu, say), the page's caret in a body leaves the carets an insert may have placed.
+    const elsewhere = document.body.appendChild(document.createElement('button'));
+    act(() => {
+      elsewhere.focus();
+      caretMoved();
+    });
+    elsewhere.remove();
+    expect(caretOf(main)).not.toBeNull();
+    expect(caretOf(section)).not.toBeNull();
+    act(() => group.getRootElement()?.focus());
+    moveCaret(group);
+    expect(caretOf(main)).toBeNull();
+    expect(caretOf(section)).toBeNull();
+    expect(caretOf(group)).not.toBeNull();
+    act(() => {
+      group.update(
+        () => {
+          const paragraph = $getRoot().getFirstChild();
+          if ($isElementNode(paragraph)) paragraph.append($createTextNode('yz'));
+        },
+        { discrete: true },
+      );
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('xyz'));
+    expect(caretOf(main)).toBeNull();
+    expect(caretOf(section)).toBeNull();
+    // The page's caret, and so the next key, stays in the body.
+    expect(group.getRootElement()?.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    // A table cell is a nested editor too. Lexical saw the body active last, so the body's caret is the only one it clears.
+    leaveCaret(main);
+    // Stands in for a click into a cell in a browser, which reaches no selection-change command.
+    const unheard = cell.registerCommand(SELECTION_CHANGE_COMMAND, () => true, COMMAND_PRIORITY_CRITICAL);
+    act(() => cell.getRootElement()?.focus());
+    moveCaret(cell);
+    unheard();
+    expect(caretOf(main)).toBeNull();
+    // The toolbar and the Insert menu act on the cell all the same.
+    expect(realm?.getValue(activeEditor$)).toBe(cell);
   });
 
   test('a rendered link does not navigate, including target=_top', async () => {
@@ -388,7 +545,7 @@ describe('fragment mode', () => {
       return el;
     });
     fireEvent.click(list);
-    fireEvent.click(await screen.findByRole('button', { name: '+ Add item' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add item' }));
     const labelInput = await screen.findByLabelText('Label');
     labelInput.focus();
     fireEvent.change(labelInput, { target: { value: 'A' } });
@@ -418,7 +575,7 @@ describe('fragment mode', () => {
       ).toBe(true),
     );
     expect(container.querySelector('aside.site-callout')).toBeNull();
-    expect(await openInsertMenu()).toEqual(['Note']);
+    expect(await openInsertMenu()).toEqual(['Picture', 'Table', 'Divider line', 'Code block', 'Note']);
     expect(renderRequests()).toEqual([]);
   });
 
@@ -511,12 +668,12 @@ describe('fragment mode', () => {
         place(outerBody(), () => $firstTextParagraph().selectEnd());
       },
     };
-    const trigger = screen.getByRole('button', { name: 'Insert component' });
+    const trigger = screen.getByRole('button', { name: 'Insert' });
     /* oxlint-disable no-await-in-loop -- each insert must land before the next caret placement starts. */
     for (const [placement, run] of Object.entries(placements)) {
       const before = counts();
       run();
-      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.click(trigger);
       // Only the needed item: a role query scans the whole editor's DOM on every poll.
       const item = await waitFor(() => {
         const el = [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent === 'Eyebrow');
@@ -596,3 +753,977 @@ describe('fragment mode', () => {
     }
   });
 });
+
+/** The editor's `index`th text node, in document order. Call inside an update. */
+function $text(index: number): TextNode {
+  const text = $getRoot().getAllTextNodes()[index];
+  if (!text) throw new Error(`no text node ${index}`);
+  return text;
+}
+
+/** A caret in the `index`th text node: at its start, one character in, or at its end. */
+const caretIn = (index: number, at: 'start' | 'middle' | 'end') => () => {
+  const text = $text(index);
+  const offset = at === 'start' ? 0 : at === 'middle' ? 1 : text.getTextContentSize();
+  text.select(offset, offset);
+};
+
+/** A text selection from one character into the `from`th text node to one character into the `to`th. */
+const textFrom = (from: number, to: number) => () => {
+  const selection = $createRangeSelection();
+  selection.anchor.set($text(from).getKey(), 1, 'text');
+  selection.focus.set($text(to).getKey(), 1, 'text');
+  $setSelection(selection);
+};
+
+/**
+ * Clicks the way a browser does: the click is `window.event` while its handlers and their microtasks run, so Lexical
+ * keeps its own selection instead of reading it back from the page; timers run after the click, without it.
+ * happy-dom has no `window.event`, and read back, a caret between two list items moves into the next item.
+ */
+async function clickAsBrowser(element: Element): Promise<void> {
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+  Object.defineProperty(window, 'event', { configurable: true, get: () => click });
+  // Queued before any timer the click queues, and run after every microtask.
+  setTimeout(() => Reflect.deleteProperty(window, 'event'), 0);
+  fireEvent(element, click);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
+/** The `/` menu's entry `key` in the body inside `selector`, as the test double lists it. */
+function slashEntry(container: HTMLElement, selector: string, key: string): HTMLButtonElement {
+  const entries = container.querySelectorAll(`${selector} [data-testid="slash-options"] button`);
+  const entry = Array.from(entries).find((button) => button.textContent === key);
+  if (!(entry instanceof HTMLButtonElement)) throw new Error(`no ${key} in the \`/\` menu of ${selector}`);
+  return entry;
+}
+
+/** Picks `name` from the toolbar's insert menu. */
+async function insertFromMenu(name = 'Callout'): Promise<void> {
+  await openInsertMenu();
+  await clickAsBrowser(screen.getByRole('menuitem', { name }));
+}
+
+/** `renderEditor`, with `placeOnly` doing what the insert menus do before they publish, and publishing nothing. */
+function renderPlacingOnly(markdown: string) {
+  let realm: Realm | undefined;
+  const view = renderEditor(markdown, undefined, [
+    realmPlugin({
+      init: (r) => {
+        realm = r;
+      },
+    })(),
+  ]);
+  const site = { fragment: true, blockTypes: new Set<string>(), outline: new Set<string>() };
+  const placeOnly = (editor: LexicalEditor) =>
+    act(() => {
+      if (!realm) throw new Error('no realm');
+      placeForInsert(realm, insertTargetOf(editor, site), 'block');
+    });
+  return { ...view, placeOnly };
+}
+
+/** A node's type, with its children's for an element. */
+type Shape = string | [string, Shape[]];
+
+function $shape(node: LexicalNode): Shape {
+  return $isElementNode(node) ? [node.getType(), node.getChildren().map($shape)] : node.getType();
+}
+
+/** The editor's whole structure: each node's type, nested as the nodes are. */
+function shapeOf(editor: LexicalEditor): Shape {
+  return editor.getEditorState().read(() => $shape($getRoot()));
+}
+
+/** How many blocks an editor holds at its top level. */
+function blockCount(editor: LexicalEditor): number {
+  return editor.getEditorState().read(() => $getRoot().getChildrenSize());
+}
+
+/** The editor of the first `[contenteditable]` inside `selector`, or the main editor's. */
+async function editorIn(container: HTMLElement, selector = ''): Promise<LexicalEditor> {
+  return lexicalOf(
+    await waitFor(() => {
+      const el = container.querySelector(`${selector} [contenteditable="true"]`.trim());
+      if (!el) throw new Error(`no editor in ${selector || 'the page'}`);
+      return el;
+    }),
+  );
+}
+
+describe('where an insert lands', () => {
+  beforeEach(() => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+  });
+
+  test('insertTargetOf reads what the editor the author is in can take', async () => {
+    const { container } = renderEditor(
+      'Say <Eyebrow>inline</Eyebrow> here\n\n<Kicker>t</Kicker>\n\n<Section id="s" label="S">\n\n<Callout>\n\nx\n\n</Callout>\n\n</Section>\n\n| a | b |\n| - | - |\n| c | d |',
+    );
+    const site = { fragment: true, blockTypes: new Set(['Kicker']), outline: new Set(['Section']) };
+    const main = await editorIn(container);
+    const callout = await editorIn(container, 'aside.site-callout');
+    // Plain fields only: a failure message that printed an editor would walk its whole page.
+    const read = (editor: LexicalEditor | null, at = site) => {
+      const target = insertTargetOf(editor, at);
+      if (!target) return null;
+      const { line, blocks, inOutline } = target;
+      return { line: line?.name, besideMain: line?.parent === main, blocks, inOutline };
+    };
+    expect(read(null)).toBeNull();
+    expect(read(main)).toEqual({ line: undefined, besideMain: false, blocks: true, inOutline: false });
+    expect(read(await editorIn(container, '[data-mdx-block="Kicker"]'))).toEqual({
+      line: 'Kicker',
+      besideMain: true,
+      blocks: true,
+      inOutline: false,
+    });
+    // A component inside a line of text holds only that line.
+    expect(read(await editorIn(container, '[data-mdx-block="Eyebrow"]'))).toEqual({
+      line: undefined,
+      besideMain: false,
+      blocks: false,
+      inOutline: false,
+    });
+    // A table cell holds a line of text.
+    expect(read(await editorIn(container, 'td'))).toEqual({
+      line: undefined,
+      besideMain: false,
+      blocks: false,
+      inOutline: false,
+    });
+    // A Section is a contents entry: everything inside it, at any depth, is in the outline.
+    expect(read(callout)).toEqual({ line: undefined, besideMain: false, blocks: true, inOutline: true });
+    // On a page every component body is one line.
+    expect(read(callout, { ...site, fragment: false })).toEqual({
+      line: undefined,
+      besideMain: false,
+      blocks: false,
+      inOutline: true,
+    });
+  });
+
+  test.each([
+    ['a text selection across two lines', 'one\n\ntwo', textFrom(0, 1), '<Callout />\n\none\n\ntwo'],
+    [
+      'a text selection starting in a list item',
+      '- one\n- two\n- three',
+      textFrom(1, 2),
+      '<Callout />\n\n- one\n- two\n- three',
+    ],
+    ['the caret at the start of a line', 'one\n\ntwo', caretIn(1, 'start'), 'one\n\n<Callout />\n\ntwo'],
+    ['the caret at the end of a line', 'one\n\ntwo', caretIn(0, 'end'), 'one\n\n<Callout />\n\ntwo'],
+    ['the caret in the middle of a line', 'one\n\ntwo', caretIn(0, 'middle'), 'one\n\n<Callout />\n\ntwo'],
+    ['the caret at the end of a heading', '## Title\n\ntwo', caretIn(0, 'end'), '## Title\n\n<Callout />\n\ntwo'],
+    [
+      'the caret at the end of a middle list item',
+      '- one\n- two\n- three',
+      caretIn(1, 'end'),
+      '- one\n- two\n\n<Callout />\n\n- three',
+    ],
+    [
+      'the caret at the start of a middle list item',
+      '- one\n- two\n- three',
+      caretIn(1, 'start'),
+      '- one\n\n<Callout />\n\n- two\n- three',
+    ],
+    // Each part keeps the list's start: the part after the insert counts from 1 again, not on from 2. mdxeditor reads
+    // and writes no start number, so it could not continue the count.
+    [
+      'the caret at the end of a middle numbered item',
+      '1. one\n2. two\n3. three',
+      caretIn(1, 'end'),
+      '1. one\n2. two\n\n<Callout />\n\n1. three',
+    ],
+    ['the caret at the end of the last list item', '- one\n- two', caretIn(1, 'end'), '- one\n- two\n\n<Callout />'],
+    [
+      'the caret at the start of the first list item',
+      '- one\n- two',
+      caretIn(0, 'start'),
+      '<Callout />\n\n- one\n- two',
+    ],
+    ['the caret at the end of a quote', '> one\n>\n> two', caretIn(1, 'end'), '> one\n>\n> two\n\n<Callout />'],
+    [
+      'the caret on an empty line',
+      'one\n\ntwo',
+      () => {
+        const line = $getRoot().getFirstChildOrThrow().insertAfter($createParagraphNode());
+        if ($isElementNode(line)) line.select();
+      },
+      'one\n\n<Callout />\n\ntwo',
+    ],
+    [
+      'the caret on an empty first line of a quote',
+      '> two',
+      () => {
+        const line = $createParagraphNode();
+        $text(0).getParentOrThrow().insertBefore(line);
+        line.select();
+      },
+      '<Callout />\n\n> two',
+    ],
+    ['no caret, the editor never focused', 'one', null, 'one\n\n<Callout />'],
+  ] as const)('%s: the insert lands between lines', async (_case, markdown, select, expected) => {
+    const { container, ref } = renderEditor(markdown);
+    const editor = await editorIn(container);
+    if (select) place(editor, select);
+    await insertFromMenu();
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(expected));
+  });
+
+  test('a snippet over selected text keeps the text and lands before the line the selection starts in', async () => {
+    setMdxComponents(withNote);
+    const { container, ref } = renderEditor('one\n\ntwo');
+    place(await editorIn(container), textFrom(0, 1));
+    await insertFromMenu('Note');
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe('A note\n\none\n\ntwo'));
+  });
+
+  test.each([
+    ['end', '<Kicker>t</Kicker>\n\n<Callout />'],
+    ['start', '<Callout />\n\n<Kicker>t</Kicker>'],
+  ] as const)('the caret at the %s of a one-line text style puts the insert beside its line', async (at, expected) => {
+    const { container, ref } = renderEditor('<Kicker>t</Kicker>');
+    const body = await editorIn(container, '[data-mdx-block="Kicker"]');
+    place(body, () => (at === 'end' ? $getRoot().selectEnd() : $getRoot().selectStart()));
+    await insertFromMenu();
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(expected));
+  });
+
+  test('in a component body, the insert lands after the line with a line to type on after it, and one undo takes it back', async () => {
+    const { container, ref } = renderEditor('<Section id="s" label="S">\n\nx\n\n</Section>');
+    const root = await editorIn(container);
+    const body = await editorIn(container, 'section.site-section');
+    const before = ref.current?.getMarkdown();
+    place(body, () => $getRoot().selectEnd());
+    await insertFromMenu();
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="s" label="S">\n\nx\n\n<Callout />\n\n\n\n</Section>'),
+    );
+    const last = body.getEditorState().read(() => {
+      const node = $getRoot().getLastChild();
+      return $isParagraphNode(node) && node.isEmpty();
+    });
+    expect(last).toBe(true);
+    act(() => {
+      root.dispatchCommand(UNDO_COMMAND, undefined);
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(before));
+    // The body itself, not only its copy in the document.
+    expect(body.getEditorState().read(() => $getRoot().getTextContent())).toBe('x');
+  });
+
+  test.each([
+    ['in the main text', 'one\n\ntwo', '', caretIn(0, 'end'), 'Callout', 'one\n\n<Callout />\n\ntwo'],
+    // mdxeditor adds a line after a block that ends the document, as an update of its own.
+    ['at the end of the document', 'one', '', caretIn(0, 'end'), 'Callout', 'one\n\n<Callout />'],
+    // The caret leaves the text style's editor for the one around it, which mdxeditor records as a step.
+    [
+      'beside a one-line text style',
+      'one\n\n<Kicker>t</Kicker>',
+      '[data-mdx-block="Kicker"]',
+      () => $getRoot().selectEnd(),
+      'Callout',
+      'one\n\n<Kicker>t</Kicker>\n\n<Callout />',
+    ],
+    // The list is split for the insert, as an edit of its own.
+    [
+      'of a list split',
+      '- one\n- two\n- three',
+      '',
+      caretIn(1, 'end'),
+      'Callout',
+      '- one\n- two\n\n<Callout />\n\n- three',
+    ],
+    [
+      'of a snippet in a component body',
+      '<Section id="s" label="S">\n\nx\n\n</Section>',
+      'section.site-section',
+      () => $getRoot().selectEnd(),
+      'Note',
+      '<Section id="s" label="S">\n\nx\n\nA note\n\n</Section>',
+    ],
+  ] as const)('one undo takes back an insert %s', async (_case, markdown, where, select, name, expected) => {
+    setMdxComponents(withNote);
+    const { container, ref } = renderEditor(markdown);
+    const root = await editorIn(container);
+    place(await editorIn(container, where), select);
+    const before = ref.current?.getMarkdown();
+    await insertFromMenu(name);
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(expected));
+    act(() => {
+      root.dispatchCommand(UNDO_COMMAND, undefined);
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(before));
+  });
+
+  test('a `/` insert beside a one-line text style: one undo leaves the line as the author sees it', async () => {
+    const { container, ref } = renderEditor('one\n\n<Kicker>t</Kicker>');
+    const root = await editorIn(container);
+    const body = await editorIn(container, '[data-mdx-block="Kicker"]');
+    const before = ref.current?.getMarkdown();
+    place(body, () => {
+      $getRoot().selectEnd();
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.insertText('/Cal');
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe('one\n\n<Kicker>t/Cal</Kicker>'));
+    await clickAsBrowser(slashEntry(container, '[data-mdx-block="Kicker"]', 'Callout'));
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe('one\n\n<Kicker>t</Kicker>\n\n<Callout />'));
+    // The tidy after the insert, queued once the insert started.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    act(() => {
+      root.dispatchCommand(UNDO_COMMAND, undefined);
+    });
+    // The saved document and the line on screen agree: the typed query is gone from both.
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(before));
+    expect(body.getEditorState().read(() => $getRoot().getTextContent())).toBe('t');
+  });
+
+  test('a `/` insert in a component body: one undo takes it back, and the query stays gone', async () => {
+    const { container, ref } = renderEditor('<Section id="s" label="S">\n\nx\n\n</Section>');
+    const root = await editorIn(container);
+    const body = await editorIn(container, 'section.site-section');
+    const before = ref.current?.getMarkdown();
+    place(body, () => {
+      $getRoot().selectEnd();
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.insertText('/Cal');
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('x/Cal'));
+    await clickAsBrowser(slashEntry(container, 'section.site-section', 'Callout'));
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="s" label="S">\n\nx\n\n<Callout />\n\n\n\n</Section>'),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    act(() => {
+      root.dispatchCommand(UNDO_COMMAND, undefined);
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(before));
+    expect(body.getEditorState().read(() => $getRoot().getTextContent())).toBe('x');
+  });
+
+  test('an insert that lands nothing keeps the empty line it was to take and adds no line after a body', async () => {
+    const { container, ref, placeOnly } = renderPlacingOnly(
+      'one\n\ntwo\n\n<Section id="s" label="S">\n\nx\n\n<Callout />\n\n</Section>',
+    );
+    const main = await editorIn(container);
+    const body = await editorIn(container, 'section.site-section');
+    place(main, () => {
+      const line = $getRoot().getFirstChildOrThrow().insertAfter($createParagraphNode());
+      if ($isElementNode(line)) line.select();
+    });
+    const before = ref.current?.getMarkdown();
+    placeOnly(main);
+    // The Callout ending the body, selected: a block would go last, with a line after it.
+    place(body, () => {
+      const selection = $createNodeSelection();
+      selection.add($getRoot().getLastChildOrThrow().getKey());
+      $setSelection(selection);
+    });
+    placeOnly(body);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    // The main text: one, the empty line, two, the Section and the line mdxeditor keeps after a last component.
+    expect([blockCount(main), blockCount(body)]).toEqual([5, 2]);
+    expect(ref.current?.getMarkdown()).toBe(before);
+  });
+
+  test.each([
+    ['a list', '- one\n- two\n- three', caretIn(1, 'end')],
+    // The nested list, the item holding it and the outer list are all split.
+    ['a list inside a list item', '- one\n  - a\n  - b\n  - c\n- two', caretIn(2, 'end')],
+    [
+      'a quote, around the empty line the insert was to take',
+      '> one\n>\n> two',
+      () => {
+        const line = $createParagraphNode();
+        $text(0).getParentOrThrow().insertAfter(line);
+        line.select();
+      },
+    ],
+  ] as const)('%s split for an insert that lands nothing is put back together', async (_case, markdown, select) => {
+    const { container, ref, placeOnly } = renderPlacingOnly(markdown);
+    const main = await editorIn(container);
+    place(main, select);
+    const before = [shapeOf(main), ref.current?.getMarkdown()];
+    placeOnly(main);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect([shapeOf(main), ref.current?.getMarkdown()]).toEqual(before);
+  });
+
+  test('putting a split back keeps an edit that came in meanwhile', async () => {
+    const { container, ref, placeOnly } = renderPlacingOnly('- one\n- two\n- three');
+    const main = await editorIn(container);
+    place(main, caretIn(1, 'end'));
+    placeOnly(main);
+    // A teammate's edit, arriving before the put-back.
+    act(() => main.update(() => $text(2).setTextContent('THREE'), { discrete: true }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(ref.current?.getMarkdown()).toBe('- one\n- two\n- THREE');
+  });
+
+  test('a snippet at the end of a middle list item splits the list there', async () => {
+    setMdxComponents(withNote);
+    const { container, ref } = renderEditor('- one\n- two\n- three');
+    place(await editorIn(container), caretIn(1, 'end'));
+    await insertFromMenu('Note');
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe('- one\n- two\n\nA note\n\n- three'));
+  });
+
+  test('a one-line text style in a component body keeps its line; the insert lands after it in that body', async () => {
+    const { container, ref } = renderEditor('<Section id="s" label="S">\n\n<Kicker>t</Kicker>\n\n</Section>');
+    const body = await editorIn(container, 'section.site-section [data-mdx-block="Kicker"]');
+    place(body, () => $getRoot().selectEnd());
+    await insertFromMenu();
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe(
+        '<Section id="s" label="S">\n\n<Kicker>t</Kicker>\n\n<Callout />\n\n\n\n</Section>',
+      ),
+    );
+  });
+});
+
+/** Each Insert row's label, and whether it can be chosen. Call with the menu open. */
+function insertRows(): Record<string, boolean> {
+  return Object.fromEntries(
+    screen.getAllByRole('menuitem').map((row) => [row.textContent, row.getAttribute('aria-disabled') !== 'true']),
+  );
+}
+
+/** Focuses the Insert row `name` and presses Enter on it, as the keyboard alone would. */
+function pressEnterOn(name: string): void {
+  const row = screen.getByRole('menuitem', { name });
+  act(() => row.focus());
+  fireEvent.keyDown(row, { key: 'Enter' });
+  fireEvent.keyUp(row, { key: 'Enter' });
+}
+
+/** The `/` menu of the editor inside `selector`, or of the page's own editor, as the test double lists it. */
+const slashMenu = (selector?: string) =>
+  selector
+    ? document.querySelector(`${selector} [data-testid="slash-options"]`)
+    : // The page's own menu sits outside its text; the bodies' menus, inside it.
+      (screen.getAllByTestId('slash-options').find((menu) => !menu.closest('[contenteditable]')) ?? null);
+
+/** The `/` menu's entries, as the test double lists them. */
+const slashOptions = (selector?: string) => slashMenu(selector)?.textContent ?? '';
+
+/** The `/` menu's entries one by one, as the test double lists them. */
+const slashKeys = (selector?: string) => [...(slashMenu(selector)?.children ?? [])].map((li) => li.textContent);
+
+describe('the Insert menu', () => {
+  test('Insert lists the built-ins first, then site blocks', async () => {
+    renderEditor('text');
+    expect(await openInsertMenu()).toEqual([
+      'Picture',
+      'Table',
+      'Divider line',
+      'Code block',
+      'Callout',
+      'LinkOut',
+      'Badge',
+      'Img',
+    ]);
+  });
+
+  test('Insert is shown even when the site has no block components', async () => {
+    setSiteRender({ vocabulary: defineFragmentComponents({ components: {} }) });
+    renderEditor('text');
+    expect(await openInsertMenu()).toEqual(['Picture', 'Table', 'Divider line', 'Code block']);
+  });
+
+  test('a page leaves out the blocks only fragments render, which have no import; a fragment offers them', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents([...descriptors, ...siteDescriptors]);
+    const page = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor value="text" onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(await openInsertMenu()).toEqual([
+      'Picture',
+      'Table',
+      'Divider line',
+      'Code block',
+      'Callout',
+      'LinkOut',
+      'Steps',
+    ]);
+    expect(slashOptions()).not.toContain('Section');
+    page.unmount();
+    renderEditor('text');
+    expect(await openInsertMenu()).toContain('Section');
+  });
+
+  test('on a page, a text style only fragments render is still a line where it already is: a block goes beside it', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents([...descriptors, ...siteDescriptors]);
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor value={'Lead\n\n<Kicker>Line</Kicker>'} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    place(await editorIn(container, '[data-mdx-block="Kicker"]'), () => $getRoot().selectEnd());
+    await openInsertMenu();
+    expect(insertRows().Table).toBe(true);
+  });
+
+  test('in a table cell only Picture and text components are enabled', async () => {
+    setMdxComponents([...descriptors, { name: 'Badge', kind: 'text', hasChildren: true }]);
+    const { container } = renderEditor('| a | b |\n| - | - |\n| c | d |');
+    place(await editorIn(container, 'td'), () => $getRoot().selectEnd());
+    await openInsertMenu();
+    expect(insertRows()).toEqual({
+      Picture: true,
+      Table: false,
+      'Divider line': false,
+      'Code block': false,
+      Callout: false,
+      LinkOut: false,
+      Badge: true,
+      Img: false,
+    });
+  });
+
+  test('read-only disables every row', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor value="Hello" onChange={() => {}} fragment readOnly />
+      </QueryClientProvider>,
+    );
+    await openInsertMenu();
+    expect(Object.values(insertRows())).toEqual(Array(8).fill(false));
+  });
+
+  test('disabled rows cannot be chosen with the keyboard', async () => {
+    const { container, ref } = renderEditor('| a | b |\n| - | - |\n| c | d |');
+    place(await editorIn(container, 'td'), () => $getRoot().selectEnd());
+    const before = ref.current?.getMarkdown();
+    await openInsertMenu();
+    pressEnterOn('Table');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(ref.current?.getMarkdown()).toBe(before);
+    // The same key on an enabled row does choose it: Picture opens the picker.
+    pressEnterOn('Picture');
+    expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
+  });
+
+  test('inside a Section body, Section is not offered, at any depth', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+    const { container } = renderEditor('Lead\n\n<Section id="s" label="S">\n\n<Group>\n\nx\n\n</Group>\n\n</Section>');
+    place(await editorIn(container), () => $getRoot().selectStart());
+    expect(await openInsertMenu()).toContain('Section');
+    expect(slashOptions()).toContain('Section');
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Picture' }), { key: 'Escape' });
+    place(await editorIn(container, 'section.site-section .site-group'), () => $getRoot().selectEnd());
+    const items = await openInsertMenu();
+    expect(items).toContain('Group');
+    expect(items).not.toContain('Section');
+    // The `/` menu of the body the caret is in.
+    expect(slashOptions('.site-group')).toContain('Group');
+    expect(slashOptions('.site-group')).not.toContain('Section');
+  });
+
+  test('Divider lands inside the Section body, and one undo takes it back', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+    const { container, ref } = renderEditor('<Section id="s" label="S">\n\nx\n\n</Section>');
+    const root = await editorIn(container);
+    place(await editorIn(container, 'section.site-section'), () => $getRoot().selectEnd());
+    const before = ref.current?.getMarkdown();
+    await insertFromMenu('Divider line');
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="s" label="S">\n\nx\n\n---\n\n\n\n</Section>'),
+    );
+    act(() => {
+      root.dispatchCommand(UNDO_COMMAND, undefined);
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(before));
+  });
+
+  test('Table inserts 3×3', async () => {
+    const { container, ref } = renderEditor('Hello');
+    place(await editorIn(container), caretIn(0, 'end'));
+    await insertFromMenu('Table');
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('|'));
+    const [lead, ...rows] = (ref.current?.getMarkdown() ?? '').split('\n').filter(Boolean);
+    expect(lead).toBe('Hello');
+    // Header, delimiter and two body rows, each of three cells.
+    expect(rows.map((row) => row.split('|').length - 2)).toEqual([3, 3, 3, 3]);
+  });
+
+  test('Code block inserts a fenced block after the line', async () => {
+    const { container, ref } = renderEditor('Hello');
+    place(await editorIn(container), caretIn(0, 'end'));
+    await insertFromMenu('Code block');
+    await waitFor(() => expect(ref.current?.getMarkdown()).toMatch(/^Hello\n\n```ts\n+```$/));
+  });
+
+  test('in a one-line body, / offers no block: no table, divider or code block, and no block component', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(withNote);
+    const { container } = renderEditor('Say <Eyebrow>inline</Eyebrow> here');
+    expect(slashKeys()).toContain('builtin:table');
+    place(await editorIn(container, '.site-eyebrow'), () => $getRoot().selectEnd());
+    await waitFor(() => expect(slashKeys('.site-eyebrow')).toEqual(['builtin:picture']));
+  });
+
+  test('the CMS toolbar has no picture, table, divider or code buttons', async () => {
+    const { container } = renderEditor('text');
+    expect(await screen.findByRole('button', { name: 'Insert' })).toBeDefined();
+    expect(container.querySelector('[aria-label="Bold"]')).not.toBeNull();
+    for (const label of ['Insert image', 'Insert Table', 'Insert thematic break', 'Insert Code Block'])
+      expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull();
+  });
+
+  describe('a component whose body shows a moment after it', () => {
+    beforeEach(() => {
+      setSiteRender({ vocabulary: defineFragmentComponents({ components: { Late } }) });
+      setMdxComponents([{ name: 'Late', kind: 'flow', hasChildren: true }]);
+    });
+
+    test('gets the caret in its body once the body shows', async () => {
+      const { container } = renderEditor('Hello');
+      place(await editorIn(container), caretIn(0, 'end'));
+      await insertFromMenu('Late');
+      const body = await editorIn(container, 'section.site-late');
+      await waitFor(() => expect(body.getEditorState().read(() => $isRangeSelection($getSelection()))).toBe(true));
+    });
+
+    test('an edit made before the body shows keeps the caret and its own undo step', async () => {
+      const { container, ref } = renderEditor('Hello');
+      const root = await editorIn(container);
+      place(root, caretIn(0, 'end'));
+      await insertFromMenu('Late');
+      await waitFor(() => expect(ref.current?.getMarkdown()).toContain('<Late'));
+      act(() => {
+        root.update(
+          () => {
+            const line = $getRoot().getFirstChild();
+            if (!$isParagraphNode(line)) throw new Error('the first line is not a paragraph');
+            line.append($createTextNode('!'));
+          },
+          { discrete: true },
+        );
+      });
+      const body = await editorIn(container, 'section.site-late');
+      // Past the time the caret would have moved into the body.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+      expect(body.getEditorState().read(() => $getSelection())).toBeNull();
+      act(() => {
+        root.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      await waitFor(() => expect(ref.current?.getMarkdown()).toMatch(/^Hello\n\n<Late/));
+    });
+  });
+});
+
+/** Selects the section and focuses its Contents label field in the side panel. */
+async function focusContentsLabel(container: HTMLElement): Promise<HTMLInputElement> {
+  const block = await waitFor(() => {
+    const found = container.querySelector('section.site-section');
+    if (!found) throw new Error('no section');
+    return found;
+  });
+  fireEvent.click(block);
+  const field = await screen.findByRole('textbox', { name: 'Contents label' });
+  if (!(field instanceof HTMLInputElement)) throw new Error('Contents label is not an input');
+  act(() => field.focus());
+  return field;
+}
+
+/** Types `label` key by key after `typed`, as the browser reports each key. */
+function typeKeys(field: HTMLInputElement, label: string, typed = '') {
+  for (let end = typed.length + 1; end <= label.length; end++) {
+    fireEvent.change(field, { target: { value: label.slice(0, end) } });
+  }
+}
+
+/** Moves focus on from the field, as Tab or a click elsewhere does: a real leave, not the window losing focus. */
+function leaveField() {
+  act(() => screen.getByRole('button', { name: 'Remove Section' }).focus());
+}
+
+/** Undo, as the page's editor takes it (Cmd+Z). */
+function undo(container: HTMLElement) {
+  act(
+    () => void lexicalOf(container.querySelector('[contenteditable="true"]')).dispatchCommand(UNDO_COMMAND, undefined),
+  );
+}
+
+/** A teammate's replica of `text`, taking every update this editor's doc sends out. */
+function teammateOf(text: Y.Text): Y.Text {
+  const doc = text.doc;
+  if (!doc) throw new Error('the shared text has no doc');
+  const teammate = new Y.Doc();
+  Y.applyUpdate(teammate, Y.encodeStateAsUpdate(doc));
+  doc.on('update', (update: Uint8Array) => Y.applyUpdate(teammate, update));
+  return teammate.getText('body');
+}
+
+describe("a section's anchor", () => {
+  const section = '<Section>\n\nx\n\n</Section>\n';
+  const labelled = '<Section label="Why it matters" id="why-it-matters">\n\nx\n\n</Section>\n';
+
+  beforeEach(() => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+  });
+
+  /** The editor on `section`, co-edited on a shared text when `text` is given. */
+  function openSection(text?: Y.Text) {
+    return renderEditor(
+      section,
+      undefined,
+      text ? [markdownLivePlugin({ text, undoScope: [text], onSelectionBlock() {} })] : undefined,
+    );
+  }
+
+  function sharedSection(): Y.Text {
+    const text = new Y.Doc().getText('body');
+    text.insert(0, section);
+    return text;
+  }
+
+  test('live: typing the label makes no anchor until Enter, then one from the whole label', async () => {
+    const text = sharedSection();
+    const { container } = openSection(text);
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    await waitFor(() => expect(text.toJSON()).toBe('<Section label="Why it matters">\n\nx\n\n</Section>\n'));
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(text.toJSON()).toBe(labelled);
+  });
+
+  test('live: one undo removes the label and the anchor together', async () => {
+    const text = sharedSection();
+    const { container } = openSection(text);
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(text.toJSON()).toBe(labelled);
+    undo(container);
+    await waitFor(() => expect(text.toJSON()).toBe(section));
+    // Left by moving on rather than Enter: the visit closes as focus leaves, and the anchor is in it all the same.
+    const again = await focusContentsLabel(container);
+    typeKeys(again, 'Why it matters');
+    leaveField();
+    expect(text.toJSON()).toBe(labelled);
+    undo(container);
+    await waitFor(() => expect(text.toJSON()).toBe(section));
+  });
+
+  test('saved: leaving the field writes label and anchor as one undo step', async () => {
+    const { container, ref } = openSection();
+    // A caret in the page first, so undo has a step to go back to.
+    place(await editorIn(container), () => $getRoot().selectEnd());
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    expect(ref.current?.getMarkdown()).toBe(section);
+    leaveField();
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(labelled));
+    undo(container);
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(section));
+  });
+
+  test('switching windows mid-label writes an anchor for now, made again from the whole label on leaving', async () => {
+    const { container, ref } = openSection();
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it');
+    // The window loses focus (as a click on Save in the page around the editor's frame does): the field keeps it, and
+    // what is typed so far is written with an anchor, so what is saved or published then has one.
+    fireEvent.blur(field);
+    expect(document.activeElement).toBe(field);
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section label="Why it" id="why-it">\n\nx\n\n</Section>\n'),
+    );
+    fireEvent.focus(field);
+    typeKeys(field, 'Why it matters', 'Why it');
+    leaveField();
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(labelled));
+  });
+
+  test('coming back from another window and leaving without typing keeps the anchor written as the window lost focus', async () => {
+    const { container, ref } = openSection();
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    // The window loses focus with the whole label typed, then gets it back: the field gets focus again.
+    fireEvent.blur(field);
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(labelled));
+    fireEvent.focus(field);
+    leaveField();
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(labelled));
+  });
+
+  test('live: switching windows mid-label sends the anchor with the label, made again from the whole label on leaving', async () => {
+    const text = sharedSection();
+    const teammate = teammateOf(text);
+    const { container } = openSection(text);
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it');
+    fireEvent.blur(field);
+    expect(teammate.toJSON()).toBe('<Section label="Why it" id="why-it">\n\nx\n\n</Section>\n');
+    fireEvent.focus(field);
+    typeKeys(field, 'Why it matters', 'Why it');
+    leaveField();
+    expect(teammate.toJSON()).toBe(labelled);
+  });
+
+  test('an anchor the Section had before the visit stays as the label is edited, through a window blur and on leaving', async () => {
+    const { container, ref } = renderEditor('<Section id="keep">\n\nx\n\n</Section>\n');
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it');
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="keep" label="Why it">\n\nx\n\n</Section>\n'),
+    );
+    fireEvent.focus(field);
+    typeKeys(field, 'Why it matters', 'Why it');
+    leaveField();
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="keep" label="Why it matters">\n\nx\n\n</Section>\n'),
+    );
+  });
+
+  test('an anchor written as the window lost focus stays once that visit is over, when the label is renamed later', async () => {
+    const { container, ref } = openSection();
+    const first = await focusContentsLabel(container);
+    typeKeys(first, 'Why it');
+    fireEvent.blur(first);
+    fireEvent.focus(first);
+    leaveField();
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section label="Why it" id="why-it">\n\nx\n\n</Section>\n'),
+    );
+    const again = await focusContentsLabel(container);
+    typeKeys(again, 'Why it matters', 'Why it');
+    leaveField();
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toBe('<Section id="why-it" label="Why it matters">\n\nx\n\n</Section>\n'),
+    );
+  });
+
+  test("live: coming back from another window and leaving without typing makes the anchor in the label's undo step", async () => {
+    const text = sharedSection();
+    const { container } = openSection(text);
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    fireEvent.blur(field);
+    fireEvent.focus(field);
+    leaveField();
+    expect(text.toJSON()).toBe(labelled);
+    undo(container);
+    await waitFor(() => expect(text.toJSON()).toBe(section));
+  });
+
+  test('live: closing the page with the label field focused makes the anchor, in what this editor sends', async () => {
+    const text = sharedSection();
+    const teammate = teammateOf(text);
+    const { container } = openSection(text);
+    const field = await focusContentsLabel(container);
+    typeKeys(field, 'Why it matters');
+    act(() => void window.dispatchEvent(new Event('pagehide')));
+    expect(teammate.toJSON()).toBe(labelled);
+  });
+
+  test('live: a Section made in the editor gets no anchor from a half-typed label either', async () => {
+    const text = new Y.Doc().getText('body');
+    text.insert(0, 'Lead\n');
+    const { container } = renderEditor('Lead\n', undefined, [
+      markdownLivePlugin({ text, undoScope: [text], onSelectionBlock() {} }),
+    ]);
+    place(await editorIn(container), caretIn(0, 'end'));
+    await insertFromMenu('Section');
+    const field = await focusContentsLabel(container);
+    // Co-edited, each key reaches the Section as it is typed.
+    typeKeys(field, 'Why it');
+    await waitFor(() => expect(text.toJSON()).toContain('<Section label="Why it">'));
+    typeKeys(field, 'Why it matters', 'Why it');
+    leaveField();
+    await waitFor(() => expect(text.toJSON()).toContain('<Section label="Why it matters" id="why-it-matters">'));
+  });
+});
+
+/** Presses Cmd+Shift+I in `editor`'s editable text. */
+function pressPictureShortcut(editor: LexicalEditor): void {
+  const root = editor.getRootElement();
+  if (!root) throw new Error('the editor has no editable text');
+  fireEvent.keyDown(root, { key: 'I', metaKey: true, shiftKey: true });
+}
+
+describe('the picture shortcut', () => {
+  test('Cmd+Shift+I opens the picture picker from a component body', async () => {
+    const { container } = renderEditor('<Callout>\n\nHello\n\n</Callout>');
+    const body = await editorIn(container, 'aside.site-callout');
+    place(body, () => $getRoot().selectEnd());
+    pressPictureShortcut(body);
+    expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
+  });
+
+  test('Cmd+Shift+I opens the picture picker from a table cell', async () => {
+    const { container } = renderEditor('| a | b |\n| - | - |\n| c | d |');
+    const cell = await editorIn(container, 'td');
+    place(cell, () => $getRoot().selectEnd());
+    pressPictureShortcut(cell);
+    expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
+  });
+
+  test('Cmd+Shift+I opens the picture picker in page mode', async () => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor value="Hello" onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    const main = await editorIn(container);
+    place(main, () => $getRoot().selectEnd());
+    pressPictureShortcut(main);
+    expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
+  });
+
+  test('with a component selected, the caret goes after it before the picker opens, as Insert → Picture does', async () => {
+    const { container } = renderEditor('<Callout tone="info">\n\nHello\n\n<Img src="/a.png" />\n\nAfter\n\n</Callout>');
+    const body = await editorIn(container, 'aside.site-callout');
+    // What an arrow key onto the image does: the image itself is selected, with no caret. A picture inserted there
+    // would take the image's place.
+    place(body, () => {
+      const image = $getRoot().getChildAtIndex(1);
+      if (!image) throw new Error('no image node');
+      const selection = $createNodeSelection();
+      selection.add(image.getKey());
+      $setSelection(selection);
+    });
+    pressPictureShortcut(body);
+    expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
+    const caret = body.getEditorState().read(() => {
+      const selection = $getSelection();
+      return $isRangeSelection(selection) && selection.isCollapsed() && selection.anchor.getNode().is($getRoot())
+        ? selection.anchor.offset
+        : null;
+    });
+    expect(caret).toBe(2);
+  });
+
+  test('the shortcut does nothing when read-only', async () => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor value={'<Callout>\n\nHello\n\n</Callout>'} onChange={() => {}} fragment readOnly />
+      </QueryClientProvider>,
+    );
+    const root = await waitFor(() => lexicalOf(container.querySelector('[contenteditable]')));
+    pressPictureShortcut(root);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByRole('dialog', { name: 'Select Image' })).toBeNull();
+  });
+});
+
+/** A site component that shows its body only after a moment, as one that waits on something might. */
+function Late({ children }: { children?: ReactNode }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return <section className="site-late">{shown ? children : null}</section>;
+}

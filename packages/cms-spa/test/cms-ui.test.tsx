@@ -14,7 +14,7 @@ import { setPuckConfig } from '../src/puck-config.js';
 import type { PageMetadata } from '../src/types.js';
 import { setTemplates } from '../src/ui-config.js';
 import { titleFields } from './fixtures/typia/host-schemas.js';
-import { API_ROUTES, mockAPIError, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, mockAPIError, pressOption, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 import { pinTimeZone } from './time-zone.js';
 
 // Setup test API before all tests
@@ -75,18 +75,13 @@ describe('CMS Dashboard', () => {
       },
     });
 
-    const { getByTestId, findByTestId } = renderWithProviders(<CMSDashboard />, {}, false);
+    const { findAllByTestId, getByRole } = renderWithProviders(<CMSDashboard />, {}, false);
 
-    // Use findBy instead of waitFor - more efficient
-    const pagesCard = await findByTestId('section-card-pages');
-    expect(pagesCard).toBeInTheDocument();
-    expect(pagesCard).toHaveTextContent('2'); // 2 pages
-    expect(pagesCard).toHaveTextContent('Pages');
-
-    const fragmentsCard = getByTestId('section-card-fragments');
-    expect(fragmentsCard).toBeInTheDocument();
-    expect(fragmentsCard).toHaveTextContent('1'); // 1 fragment
-    expect(fragmentsCard).toHaveTextContent('Fragments');
+    // Both pages show as recent-activity rows; the fragment is not a page.
+    const rows = await findAllByTestId('recent-activity-row');
+    expect(rows).toHaveLength(2);
+    expect(getByRole('link', { name: 'Upload' })).toBeInTheDocument();
+    expect(getByRole('button', { name: 'New page' })).toBeInTheDocument();
   });
 });
 
@@ -702,7 +697,7 @@ describe('Locale Selector', () => {
     const trigger = getByRole('combobox');
     fireEvent.click(trigger);
 
-    fireEvent.click(getByText('nl'));
+    pressOption(getByText('nl'));
     expect(onChange).toHaveBeenCalledWith('nl');
   });
 });

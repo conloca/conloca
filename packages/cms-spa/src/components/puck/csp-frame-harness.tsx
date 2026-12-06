@@ -88,9 +88,11 @@ export async function expectCspInForce(frame: Window, doc: Document): Promise<vo
   const script = doc.createElement('script');
   script.textContent = 'window.__ctrl = 1';
   doc.body.append(script);
+  // A click runs the inline handler now; an img onerror probe waits on a fetch a busy test server answers late.
   const probe = doc.createElement('div');
-  probe.innerHTML = '<img src="x" onerror="window.__ctrl2 = 1">';
+  probe.setAttribute('onclick', 'window.__ctrl2 = 1');
   doc.body.append(probe);
+  probe.click();
   await waitFor(() => expect(violations).toEqual(expect.arrayContaining(['script-src-elem', 'script-src-attr'])));
   await expect(Reflect.get(frame, '__ctrl')).toBeUndefined();
   await expect(Reflect.get(frame, '__ctrl2')).toBeUndefined();

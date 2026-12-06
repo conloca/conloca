@@ -18,7 +18,7 @@ const heldLive: FrameLiveDoc = {
   close: () => undefined,
 };
 
-/** The notice above the canvas once a write failed and the replica is held. */
+/** The pinned frame notice once a write failed and the replica is held. */
 const meta = {
   title: 'Live/PuckHeldNotice',
   component: PuckHeldNotice,
@@ -32,6 +32,7 @@ export const Held: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole('alert')).toBeVisible();
+    await expect(canvas.getByRole('alert')).toHaveAttribute('data-notice', 'puck-held');
     await expect(canvas.getByRole('button', { name: 'Copy changes' })).toBeVisible();
   },
 };

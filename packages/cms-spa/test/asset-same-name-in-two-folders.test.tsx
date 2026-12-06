@@ -179,7 +179,7 @@ describe('a picture that shares its name with one in another folder', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Browse images' }));
     fireEvent.click(await screen.findByTitle('beach.png'));
     fireEvent.click(screen.getByRole('button', { name: 'Browse images' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Folder: trip' }));
+    fireEvent.click(await screen.findByRole('treeitem', { name: 'Folder: trip' }));
     fireEvent.click(await screen.findByTitle('beach.png'));
 
     expect(picked).toEqual(['/assets/beach.png', '/assets/trip/beach.png']);
@@ -198,7 +198,7 @@ describe('a picture that shares its name with one in another folder', () => {
     );
 
     fireEvent.click(screen.getByText('Move to Folder'));
-    fireEvent.click(await screen.findByRole('button', { name: /archive/ }));
+    fireEvent.click(await screen.findByRole('treeitem', { name: /archive/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Move' }));
 
     await waitFor(() => expect(closed).toBe(true));
@@ -245,12 +245,13 @@ describe('a picture that shares its name with one in another folder', () => {
     fireEvent.click(await screen.findByTitle('beach.png'));
     expect(screen.getByText('1 selected')).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Folder: trip' }));
+    fireEvent.click(await screen.findByRole('treeitem', { name: 'Folder: trip' }));
 
-    await waitFor(() => expect(screen.queryByText('1 selected')).toBeNull());
+    // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByText('1 selected') === null).toBe(true));
   });
 
-  test('its details panel closes when the other folder opens, instead of showing the namesake there', async () => {
+  test('after its details close and the other folder opens, the namesake opens its own details', async () => {
     await writeFile(
       join(assetsPath, '.asset-manifest.json'),
       JSON.stringify({
@@ -262,11 +263,16 @@ describe('a picture that shares its name with one in another folder', () => {
     fireEvent.click(await screen.findByTitle('beach.png'));
     await screen.findByLabelText('Alt Text');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Folder: trip' }));
-    // The grid shows the other folder's picture once its listing is in
+    // The details are a modal sheet: the person closes them before the folder tree can be reached.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByLabelText('Alt Text') === null).toBe(true));
+    fireEvent.click(screen.getByRole('treeitem', { name: 'Folder: trip' }));
+    // The grid shows the other folder's picture once its listing is in, and no details open by themselves
     await screen.findAllByAltText('Sunset');
-
     expect(screen.queryByLabelText('Alt Text')).toBeNull();
+
+    fireEvent.click(await screen.findByTitle('beach.png'));
+    expect(await screen.findByLabelText('Alt Text')).toHaveValue('Sunset');
   });
 
   test('clicking the folder already open keeps the selection', async () => {
@@ -274,7 +280,7 @@ describe('a picture that shares its name with one in another folder', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
     fireEvent.click(await screen.findByTitle('beach.png'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Folder: Root' }));
+    fireEvent.click(await screen.findByRole('treeitem', { name: 'Folder: Root' }));
 
     expect(screen.getByText('1 selected')).toBeInTheDocument();
   });
@@ -282,7 +288,7 @@ describe('a picture that shares its name with one in another folder', () => {
   test('deleting it from a selection in its folder deletes that picture and keeps the other', async () => {
     renderWithQueries(<MediaPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Folder: trip' }));
+    fireEvent.click(await screen.findByRole('treeitem', { name: 'Folder: trip' }));
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
     fireEvent.click(await screen.findByTitle('beach.png'));
     fireEvent.click(screen.getByRole('button', { name: /^Delete/ }));

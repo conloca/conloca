@@ -5,7 +5,7 @@ import {
   realmPlugin,
   useNestedEditorContext,
 } from '@mdxeditor/editor';
-import { $addUpdateTag, HISTORIC_TAG, HISTORY_MERGE_TAG } from 'lexical';
+import { $addUpdateTag, COMMAND_PRIORITY_CRITICAL, HISTORIC_TAG, HISTORY_MERGE_TAG } from 'lexical';
 import { useEffect } from 'react';
 
 /**
@@ -15,25 +15,46 @@ import { useEffect } from 'react';
 function BodySync() {
   const [editor] = useLexicalComposerContext();
   const { parentEditor } = useNestedEditorContext();
-  useEffect(
-    () =>
-      editor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
-        // Loading the body (a history-merge update) or moving the caret edits nothing; text mid-composition is not
-        // final yet. Writing a loaded body back would rewrite the component on open.
-        const edited = !tags.has(HISTORY_MERGE_TAG) && (dirtyElements.size > 0 || dirtyLeaves.size > 0);
-        if (!edited || editor.isComposing()) return;
-        // The body's own history already holds the edit, merged by word; the copy in the document is kept out of it,
-        // or each keystroke would be an undo step of its own and undo would revert the copy, not the body.
-        parentEditor.update(
-          () => {
-            $addUpdateTag(HISTORIC_TAG);
+  useEffect(() => {
+    let copying = false;
+    // The body's own history already holds the edit, merged by word; the copy in the document is kept out of it,
+    // or each keystroke would be an undo step of its own and undo would revert the copy, not the body.
+    const copy = () =>
+      parentEditor.update(
+        () => {
+          $addUpdateTag(HISTORIC_TAG);
+          // Set here, not around the call: inside an update of the document already, this one runs later.
+          copying = true;
+          try {
             editor.dispatchCommand(NESTED_EDITOR_UPDATED_COMMAND, undefined);
-          },
-          { discrete: true },
-        );
-      }),
-    [editor, parentEditor],
-  );
+          } finally {
+            copying = false;
+          }
+        },
+        { discrete: true },
+      );
+    const stopListening = editor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
+      // Loading the body (a history-merge update) or moving the caret edits nothing; text mid-composition is not
+      // final yet. Writing a loaded body back would rewrite the component on open.
+      const edited = !tags.has(HISTORY_MERGE_TAG) && (dirtyElements.size > 0 || dirtyLeaves.size > 0);
+      if (edited && !editor.isComposing()) copy();
+    });
+    // The library's own requests for a copy (after an insert, or from a nested body) are kept out of the history too:
+    // as undo steps of their own, undoing an insert into a body took several presses.
+    const stopCopying = editor.registerCommand(
+      NESTED_EDITOR_UPDATED_COMMAND,
+      (_, from) => {
+        if (copying || from !== editor) return false;
+        copy();
+        return true;
+      },
+      COMMAND_PRIORITY_CRITICAL,
+    );
+    return () => {
+      stopListening();
+      stopCopying();
+    };
+  }, [editor, parentEditor]);
   return null;
 }
 

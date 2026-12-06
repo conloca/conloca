@@ -1,38 +1,66 @@
 import {
   getContentAPIClient,
+  type LocaleVersion,
+  metaString,
   StaleWriteError,
   type UpdateResult,
+  useContent,
   useLocalizedContent,
   useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
+import { AlertTriangleIcon, ArrowLeftIcon, Button, CopyField, EmptyState, IconButton } from '@conloca/ui';
 import cn from 'clsx';
-import { AlertTriangle } from 'lucide-react';
-import { type ElementType, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type Dispatch,
+  type ElementType,
+  type ReactNode,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { parsePath, useHref, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import type { PageRef } from '../../draft-tools.js';
+import { reportNoPage } from '../../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
+import type { ChromeState } from '../../frame/protocol.js';
 import { useEditorPref } from '../../hooks/useEditorPref.js';
 import { useErrorModal } from '../../hooks/useErrorModal.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
-import { useDocChannel } from '../../live/doc-channel.js';
+import { downloadText } from '../../lib/download-text.js';
+import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from '../../live/held-fragment-edits.js';
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
-import { useLiveDoc } from '../../live/use-live.js';
+import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
+import { useMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
-import { PeerAvatars } from '../conflicts/PeerAvatars.js';
+import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
+import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
 import { CMSMDXEditor, type CMSMDXEditorProps } from './CMSMDXEditor.js';
+import { EditorBodySkeleton } from './EditorBodySkeleton.js';
 import { EditorChromeToggles } from './EditorChromeToggles.js';
-import { FRAGMENT_STATUS_ID, FragmentEditorHeaderActions, fragmentStatusText } from './FragmentEditorHeaderActions.js';
+import { EditorHeader } from './EditorHeader.js';
+import { TEXT_EDITOR_PREVIEW_PANE_CLASS, TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS } from './editor-layout.js';
+import {
+  FRAGMENT_STATUS_ID,
+  FragmentEditorHeaderActions,
+  FragmentSaveStatus,
+  fragmentStatusText,
+} from './FragmentEditorHeaderActions.js';
 import { checkFragmentSave } from './fragment-save-check.js';
 import {
   pendingFragmentSave,
@@ -42,9 +70,10 @@ import {
 } from './fragment-save-lifetime.js';
 import { JsxPropsPanel } from './JsxPropsPanel.js';
 import { LocaleSelector } from './LocaleSelector.js';
+import { loadFailureMessage } from './load-failure-message.js';
 import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
-import { useOfferedMdxComponents } from './offered-mdx-components.js';
+import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 
 type PersistStatus = 'saved' | 'conflict' | 'error';
 
@@ -67,10 +96,33 @@ export function FragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEdito
   return useDocChannel() ? (
     <>
       <LiveLeaveGuard />
-      <LiveFragmentEditor key={id} />
+      <LiveFragmentRetries key={id} />
     </>
   ) : (
     <SavedFragmentEditor EditorComponent={EditorComponent} />
+  );
+}
+
+type NotAppliedEdit = { reason: string; markdown: string; docKey: string };
+
+/**
+ * Try again on a failed open mounts the editor afresh, which opens the doc and reads the fragment again. The chosen
+ * locale and the edits not applied outlive it: Try again reopens the locale that failed, and a queued edit exists
+ * nowhere else.
+ */
+function LiveFragmentRetries() {
+  const [attempt, setAttempt] = useState(0);
+  const [chosenLocale, setChosenLocale] = useState<string | null>(null);
+  const [notAppliedQueue, setNotAppliedQueue] = useState<NotAppliedEdit[]>([]);
+  return (
+    <LiveFragmentEditor
+      key={attempt}
+      onRetry={() => setAttempt((count) => count + 1)}
+      chosenLocale={chosenLocale}
+      setChosenLocale={setChosenLocale}
+      notAppliedQueue={notAppliedQueue}
+      setNotAppliedQueue={setNotAppliedQueue}
+    />
   );
 }
 
@@ -81,18 +133,31 @@ const NOT_MDX = 'This fragment is not MDX, so it cannot be edited here.';
  * check gates each write: an edit it refuses is held in the editor unsent, and the frame reports it held, so flushes
  * answer not ok and leaving asks.
  */
-function LiveFragmentEditor() {
+function LiveFragmentEditor({
+  onRetry,
+  chosenLocale,
+  setChosenLocale,
+  notAppliedQueue,
+  setNotAppliedQueue,
+}: {
+  onRetry: () => void;
+  chosenLocale: string | null;
+  setChosenLocale: (locale: string) => void;
+  notAppliedQueue: NotAppliedEdit[];
+  setNotAppliedQueue: Dispatch<SetStateAction<NotAppliedEdit[]>>;
+}) {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
   const { vocabulary } = useSiteRender();
-  const descriptors = useOfferedMdxComponents();
+  const descriptors = useMdxComponents();
   const { fromPage, backTarget, backLabel } = fragmentOrigin(searchParams);
   const { defaultLocale, availableLocales } = useFragmentLocales();
-  const [chosenLocale, setChosenLocale] = useState<string | null>(null);
   const currentLocale = chosenLocale ?? defaultLocale;
   const [previewOpen, setPreviewOpen] = useEditorPref('conloca.mdxeditor.previewOpen');
+  const [formattingOpen, setFormattingOpen] = useState(false);
+  const embedded = getUIConfig().embeddedChrome === true;
   // The fragment as stored: its name and type; its body comes from the shared doc, opened only for an MDX row.
   const { data: loaded, isPending, error } = useLocalizedContent(id || '', currentLocale);
   const isMdx = loaded?.type === 'mdx';
@@ -137,7 +202,6 @@ function LiveFragmentEditor() {
   // A held edit from an earlier editor (a replaced doc, a locale switched back) is not put back: written over the body
   // now stored, it could undo a discard or restore or a teammate's change. It is offered to copy instead, still held;
   // a later one queues behind it, so none is dropped unseen.
-  const [notAppliedQueue, setNotAppliedQueue] = useState<{ reason: string; markdown: string; docKey: string }[]>([]);
   const notApplied = notAppliedQueue[0];
   // Leaving asks until each text is copied or dismissed: it exists nowhere else.
   const closeNotApplied = () => {
@@ -178,7 +242,6 @@ function LiveFragmentEditor() {
       document.title = prev;
     };
   }, [filePath]);
-
   // A locale with no version is only "missing" after a switch; the locale the editor opens in must exist.
   const absent = !!currentLocale && !isPending && !loaded;
   const failure =
@@ -187,85 +250,99 @@ function LiveFragmentEditor() {
     (loaded && !isMdx ? NOT_MDX : null) ??
     (liveDoc.state === 'failed' ? liveDoc.message : null);
   if (failure !== null) {
+    // Only a read or an open that failed can go better on another try; a missing or non-MDX fragment stays so.
+    const retryable = error !== null || liveDoc.state === 'failed';
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-page gap-4">
-        <div className="text-red-04 dark:text-red-08">Failed to load fragment: {failure}</div>
-        <button
-          type="button"
-          onClick={() => navigate('/fragments')}
-          className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-        >
-          Back to Fragments
-        </button>
-      </div>
+      <FragmentLoadFailure
+        message={failure}
+        {...(retryable ? { onRetry } : {})}
+        onBack={() => navigate('/fragments')}
+      />
     );
   }
 
   const editing = !absent && live && bound ? { live, bound } : null;
   if (!absent && !editing) {
-    return (
-      <div className="flex items-center justify-center h-full bg-page">
-        <div className="flex items-center gap-3 text-muted" role="status">
-          <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-azure-04" />
-          <span>Loading fragment…</span>
-        </div>
-      </div>
-    );
+    return <EditorBodySkeleton label="Loading fragment" header="fragment" preview={previewOpen} />;
   }
 
   const draftPage = editing ? draftToolsPage(id, currentLocale) : null;
   return (
-    <div className="h-full flex flex-col bg-page">
-      <header className="flex items-center justify-between gap-4 px-4 py-2 border-b border-line bg-overlay shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => navigate(backTarget)}
-            aria-label={backLabel}
-            className="p-2 rounded text-muted hover:bg-hover"
-          >
-            ←
-          </button>
-          <h1 className="text-base font-medium text-foreground truncate">Edit: {filePath}</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          {editing && <PeerAvatars live={editing.live} />}
-          <LocaleSelector
-            currentLocale={currentLocale}
-            availableLocales={availableLocales}
-            onChange={setChosenLocale}
-          />
-          {editing && (
-            <EditorChromeToggles previewOpen={previewOpen} onTogglePreview={() => setPreviewOpen(!previewOpen)} />
-          )}
-          {draftPage && <PageDraftMenu page={draftPage} label={fragmentName} />}
-        </div>
-      </header>
+    <div className="conloca-editor-route h-full flex flex-col bg-page">
+      <FragmentHostChrome
+        id={id}
+        loaded={loaded?.localized}
+        currentLocale={currentLocale}
+        availableLocales={availableLocales}
+        backLabel={backLabel}
+        live={editing?.live}
+        previewOpen={editing ? previewOpen : null}
+        save={null}
+        draftPage={draftPage}
+        handlers={{
+          exit: () => navigate(backTarget),
+          locale: setChosenLocale,
+          preview: () => setPreviewOpen(!previewOpen),
+        }}
+      >
+        <EditorHeader
+          back={
+            <IconButton
+              icon={ArrowLeftIcon}
+              label={backLabel}
+              tooltipSide="bottom"
+              onClick={() => navigate(backTarget)}
+            />
+          }
+          title={`Edit: ${filePath}`}
+          formatting={editing ? { open: formattingOpen, onOpenChange: setFormattingOpen } : undefined}
+          actions={
+            <>
+              {editing && <PeerAvatars live={editing.live} />}
+              <LocaleSelector
+                currentLocale={currentLocale}
+                availableLocales={availableLocales}
+                onChange={setChosenLocale}
+              />
+              {editing && (
+                <EditorChromeToggles previewOpen={previewOpen} onTogglePreview={() => setPreviewOpen(!previewOpen)} />
+              )}
+              {draftPage && <PageDraftMenu page={draftPage} label={fragmentName} inHeader />}
+            </>
+          }
+        />
+      </FragmentHostChrome>
       {editing ? (
-        <>
+        <FrameNoticeScope>
+          <FrameNoticeOutlet />
           <DraftNoticeStrip id={id} locale={currentLocale} docKey={editing.live.docKey} />
           <SharedFragmentBanner fromPage={fromPage} live />
-          {notApplied && (
-            <div
-              role="alert"
-              data-testid="held-edit-not-applied"
-              className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm"
-            >
-              <span>
-                Your unsent edit was not applied because {notApplied.reason}. This shows the fragment as stored now.
-              </span>
-              <button
-                type="button"
-                className="px-3 py-1 border border-line rounded"
-                onClick={() => void navigator.clipboard.writeText(notApplied.markdown).then(closeNotApplied)}
-              >
-                Copy changes
-              </button>
-              <button type="button" className="px-3 py-1" onClick={closeNotApplied}>
-                Dismiss
-              </button>
-            </div>
-          )}
+          <FrameNotices
+            notices={
+              notApplied
+                ? [
+                    {
+                      id: 'held-edit-not-applied',
+                      kind: 'unsaved',
+                      tone: 'warning',
+                      alert: true,
+                      testId: 'held-edit-not-applied',
+                      text: `Your unsent edit was not applied because ${notApplied.reason}. This shows the fragment as stored now.`,
+                      // Copied, the text exists outside the editor, so the notice and the leave guard go.
+                      body: (
+                        <CopyField
+                          value={notApplied.markdown}
+                          label="Your unsent edit"
+                          copyLabel="Copy changes"
+                          onCopied={closeNotApplied}
+                        />
+                      ),
+                      dismiss: closeNotApplied,
+                    },
+                  ]
+                : []
+            }
+          />
           <FragmentEditorSurface
             EditorComponent={CMSMDXEditor}
             editorKey={editing.live.docKey}
@@ -275,13 +352,15 @@ function LiveFragmentEditor() {
             preview={preview}
             resolvedTheme={resolvedTheme}
             previewOpen={previewOpen}
+            // Embedded, nothing in the frame toggles the formatting row: it is always shown.
+            toolbarOpen={embedded || formattingOpen}
             editorClassName={resolvedTheme === 'dark' ? 'dark-theme' : undefined}
             // The live plugin writes every change; there is nothing to save.
             onChange={(next) => setPreview(next)}
             onSave={undefined}
             extraPlugins={editing.bound.plugins}
           />
-        </>
+        </FrameNoticeScope>
       ) : (
         <p className="p-8 text-center text-muted">No {currentLocale} version of this fragment yet.</p>
       )}
@@ -297,7 +376,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
   const updateContent = useUpdateLocalized();
   const { resolvedTheme } = useTheme();
   const { vocabulary } = useSiteRender();
-  const descriptors = useOfferedMdxComponents();
+  const descriptors = useMdxComponents();
   // Why the last save was refused without writing, for the host flush to report.
   const refusalRef = useRef<string | undefined>(undefined);
 
@@ -318,6 +397,12 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
 
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
   const { showError, errorModalProps } = useErrorModal();
+  // Set while the conflict dialog's overwrite runs: that dialog shows the save's failure itself, so no modal covers it.
+  const saveErrorSinkRef = useRef<((message: string, reason?: string) => void) | null>(null);
+  const reportSaveError = (message: string, error?: unknown) =>
+    saveErrorSinkRef.current
+      ? saveErrorSinkRef.current(message, error instanceof Error ? error.message : undefined)
+      : showError(message, error);
   const [errorOperation, setErrorOperation] = useState<'save' | 'locale'>('save');
 
   const [content, setContent] = useState<string>('');
@@ -331,6 +416,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
   // is saved (and not necessarily published) once the button has settled back from "Saved".
   const [savedSinceOpen, setSavedSinceOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useEditorPref('conloca.mdxeditor.previewOpen');
+  const [formattingOpen, setFormattingOpen] = useState(false);
 
   const { defaultLocale, availableLocales } = useFragmentLocales();
 
@@ -413,7 +499,6 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
       document.title = prev;
     };
   }, [filePath]);
-
   useEffect(() => {
     if (saveState !== 'saved') return undefined;
     const timer = setTimeout(() => setSaveState('idle'), 2000);
@@ -469,7 +554,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
       }
       console.error('Failed to save fragment:', err);
       setErrorOperation('save');
-      showError('Failed to save fragment', err);
+      reportSaveError('Failed to save fragment', err);
       setSaveState('error');
       return 'error';
     }
@@ -489,7 +574,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
         const refusal = checkFragmentSave(newContent, committed.vocabulary, committed.descriptors);
         if (refusal) {
           setErrorOperation('save');
-          showError(refusal.message);
+          reportSaveError(refusal.message);
           setSaveState('error');
           refusalRef.current = refusal.message;
           return Promise.resolve('error');
@@ -701,18 +786,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
       savedContent: savedContentRef.current,
     })
   ) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full bg-page gap-4">
-        <div className="text-red-04 dark:text-red-08">Failed to load fragment: {error?.message || 'Not found'}</div>
-        <button
-          type="button"
-          onClick={() => navigate('/fragments')}
-          className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-        >
-          Back to Fragments
-        </button>
-      </div>
-    );
+    return <FragmentLoadFailure message={error?.message || 'Not found'} onBack={() => navigate('/fragments')} />;
   }
 
   // Render the loading splash until we have the initial markdown — MDXEditorLib
@@ -721,6 +795,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
   if (routeIdentityChanged || !currentLocale || isLoading || !isContentLoaded) {
     return (
       <FragmentLoading
+        previewOpen={previewOpen}
         waitingForSave={waitingForSave}
         waitError={waitError}
         onRetry={retrySaveWait}
@@ -731,19 +806,30 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
   }
 
   return (
-    <div className="h-full flex flex-col bg-page">
-      <header className="flex items-center justify-between gap-4 px-4 py-2 border-b border-line bg-overlay shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={handleBack}
-            aria-label={backLabel}
-            className="p-2 rounded text-muted hover:bg-hover"
-          >
-            ←
-          </button>
-          <div className="min-w-0">
-            <h1 className="text-base font-medium text-foreground truncate">Edit: {filePath}</h1>
+    <div className="conloca-editor-route h-full flex flex-col bg-page">
+      <FragmentHostChrome
+        id={id}
+        loaded={loadedContent?.localized}
+        currentLocale={currentLocale}
+        availableLocales={availableLocales}
+        backLabel={backLabel}
+        previewOpen={previewOpen}
+        save={hideSave ? null : { state: saveState, dirty: isDirty }}
+        draftPage={null}
+        handlers={{
+          exit: handleBack,
+          // The header's language switch waited while a save ran; so does the toolbar's.
+          locale: (locale) => {
+            if (saveState !== 'saving') void handleLocaleChange(locale);
+          },
+          preview: () => setPreviewOpen(!previewOpen),
+          ...(hideSave ? {} : { save: handleSaveClick }),
+        }}
+      >
+        <EditorHeader
+          back={<IconButton icon={ArrowLeftIcon} label={backLabel} tooltipSide="bottom" onClick={handleBack} />}
+          title={`Edit: ${filePath}`}
+          status={
             <p
               id={FRAGMENT_STATUS_ID}
               role="status"
@@ -752,24 +838,28 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
             >
               {fragmentStatusText({ saveState, isDirty, savedSinceOpen })}
             </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <LocaleSelector
-            disabled={saveState === 'saving'}
-            currentLocale={currentLocale}
-            availableLocales={availableLocales}
-            onChange={handleLocaleChange}
-          />
-          <EditorChromeToggles previewOpen={previewOpen} onTogglePreview={() => setPreviewOpen(!previewOpen)} />
-          <FragmentEditorHeaderActions
-            saveState={saveState}
-            isDirty={isDirty}
-            saveHidden={hideSave}
-            onSave={handleSaveClick}
-          />
-        </div>
-      </header>
+          }
+          saveStatus={!hideSave && <FragmentSaveStatus saveState={saveState} isDirty={isDirty} />}
+          formatting={{ open: formattingOpen, onOpenChange: setFormattingOpen }}
+          actions={
+            <>
+              <LocaleSelector
+                disabled={saveState === 'saving'}
+                currentLocale={currentLocale}
+                availableLocales={availableLocales}
+                onChange={handleLocaleChange}
+              />
+              <EditorChromeToggles previewOpen={previewOpen} onTogglePreview={() => setPreviewOpen(!previewOpen)} />
+              <FragmentEditorHeaderActions
+                saveState={saveState}
+                isDirty={isDirty}
+                saveHidden={hideSave}
+                onSave={handleSaveClick}
+              />
+            </>
+          }
+        />
+      </FragmentHostChrome>
       <DraftNoticeStrip id={id} locale={currentLocale} />
       <SharedFragmentBanner fromPage={fromPage} />
       <FragmentEditorSurface
@@ -779,6 +869,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
         savedContent={savedContentRef.current}
         resolvedTheme={resolvedTheme}
         previewOpen={previewOpen}
+        toolbarOpen={ui.embeddedChrome === true || formattingOpen}
         editorClassName={editorClassName}
         onChange={(next, initialNormalize) => {
           if (!initialNormalize && next !== content) discardedBufferRef.current = null;
@@ -794,6 +885,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
 
       {showNavigationDialog && (
         <UnsavedChangesDialog
+          pageName={fragmentName}
           backNavigation={isFragmentBackNavigation(blocker, backHref)}
           pending={saveState === 'saving'}
           onSave={handleUnsavedSave}
@@ -807,6 +899,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
 
       {showLocaleUnsavedDialog && blocker.state === 'unblocked' && (
         <UnsavedChangesDialog
+          pageName={fragmentName}
           pending={saveState === 'saving'}
           onSave={handleUnsavedSave}
           onDiscard={handleLocaleUnsavedDiscard}
@@ -822,10 +915,23 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
             window.location.reload();
           }}
           onForceSave={async (newEtag) => {
-            setConflict(null);
-            currentEtagRef.current = newEtag;
-            await persist(content, newEtag);
+            // The server's etag is used for this write only: adopted on success, so a failed overwrite leaves the
+            // editor's next plain save refused again rather than silently writing over theirs.
+            let failure = 'Your version was not saved.';
+            saveErrorSinkRef.current = (message, reason) => {
+              failure = `Your version was not saved: ${message}${reason ? ` (${reason})` : ''}.`;
+            };
+            let status: PersistStatus;
+            try {
+              status = await persist(content, newEtag);
+            } finally {
+              saveErrorSinkRef.current = null;
+            }
+            if (status === 'saved') setConflict(null);
+            if (status === 'error') throw new Error(failure);
+            return status;
           }}
+          onDownload={() => downloadText(`${id}.mdx`, content)}
           onCancel={() => {
             setConflict(null);
             setSaveState('idle');
@@ -1003,44 +1109,48 @@ function FragmentLoading({
   onRetry,
   backLabel,
   onBack,
+  previewOpen,
 }: {
   waitingForSave: boolean;
   waitError: string | undefined;
   onRetry: () => void;
   backLabel: string;
   onBack: () => void;
+  previewOpen: boolean;
 }) {
+  // No editor is coming until Try again: the embedding shell's toolbar lets the fragment's places go meanwhile.
+  useEffect(() => (waitError ? reportNoPage() : undefined), [waitError]);
+  if (!waitError) {
+    return (
+      <div className="relative h-full">
+        {/* The skeleton's one status region names the wait; the notice below is what a sighted author reads. */}
+        <EditorBodySkeleton
+          label={waitingForSave ? 'Finishing previous save' : 'Loading fragment'}
+          header="fragment"
+          preview={previewOpen}
+        />
+        {/* Laid over the canvas, so the skeleton does not move when the save finishes and the notice goes. */}
+        {waitingForSave && (
+          <div className="absolute inset-x-4 top-1/2 flex -translate-y-1/2 flex-wrap items-center justify-center gap-3 rounded-[8px] border border-line bg-overlay px-4 py-2 text-muted">
+            <span>Finishing previous save…</span>
+            <Button variant="ghost" onClick={onBack}>
+              {backLabel}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div className={cn('flex flex-col items-center justify-center h-full bg-page gap-4')}>
-      {waitError ? (
-        <>
-          <p className={cn('px-4 text-center text-muted')} role="alert">
-            {waitError}
-          </p>
-          <button
-            type="button"
-            onClick={onRetry}
-            className={cn('px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors')}
-          >
-            Retry
-          </button>
-        </>
-      ) : (
-        <div className={cn('flex items-center gap-3 text-muted')} role="status">
-          <div className={cn('animate-spin rounded-full h-6 w-6 border-b-2 border-azure-04')} />
-          <span>{waitingForSave ? 'Finishing previous save…' : 'Loading fragment…'}</span>
-        </div>
-      )}
+      <p className={cn('px-4 text-center text-muted')} role="alert">
+        {waitError}
+      </p>
+      <Button onClick={onRetry}>Try again</Button>
       {waitingForSave && (
-        <button
-          type="button"
-          onClick={onBack}
-          className={cn(
-            'px-4 py-2 text-muted rounded-md hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 transition-colors',
-          )}
-        >
+        <Button variant="ghost" onClick={onBack}>
           {backLabel}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -1070,6 +1180,73 @@ function fragmentDisplayName(loadedContent: FragmentLoad['data'], id: string | u
   return loadedContent?.localized?.name || id || 'fragment';
 }
 
+/**
+ * With `embeddedChrome`, hands the fragment's header to the embedding shell's toolbar in place of `children` (the
+ * header it draws on its own): what the toolbar shows and what its buttons do. Embedded it renders only the Recent
+ * versions dialog the toolbar's ⋯ opens. Mounted only with the loaded editor, so a failure screen's `reportNoPage`
+ * stands.
+ */
+function FragmentHostChrome({
+  id,
+  loaded,
+  currentLocale,
+  availableLocales,
+  backLabel,
+  live,
+  previewOpen,
+  save,
+  draftPage,
+  handlers,
+  children,
+}: {
+  id: string | undefined;
+  /** This locale's stored version; none while it has none. */
+  loaded: LocaleVersion | undefined;
+  currentLocale: string;
+  availableLocales: string[];
+  backLabel: string;
+  /** The shared doc while the fragment is edited live: its people are on the fragment too. */
+  live?: Pick<FrameLiveDoc, 'docKey' | 'user'>;
+  /** Whether the preview pane is open; `null` while there is nothing to preview. */
+  previewOpen: boolean | null;
+  save: ChromeState['save'];
+  draftPage: PageRef | null;
+  handlers: Required<Pick<HostChromeHandlers, 'exit' | 'locale' | 'preview'>> & Pick<HostChromeHandlers, 'save'>;
+  children: ReactNode;
+}) {
+  const embedded = getUIConfig().embeddedChrome === true;
+  // A locale with no version yet has no name of its own: it takes the fragment's name from another locale. Until those
+  // are read nothing is reported, rather than name the fragment by the id in its address.
+  const { data: manifest, isPending } = useContent(embedded && !loaded?.name ? (id ?? '') : '');
+  const version = loaded?.name ? loaded : Object.values(manifest?.locales ?? {}).find((other) => other?.name);
+  const name = version?.name || (isPending ? undefined : id);
+  // Named as the fragments list names it: its title, else its file name.
+  const title = metaString(version?.meta.title) || name;
+  const presence = usePresencePeers(live?.docKey ?? '');
+  const draftActions = useDraftChromeActions(draftPage, title ?? '');
+  useHostChrome(
+    embedded && name !== undefined && title !== undefined
+      ? {
+          page: { title, path: `fragments/${name}`, back: backLabel, settings: false },
+          save,
+          preview: previewOpen === null ? null : { pending: false, pressed: previewOpen },
+          locale: { current: currentLocale, available: availableLocales },
+          peers: live ? peoplePresent(presence, live.user.id).map((peer) => ({ name: peer.user.name })) : [],
+          drafts: draftPage !== null,
+        }
+      : null,
+    {
+      ...handlers,
+      locale: (locale) => {
+        if (availableLocales.includes(locale)) handlers.locale(locale);
+      },
+      versions: draftActions.versions,
+      discard: draftActions.discard,
+    },
+  );
+  return embedded ? draftActions.dialog : children;
+}
+
 function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; live?: boolean }) {
   return (
     fromPage && (
@@ -1078,7 +1255,7 @@ function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; l
         role="status"
         data-testid="shared-fragment-banner"
       >
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <AlertTriangleIcon className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
           {live
             ? 'This is a shared fragment. Your changes reach every page that uses it.'
@@ -1097,6 +1274,7 @@ interface FragmentEditorSurfaceProps {
   resolvedTheme: ReturnType<typeof useTheme>['resolvedTheme'];
   previewOpen: boolean;
   editorClassName: string | undefined;
+  toolbarOpen: boolean;
   onChange: CMSMDXEditorProps['onChange'];
   onSave: CMSMDXEditorProps['onSave'];
   /** What the live preview renders; `content` by default. */
@@ -1111,6 +1289,7 @@ function FragmentEditorSurface({
   savedContent,
   resolvedTheme,
   previewOpen,
+  toolbarOpen,
   editorClassName,
   onChange,
   onSave,
@@ -1124,7 +1303,12 @@ function FragmentEditorSurface({
     return () => setSelectedBlock(null);
   }, [editorKey]);
   return (
-    <div className="flex-1 overflow-hidden flex flex-row min-h-0">
+    <div
+      className={cn(
+        'flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0',
+        previewOpen && TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS,
+      )}
+    >
       {/* `conloca-mdx-editor-surround` paints the area around the
             prose card with the host site's body bg (via the
             `--conloca-host-body-bg` bridge in site-styles). Same class
@@ -1142,6 +1326,7 @@ function FragmentEditorSurface({
           // from the initial prop and doesn't reactively swap it).
           key={editorKey}
           value={content}
+          toolbarOpen={toolbarOpen}
           fragment
           // Fragment content has no canonical page route, so we
           // synthesize one from the integration's
@@ -1165,7 +1350,7 @@ function FragmentEditorSurface({
       </div>
       <JsxPropsPanel />
       {previewOpen && (
-        <div className="w-1/2 min-w-0 overflow-auto border-l border-line bg-panel">
+        <div className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-auto')}>
           <MDXLivePreview markdown={preview} />
         </div>
       )}
@@ -1189,4 +1374,36 @@ function fragmentOrigin(searchParams: URLSearchParams) {
   const backTarget = returnsToPage ? `/pages/${encodeURIComponent(returnPageId)}` : '/fragments';
   const backLabel = returnsToPage ? 'Back to page' : 'Back to fragments';
   return { fromPage, backTarget, backLabel };
+}
+
+/** The fragment editor's load failure, as the page editor's: the reason, Try again when it may help, the way back. */
+function FragmentLoadFailure({
+  message,
+  onRetry,
+  onBack,
+}: {
+  message: string;
+  onRetry?: () => void;
+  onBack: () => void;
+}) {
+  // No editor is coming: the embedding shell's toolbar lets the fragment's places go.
+  useEffect(reportNoPage, []);
+  return (
+    <div className="flex h-full items-center justify-center bg-page p-6">
+      <EmptyState
+        eyebrow="ERROR"
+        tone="danger"
+        title="This fragment didn't load"
+        description={loadFailureMessage(message)}
+        actions={
+          <>
+            {onRetry && <Button onClick={onRetry}>Try again</Button>}
+            <Button variant={onRetry ? 'secondary' : 'primary'} onClick={onBack}>
+              Back to fragments
+            </Button>
+          </>
+        }
+      />
+    </div>
+  );
 }

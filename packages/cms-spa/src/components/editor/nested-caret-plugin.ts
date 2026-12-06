@@ -1,0 +1,57 @@
+import { activeEditor$, createRootEditorSubscription$, type Realm, realmPlugin } from '@mdxeditor/editor';
+import {
+  $getSelection,
+  $setSelection,
+  getNearestEditorFromDOMNode,
+  type LexicalEditor,
+  SKIP_DOM_SELECTION_TAG,
+} from 'lexical';
+
+/** The editors around a nested one, innermost first, up to the document's. */
+function enclosingEditors(editor: LexicalEditor): LexicalEditor[] {
+  const editors: LexicalEditor[] = [];
+  let outer = getNearestEditorFromDOMNode(editor.getRootElement()?.parentElement ?? null);
+  while (outer) {
+    editors.push(outer);
+    outer = getNearestEditorFromDOMNode(outer.getRootElement()?.parentElement ?? null);
+  }
+  return editors;
+}
+
+/** Follows the page's caret into the nested editors under `rootElement`; returns the cleanup. */
+function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: HTMLElement): () => void {
+  const doc = rootElement.ownerDocument;
+  const onSelectionChange = () => {
+    const nested = getNearestEditorFromDOMNode(doc.getSelection()?.anchorNode ?? null);
+    const nestedRoot = nested?.getRootElement();
+    if (!nested || nested === rootEditor || !nestedRoot) return;
+    // With focus elsewhere (the Insert menu, say), the carets an insert placed in the editors around stay.
+    if (!rootElement.contains(nestedRoot) || !nestedRoot.contains(doc.activeElement)) return;
+    if (realm.getValue(activeEditor$) !== nested) realm.pub(activeEditor$, nested);
+    for (const outer of enclosingEditors(nested)) {
+      if (outer.getEditorState().read(() => $getSelection() === null)) continue;
+      outer.update(() => $setSelection(null), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+    }
+  };
+  doc.addEventListener('selectionchange', onSelectionChange);
+  return () => doc.removeEventListener('selectionchange', onSelectionChange);
+}
+
+/**
+ * Once the page's caret and focus are in a nested editor (a component body or a table cell), the editors around it hold
+ * no caret and the toolbar acts on the nested one. Lexical clears the editor it last saw active as the caret moves in,
+ * but skips that when it takes the move for one it made itself. A caret left in an outer editor came back with that
+ * editor's next write (a typed key copied back, leaving a body or a cell), and focus and the next keys went with it.
+ * This follows the page's own selection changes, not Lexical's selection-change command: a click into a table cell
+ * sends no command at all, so the toolbar, which follows the command, kept acting on the editor around the cell.
+ * Only Lexical's caret is cleared; the page's caret is the nested editor's.
+ */
+export const nestedCaretPlugin = realmPlugin({
+  init(realm) {
+    realm.pub(createRootEditorSubscription$, (rootEditor) =>
+      rootEditor.registerRootListener((rootElement) =>
+        rootElement ? followPageCaret(realm, rootEditor, rootElement) : undefined,
+      ),
+    );
+  },
+});

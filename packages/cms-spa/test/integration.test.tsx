@@ -61,6 +61,11 @@ async function createPuckPage(pathname: string, title: string): Promise<string> 
   return result.id;
 }
 
+/** The Preview control's reason, as its tooltip shows it on hover and keyboard focus; null without one. */
+function reasonOf(button: HTMLElement): string | null {
+  return button.parentElement?.querySelector('[data-slot="tooltip"]')?.textContent ?? null;
+}
+
 describe('CMS Integration Tests', () => {
   describe('Dashboard', () => {
     test('fetches and displays content statistics on mount', async () => {
@@ -124,17 +129,10 @@ describe('CMS Integration Tests', () => {
         { timeout: 5000 },
       );
 
-      // Check for stats display using new section-card test IDs
-      console.log('[Integration Test] Dashboard loaded, checking stats');
+      // Both pages show as recent-activity rows
+      console.log('[Integration Test] Dashboard loaded, checking recent activity');
       await waitFor(() => {
-        // Use section-card testId to verify Pages section exists (avoid multiple matches from nav)
-        const pagesCard = screen.getByTestId('section-card-pages');
-        expect(pagesCard).toBeInTheDocument();
-        expect(pagesCard.textContent).toContain('2');
-        // Check the fragments stat card specifically
-        const fragmentsCard = screen.getByTestId('section-card-fragments');
-        expect(fragmentsCard).toBeInTheDocument();
-        expect(fragmentsCard.textContent).toContain('1');
+        expect(screen.getAllByTestId('recent-activity-row')).toHaveLength(2);
       });
 
       console.log('[Integration Test] Dashboard test complete');
@@ -296,7 +294,8 @@ describe('CMS Integration Tests', () => {
       // Wait for success - dialog should close and we should see the new page in the list
       await waitFor(
         () => {
-          expect(screen.queryByTestId('create-page-dialog')).not.toBeInTheDocument();
+          // Plain booleans in this file's polls: a failing not.toBeInTheDocument() makes bun's expect pretty-print the element, which blocks for seconds.
+          expect(screen.queryByTestId('create-page-dialog') === null).toBe(true);
         },
         { timeout: 5000 },
       );
@@ -359,7 +358,7 @@ describe('CMS Integration Tests', () => {
 
       // Dialog should close
       await waitFor(() => {
-        expect(screen.queryByTestId('create-fragment-dialog')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('create-fragment-dialog') === null).toBe(true);
       });
 
       // Should still be on fragments page
@@ -575,7 +574,7 @@ describe('CMS Integration Tests', () => {
         // The control now carries the reason, so the user is told why rather
         // than left to click again.
         await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'));
-        expect(button.getAttribute('title')).toBe(message);
+        expect(reasonOf(button)).toBe(message);
         expect(button.getAttribute('aria-label')).toContain(message);
       } finally {
         window.open = originalOpen;
@@ -654,7 +653,7 @@ describe('CMS Integration Tests', () => {
 
       expect(button.getAttribute('aria-disabled')).toBe('true');
       // Plain English, states the fact about this branch, never blames the user.
-      expect(button.getAttribute('title')).toBe(PREVIEW_UNAVAILABLE_DETAIL);
+      expect(reasonOf(button)).toBe(PREVIEW_UNAVAILABLE_DETAIL);
       // Still clickable on purpose: a `disabled` button shows no tooltip and
       // fires no handler, which would hide the reason entirely.
       expect(button.hasAttribute('disabled')).toBe(false);
@@ -738,7 +737,7 @@ describe('CMS Integration Tests', () => {
         expect(await screen.findByText(PREVIEW_UNAVAILABLE_TITLE)).toBeInTheDocument();
         expect(PREVIEW_UNAVAILABLE_TITLE).toBe('Preview is not available for this branch');
         await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'));
-        expect(button.getAttribute('title')).toBe(message);
+        expect(reasonOf(button)).toBe(message);
         expect(mockOpen).not.toHaveBeenCalled();
       } finally {
         mockOpen.mockRestore();
@@ -912,14 +911,14 @@ describe('CMS Integration Tests', () => {
         const pageTitles = screen.queryAllByTestId(/^page-title-/);
         expect(pageTitles).toHaveLength(1);
         expect(screen.getByTestId(`page-title-${multiLocalePage.id}`)).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /^Choose locale/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Edit' }) === null).toBe(true);
+        expect(screen.queryByRole('button', { name: /^Choose locale/ }) === null).toBe(true);
         expect(screen.getByTestId(`preview-${multiLocalePage.id}`)).toBeInTheDocument();
         expect(screen.getByTestId(`page-actions-${multiLocalePage.id}`)).toBeInTheDocument();
 
         // The English-only page and its controls are absent from the filtered list.
-        expect(screen.queryByTestId(`page-title-${englishOnlyPage.id}`)).not.toBeInTheDocument();
-        expect(screen.queryByTestId(`page-actions-${englishOnlyPage.id}`)).not.toBeInTheDocument();
+        expect(screen.queryByTestId(`page-title-${englishOnlyPage.id}`) === null).toBe(true);
+        expect(screen.queryByTestId(`page-actions-${englishOnlyPage.id}`) === null).toBe(true);
       });
 
       // Test passes - locale filtering works correctly

@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
+import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
 import '../../main.css';
-import { FieldConflictPicker } from './FieldConflictPicker.js';
+import { FieldConflictPicker, type FieldConflictPickerProps } from './FieldConflictPicker.js';
 
 /**
  * One field two people changed differently, with the person's choices: keep theirs, take the other value, or type a
@@ -21,17 +23,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Both values, three choices in order; the keyboard reaches Keep mine first, and Edit settles on a typed value. */
+/** Both values side by side as two choices; the keyboard reaches Yours first, and Edit settles on a typed value. */
 export const ChangedOnGitHub: Story = {
   play: async ({ args, canvasElement }) => {
     const group = within(canvasElement).getByRole('group', { name: 'Hero title on Hero, from GitHub' });
-    await expect(group).toHaveTextContent('Your value: Spring sale');
-    await expect(group).toHaveTextContent("Ben's value: Summer sale");
+    await expect(within(group).getByRole('radio', { name: 'Yours' })).toHaveAccessibleDescription('Spring sale');
+    await expect(within(group).getByRole('radio', { name: 'Ben' })).toHaveAccessibleDescription('Summer sale');
     const buttons = within(group).getAllByRole('button');
-    await expect(buttons.map((button) => button.textContent)).toEqual(['Keep mine', "Use Ben's", 'Edit']);
+    await expect(buttons.map((button) => button.textContent)).toEqual(['Save choice', 'Edit']);
+    await expect(within(group).getByRole('button', { name: 'Save choice' })).toBeDisabled();
 
     await userEvent.tab();
-    await expect(within(group).getByRole('button', { name: 'Keep mine' })).toHaveFocus();
+    await expect(within(group).getByRole('radio', { name: 'Yours' })).toHaveFocus();
+    await userEvent.keyboard(' ');
+    await expect(args.onPick).not.toHaveBeenCalled();
+    await userEvent.tab();
+    await expect(within(group).getByRole('button', { name: 'Save choice' })).toHaveFocus();
     await userEvent.keyboard('{Enter}');
     await expect(args.onPick).toHaveBeenCalledWith('mine');
 
@@ -55,8 +62,8 @@ export const NoAuthor: Story = {
   args: { theirsBy: undefined },
   play: async ({ canvasElement }) => {
     const group = within(canvasElement).getByRole('group', { name: 'Hero title on Hero, from GitHub' });
-    await expect(within(group).getByRole('button', { name: 'Use theirs' })).toBeVisible();
-    await expect(group).toHaveTextContent('Their value: Summer sale');
+    await expect(within(group).getByRole('radio', { name: 'GitHub' })).toBeVisible();
+    await expect(within(group).getByRole('radio', { name: 'GitHub' })).toHaveAccessibleDescription('Summer sale');
   },
 };
 
@@ -86,7 +93,8 @@ export const ObjectValues: Story = {
     ).toEqual([['Buy now · /buy'], ['Buy · /shop', 'Learn more · /about']]);
     await expect(group).not.toHaveTextContent('{');
     await expect(within(group).queryByRole('button', { name: 'Edit' })).toBeNull();
-    await expect(within(group).getAllByRole('button')).toHaveLength(2);
+    await expect(within(group).getAllByRole('button')).toHaveLength(1);
+    await expect(within(group).getAllByRole('radio')).toHaveLength(2);
   },
 };
 
@@ -95,8 +103,8 @@ export const EmptyValues: Story = {
   args: { conflict: { anchor: 'content[id=hero-1].props.title', base: 'Sale', ours: '', theirs: { a: null } } },
   play: async ({ canvasElement }) => {
     const group = within(canvasElement).getByRole('group', { name: 'Hero title on Hero, from GitHub' });
-    await expect(group).toHaveTextContent('Your value: (empty)');
-    await expect(group).toHaveTextContent("Ben's value: (empty)");
+    await expect(within(group).getByRole('radio', { name: 'Yours' })).toHaveAccessibleDescription('(empty)');
+    await expect(within(group).getByRole('radio', { name: 'Ben' })).toHaveAccessibleDescription('(empty)');
   },
 };
 
@@ -110,6 +118,7 @@ export const AskYourDeveloper: Story = {
     const group = within(canvasElement).getByRole('group', { name: 'assets/video.mp4, from GitHub' });
     await expect(group).toHaveTextContent('Ask your developer: this file needs a git setting before it can ship.');
     await expect(within(group).queryAllByRole('button')).toHaveLength(0);
+    await expect(within(group).queryAllByRole('radio')).toHaveLength(0);
   },
 };
 
@@ -119,9 +128,40 @@ export const Pending: Story = {
   play: async ({ args, canvasElement }) => {
     const group = within(canvasElement).getByRole('group', { name: 'Hero title on Hero, from GitHub' });
     await expect(group).toHaveAttribute('aria-busy', 'true');
-    const buttons = within(group).getAllByRole('button');
-    await expect(buttons.map((button) => button.matches(':disabled'))).toEqual([true, true, true]);
-    await userEvent.click(within(group).getByRole('button', { name: 'Keep mine' }));
+    // Save choice stays focusable while busy (`aria-disabled`), so a keyboard pick keeps its place; Edit is disabled.
+    await expect(within(group).getByRole('button', { name: 'Save choice' })).toHaveAttribute('aria-disabled', 'true');
+    await expect(within(group).getByRole('button', { name: 'Edit' })).toBeDisabled();
+    await expect(within(group).getByRole('radio', { name: 'Yours' })).toHaveAttribute('data-disabled');
+    await userEvent.click(within(group).getByRole('radio', { name: 'Yours' }));
+    await userEvent.click(within(group).getByRole('button', { name: 'Save choice' }));
     await expect(args.onPick).not.toHaveBeenCalled();
+  },
+};
+
+/** The picker as its list drives it: a pick waits on the save, so the picker turns busy. */
+function PendingOnPick(args: FieldConflictPickerProps) {
+  const [pending, setPending] = useState(false);
+  return (
+    <FieldConflictPicker
+      {...args}
+      pending={pending}
+      onPick={(choice) => {
+        args.onPick(choice);
+        setPending(true);
+      }}
+    />
+  );
+}
+
+/** While a typed value saves, Save value keeps focus and ignores click, Enter and Space. */
+export const SaveValueBusyIgnoresPresses: Story = {
+  render: (args) => <PendingOnPick {...args} />,
+  play: async ({ args, canvasElement }) => {
+    const group = within(canvasElement).getByRole('group', { name: 'Hero title on Hero, from GitHub' });
+    await userEvent.click(within(group).getByRole('button', { name: 'Edit' }));
+    const save = within(group).getByRole('button', { name: 'Save value' });
+    await userEvent.click(save);
+    await expect(args.onPick).toHaveBeenCalledTimes(1);
+    await expectBusyIgnoresPresses(save, () => args.onPick.mock.calls.length);
   },
 };

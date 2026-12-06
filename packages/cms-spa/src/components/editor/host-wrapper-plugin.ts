@@ -1,4 +1,4 @@
-import { codeBlockWrapperInfo$ } from '@conloca/mdx';
+import { codeBlockWrapperInfo$, useKeptMounted } from '@conloca/mdx';
 import {
   addEditorWrapper$,
   Cell,
@@ -35,8 +35,11 @@ import { type ComponentType, createElement, Fragment, type ReactElement, type Re
  *     a new host wrapper takes effect immediately without re-pushing.
  *
  * When the host wrapper is null (route still loading, host with no
- * content-root, fetch failed) the renderer passes children through
- * unchanged — the editor renders as if the plugin weren't installed.
+ * content-root, fetch failed) a box that draws nothing holds the
+ * contenteditable — the editor renders as if the plugin weren't installed.
+ * The wrapper usually arrives after the author can type, and its tag
+ * differs from the box's, so the contenteditable is kept mounted across
+ * the change (`useKeptMounted`) rather than rebuilt under the caret.
  */
 
 /** The host's content-root element shape as discovered from the live
@@ -55,19 +58,22 @@ const hostWrapperInfo$ = Cell<HostWrapperInfo | null>(null);
  * Stable wrapper component pushed into `addEditorWrapper$` exactly
  * once on plugin init. Reads the host wrapper info from the Cell and
  * renders the contenteditable inside a clone of the host's wrapper —
- * or passes through unchanged when there's nothing to mirror.
+ * or inside a box that draws nothing when there's nothing to mirror.
  */
 const HostWrapperRenderer: ComponentType<{ children: ReactNode }> = ({ children }): ReactElement => {
   const info = useCellValue(hostWrapperInfo$);
-  // Pass-through case: wrap in a Fragment so the return type stays
-  // `ReactElement` (matching MDXEditor's wrapper-component contract)
-  // even though semantically we're rendering children unchanged.
-  if (!info) return createElement(Fragment, null, children);
+  const [holder, kept] = useKeptMounted(children);
   // `createElement` accepts a string tag name and renders the matching
   // HTML element — same as writing `<article className="…">…</article>`
-  // when the tag is known at compile time. Lower-case names are valid
-  // HTML elements per JSX semantics.
-  return createElement(info.tagName, { className: info.className }, children);
+  // when the tag is known at compile time.
+  // shortcut: the wrapper's direct child is now the kept box (`display: contents`), so site rules that size or place
+  // the wrapper's children (`.wrapper > * { grid-column; max-width; margin-inline }`, full-bleed grids) no longer
+  // reach the editing area; upgrade when a site needs them, eg move with `Element.prototype.moveBefore` and drop the
+  // box, or copy those rules onto `.mdxeditor-root-contenteditable`.
+  const wrapper = info
+    ? createElement(info.tagName, { className: info.className, ref: holder })
+    : createElement('div', { ref: holder, style: { display: 'contents' } });
+  return createElement(Fragment, null, wrapper, kept);
 };
 
 /** Parameters the plugin accepts. `wrapper: null` means "no wrapping" —

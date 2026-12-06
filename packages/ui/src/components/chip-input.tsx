@@ -1,0 +1,85 @@
+import { type KeyboardEvent, useRef, useState } from 'react';
+import { X01Icon } from '../icons/index.js';
+import { Badge } from './badge.js';
+import { cn } from './cn.js';
+import { IconButton } from './icon-button.js';
+import { fieldClasses } from './input.js';
+
+/**
+ * A text field holding a list of short values as removable chips. Enter or comma adds the typed value (blank and
+ * repeated values are dropped), leaving the field adds it too, and Backspace in the empty field removes the last chip.
+ * `id` lets a `<label htmlFor>` name the field; `label` names it when there is no visible label.
+ */
+export function ChipInput({
+  values,
+  onValuesChange,
+  label,
+  placeholder,
+  id,
+}: {
+  values: string[];
+  onValuesChange: (values: string[]) => void;
+  label?: string;
+  placeholder?: string;
+  id?: string;
+}) {
+  const [text, setText] = useState('');
+  const field = useRef<HTMLInputElement>(null);
+
+  const add = () => {
+    const value = text.trim();
+    if (!value || values.includes(value)) return;
+    onValuesChange([...values, value]);
+    setText('');
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      add();
+    } else if (e.key === 'Backspace' && text === '' && values.length > 0) {
+      onValuesChange(values.slice(0, -1));
+    }
+  };
+
+  return (
+    <div
+      className={cn(
+        fieldClasses,
+        'flex h-auto min-h-[2.125rem] flex-wrap items-center gap-[4px] py-[6px] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus',
+      )}
+    >
+      {values.map((value, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: stored lists may repeat a value, so the position is part of the key
+        <Badge key={`${value}-${index}`} tone="accent" className="pr-0">
+          {value}
+          <IconButton
+            icon={X01Icon}
+            label={`Remove ${value}`}
+            size="sm"
+            className="size-[20px] [&_svg]:size-[12px]"
+            onClick={() => {
+              onValuesChange(values.filter((_, i) => i !== index));
+              // The button goes with its chip; keep the keyboard in the field.
+              field.current?.focus();
+            }}
+          />
+        </Badge>
+      ))}
+      <input
+        ref={field}
+        id={id}
+        type="text"
+        aria-label={label}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+        onBlur={add}
+        placeholder={values.length === 0 ? placeholder : undefined}
+        className="min-w-[120px] flex-1 bg-transparent outline-none placeholder-muted"
+      />
+    </div>
+  );
+}

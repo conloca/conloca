@@ -1,12 +1,12 @@
-import { AlertTriangle, X } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { type EditorFlushResult, flushOpenEditor } from '../../editor-flush.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { dropHeldDataValues } from '../../live/data-binding.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
 import { flushLive, useLiveStatus } from '../../live/use-live.js';
-import { Button, IconButton } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Button } from '../ui/index.js';
 
 interface UnsavedChangesDialogProps {
   pending?: boolean;
@@ -18,6 +18,8 @@ interface UnsavedChangesDialogProps {
   onCancel: () => void;
   /** The editor writes into the shared doc: there is no Save, and the guard only opens this for edits not synced yet. */
   live?: boolean;
+  /** The page or entry the prompt is about, named in its title. */
+  pageName?: string;
 }
 
 export function UnsavedChangesDialog(props: UnsavedChangesDialogProps) {
@@ -46,28 +48,29 @@ export function LiveLeaveGuard({ unsaved = false }: { unsaved?: boolean }) {
   );
 }
 
-function Frame({ title, onCancel, children }: { title: string; onCancel: () => void; children: ReactNode }) {
-  const titleId = useId();
+/** Open while mounted: the blocker mounts it. Escape, the backdrop and the close button keep editing (`onCancel`). */
+function Frame({
+  title,
+  onCancel,
+  keep,
+  actions,
+  children,
+}: {
+  title: string;
+  onCancel: () => void;
+  /** The keep-editing button, which has the focus as the prompt opens. */
+  keep: RefObject<HTMLButtonElement | null>;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="bg-overlay rounded-lg shadow-xl w-full max-w-md mx-4"
-      >
-        <div className="flex items-center justify-between p-4 border-b border-line">
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-yellow-05 dark:text-yellow-08" />
-            <h2 id={titleId} className="text-lg font-semibold text-foreground">
-              {title}
-            </h2>
-          </div>
-          <IconButton icon={X} ariaLabel="Close dialog" onClick={onCancel} variant="ghost" />
-        </div>
-        {children}
-      </div>
-    </div>
+    <Dialog.Root open onOpenChange={(open) => open || onCancel()}>
+      <Dialog.Content size="sm" initialFocus={keep}>
+        <Dialog.Header title={title} closeLabel="Close dialog" />
+        <Dialog.Body className="flex flex-col gap-2 text-sm leading-5">{children}</Dialog.Body>
+        <Dialog.Footer>{actions}</Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }
 
@@ -77,29 +80,42 @@ function SaveChangesDialog({
   onCancel,
   pending = false,
   backNavigation = false,
+  pageName,
 }: UnsavedChangesDialogProps) {
+  const keep = useRef<HTMLButtonElement>(null);
   return (
-    <Frame title={backNavigation ? 'Discard changes?' : 'Unsaved Changes'} onCancel={onCancel}>
-      <div className="p-4">
-        <p className="text-foreground">
-          {pending
-            ? 'Saving your changes. Please wait.'
-            : backNavigation
-              ? "By going back without saving, changes you've made will be discarded. Are you sure you don't want to save changes?"
-              : 'You have unsaved changes. What would you like to do?'}
-        </p>
-      </div>
-      <div className="flex justify-end gap-2 p-4 border-t border-line">
-        <Button variant="outline" size="sm" onClick={onCancel}>
-          {backNavigation ? 'Continue editing' : 'Cancel'}
-        </Button>
-        <Button variant="destructive" size="sm" disabled={pending} onClick={onDiscard}>
-          {backNavigation ? 'Discard changes' : 'Discard Changes'}
-        </Button>
-        <Button variant="primary" size="sm" disabled={pending} onClick={onSave}>
-          {backNavigation ? 'Save and go back' : 'Save & Continue'}
-        </Button>
-      </div>
+    <Frame
+      title={pageName ? `Save changes to ${pageName}?` : 'Save changes?'}
+      onCancel={onCancel}
+      keep={keep}
+      actions={
+        <>
+          {/* The kit's link variant has no danger tone: a ghost button in the danger colour. */}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mr-auto text-danger not-disabled:not-aria-disabled:hover:bg-danger-subtle not-disabled:not-aria-disabled:hover:text-danger"
+            disabled={pending}
+            onClick={onDiscard}
+          >
+            Discard changes
+          </Button>
+          <Button ref={keep} variant="secondary" size="sm" onClick={onCancel}>
+            Stay
+          </Button>
+          <Button variant="primary" size="sm" disabled={pending} focusableWhenDisabled={pending} onClick={onSave}>
+            {backNavigation ? 'Save and go back' : 'Save and leave'}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-foreground">
+        {pending
+          ? 'Saving your changes. Please wait.'
+          : backNavigation
+            ? "By going back without saving, changes you've made will be discarded. Are you sure you don't want to save changes?"
+            : 'You have unsaved changes.'}
+      </p>
     </Frame>
   );
 }
@@ -167,27 +183,32 @@ function UnsyncedChangesDialog({ onDiscard, onCancel }: UnsavedChangesDialogProp
     onCancel();
   };
 
+  const keep = useRef<HTMLButtonElement>(null);
   return (
-    <Frame title="Changes not synced yet" onCancel={stay}>
-      <div className="p-4 space-y-2">
-        <p className="text-foreground">Some edits haven't reached the server and can't be kept on this device.</p>
-        {failure && (
-          <p role="alert" className="text-sm text-red-04 dark:text-red-08">
-            {failure}
-          </p>
-        )}
-      </div>
-      <div className="flex justify-end gap-2 p-4 border-t border-line">
-        <Button variant="outline" size="sm" onClick={stay}>
-          Stay
-        </Button>
-        <Button variant="destructive" size="sm" onClick={leaveAnyway}>
-          Leave anyway
-        </Button>
-        <Button variant="primary" size="sm" disabled={syncing} onClick={() => void sync(true)}>
-          Sync and continue
-        </Button>
-      </div>
+    <Frame
+      title="Changes not synced yet"
+      onCancel={stay}
+      keep={keep}
+      actions={
+        <>
+          <Button ref={keep} variant="secondary" size="sm" onClick={stay}>
+            Stay
+          </Button>
+          <Button variant="danger" size="sm" onClick={leaveAnyway}>
+            Leave anyway
+          </Button>
+          <Button variant="primary" size="sm" disabled={syncing} onClick={() => void sync(true)}>
+            Sync and continue
+          </Button>
+        </>
+      }
+    >
+      <p className="text-foreground">Some edits haven't reached the server and can't be kept on this device.</p>
+      {failure && (
+        <p role="alert" className="text-danger">
+          {failure}
+        </p>
+      )}
     </Frame>
   );
 }

@@ -33,7 +33,7 @@ export const PreviewClosed: Story = {
     const canvas = within(canvasElement);
     const show = canvas.getByRole('button', { name: 'Show live preview' });
     await expect(show).toHaveAttribute('aria-pressed', 'false');
-    await expect(show).toHaveAttribute('title', 'Show live preview');
+    await expect(canvas.getByText('Show live preview')).toHaveAttribute('data-slot', 'tooltip');
 
     await userEvent.click(show);
     const hide = canvas.getByRole('button', { name: 'Hide live preview' });

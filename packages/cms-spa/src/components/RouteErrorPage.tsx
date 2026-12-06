@@ -1,7 +1,7 @@
-import { AlertCircle } from 'lucide-react';
+import { Button, buttonClasses, CodeBlock, Disclosure, EmptyState } from '@conloca/ui';
+import { useEffect } from 'react';
 import { isRouteErrorResponse, Link, useRouteError } from 'react-router-dom';
-import { cn } from '../utils/cn.js';
-import { Button } from './ui/Button.js';
+import { reportNoPage } from '../editor-chrome.js';
 
 /**
  * A short, copyable cause for the details block. A thrown non-Error value is
@@ -35,40 +35,39 @@ function describeRouteError(error: unknown): string {
 export function RouteErrorPage() {
   const error = useRouteError();
   const notFound = isRouteErrorResponse(error) && error.status === 404;
+  // No page editor follows, so an embedding shell's toolbar holds no places for its actions.
+  useEffect(reportNoPage, []);
 
   return (
     <div className="flex h-full min-h-[400px] items-center justify-center bg-page p-6">
-      <div className="max-w-md text-center">
-        <AlertCircle className="mx-auto mb-4 h-12 w-12 text-red-04 dark:text-red-08" />
-        <h1 className="mb-2 text-xl font-semibold text-grey-01 dark:text-grey-12">
-          {notFound ? 'Page not found' : 'Something went wrong'}
-        </h1>
-        <p className="mb-4 text-grey-04 dark:text-grey-07">
-          {notFound
-            ? 'This address does not match any screen in the CMS.'
-            : 'The CMS could not show this screen. Reloading usually fixes it; changes you had not saved on this screen may be lost.'}
-        </p>
+      <div className="flex w-full max-w-[480px] flex-col gap-4">
+        <EmptyState
+          eyebrow="ERROR"
+          tone="danger"
+          title={notFound ? 'Page not found' : 'Something went wrong'}
+          description={
+            notFound
+              ? 'This address does not match any screen in the CMS.'
+              : 'The CMS could not show this screen. Reloading usually fixes it; changes you had not saved on this screen may be lost.'
+          }
+          actions={
+            <>
+              <Link to="/" className={buttonClasses()}>
+                Back to dashboard
+              </Link>
+              {!notFound && (
+                <Button variant="secondary" onClick={() => window.location.reload()}>
+                  Reload
+                </Button>
+              )}
+            </>
+          }
+        />
         {!notFound && (
-          <details className="mb-4 text-left text-sm text-grey-04 dark:text-grey-07">
-            <summary className="cursor-pointer text-center">Error details</summary>
-            <pre className="mt-2 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-panel p-3 text-xs">
-              {describeRouteError(error)}
-            </pre>
-          </details>
+          <Disclosure summary="Error details">
+            <CodeBlock>{describeRouteError(error)}</CodeBlock>
+          </Disclosure>
         )}
-        <div className="flex items-center justify-center gap-2">
-          {!notFound && <Button onClick={() => window.location.reload()}>Reload</Button>}
-          <Link
-            to="/"
-            className={cn(
-              'inline-flex items-center justify-center rounded-md px-4 py-2 transition-colors',
-              'border border-line bg-panel text-grey-04 hover:bg-hover hover:text-grey-01',
-              'dark:text-grey-07 dark:hover:text-grey-12',
-            )}
-          >
-            Back to dashboard
-          </Link>
-        </div>
       </div>
     </div>
   );

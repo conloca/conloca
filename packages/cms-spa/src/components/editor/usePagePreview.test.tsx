@@ -70,6 +70,13 @@ function previewTab() {
   return { window: tab, close };
 }
 
+/** The control's reason, as its tooltip shows it on hover and keyboard focus; '' without one. */
+function reasonOf(button: HTMLElement): string {
+  return button.parentElement?.querySelector('[data-slot="tooltip"]')?.textContent ?? '';
+}
+/** Reads a toast's copy, not the same words in the control's own tooltip. */
+const TOAST_TEXT = { ignore: 'script, style, [data-slot="tooltip"]' };
+
 const NOT_DEPLOYED_MESSAGE = 'example.com does not serve draft preview.';
 const UNAVAILABLE_PREVIEW_RESULT: OpenPreviewResult = {
   ok: false,
@@ -202,11 +209,11 @@ describe('usePagePreview', () => {
     first.unmount();
     render(<PreviewControl />);
     fireEvent.click(screen.getByTestId('preview-button'));
-    expect(screen.getByTestId('preview-button').title).not.toContain('no preview server');
+    expect(reasonOf(screen.getByTestId('preview-button'))).not.toContain('no preview server');
     expect(screen.queryByText('Set up a preview server', { exact: false })).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: PREVIEW_CHECK_AGAIN }));
     await waitFor(() => expect(openPreview).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(message)).toBeTruthy();
+    expect(await screen.findByText(message, TOAST_TEXT)).toBeTruthy();
   });
 
   test('a replaced provider cannot retain the previous provider refusal reason', async () => {
@@ -233,16 +240,16 @@ describe('usePagePreview', () => {
         configureUI({ previewTab: 'parent', previewCapability: 'unavailable', openPreview: replacement }),
       );
       expect(dismissed).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('preview-button').title).toBe(PREVIEW_UNAVAILABLE_DETAIL);
+      expect(reasonOf(screen.getByTestId('preview-button'))).toBe(PREVIEW_UNAVAILABLE_DETAIL);
       fireEvent.click(screen.getByTestId('preview-button'));
       const explanation = await screen.findByText(`${PREVIEW_UNAVAILABLE_DETAIL} ${PREVIEW_UNAVAILABLE_NEXT_STEP}`);
       // Sonner schedules dismissal asynchronously; target the current provider's explanation.
       const currentToast = explanation.closest('[data-sonner-toast]');
       if (!(currentToast instanceof HTMLElement)) throw new Error('The current refusal has no toast');
       fireEvent.click(within(currentToast).getByRole('button', { name: PREVIEW_CHECK_AGAIN }));
-      expect(await screen.findByText(upgrade)).toBeTruthy();
+      expect(await screen.findByText(upgrade, TOAST_TEXT)).toBeTruthy();
       expect(replacement).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('preview-button').title).toBe(upgrade);
+      expect(reasonOf(screen.getByTestId('preview-button'))).toBe(upgrade);
     } finally {
       dismissed.mockRestore();
     }
@@ -424,11 +431,12 @@ describe('usePagePreview', () => {
     render(<PreviewControl />);
     const button = screen.getByTestId('preview-button');
     expect(button.getAttribute('aria-disabled')).toBe('true');
-    expect(button.getAttribute('title')).toBe(PREVIEW_UNAVAILABLE_DETAIL);
+    expect(reasonOf(button)).toBe(PREVIEW_UNAVAILABLE_DETAIL);
 
     act(() => setPreviewCapability('available'));
 
     expect(button.getAttribute('aria-disabled')).toBe('false');
+    expect(reasonOf(button)).toBe('');
     expect(button.getAttribute('aria-label')).toBe('Preview');
   });
 
@@ -499,7 +507,7 @@ describe('usePagePreview', () => {
       fireEvent.click(button);
 
       expect(await screen.findByText(PREVIEW_UNAVAILABLE_TITLE)).toBeTruthy();
-      expect(await screen.findByText(NOT_DEPLOYED_MESSAGE)).toBeTruthy();
+      expect(await screen.findByText(NOT_DEPLOYED_MESSAGE, TOAST_TEXT)).toBeTruthy();
       await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'));
       expect(openPreview).toHaveBeenCalledTimes(1);
 

@@ -2,12 +2,15 @@ import type { FieldConflict } from '@conloca/content-api';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import React, { useState } from 'react';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
 import '../../main.css';
 import type { PageMetadata } from '../../types.js';
 import { pageSettingsSaveError } from '../../utils/pageMetadata.js';
 import { PageMetadataDialog } from './PageMetadataDialog.js';
 
 let finishWrite: (() => void) | undefined;
+/** Writes the dialog started, across the story. */
+let writes = 0;
 const savedPage: PageMetadata = {
   title: 'Saved article',
   pathname: '/article',
@@ -24,6 +27,7 @@ function SaveHarness({ reject = false }: { reject?: boolean }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState('No write submitted');
   const save = async (metadata: PageMetadata) => {
+    writes += 1;
     setStatus(`Pending write: ${metadata.title}`);
     await new Promise<void>((resolve) => {
       finishWrite = resolve;
@@ -154,5 +158,18 @@ export const ClashReloadsField: StoryObj<typeof ClashHarness> = {
     await userEvent.click(view.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(args.onSave).toHaveBeenCalledTimes(2));
     await expect(args.onSave).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Pricing for teams' }));
+  },
+};
+
+/** While the settings save, Save keeps focus and ignores click, Enter and Space, and its form does not submit. */
+export const SavingIgnoresPresses: Story = {
+  beforeEach: () => {
+    writes = 0;
+  },
+  play: async ({ canvasElement }) => {
+    const view = await startWrite(canvasElement);
+    await expect(writes).toBe(1);
+    await expectBusyIgnoresPresses(view.getByRole('button', { name: 'Saving…' }), () => writes);
+    await finish(view);
   },
 };

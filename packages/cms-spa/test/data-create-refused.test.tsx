@@ -11,7 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
 import { ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
-import { cleanup, fireEvent, screen, waitForElementToBeRemoved } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitForElementToBeRemoved, within } from '@testing-library/react';
 import { DataList } from '../src/components/pages/DataList.js';
 import { bioFields } from './fixtures/typia/host-schemas.js';
 import { API_ROUTES, mockAPIError, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
@@ -110,7 +110,8 @@ describe('a new data entry whose title has no letters a–z or digits', () => {
     await createAuthorTitled('照片');
     const submit = screen.getByTestId('create-data-submit') as HTMLButtonElement;
 
-    expect(submit.disabled).toBe(true);
+    // Busy but focusable (`aria-disabled`), so a keyboard Save keeps its place.
+    expect(submit.getAttribute('aria-disabled')).toBe('true');
     expect(submit.textContent).toBe('Creating...');
     fireEvent.click(submit);
     answerListing();
@@ -180,7 +181,7 @@ describe('a new data entry whose title has no letters a–z or digits', () => {
     await createAuthorTitled('照片');
     await saveNewEntry();
 
-    // The technical details under the message repeat the error's text.
-    expect(await screen.findByText(refusal, { selector: 'p' })).toBeDefined();
+    // Shown in the editor's dialog as the content client said it, with no note about the name.
+    expect((await within(screen.getByTestId('edit-data-dialog')).findByRole('alert')).textContent).toBe(refusal);
   });
 });

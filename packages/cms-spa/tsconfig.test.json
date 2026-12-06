@@ -6,7 +6,7 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "jsx": "react-jsx",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "ES2023.Array", "DOM", "DOM.Iterable"],
     "composite": false,
     "declaration": false,
     "declarationMap": false,
@@ -39,6 +39,7 @@
     {
       "path": "../mdx/tsconfig.lib.json"
     },
-    { "path": "../content-api/tsconfig.lib.json" }
+    { "path": "../content-api/tsconfig.lib.json" },
+    { "path": "../ui/tsconfig.lib.json" }
   ]
 }

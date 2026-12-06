@@ -1,18 +1,18 @@
 import { contentEtag, getContentAPIClient, useDeleteContent, useSitePages } from '@conloca/content-api-client';
+import { Alert01Icon, Plus01Icon } from '@conloca/ui';
 import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, Loader2, Plus, Search } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageNote } from '../../draft-tools.js';
 import { useErrorModal, usePageConversion, useSiteBaseUrl } from '../../hooks/index.js';
 import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
-import { contentFailureMessage, isStaleWrite } from '../../utils/content-failure.js';
 import { CreatePageFlow } from '../dialogs/CreatePageFlow.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
+import { type DialogFailure, resultFailure, staleWriteFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { MakePagesEditableDialog } from '../dialogs/MakePagesEditableDialog.js';
-import { Button } from '../ui/index.js';
+import { Button, ConlocaSegmentedControl, SearchInput, Select } from '../ui/index.js';
 import { NoPagesYet } from './NoPagesYet.js';
-import { NoPagesShown, PageTable } from './PageTable.js';
+import { NoPagesShown, PageTable, PageTableSkeleton } from './PageTable.js';
 import {
   filterAndSortPages,
   filterableLocales,
@@ -66,6 +66,15 @@ const deleteSnapshot = async (
   return contentEtag(Object.fromEntries(listedLocales.map((locale) => [locale, fresh.locales[locale]?.etag ?? ''])));
 };
 
+/** Wide enough for the header to hold the conversion offer beside New page without wrapping onto another line. */
+const HEADER_HOLDS_OFFER = '(min-width: 40rem)';
+const subscribeToHeaderWidth = (onChange: () => void) => {
+  const query = window.matchMedia(HEADER_HOLDS_OFFER);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
+};
+const headerHoldsOffer = () => window.matchMedia(HEADER_HOLDS_OFFER).matches;
+
 interface PageListProps {
   selectedSite?: string;
   selectedLocale?: string;
@@ -84,6 +93,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
     pageId: string;
     pageTitle: string;
     etags: Record<string, string>;
+    failure?: DialogFailure;
   }>({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
   // The listed modification times of the page in the dialog; they vouch for its deferred ('') etags.
   const deleteModified = useRef<Record<string, string>>({});
@@ -91,7 +101,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   const deleteAttempt = useRef(0);
   const [deleteReading, setDeleteReading] = useState(false);
 
-  const { showError, showStaleWriteError, errorModalProps } = useErrorModal();
+  const { showError, errorModalProps } = useErrorModal();
   const { buildUrl } = useSiteBaseUrl();
 
   const deleteContent = useDeleteContent();
@@ -112,57 +122,40 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   const currentSite = selectedSite || 'default';
 
   // Fetch pages for the current site
-  const { data, isLoading, error } = useSitePages(currentSite, selectedLocale === 'all' ? undefined : selectedLocale);
+  const {
+    data,
+    isLoading,
+    error: listError,
+    refetch,
+  } = useSitePages(currentSite, selectedLocale === 'all' ? undefined : selectedLocale);
+  // A failed refresh keeps the pages already shown.
+  const loadFailure = data ? null : listError;
   const conversion = usePageConversion(data?.items ?? []);
+  const offerInHeader = useSyncExternalStore(subscribeToHeaderWidth, headerHoldsOffer);
   const pageNotes = usePageNotes();
 
   // Transform entries into Page objects
   const pages = useMemo<ListedPage[]>(() => groupPagesById(data?.items ?? [], selectedLocale), [data, selectedLocale]);
 
-  // Get all unique locales
-  const availableLocales = useMemo(() => filterableLocales(pages), [pages]);
+  // Get all unique locales. A locale switch loads a new listing; the filter keeps the last known locales meanwhile,
+  // so the control the author just used stays mounted and keeps focus. Before the first listing (and after a failed
+  // one) the site's configured locales stand in, so the filter and the Locales column are in place while it loads.
+  const listedLocales = useMemo(() => filterableLocales(pages), [pages]);
+  const [knownLocales, setKnownLocales] = useState(() => ['all', ...(getUIConfig().locales?.list ?? [])]);
+  const noListing = isLoading || Boolean(loadFailure);
+  if (!noListing && knownLocales !== listedLocales) setKnownLocales(listedLocales);
+  const availableLocales = noListing ? knownLocales : listedLocales;
 
   // Single-locale sites don't need the locale filter or column. availableLocales
   // always contains the synthetic 'all' entry, so >2 means more than one real locale.
   const isMultiLocale = availableLocales.length > 2;
+  const emptyStateShows = !noListing && pages.length === 0;
 
   // Filter pages by locale, search, status, and sort
   const filteredPages = useMemo(
     () => filterAndSortPages(pages, selectedLocale, searchQuery, statusFilter, sortBy, sortOrder),
     [pages, selectedLocale, searchQuery, statusFilter, sortBy, sortOrder],
   );
-
-  // Loading state
-  if (isLoading) {
-    return (
-      <div className="p-6 flex items-center justify-center min-h-[400px]">
-        <div className="text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-azure-04 dark:text-azure-08 mx-auto mb-4" />
-          <p className="text-grey-04 dark:text-grey-07">Loading pages...</p>
-        </div>
-      </div>
-    );
-  }
-
-  // Error state
-  if (error) {
-    return (
-      <div className="p-6 flex items-center justify-center min-h-[400px]" data-testid="page-list-error">
-        <div className="text-center max-w-md">
-          <AlertCircle className="h-12 w-12 text-red-04 dark:text-red-08 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-2">Failed to load pages</h2>
-          <p className="text-grey-04 dark:text-grey-07 mb-4">{error.message}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   const handleNewPage = () => {
     setShowCreateDialog(true);
@@ -205,8 +198,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
       });
       if (attempt !== deleteAttempt.current) return;
       if (etag === null) {
-        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
-        showStaleWriteError();
+        setDeleteDialog((dialog) => ({ ...dialog, failure: staleWriteFailure }));
         return;
       }
       const result = await deleteContent.mutateAsync({
@@ -218,38 +210,41 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
       if (result.success) {
         setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
       } else {
-        // Handle delete failure
-        const errorMessage = contentFailureMessage(result, 'Failed to delete page');
-        console.error('Delete failed:', errorMessage);
-        setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
-        if (isStaleWrite(result)) {
-          showStaleWriteError(result.error);
-        } else {
-          showError(errorMessage, result.error);
-        }
+        setDeleteDialog((dialog) => ({ ...dialog, failure: resultFailure(result, 'Failed to delete page') }));
       }
     } catch (error) {
       if (attempt !== deleteAttempt.current) return;
       console.error('Failed to delete page:', error);
-      setDeleteDialog({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
-      showError('Failed to delete page. Please try again.', error);
+      const failure = thrownFailure(error, 'Failed to delete page. Please try again.');
+      setDeleteDialog((dialog) => ({ ...dialog, failure }));
     }
   };
+
+  // The offer depends on the listing, so it arrives after it. On a narrow screen it would wrap the header onto another
+  // line and push the whole list down, so there it follows the list instead.
+  const convertButton = pages.length > 0 && conversion && (
+    <Button variant="secondary" onClick={() => setShowConvertDialog(true)} className="whitespace-nowrap">
+      Make an existing page editable
+    </Button>
+  );
 
   return (
     <div className="p-6">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 mb-6 flex-wrap">
-        <h1 className="text-2xl font-semibold text-grey-01 dark:text-grey-12">Pages</h1>
+        <h1 className="text-2xl leading-8 font-semibold text-foreground">Pages</h1>
         <div className="flex items-center gap-2 flex-wrap">
-          {pages.length > 0 && conversion && (
-            <Button variant="outline" onClick={() => setShowConvertDialog(true)} className="whitespace-nowrap">
-              Make an existing page editable
-            </Button>
-          )}
-          <Button onClick={handleNewPage} className="gap-2 whitespace-nowrap" data-testid="new-page-button">
-            <Plus className="h-4 w-4" />
-            New Page
+          {offerInHeader && convertButton}
+          {/* The empty state's own New page (and its test id) stands in for this one; `invisible` keeps its room, so
+              the header does not move. */}
+          <Button
+            size="md"
+            onClick={handleNewPage}
+            className={emptyStateShows ? 'invisible' : undefined}
+            data-testid={emptyStateShows ? undefined : 'new-page-button'}
+          >
+            <Plus01Icon />
+            New page
           </Button>
         </div>
       </div>
@@ -257,36 +252,44 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
       {/* Search & Filter Toolbar */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3 mb-4">
         {/* Search input — full width on mobile, capped on sm+ */}
-        <div className="relative w-full sm:flex-1 sm:max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-grey-05 dark:text-grey-06" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search pages..."
-            className="w-full pl-9 pr-3 py-2 border border-line rounded-md bg-panel dark:text-grey-12 text-sm focus:outline-none focus:ring-2 focus:ring-azure-04"
+        <SearchInput
+          size="sm"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onClear={() => setSearchQuery('')}
+          placeholder="Search pages..."
+          aria-label="Search pages"
+          // The minimum keeps room to type: past it the filters move to the next line instead.
+          className="sm:min-w-48 sm:flex-1 sm:max-w-sm"
+        />
+
+        {/* Status filter. Four options, longer with configured labels: one row that the wrapper scrolls on a phone,
+            and its padding leaves room for the focus ring a scrolling box would otherwise clip. */}
+        <div className="max-w-full overflow-x-auto p-1">
+          <ConlocaSegmentedControl
+            size="sm"
+            className="flex-nowrap"
+            aria-label="Status"
+            value={statusFilter}
+            onValueChange={(value) => {
+              if (value === 'all' || value === 'published' || value === 'draft' || value === 'scheduled') {
+                setStatusFilter(value);
+              }
+            }}
+            options={[
+              { label: 'All', value: 'all' },
+              { label: pageStatusLabel('published', 'Published'), value: 'published' },
+              { label: pageStatusLabel('draft', 'Draft'), value: 'draft' },
+              { label: pageStatusLabel('scheduled', 'Scheduled'), value: 'scheduled' },
+            ]}
           />
         </div>
 
-        {/* Status filter */}
-        <select
-          value={statusFilter}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (value === 'all' || value === 'published' || value === 'draft' || value === 'scheduled') {
-              setStatusFilter(value);
-            }
-          }}
-          className="px-3 py-2 border border-line rounded-md bg-panel dark:text-grey-12 text-sm hover:bg-hover transition-colors"
-        >
-          <option value="all">All Status</option>
-          <option value="published">{pageStatusLabel('published', 'Published')}</option>
-          <option value="draft">{pageStatusLabel('draft', 'Draft')}</option>
-          <option value="scheduled">{pageStatusLabel('scheduled', 'Scheduled')}</option>
-        </select>
-
         {/* Sort */}
-        <select
+        <Select
+          size="sm"
+          aria-label="Sort pages"
+          className="w-auto"
           value={`${sortBy}-${sortOrder}`}
           onChange={(e) => {
             const [field, order] = e.target.value.split('-');
@@ -298,7 +301,6 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
               setSortOrder(order);
             }
           }}
-          className="px-3 py-2 border border-line rounded-md bg-panel dark:text-grey-12 text-sm hover:bg-hover transition-colors"
         >
           <option value="modified-desc">Newest first</option>
           <option value="modified-asc">Oldest first</option>
@@ -306,42 +308,60 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
           <option value="title-desc">Title Z-A</option>
           <option value="path-asc">Path A-Z</option>
           <option value="path-desc">Path Z-A</option>
-        </select>
+        </Select>
 
         {/* Locale filter — hidden on single-locale sites (no-op control) */}
         {isMultiLocale && (
-          <select
+          <Select
+            size="sm"
+            className="w-auto"
             value={selectedLocale}
             onChange={(e) => setSelectedLocale(e.target.value)}
-            className="px-3 py-2 border border-line rounded-md bg-panel dark:text-grey-12 text-sm hover:bg-hover transition-colors"
+            aria-label="Locale"
             data-testid="locale-selector"
           >
             {availableLocales.map((locale) => (
               <option key={locale} value={locale}>
-                {locale === 'all' ? 'All Locales' : locale}
+                {locale === 'all' ? 'All locales' : locale}
               </option>
             ))}
-          </select>
+          </Select>
         )}
       </div>
 
-      {/* Empty state */}
-      {pages.length === 0 ? (
+      {loadFailure ? (
+        <div className="flex min-h-[400px] items-center justify-center" data-testid="page-list-error">
+          <div className="max-w-md text-center">
+            <Alert01Icon className="mx-auto mb-4 h-12 w-12 text-red-04 dark:text-red-08" />
+            <h2 className="mb-2 text-xl font-semibold text-grey-01 dark:text-grey-12">Failed to load pages</h2>
+            <p className="mb-4 text-grey-04 dark:text-grey-07">{loadFailure.message}</p>
+            <Button onClick={() => refetch()}>Try again</Button>
+          </div>
+        </div>
+      ) : isLoading ? (
+        <PageTableSkeleton locales={availableLocales.filter((locale) => locale !== 'all')} />
+      ) : pages.length === 0 ? (
         <div className="flex items-center justify-center min-h-[50vh]">
           <NoPagesYet onCreatePage={handleNewPage} />
         </div>
-      ) : filteredPages.length === 0 ? (
-        <NoPagesShown selectedLocale={selectedLocale} filtered={Boolean(searchQuery) || statusFilter !== 'all'} />
       ) : (
-        <PageTable
-          pages={filteredPages}
-          selectedLocale={selectedLocale}
-          isMultiLocale={isMultiLocale}
-          onPreview={openLiveSite}
-          onDelete={handleDeletePage}
-          notesOf={(page) => notesOfPage(pageNotes, getUIConfig().siteId, page)}
-        />
+        // With no page shown the table keeps its headings, and says what the filters leave out under them.
+        <>
+          <PageTable
+            pages={filteredPages}
+            selectedLocale={selectedLocale}
+            isMultiLocale={isMultiLocale}
+            onPreview={openLiveSite}
+            onDelete={handleDeletePage}
+            notesOf={(page) => notesOfPage(pageNotes, getUIConfig().siteId, page)}
+          />
+          {filteredPages.length === 0 && (
+            <NoPagesShown selectedLocale={selectedLocale} search={searchQuery} status={statusFilter} />
+          )}
+        </>
       )}
+
+      {!offerInHeader && convertButton && <div className="mt-4">{convertButton}</div>}
 
       {/* Create Page Flow: the dialog plus its own create-error modal */}
       <CreatePageFlow open={showCreateDialog} onOpenChange={setShowCreateDialog} site={currentSite} />
@@ -360,6 +380,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
         itemName={deleteDialog.pageTitle}
         isDeleting={deleteContent.isPending}
         confirmDisabled={deleteReading}
+        failure={deleteDialog.failure}
       />
 
       {/* Error Modal */}

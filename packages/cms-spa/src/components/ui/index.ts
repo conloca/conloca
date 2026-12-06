@@ -3,16 +3,61 @@
 // subpath so consumers can import it without pulling the heavy main
 // barrel (which imports the MDX editor + sandpack-react), mirroring
 // the existing precedent for thin per-piece imports.
-export { ConlocaLogo } from '../ConlocaLogo.js';
-export type { BannerProps, BannerVariant } from './Banner.js';
-export { Banner } from './Banner.js';
-export { Button } from './Button.js';
-export { Card } from './Card.js';
-export { FieldError } from './FieldError.js';
-export { IconButton } from './IconButton.js';
-export { Input } from './Input.js';
+
+export type { BannerProps, BannerVariant } from '@conloca/ui';
+export {
+  AssetTile,
+  Avatar,
+  AvatarStack,
+  Badge,
+  Banner,
+  Breadcrumb,
+  Button,
+  buttonClasses,
+  Card,
+  Checkbox,
+  ChipInput,
+  ChoiceRow,
+  CodeBlock,
+  ConlocaLogo,
+  ConlocaSegmentedControl,
+  CopyField,
+  Count,
+  DiffView,
+  Disclosure,
+  DropZone,
+  EmptyState,
+  Field,
+  FloatingBar,
+  IconButton,
+  InlineCode,
+  Input,
+  List,
+  ListRow,
+  Progress,
+  Radio,
+  RadioGroup,
+  Repeater,
+  SearchInput,
+  Select,
+  Separator,
+  Skeleton,
+  SkeletonGroup,
+  Spinner,
+  StatusDot,
+  StepList,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+  TabPanel,
+  Tabs,
+  Textarea,
+  Tooltip,
+  Tree,
+  TreeItem,
+} from '@conloca/ui';
 export { SaveIndicator } from './SaveIndicator.js';
-export { Select } from './Select.js';
-export { Separator } from './Separator.js';
-export { Textarea } from './Textarea.js';
-export { Tooltip } from './Tooltip.js';

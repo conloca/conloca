@@ -1,7 +1,7 @@
-import { Loader2 } from 'lucide-react';
+import { Skeleton, SkeletonGroup } from '@conloca/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssetUsage } from '../../hooks/index.js';
-import { Button } from '../ui/index.js';
+import { Banner, Button, List, ListRow } from '../ui/index.js';
 
 type UsageState = 'pending' | 'error' | 'unused' | 'used';
 
@@ -29,27 +29,28 @@ export function AssetUsageList({ paths, onSettled }: AssetUsageListProps) {
   return (
     <div className="mb-4 text-sm">
       {shown.includes('pending') ? (
-        <p className="flex items-center gap-2 text-grey-04 dark:text-grey-07">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Checking which pages use this image…</span>
-        </p>
+        <SkeletonGroup label="Checking which pages use this image" className="flex flex-col gap-2">
+          {[0, 1, 2].map((line) => (
+            <Skeleton key={line} />
+          ))}
+        </SkeletonGroup>
       ) : shown.includes('error') ? (
         <div className="flex items-center gap-2">
           <p className="text-red-04 dark:text-red-08">Could not check which pages use this image.</p>
-          <Button variant="outline" size="sm" onClick={() => setRetry((count) => count + 1)}>
-            Retry
+          <Button variant="secondary" size="sm" onClick={() => setRetry((count) => count + 1)}>
+            Try again
           </Button>
         </div>
       ) : shown.includes('used') ? (
-        <p className="text-grey-01 dark:text-grey-12">
+        <Banner variant="warning" layout="inline">
           These pages use this image. Their links are not changed; they will show a broken image until you update them.
-        </p>
+        </Banner>
       ) : null}
-      <ul className="mt-2 space-y-1">
+      <List className="mt-2">
         {paths.map((path) => (
           <UsageRows key={path} path={path} retry={retry} onState={report} />
         ))}
-      </ul>
+      </List>
     </div>
   );
 }
@@ -66,7 +67,7 @@ function UsageRows({
   const { data, isError, refetch } = useAssetUsage(path);
   const state: UsageState = data ? (data.length > 0 ? 'used' : 'unused') : isError ? 'error' : 'pending';
   useEffect(() => onState(path, state), [path, state, onState]);
-  // Asked again once per Retry click, never on a re-render.
+  // Asked again once per Try again click, never on a re-render.
   const asked = useRef(retry);
   useEffect(() => {
     if (retry === asked.current) return;
@@ -74,11 +75,6 @@ function UsageRows({
     void refetch();
   }, [retry, refetch]);
   return (
-    data?.map((usage) => (
-      <li key={`${usage.page}-${usage.field}`} className="text-grey-01 dark:text-grey-12">
-        <span className="font-medium">{usage.page}</span>
-        <span className="text-grey-04 dark:text-grey-07"> – {usage.field}</span>
-      </li>
-    )) ?? null
+    data?.map((usage) => <ListRow key={`${usage.page}-${usage.field}`} title={usage.page} meta={usage.field} />) ?? null
   );
 }

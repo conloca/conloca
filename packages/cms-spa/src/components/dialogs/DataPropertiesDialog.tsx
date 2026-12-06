@@ -2,15 +2,20 @@ import type { DataEditable } from '@conloca/content-api-client';
 import { useEffect, useMemo, useState } from 'react';
 import { dataEditableFields } from '../../content-form-fields.js';
 import { ApplyClashError, withTheirs } from '../../utils/apply-clash.js';
+import * as Dialog from '../dialog.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Button } from '../ui/index.js';
+import { type DialogFailure, DialogFailureBanner } from './DialogFailure.js';
 
 interface DataPropertiesDialogProps {
   initialMeta: DataEditable;
   isPending: boolean;
   onClose: () => void;
-  /** Rejects with an {@link ApplyClashError} when the same fields changed meanwhile; the dialog loads theirs. */
-  onSave: (meta: DataEditable) => void | Promise<void>;
+  /**
+   * Resolves with the failure when nothing was saved, which the dialog shows. Rejects with an
+   * {@link ApplyClashError} when the same fields changed meanwhile; the dialog loads theirs.
+   */
+  onSave: (meta: DataEditable) => Promise<DialogFailure | undefined>;
 }
 
 export function DataPropertiesDialog({ initialMeta, isPending, onClose, onSave }: DataPropertiesDialogProps) {
@@ -26,7 +31,7 @@ export function DataPropertiesDialog({ initialMeta, isPending, onClose, onSave }
   );
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>(initialValues);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<DialogFailure | null>(null);
 
   // Reset form when initialMeta changes (e.g., different entry selected)
   useEffect(() => {
@@ -47,57 +52,41 @@ export function DataPropertiesDialog({ initialMeta, isPending, onClose, onSave }
 
     setSaveError(null);
     try {
-      await onSave(meta);
+      setSaveError((await onSave(meta)) ?? null);
     } catch (error) {
       // A clash loads the other value of each clashing field, so the next Save starts from it.
       if (error instanceof ApplyClashError) {
         setFormValues((values) => withTheirs(values, error.fields));
       }
-      setSaveError(error instanceof Error ? error.message : 'Saving failed. Try again.');
+      setSaveError({ message: error instanceof Error ? error.message : 'Saving failed. Try again.' });
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onClose();
-    }
-  };
-
-  const canSave = ((formValues.title as string) || '').trim().length > 0;
+  const canSave = typeof formValues.title === 'string' && formValues.title.trim().length > 0;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-      role="dialog"
-      onKeyDown={handleKeyDown}
-    >
-      <div className="bg-overlay rounded-lg p-6 w-full max-w-md" data-testid="properties-dialog">
-        <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-4">Edit Data Properties</h2>
-
-        <div className="mb-4">
+    <Dialog.Root open={true} onOpenChange={(open) => open || isPending || onClose()}>
+      <Dialog.Content size="sm" data-testid="properties-dialog">
+        <Dialog.Header title="Edit Data Properties" closeDisabled={isPending} />
+        <Dialog.Body className="flex flex-col gap-4">
           <SchemaForm fields={dataEditableFields} values={formValues} onChange={setFormValues} />
-        </div>
-
-        {saveError && (
-          <p role="alert" className="mb-4 text-sm text-red-04 dark:text-red-08">
-            {saveError}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={onClose} disabled={isPending}>
+          {saveError && <DialogFailureBanner failure={saveError} />}
+        </Dialog.Body>
+        <Dialog.Footer>
+          <Button variant="ghost" onClick={onClose} disabled={isPending}>
             Cancel
           </Button>
           <Button
             variant="primary"
             onClick={() => void handleSave()}
             disabled={!canSave || isPending}
+            focusableWhenDisabled={isPending}
             data-testid="save-properties-submit"
           >
             {isPending ? 'Saving...' : 'Save'}
           </Button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

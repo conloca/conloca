@@ -1,8 +1,8 @@
 import type { FieldConflict, JsonValue } from '@conloca/content-api';
+import { Button, ChoiceRow, RadioGroup } from '@conloca/ui';
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
 import { cn } from '../../utils/cn.js';
-import { Button } from '../ui/Button.js';
-import { Input } from '../ui/Input.js';
+import { Input } from '../ui/index.js';
 import type { ConflictLabel } from './conflict-label.js';
 
 /** What a person decided: keep their value, take the other one, or settle on a value they typed. */
@@ -19,7 +19,7 @@ export interface FieldConflictPickerProps {
   age?: string;
   /** A choice is being sent: every button is disabled until it settles. */
   pending?: boolean;
-  /** The field's block was removed: only `Keep mine` can settle it. */
+  /** The field's block was removed: only `Yours` can settle it. */
   mineOnly?: boolean;
   onPick: (choice: ConflictChoice) => void;
 }
@@ -71,7 +71,9 @@ export function FieldConflictPicker({
   const inputId = useId();
   const name = `${label.field}${label.component === null ? '' : ` on ${label.component}`}, ${sourceLabel}`;
   const theirs = conflict.theirs;
-  const theirsName = theirsBy === undefined ? 'Their value:' : `${theirsBy}'s value:`;
+  // The other side by its source ("from GitHub" reads "GitHub"), or by who wrote it.
+  const theirsTitle = theirsBy ?? sourceLabel.replace(/^from (.)/, (_, first: string) => first.toUpperCase());
+  const [choice, setChoice] = useState<'mine' | 'theirs' | null>(null);
 
   const closeEdit = () => {
     setDraft(null);
@@ -101,19 +103,27 @@ export function FieldConflictPicker({
         <p>Ask your developer: this file needs a git setting before it can ship.</p>
       ) : (
         <>
-          <div>
-            <span className={cn('font-medium')}>Your value:</span> <ConflictValue value={conflict.ours} />
-          </div>
-          <div>
-            <span className={cn('font-medium')}>{theirsName}</span> <ConflictValue value={theirs} />
-          </div>
+          {/* Side by side, so the two values read against each other; nothing settles before Save choice. */}
+          <RadioGroup
+            aria-label={`Value for ${label.field}`}
+            value={choice}
+            onValueChange={(value) => setChoice(value === 'theirs' ? 'theirs' : 'mine')}
+            disabled={pending}
+            className={cn('grid grid-cols-2 gap-2')}
+          >
+            <ChoiceRow value="mine" title="Yours" meta={<ConflictValue value={conflict.ours} />} />
+            <ChoiceRow value="theirs" title={theirsTitle} meta={<ConflictValue value={theirs} />} disabled={mineOnly} />
+          </RadioGroup>
           {draft === null ? (
             <div className={cn('flex flex-wrap gap-2')}>
-              <Button size="sm" variant="outline" disabled={pending} onClick={() => onPick('mine')}>
-                Keep mine
-              </Button>
-              <Button size="sm" variant="outline" disabled={pending || mineOnly} onClick={() => onPick('theirs')}>
-                {theirsBy === undefined ? 'Use theirs' : `Use ${theirsBy}'s`}
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pending || choice === null || (mineOnly && choice === 'theirs')}
+                focusableWhenDisabled={pending}
+                onClick={() => choice && onPick(choice)}
+              >
+                Save choice
               </Button>
               {typeof theirs === 'string' ? (
                 <Button
@@ -142,7 +152,12 @@ export function FieldConflictPicker({
                 onKeyDown={onEditKey}
               />
               <div className={cn('flex gap-2')}>
-                <Button size="sm" disabled={pending} onClick={() => onPick({ kind: 'value', value: draft })}>
+                <Button
+                  size="sm"
+                  disabled={pending}
+                  focusableWhenDisabled={pending}
+                  onClick={() => onPick({ kind: 'value', value: draft })}
+                >
                   Save value
                 </Button>
                 <Button size="sm" variant="ghost" disabled={pending} onClick={closeEdit}>

@@ -134,6 +134,13 @@ export interface UIConfig {
    */
   hideEditorSave?: boolean;
   /**
+   * When true, the embedding shell shows the page editor's header actions (Preview, locale, page settings, close,
+   * draft actions) in its own toolbar through `chrome.*` frame events, so the page editor renders no header of its
+   * own; its Save stays in a row above the canvas. Puck's Publish and the canvas theme toggle go, and the canvas
+   * follows the admin theme. The right panel shows only while a block is selected. Default false keeps the header.
+   */
+  embeddedChrome?: boolean;
+  /**
    * Bridge a host app installs to surface extra per-asset media
    * metadata (e.g. branch-vs-published scope) in cms-spa's media
    * surfaces. cms-spa's renderer-neutral `AssetEntry` does NOT

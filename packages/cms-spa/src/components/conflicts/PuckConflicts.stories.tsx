@@ -7,7 +7,7 @@ import '../../main.css';
 import { FieldsWithPageSettingsHint } from '../editor/page-setting-targets.js';
 import { DraftPageContext, PuckNoticeStrip } from './PuckConflicts.js';
 
-/** The Puck editor's panels: the strip counts and links; the selected block's fields panel holds its picker. */
+/** The Puck editor's panels: Review links each field; the selected block's fields panel holds its picker. */
 function PuckWithConflicts() {
   return (
     <WithQueries>
@@ -39,14 +39,20 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** The Review popover renders outside the story's canvas. */
+async function openLinks(canvasElement: HTMLElement) {
+  await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Review' }));
+  return within(document.body).findByRole('navigation', { name: 'Fields that need a decision' });
+}
+
 export const PickerOnSelectedBlock: Story = {
   beforeEach: setUp(fakeTools([[clash()]])),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const strip = await canvas.findByRole('navigation', { name: 'Fields that need a decision' });
-    await expect(within(strip).getByRole('status')).toHaveTextContent('1 field needs a decision');
-    await expect(within(strip).queryByRole('group')).toBeNull();
+    await expect(await canvas.findByText('1 field needs a decision')).toBeVisible();
     await expect(canvas.queryByRole('group', { name: /from GitHub/ })).toBeNull();
+    const strip = await openLinks(canvasElement);
+    await expect(within(strip).queryByRole('group')).toBeNull();
 
     await userEvent.click(within(strip).getByRole('button', { name: 'Hero title on Hero' }));
     const picker = await canvas.findByRole('group', { name: /Hero title on Hero, from GitHub/ });
@@ -65,11 +71,11 @@ export const PickerForPlaceAndPage: Story = {
   ),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const strip = await canvas.findByRole('navigation', { name: 'Fields that need a decision' });
     // Nothing selected: the page settings panel holds the whole-page picker, not the block's.
     await expect(await canvas.findByRole('group', { name: /the whole page, from GitHub/ })).toBeVisible();
     await expect(canvas.queryByRole('group', { name: /where Hero sits/ })).toBeNull();
 
+    const strip = await openLinks(canvasElement);
     await userEvent.click(within(strip).getByRole('button', { name: 'where Hero sits on Hero' }));
     await expect(await canvas.findByRole('group', { name: /where Hero sits on Hero, from GitHub/ })).toBeVisible();
     await expect(canvas.queryByRole('group', { name: /the whole page/ })).toBeNull();

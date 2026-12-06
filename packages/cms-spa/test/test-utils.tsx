@@ -7,7 +7,7 @@ import {
 } from '@conloca/content-api/node';
 import { API_ROUTES, ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { type RenderOptions, render } from '@testing-library/react';
+import { fireEvent, type RenderOptions, render } from '@testing-library/react';
 import { Hono } from 'hono';
 import type { ReactElement, ReactNode } from 'react';
 import { createMemoryRouter, createRoutesFromElements, MemoryRouter, RouterProvider } from 'react-router-dom';
@@ -27,6 +27,12 @@ const appCache = new Map<string, { testApi: InMemoryContentAPI; testFetch: typeo
 
 // Re-export API_ROUTES from content-api-client for convenience
 export { API_ROUTES };
+
+/** Picks a Base UI list option the way a mouse does: it commits only a click that started with a press on it. */
+export function pressOption(option: HTMLElement) {
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+}
 
 export function setupTestAPI(baseUrl = '/__cms/api', sitesConfig?: SitesConfig) {
   console.log(`[Test Setup] Setting up test API at ${baseUrl}`);

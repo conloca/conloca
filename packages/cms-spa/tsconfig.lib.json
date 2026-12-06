@@ -19,6 +19,7 @@
   "references": [
     { "path": "../content-api/tsconfig.lib.json" },
     { "path": "../mdx/tsconfig.lib.json" },
-    { "path": "../content-api-client/tsconfig.lib.json" }
+    { "path": "../content-api-client/tsconfig.lib.json" },
+    { "path": "../ui/tsconfig.lib.json" }
   ]
 }

@@ -10,6 +10,16 @@ import React from 'react';
 // Editor and host-style probe tests need browser-like iframe documents;
 // Happy DOM 21 disables iframe page loading by default.
 GlobalRegistrator.register({ settings: { enableIframePageLoading: true } });
+// Bun prints a failing matcher's element with every property, React's internals included: 100M+ characters and
+// seconds per failed try, so a retried wait times out on a busy runner. Print only the tag.
+Object.defineProperty(Node.prototype, Bun.inspect.custom, {
+  value(this: Node) {
+    return `<${this.nodeName.toLowerCase()}>`;
+  },
+});
+// Happy DOM runs no CSS transitions, yet a closing Base UI popup would still wait a frame for them before it unmounts,
+// and a poll that fails meanwhile makes Bun print the whole element graph. Base UI's own switch skips that wait.
+Object.assign(globalThis, { BASE_UI_ANIMATIONS_DISABLED: true });
 // jest-dom ships one CommonJS-shaped declaration for both conditions, so the
 // namespace carries a synthetic `default` that dist/matchers.mjs — the file Bun
 // loads — does not, and `expect.extend` rejects it as a matcher.
@@ -32,11 +42,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-// Mock Radix UI Portal to render inline for testing
-mock.module('@radix-ui/react-portal', () => ({
-  Portal: ({ children }: { children: React.ReactNode }) => children,
-}));
-
 // `@lexical/react/LexicalTypeaheadMenuPlugin` ships a `node` export
 // condition that does a top-level `await import(...)` to pick the
 // dev/prod bundle. Under Bun's test runner that path lands in a state
@@ -55,7 +60,7 @@ mock.module('@lexical/react/LexicalTypeaheadMenuPlugin', () => ({
   useBasicTypeaheadTriggerMatch: () => () => null,
 }));
 
-mock.module('@puckeditor/core', () => ({
+void mock.module('@puckeditor/core', () => ({
   Puck: ({
     data,
     metadata,
@@ -90,6 +95,9 @@ mock.module('@puckeditor/core', () => ({
       React.createElement('pre', { 'data-testid': 'mock-puck-data' }, JSON.stringify(data ?? {})),
       React.createElement('pre', { 'data-testid': 'mock-puck-metadata' }, JSON.stringify(metadata ?? {})),
     ),
+  // Only referenced by the editor's overrides; the mock editor renders neither.
+  ActionBar: {},
+  RichTextMenu: {},
   registerOverlayPortal: () => undefined,
   resolveAllData: async (data: unknown) => data,
   // The editor reads Puck's state through a selector hook; the mock editor has no blocks and nothing may be inserted.

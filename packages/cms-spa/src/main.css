@@ -83,6 +83,8 @@
    on tie-breaks and the probe acts as a fallback for elements the
    host's CSS doesn't reach. */
 @layer base, theme, components, utilities, cms-admin, conloca-host-defaults, conloca-host-preview;
+/* Conloca Inter and Conloca Roboto Mono: private family names, so they never replace a site's own `Inter Variable`. */
+@import "@conloca/ui/fonts.css";
 
 /* Puck's styles without their remote Inter @import: the editor sets its own font stack (--puck-font-family). */
 @import "@puckeditor/core/no-external.css" layer(cms-admin);
@@ -105,140 +107,8 @@
 @plugin "@tailwindcss/typography";
 @source ".";
 @source "../../mdx/src";
-
-@theme {
-  /* Puck's azure colors */
-  --color-azure-01: #00175d;
-  --color-azure-02: #002c77;
-  --color-azure-03: #014292;
-  --color-azure-04: #0158ad;
-  --color-azure-05: #3479be;
-  --color-azure-06: #6499cf;
-  --color-azure-07: #88b0da;
-  --color-azure-08: #abc7e5;
-  --color-azure-09: #cfdff0;
-  --color-azure-10: #e7eef7;
-  --color-azure-11: #f3f6fb;
-  --color-azure-12: #f7faff;
-
-  /* Puck's grey colors */
-  --color-grey-01: #181818;
-  --color-grey-02: #292929;
-  --color-grey-03: #404040;
-  --color-grey-04: #5a5a5a;
-  --color-grey-05: #767676;
-  --color-grey-06: #949494;
-  --color-grey-07: #ababab;
-  --color-grey-08: #c3c3c3;
-  --color-grey-09: #dcdcdc;
-  --color-grey-10: #efefef;
-  --color-grey-11: #f5f5f5;
-  --color-grey-12: #fafafa;
-
-  /* Also add other Puck colors for consistency */
-  --color-green-01: #002000;
-  --color-green-02: #043604;
-  --color-green-03: #084e08;
-  --color-green-04: #0c680c;
-  --color-green-05: #1d882f;
-  --color-green-06: #2faa53;
-  --color-green-07: #56c16f;
-  --color-green-08: #7dd78b;
-  --color-green-09: #b8e8bf;
-  --color-green-10: #ddf3e0;
-  --color-green-11: #eff8f0;
-  --color-green-12: #f3fcf4;
-
-  --color-red-01: #4c0000;
-  --color-red-02: #6a0a10;
-  --color-red-03: #8a1422;
-  --color-red-04: #ac1f35;
-  --color-red-05: #bf5366;
-  --color-red-06: #ce7e8e;
-  --color-red-07: #d99ca8;
-  --color-red-08: #e4b9c2;
-  --color-red-09: #efd7db;
-  --color-red-10: #f6eaec;
-  --color-red-11: #faf4f5;
-  --color-red-12: #fff9fa;
-
-  --color-yellow-01: #211000;
-  --color-yellow-02: #362700;
-  --color-yellow-03: #4c4000;
-  --color-yellow-04: #645a00;
-  --color-yellow-05: #877614;
-  --color-yellow-06: #ab9429;
-  --color-yellow-07: #bfac4e;
-  --color-yellow-08: #d4c474;
-  --color-yellow-09: #e6deb1;
-  --color-yellow-10: #f3efd9;
-  --color-yellow-11: #f9f7ed;
-  --color-yellow-12: #fcfaf0;
-}
-
-/* Semantic surface tokens — flip in .dark block below.
- * These are the only colors components should reach for when building
- * dialogs, panels, inputs, borders, and hover states. Raw grey-* palette
- * usage in new components creates dark-mode contrast bugs. */
-:root {
-  --color-page-bg: #fafafa; /* outermost page surface (behind panels) */
-  --color-overlay: #ffffff; /* dialog/modal surface */
-  --color-panel: #ffffff; /* input bg, outline-button bg, side panels */
-  --color-subtle: #f5f5f5; /* recessed footer wash, info callouts */
-  --color-line: #dcdcdc; /* borders and dividers */
-  --color-hover: #f5f5f5; /* hover bg for ghost buttons, menu items */
-  --color-selected: #efefef; /* selected item bg (eg highlighted menu item) */
-  --color-foreground: #181818; /* primary text on surfaces */
-  --color-muted: #5a5a5a; /* secondary/disabled text, captions */
-  --color-accent: #0158ad; /* brand-blue used by primary buttons + selection ring */
-  --color-accent-foreground: #ffffff; /* text on accent surfaces */
-}
-
-/* Semantic utilities — defined explicitly so they're guaranteed in the
- * generated CSS regardless of JIT scan state. Light/dark flip via the
- * :root vs .dark override of the tokens above. */
-@utility bg-page {
-  background-color: var(--color-page-bg);
-}
-@utility bg-overlay {
-  background-color: var(--color-overlay);
-}
-@utility bg-panel {
-  background-color: var(--color-panel);
-}
-@utility bg-subtle {
-  background-color: var(--color-subtle);
-}
-@utility bg-hover {
-  background-color: var(--color-hover);
-}
-@utility border-line {
-  /* !important needed because host site's Tailwind preflight in the
-   * conloca-host-preview layer ships `*, ::before, ::after { border-color:
-   * currentcolor }`. That layer sits above cms-admin in the cascade, so
-   * a normal `.border-line { border-color: ... }` rule loses — chrome's
-   * borders end up rendering as currentColor (typically white in dark
-   * mode, against a dark panel: invisible-ish but technically a bug).
-   * Important author beats normal author across layers, so this is the
-   * minimal hammer that pins chrome's border color regardless of which
-   * Tailwind preflight is loaded alongside us. */
-  border-color: var(--color-line) !important;
-}
-@utility bg-selected {
-  background-color: var(--color-selected);
-}
-@utility text-foreground {
-  color: var(--color-foreground);
-}
-@utility text-muted {
-  color: var(--color-muted);
-}
-@utility bg-accent {
-  background-color: var(--color-accent);
-}
-@utility text-accent-foreground {
-  color: var(--color-accent-foreground);
-}
+/* The kit's website components use a site theme's font name; the editor never draws them, so it never generates it. */
+@source not inline("font-[family-name:Inter_Variable]");
 
 /* A scroll box whose scrollbar always shows. macOS overlay scrollbars appear only while scrolling, so a menu cut
  * off at its last visible entry gave no sign that more entries sit below. */
@@ -247,7 +117,7 @@
     width: 10px;
   }
   &::-webkit-scrollbar-thumb {
-    background-color: var(--color-line);
+    background-color: var(--conloca-ds-role-line);
     background-clip: content-box;
     border: 2px solid transparent;
     border-radius: 9999px;
@@ -264,60 +134,20 @@
   }
 }
 
-/* Drawer + overlay animations (used by Radix Dialog wrappers) */
-@keyframes drawer-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes drawer-fade-out {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-@keyframes drawer-slide-in-left {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-@keyframes drawer-slide-out-left {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(-100%);
-  }
-}
-.animate-fade-in {
-  animation: drawer-fade-in 0.2s ease-out;
-}
-.animate-fade-out {
-  animation: drawer-fade-out 0.2s ease-out;
-}
-.animate-slide-in-left {
-  animation: drawer-slide-in-left 0.2s ease-out;
-}
-.animate-slide-out-left {
-  animation: drawer-slide-out-left 0.2s ease-out;
-}
-
-/* Global placeholder text colors — avoid touching every input site */
+/* Global placeholder text colour, the placeholder role (4.5:1 on panels) — avoid touching every input site */
 input::placeholder,
 textarea::placeholder {
-  color: var(--color-grey-06);
+  color: var(--conloca-ds-role-placeholder);
 }
-.dark input::placeholder,
-.dark textarea::placeholder {
-  color: var(--color-grey-05);
+
+/* Native radios, checkboxes, ranges and progress bars in the primary role, not the browser's blue. Set per element
+ * (accent-color inherits a resolved colour, which would freeze the light value under `.dark`) and in `base`, beside
+ * preflight, so utilities and a site's own accent-color still win. */
+@layer base {
+  input,
+  progress {
+    accent-color: var(--conloca-ds-role-primary);
+  }
 }
 
 html,
@@ -329,8 +159,8 @@ body {
 }
 
 :root {
-  --puck-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", sans-serif;
-  --puck-font-family-monospaced: "SF Mono", "Cascadia Code", "Fira Code", Consolas, "DejaVu Sans Mono", monospace;
+  --puck-font-family: var(--conloca-ds-font-sans);
+  --puck-font-family-monospaced: var(--conloca-ds-font-mono);
 }
 
 #root {
@@ -342,7 +172,7 @@ body {
 /* The surface behind the page canvas, which a site without its own background shows through on. It follows the
  * scheme the site's page is drawn in on the canvas (`IframeBridge`): dark only where the site has a dark mode and the
  * canvas toggle is dark, never the admin theme. Puck's fallback is its surface token, which `.dark` below turns
- * #181818. */
+ * stone-900. */
 [data-canvas-surface="light"] {
   --puck-canvas-preview-color-bg: #fff;
 }
@@ -351,59 +181,69 @@ body {
   --puck-canvas-preview-color-bg: #181818;
 }
 
-/* Puck dark mode overrides — invert grey scale so UI chrome adapts */
-.dark {
-  --puck-color-grey-01: #fafafa;
-  --puck-color-grey-02: #efefef;
-  --puck-color-grey-03: #dcdcdc;
-  --puck-color-grey-04: #c3c3c3;
-  --puck-color-grey-05: #ababab;
-  --puck-color-grey-06: #949494;
-  --puck-color-grey-07: #767676;
-  --puck-color-grey-08: #5a5a5a;
-  --puck-color-grey-09: #404040;
-  --puck-color-grey-10: #292929;
-  --puck-color-grey-11: #1e1e1e;
-  --puck-color-grey-12: #181818;
-  --puck-color-white: #181818;
-  --puck-color-black: #fafafa;
+/* Puck re-skinned through its variables. Puck 0.23 keeps its tokens in `@layer puck-tokens`, so these unlayered
+ * overrides win; it uses its azure 06, 07 and 09 slots directly in places, so the palette itself is remapped. Light
+ * greys are the editor's own; dark inverts them. */
+:root {
+  --puck-color-grey-01: var(--color-grey-01);
+  --puck-color-grey-02: var(--color-grey-02);
+  --puck-color-grey-03: var(--color-grey-03);
+  --puck-color-grey-04: var(--color-grey-04);
+  --puck-color-grey-05: var(--color-grey-05);
+  --puck-color-grey-06: var(--color-grey-06);
+  --puck-color-grey-07: var(--color-grey-07);
+  --puck-color-grey-08: var(--color-grey-08);
+  --puck-color-grey-09: var(--color-grey-09);
+  --puck-color-grey-10: var(--color-grey-10);
+  --puck-color-grey-11: var(--color-grey-11);
+  --puck-color-grey-12: var(--color-grey-12);
+  --puck-color-white: #fff;
+  --puck-color-black: var(--conloca-ds-stone-950);
 
-  /* Azure adjustments for dark backgrounds */
-  --puck-color-azure-09: #1a2a4a;
-  --puck-color-azure-10: #0f1d3d;
-  --puck-color-azure-11: #0a1530;
-  --puck-color-azure-12: #060e22;
-  /* Puck's blue text; its default azure-04 reads at about 2.5:1 on these dark surfaces. Sidebar tabs when selected
-   * (also the side marker on wide screens) or hovered, block categories and blocks on hover, active fields
-   * (a checked radio option, an expanded list item), and a list field's add icon. */
-  --puck-pluginbar-color-text-selected: var(--color-azure-08);
-  --puck-pluginbar-color-text-hover: var(--color-azure-08);
-  --puck-drawer-category-color-text-hover: var(--color-azure-08);
-  --puck-drawer-item-color-text-hover: var(--color-azure-08);
-  --puck-field-color-text-active: var(--color-azure-08);
-  --puck-field-array-add-color-icon: var(--color-azure-08);
-
-  /* Semantic surface tokens — dark-mode values.
-   * Keep in sync with the light-mode values inside @theme above. */
-  --color-page-bg: var(--color-grey-01); /* #181818 */
-  --color-overlay: var(--color-grey-03); /* #404040 */
-  --color-panel: var(--color-grey-02); /* #292929 */
-  --color-subtle: var(--color-grey-02); /* #292929 */
-  --color-line: var(--color-grey-04); /* #5a5a5a */
-  --color-hover: var(--color-grey-04); /* #5a5a5a */
-  --color-selected: var(--color-grey-03); /* #404040 */
-  --color-foreground: var(--color-grey-12); /* #fafafa */
-  --color-muted: var(--color-grey-07); /* #ababab */
-  --color-accent: var(--color-azure-05); /* #3479be — slightly lighter for dark surfaces */
-  --color-accent-foreground: #ffffff;
+  /* Puck's blues: 02-04 are its interactive ink, 05 the focus ring, 08 the selection, 09-12 tinted washes. */
+  --puck-color-azure-01: var(--conloca-ds-stone-950);
+  --puck-color-azure-02: var(--conloca-ds-stone-950);
+  --puck-color-azure-03: var(--conloca-ds-stone-700);
+  --puck-color-azure-04: var(--conloca-ds-stone-800);
+  --puck-color-azure-05: var(--conloca-ds-stone-800);
+  --puck-color-azure-06: var(--conloca-ds-stone-500);
+  --puck-color-azure-07: var(--conloca-ds-stone-400);
+  --puck-color-azure-08: var(--conloca-ds-stone-700);
+  --puck-color-azure-09: var(--conloca-ds-lime-200);
+  --puck-color-azure-10: var(--conloca-ds-lime-100);
+  --puck-color-azure-11: var(--conloca-ds-lime-50);
+  --puck-color-azure-12: var(--conloca-ds-lime-50);
 }
 
-/* The right panel's parent link takes Puck's interactive blues directly, with no variable of its own, so re-point
- * them on that link alone: 2.5:1 becomes 10.2:1, and hover and press stay distinct. */
-.dark [class*="breadcrumbLabel"] {
-  --puck-color-interactive: var(--color-azure-08);
-  --puck-color-interactive-hover: var(--color-azure-09);
-  --puck-color-interactive-active: var(--color-azure-10);
+.dark {
+  --puck-color-grey-01: var(--conloca-ds-stone-50);
+  --puck-color-grey-02: #eeedec;
+  --puck-color-grey-03: var(--conloca-ds-stone-200);
+  --puck-color-grey-04: var(--conloca-ds-stone-300);
+  --puck-color-grey-05: #bab6b2;
+  --puck-color-grey-06: #928c87;
+  --puck-color-grey-07: var(--conloca-ds-stone-500);
+  --puck-color-grey-08: var(--conloca-ds-stone-600);
+  --puck-color-grey-09: var(--conloca-ds-stone-700);
+  --puck-color-grey-10: var(--conloca-ds-stone-800);
+  --puck-color-grey-11: #221f1d;
+  --puck-color-grey-12: var(--conloca-ds-stone-900);
+  --puck-color-white: var(--conloca-ds-stone-900);
+  --puck-color-black: var(--conloca-ds-stone-50);
+
+  --puck-color-azure-01: var(--conloca-ds-stone-300);
+  --puck-color-azure-02: var(--conloca-ds-stone-300);
+  --puck-color-azure-03: var(--conloca-ds-stone-200);
+  --puck-color-azure-04: var(--conloca-ds-stone-100);
+  --puck-color-azure-05: var(--conloca-ds-stone-200);
+  --puck-color-azure-06: var(--conloca-ds-stone-400);
+  --puck-color-azure-07: var(--conloca-ds-stone-500);
+  /* The selection outline: light on the dark canvas, where stone-500 fell below 3:1 on a tinted block. */
+  --puck-color-azure-08: var(--conloca-ds-stone-200);
+  --puck-color-azure-09: var(--conloca-ds-olive-800);
+  --puck-color-azure-10: var(--conloca-ds-olive-900);
+  --puck-color-azure-11: var(--conloca-ds-olive-950);
+  --puck-color-azure-12: var(--conloca-ds-olive-950);
 }
 
 /* The two PAINT declarations of the dark theme live in `cms-admin`, not out
@@ -482,13 +322,28 @@ body {
     height: 32px;
   }
 
-  [class*="PuckLayout-nav"] [class*="Nav-list"] {
+  /* Room for the toggles above. An editor whose header is embedded elsewhere (`data-embedded-chrome`) has no toggles,
+   * so its rail starts with Blocks near the top. */
+  [class*="PuckLayout-nav"]:not([data-embedded-chrome] *) [class*="Nav-list"] {
     padding-top: 56px;
   }
 
-  [class*="Sidebar--right"] [class*="SidebarSection-title"] {
+  [data-embedded-chrome] [class*="PuckLayout-nav"] [class*="Nav-list"] {
+    padding-top: var(--puck-space-2);
+  }
+
+  /* Room for the right sidebar toggle, which an embedded header does not have. */
+  [class*="Sidebar--right"]:not([data-embedded-chrome] *) [class*="SidebarSection-title"] {
     padding-right: 64px;
   }
+}
+
+/* Embedded, Undo and Redo widen Puck's canvas controls past a phone's canvas: the row scrolls rather than clip both
+ * ends, starting at its first control. No scrollbar takes room from the bar; touch and keyboard focus still scroll it. */
+[data-embedded-chrome] [class*="_ViewportControls-actionsInner_"] {
+  justify-content: safe center;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 /* Menu button */
@@ -598,7 +453,7 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
    * html static path which has its own surface). Cursor hint matches
    * the affordance so the surface reads as interactive. */
   .conloca-generic-block:not(.conloca-generic-block--inline):hover {
-    outline-color: var(--color-line);
+    outline-color: var(--conloca-ds-role-line);
     cursor: text;
   }
   /* Anchors inside an SSR'd preview (Starlight `<LinkCard>`, links inside
@@ -650,12 +505,14 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     transition: background-color 120ms ease-out;
   }
   .conloca-inline-prop:hover {
-    background-color: color-mix(in srgb, var(--color-accent) 8%, transparent);
+    background-color: color-mix(in srgb, var(--conloca-ds-overlay-ring) 8%, transparent);
   }
+  /* Drawn on the site's page, light or dark: a two-tone ring, the white halo filling the 2px offset. */
   .conloca-inline-prop:focus {
-    outline: 1px solid var(--color-accent);
-    outline-offset: 1px;
-    background-color: color-mix(in srgb, var(--color-accent) 6%, transparent);
+    outline: 1px solid var(--conloca-ds-overlay-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--conloca-ds-overlay-ring-halo);
+    background-color: color-mix(in srgb, var(--conloca-ds-overlay-ring) 6%, transparent);
   }
   /* List-item editing for strict-slot list components (Steps,
    * FileTree). Each `<li>` is a contenteditable with on-blur commit
@@ -667,19 +524,21 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     transition: background-color 120ms ease-out;
   }
   .conloca-listitem:hover {
-    background-color: color-mix(in srgb, var(--color-accent) 8%, transparent);
+    background-color: color-mix(in srgb, var(--conloca-ds-overlay-ring) 8%, transparent);
   }
   .conloca-listitem:focus {
-    outline: 1px solid var(--color-accent);
-    outline-offset: 1px;
-    background-color: color-mix(in srgb, var(--color-accent) 6%, transparent);
+    outline: 1px solid var(--conloca-ds-overlay-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--conloca-ds-overlay-ring-halo);
+    background-color: color-mix(in srgb, var(--conloca-ds-overlay-ring) 6%, transparent);
   }
   /* Selection ring — published from `setSelectedBlock`. Beats the
    * hover ring via specificity; both share the same outline slot so
    * there's no double border. */
   .conloca-generic-block.is-selected,
   .conloca-generic-block.is-selected:hover {
-    outline-color: var(--color-accent);
+    outline-color: var(--conloca-ds-overlay-ring);
+    box-shadow: 0 0 0 2px var(--conloca-ds-overlay-ring-halo);
   }
 
   /* Inline modifier — applied by GenericBlock when the descriptor's
@@ -738,12 +597,12 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     background: rgb(0 0 0 / 0.05);
     line-height: 1.4;
     font-size: 0.92em;
-    color: var(--color-text-secondary, rgb(71, 85, 105));
+    color: var(--color-text-secondary, var(--conloca-ds-role-muted));
   }
   :root.dark [class*="_mdxExpression_"],
   :root[data-theme="dark"] [class*="_mdxExpression_"] {
     background: rgb(255 255 255 / 0.08);
-    color: var(--color-text-secondary, rgb(203, 213, 225));
+    color: var(--color-text-secondary, var(--conloca-ds-role-muted));
   }
   [class*="_mdxExpression_"] input {
     background: transparent;
@@ -756,7 +615,9 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
   [class*="_mdxExpression_"] input:focus-visible {
     /* Faint focus halo via box-shadow keeps the chip's rounded shape
      * intact (a real border would shift layout). */
-    box-shadow: 0 0 0 1.5px rgb(59 130 246 / 0.55);
+    box-shadow:
+      0 0 0 1.5px var(--conloca-ds-overlay-ring),
+      0 0 0 3px var(--conloca-ds-overlay-ring-halo);
     border-radius: 2px;
   }
 
@@ -998,6 +859,38 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     border-left-color: rgb(255 255 255 / 0.08);
   }
 
+  /* Below `md` the editor row stacks (`max-md:flex-col`): a 20rem column would leave a phone's body a few letters
+   * wide. The empty hint goes; a selected block's props sit under the body and scroll. */
+  @media (width < 48rem) {
+    .conloca-jsx-props-panel {
+      width: auto;
+      height: auto;
+      max-height: 40%;
+      border-left: 0;
+      border-top: 1px solid rgb(0 0 0 / 0.08);
+    }
+
+    :root.dark .conloca-jsx-props-panel {
+      border-top-color: rgb(255 255 255 / 0.08);
+    }
+
+    .conloca-jsx-props-panel--empty {
+      display: none;
+    }
+  }
+
+  /* A tablet keeps the row, but a 20rem column of "select a block" left the body under 450px: the empty hint goes and a
+   * selected block's props take 16rem. */
+  @media (48rem <= width < 64rem) {
+    .conloca-jsx-props-panel {
+      width: 16rem;
+    }
+
+    .conloca-jsx-props-panel--empty {
+      display: none;
+    }
+  }
+
   .conloca-jsx-props-panel__header {
     display: flex;
     align-items: center;
@@ -1056,17 +949,6 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     align-items: center;
     gap: 0.5rem;
   }
-  .conloca-jsx-props-panel__field--inline input[type="checkbox"] {
-    /* Default checkboxes inherit the input padding/border block we
-     * use for text inputs — visually wrong. Reset to native sizing. */
-    padding: 0 !important;
-    width: 1rem;
-    height: 1rem;
-    margin: 0;
-    border-radius: 2px;
-    accent-color: var(--color-accent);
-    flex-shrink: 0;
-  }
   .conloca-jsx-props-panel__field--inline .conloca-jsx-props-panel__label {
     flex: 1;
   }
@@ -1082,7 +964,7 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     font-style: normal;
   }
 
-  .conloca-jsx-props-panel__field input,
+  .conloca-jsx-props-panel__field:not(.conloca-jsx-props-panel__field--inline) input,
   .conloca-jsx-props-panel__field select {
     font: inherit;
     color: inherit;
@@ -1092,64 +974,10 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
     background: rgb(255 255 255 / 0.8);
   }
 
-  :root.dark .conloca-jsx-props-panel__field input,
+  :root.dark .conloca-jsx-props-panel__field:not(.conloca-jsx-props-panel__field--inline) input,
   :root.dark .conloca-jsx-props-panel__field select {
     background: rgb(0 0 0 / 0.4);
     border-color: rgb(255 255 255 / 0.15);
-  }
-
-  /* Searchable combobox widget — swap for `<select>` when the prop's
-   * option list exceeds the threshold in `JsxPropsPanel.tsx`. Mirrors
-   * the styling of the regular input above so a panel mixing native
-   * selects and comboboxes reads as one cohesive control set. The
-   * popover sits absolutely positioned under the input; the parent
-   * carries `position: relative` so the popover anchors correctly. */
-  .conloca-searchable-select {
-    position: relative;
-  }
-  .conloca-searchable-select input {
-    width: 100%;
-    box-sizing: border-box;
-  }
-  .conloca-searchable-select__list {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    margin: 0.25rem 0 0;
-    padding: 0.25rem 0;
-    list-style: none;
-    max-height: 16rem;
-    overflow-y: auto;
-    background: var(--color-overlay);
-    border: 1px solid var(--color-line);
-    border-radius: 0.375rem;
-    box-shadow: 0 4px 12px rgb(0 0 0 / 0.15);
-    z-index: 50;
-  }
-  .conloca-searchable-select__option {
-    padding: 0.375rem 0.625rem;
-    cursor: pointer;
-    font-size: 0.875rem;
-    line-height: 1.3;
-  }
-  .conloca-searchable-select__option--active,
-  .conloca-searchable-select__option:hover {
-    background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
-  }
-  .conloca-searchable-select__empty {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    margin: 0.25rem 0 0;
-    padding: 0.5rem 0.625rem;
-    background: var(--color-overlay);
-    border: 1px solid var(--color-line);
-    border-radius: 0.375rem;
-    font-size: 0.875rem;
-    opacity: 0.6;
-    z-index: 50;
   }
 
   .conloca-jsx-props-panel__help {
@@ -1256,9 +1084,9 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
   top: 0;
   right: 0;
   padding: 0 4px;
-  font-size: 11px;
-  color: white;
-  background: var(--color-azure-04, #2563eb);
+  font-size: 0.6875rem;
+  color: var(--conloca-ds-peer-label);
+  background: var(--conloca-ds-peer-label-bg);
   pointer-events: none;
 }
 
@@ -1280,4 +1108,11 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
   min-height: 0;
   max-height: none;
   overflow: visible;
+}
+
+/* While the phone keyboard is open (the parent's `viewport.keyboard`), the header and Puck's bottom tab bar give their
+ * room to the field being edited. */
+[data-keyboard="open"] .conloca-editor-header,
+[data-keyboard="open"] [class*="PuckLayout-nav"] {
+  display: none;
 }

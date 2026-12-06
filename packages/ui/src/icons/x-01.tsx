@@ -1,0 +1,23 @@
+import type { IconProps } from '../icon-props.js';
+export function X01Icon({ size = 24, ...props }: IconProps) {
+  // An icon given an accessible name is announced as an image; any other is decoration.
+  const named = props['aria-label'] != null || props['aria-labelledby'] != null;
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      aria-hidden={named ? undefined : true}
+      role={named ? 'img' : undefined}
+      focusable="false"
+      {...props}
+    >
+      <path
+        d="M17.2929 5.29289C17.6834 4.90237 18.3164 4.90237 18.707 5.29289C19.0975 5.68342 19.0975 6.31643 18.707 6.70696L13.414 11.9999L18.707 17.2929C19.0975 17.6834 19.0975 18.3164 18.707 18.707C18.3164 19.0975 17.6834 19.0975 17.2929 18.707L11.9999 13.414L6.70696 18.707C6.31643 19.0975 5.68342 19.0975 5.29289 18.707C4.90237 18.3164 4.90237 17.6834 5.29289 17.2929L10.5859 11.9999L5.29289 6.70696C4.90237 6.31643 4.90237 5.68342 5.29289 5.29289C5.68342 4.90237 6.31643 4.90237 6.70696 5.29289L11.9999 10.5859L17.2929 5.29289Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}

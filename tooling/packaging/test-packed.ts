@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -72,6 +73,7 @@ const NODE_ENTRIES = {
   // exist only inside an Astro dev/build process, so the site builds cover
   // them.
   'cloud-astro': ['.', './node', './preview', './doctor', './satteri-workerd'],
+  ui: ['.'],
 } satisfies Record<string, string[] | 'all'>;
 
 type ExportTarget = string | null | { [condition: string]: ExportTarget };
@@ -82,6 +84,7 @@ type PackageManifest = {
   peerDependencies?: Record<string, string>;
   exports?: Record<string, ExportTarget>;
   bin?: string | Record<string, string>;
+  files?: string[];
 };
 
 const packageDirOf = (project: string) => join(repoRoot, 'packages', project);
@@ -129,6 +132,34 @@ const assertPublishableExports = (packageName: string, exportsMap: Record<string
   if (exportsMap !== undefined) {
     visit(exportsMap, 'exports');
   }
+};
+
+/**
+ * Copies a package to `<root>/packages/<project>` for `bun pm pack`, leaving
+ * out the top-level entries git ignores and `files` does not name (`tmp`,
+ * `node_modules`, caches): none of them can reach the tarball. Bun opens every
+ * folder under the one it packs before it applies `files`, so packing the
+ * checkout itself fails whenever a task running beside this one deletes a
+ * folder there, as cloud-astro's fixture builds do under its `tmp/`.
+ */
+const copyForPacking = (project: string, files: string[], root: string) => {
+  const packageDir = packageDirOf(project);
+  const named = files
+    .filter((pattern) => !pattern.startsWith('!'))
+    .map((pattern) => new Bun.Glob(pattern.replace(/^\.\//, '').split('/')[0]));
+  const left = new Set(
+    execFileSync('git', ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], {
+      cwd: packageDir,
+      encoding: 'utf8',
+    })
+      .split('\0')
+      .map((path) => path.replace(/\/$/, ''))
+      .filter((name) => name !== '' && !name.includes('/') && !named.some((glob) => glob.match(name)))
+      .map((name) => join(packageDir, name)),
+  );
+  const copy = join(root, 'packages', project);
+  cpSync(packageDir, copy, { recursive: true, filter: (source) => !left.has(source) });
+  return copy;
 };
 
 // Every workspace package the consumer will need, this one included: the
@@ -311,13 +342,19 @@ try {
   const closure = packClosure(projectName);
   const packDir = join(temporary, 'pack');
   mkdirSync(packDir);
+  // Bun resolves `workspace:` ranges from the lockfile of the workspace it packs
+  // in, so the copies sit under the root manifest and lockfile.
+  const packRoot = join(temporary, 'workspace');
+  for (const file of ['package.json', 'bun.lock']) {
+    cpSync(join(repoRoot, file), join(packRoot, file));
+  }
   const dependencies: Record<string, string> = {};
   const overrides: Record<string, string> = {};
   for (const [project, packageManifest] of closure) {
     assertPublishableExports(packageManifest.name, packageManifest.exports);
     const tarball = join(packDir, `${unscoped(packageManifest.name)}-${packageManifest.version}.tgz`);
     execFileSync('bun', ['pm', 'pack', '--filename', tarball, '--ignore-scripts', '--quiet'], {
-      cwd: packageDirOf(project),
+      cwd: copyForPacking(project, packageManifest.files ?? [], packRoot),
       stdio: 'inherit',
     });
     dependencies[packageManifest.name] = `file:${tarball}`;

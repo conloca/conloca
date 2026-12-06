@@ -15,7 +15,7 @@ import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '
 import type { HostSchema } from '../src/host-schema.js';
 import { configureUI } from '../src/ui-config.js';
 import { bioFields, prunedRequiredBio, requiredBio } from './fixtures/typia/host-schemas.js';
-import { renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { pressOption, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 
 afterEach(() => {
   cleanup();
@@ -171,13 +171,13 @@ describe('switching locale with unsaved values that fail the schema', () => {
     fireEvent.change(await openAuthor(id), { target: { value: 'nope' } });
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    fireEvent.click(await screen.findByTestId('locale-option-de'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+    pressOption(await screen.findByTestId('locale-option-de'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
 
     expect(await screen.findByText(/email \(expected/)).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Save & Continue' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save and leave' })).toBeNull();
     expect(screen.getByTestId('edit-data-dialog').textContent).toContain('authors · en');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toContain('en');
     const email = screen.getByLabelText(/^Email/);
     expect(email instanceof HTMLInputElement && email.value).toBe('nope');
   });

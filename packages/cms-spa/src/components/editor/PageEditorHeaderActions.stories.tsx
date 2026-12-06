@@ -15,7 +15,7 @@ import { PageEditorHeaderActions } from './PageEditorHeaderActions.js';
  *
  * Recorded, not invented: the header has no layout of its own for narrow
  * screens (the editor around it decides what fits), so there is no phone story;
- * and Save carries its state as its visible label, not as a separate status.
+ * and Save always says Save: the save state is a badge in a fixed-width slot.
  */
 
 const meta = {
@@ -81,18 +81,35 @@ export const PreviewUnavailable: Story = {
       name: 'Preview unavailable. This site has no preview address yet.',
     });
     await expect(preview).toHaveAttribute('aria-disabled', 'true');
-    await expect(preview).toHaveAttribute('title', 'This site has no preview address yet.');
+    // The reason shows in a tooltip on hover and on keyboard focus, as well as on click.
+    await expect(preview.parentElement?.querySelector('[data-slot="tooltip"]')).toHaveTextContent(
+      'This site has no preview address yet.',
+    );
     await userEvent.click(preview);
     await expect(args.onPreview).toHaveBeenCalledTimes(1);
   },
 };
 
-/** Nothing changed since the last save: Save is disabled and a click does nothing. */
+/**
+ * Nothing changed since the last save: Save is disabled, yet stays in the tab order so keyboard focus shows why, and
+ * a screen reader reads the same reason; a click does nothing.
+ */
 export const NothingToSave: Story = {
   args: { isDirty: false },
   play: async ({ args, canvasElement }) => {
     const save = within(canvasElement).getByRole('button', { name: 'Save' });
-    await expect(save).toBeDisabled();
+    await expect(save).toHaveAttribute('aria-disabled', 'true');
+    await expect(save).toHaveAccessibleDescription('No changes to save');
+    // The canvas theme toggle and Preview come first.
+    await userEvent.tab();
+    await userEvent.tab();
+    await userEvent.tab();
+    await expect(save).toHaveFocus();
+    await expect(save.parentElement?.querySelector('[data-slot="tooltip"]')).toBeVisible();
+    // Focusable, but Enter and Space on it do nothing, and neither does a click.
+    await userEvent.keyboard('{Enter}');
+    await userEvent.keyboard(' ');
+    await expect(save).toHaveFocus();
     await userEvent.click(save);
     await expect(args.onSave).not.toHaveBeenCalled();
   },
@@ -108,11 +125,13 @@ export const Live: Story = {
   },
 };
 
-/** Just saved and clean again: the button says Saved and stays disabled. */
+/** Just saved and clean again: the badge says Saved and Save stays disabled. */
 export const JustSaved: Story = {
   args: { isDirty: false, saveState: 'saved' },
   play: async ({ canvasElement }) => {
-    await expect(within(canvasElement).getByRole('button', { name: 'Saved' })).toBeDisabled();
+    const canvas = within(canvasElement);
+    await expect(within(canvas.getByRole('status')).getByText('Saved')).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
   },
 };
 
@@ -120,19 +139,23 @@ export const JustSaved: Story = {
 export const SaveFailedRetries: Story = {
   args: { isDirty: false, saveState: 'error' },
   play: async ({ args, canvasElement }) => {
-    const retry = within(canvasElement).getByRole('button', { name: 'Error' });
-    await expect(retry).toBeEnabled();
+    const canvas = within(canvasElement);
+    await expect(within(canvas.getByRole('status')).getByText('Not saved')).toBeVisible();
+    const retry = canvas.getByRole('button', { name: 'Save' });
+    await expect(retry).toHaveAttribute('aria-disabled', 'false');
     await userEvent.click(retry);
     await expect(args.onSave).toHaveBeenCalledTimes(1);
   },
 };
 
-/** A save refused as stale says Conflict and stays clickable, so the editor can reopen the conflict choice. */
+/** A save refused as stale says Conflict and Save stays clickable, so the editor can reopen the conflict choice. */
 export const SaveConflict: Story = {
   args: { isDirty: false, saveState: 'conflict' },
   play: async ({ args, canvasElement }) => {
-    const conflict = within(canvasElement).getByRole('button', { name: 'Conflict' });
-    await expect(conflict).toBeEnabled();
+    const canvas = within(canvasElement);
+    await expect(within(canvas.getByRole('status')).getByText('Conflict')).toBeVisible();
+    const conflict = canvas.getByRole('button', { name: 'Save' });
+    await expect(conflict).toHaveAttribute('aria-disabled', 'false');
     await userEvent.click(conflict);
     await expect(args.onSave).toHaveBeenCalledTimes(1);
   },
@@ -198,5 +221,40 @@ export const SaveHiddenByHost: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
     await expect(canvas.getByRole('button', { name: 'Preview' })).toBeVisible();
+  },
+};
+
+/** A failed save shows a "Not saved" danger badge beside the controls; no control says "Error". */
+export const StatusBadgeSaysNotSavedOnError: Story = {
+  args: { isDirty: false, saveState: 'error' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const badge = within(canvas.getByRole('status')).getByText('Not saved');
+    await expect(badge).toHaveAttribute('data-slot', 'badge');
+    await expect(badge.className).toContain('text-danger');
+    await expect(canvas.queryByText('Error')).toBeNull();
+  },
+};
+
+/** Idle, saving and saved leave Save where it was: the state lives in a fixed-width slot, not in the button. */
+export const RowDoesNotJumpBetweenStates: Story = {
+  render: (args) => (
+    // Left-aligned: a badge slot that changed width would move Save.
+    <div className="flex flex-col items-start gap-2">
+      {(['idle', 'saving', 'saved'] as const).map((saveState) => (
+        <div key={saveState} data-state={saveState}>
+          <PageEditorHeaderActions {...args} saveState={saveState} />
+        </div>
+      ))}
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const xs = ['idle', 'saving', 'saved'].map(
+      (state) =>
+        within(canvasElement.querySelector<HTMLElement>(`[data-state="${state}"]`) ?? canvasElement)
+          .getByRole('button', { name: 'Save' })
+          .getBoundingClientRect().x,
+    );
+    await expect(new Set(xs).size).toBe(1);
   },
 };

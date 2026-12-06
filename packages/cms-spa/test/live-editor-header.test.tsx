@@ -123,7 +123,7 @@ describe.each(['puck', 'mdx', 'fragment', 'data'] as const)('the live %s editor'
     const discardPage = mock(async () => ({ ok: true as const }));
     const id = await open(kind, discardPage);
     const trigger = await screen.findByRole('button', { name: 'Page draft' });
-    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(trigger);
     expect(await screen.findByRole('menuitem', { name: 'Recent versions' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Discard changes' }));
     await waitFor(() => expect(discardPage).toHaveBeenCalledWith({ site: 'web', id, locale: 'en' }));
@@ -137,10 +137,11 @@ describe.each(['puck', 'mdx', 'fragment', 'data'] as const)('the live %s editor'
     const list = await screen.findByRole('list', { name: 'People on this page' });
     expect(
       within(list)
-        .getAllByRole('listitem')
+        .getAllByRole('img')
         .map((item) => item.getAttribute('aria-label')),
     ).toEqual(['Bo Lund', 'Cy']);
     await act(async () => fake.channel.receive('presence.peers', { docKey: docKeyOf(kind, id), peers: [] }));
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'People on this page' })).toBeNull());
+    // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'People on this page' }) === null).toBe(true));
   });
 });

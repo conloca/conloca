@@ -74,6 +74,10 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 const previewButton = (canvasElement: HTMLElement) => within(canvasElement).getByTestId('preview-button');
+/** The tooltip that shows the control's reason on hover and keyboard focus. */
+const tooltipOf = (button: HTMLElement) => button.parentElement?.querySelector('[data-slot="tooltip"]');
+/** Reads the toast's copy, not the same words in the control's own tooltip. */
+const TOAST_TEXT = { ignore: 'script, style, [data-slot="tooltip"]' };
 
 /** The site can preview: a click asks the host for the draft preview of this page and the control stays usable. */
 export const PreviewAvailable: Story = {
@@ -171,7 +175,7 @@ export const PreviewUnavailableWithReason: Story = {
   play: async ({ canvasElement }) => {
     const button = previewButton(canvasElement);
     await expect(button).toHaveAttribute('aria-disabled', 'true');
-    await expect(button).toHaveAttribute('title', PREVIEW_UNAVAILABLE_DETAIL);
+    await expect(tooltipOf(button)).toHaveTextContent(PREVIEW_UNAVAILABLE_DETAIL);
     await userEvent.click(button);
     await waitFor(() => expect(screen.getByText(PREVIEW_UNAVAILABLE_TITLE)).toBeInTheDocument());
     await expect(
@@ -196,8 +200,8 @@ export const PreviewNotDeployedLearned: Story = {
     const button = previewButton(canvasElement);
     await userEvent.click(button);
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
-    await expect(button).toHaveAttribute('title', 'example.com does not serve draft preview.');
-    await expect(await screen.findByText('example.com does not serve draft preview.')).toBeInTheDocument();
+    await expect(tooltipOf(button)).toHaveTextContent('example.com does not serve draft preview.');
+    await expect(await screen.findByText('example.com does not serve draft preview.', TOAST_TEXT)).toBeInTheDocument();
   },
 };
 
@@ -238,7 +242,7 @@ export const PreviewRetryStillUnavailable: Story = {
 
     await waitFor(() => expect(getUIConfig().openPreview).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
-    await expect(await screen.findByText('example.com does not serve draft preview.')).toBeInTheDocument();
+    await expect(await screen.findByText('example.com does not serve draft preview.', TOAST_TEXT)).toBeInTheDocument();
   },
 };
 
@@ -285,7 +289,7 @@ export const PreviewBecomesUnavailableLate: Story = {
     setPreviewCapability('unavailable');
 
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'));
-    await expect(button).toHaveAttribute('title', PREVIEW_UNAVAILABLE_DETAIL);
+    await expect(tooltipOf(button)).toHaveTextContent(PREVIEW_UNAVAILABLE_DETAIL);
   },
 };
 

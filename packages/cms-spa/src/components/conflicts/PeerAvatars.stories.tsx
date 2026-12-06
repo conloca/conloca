@@ -38,8 +38,8 @@ export const TwoPeople: Story = {
   beforeEach: withPeers(peers.slice(0, 2)),
   play: async ({ canvasElement }) => {
     const list = await within(canvasElement).findByRole('list', { name: 'People on this page' });
-    await expect(within(list).getByRole('listitem', { name: 'Maria Lopez' })).toHaveTextContent('ML');
-    await expect(within(list).getByRole('listitem', { name: 'Ben Okafor' })).toHaveTextContent('BO');
+    await expect(within(list).getByRole('img', { name: 'Maria Lopez' })).toHaveTextContent('ML');
+    await expect(within(list).getByRole('img', { name: 'Ben Okafor' })).toHaveTextContent('BO');
   },
 };
 
@@ -49,8 +49,8 @@ export const SixPeople: Story = {
     const list = await within(canvasElement).findByRole('list', { name: 'People on this page' });
     await expect(within(list).getByText('+2')).toBeVisible();
     await Promise.all(
-      NAMES.slice(0, 4).map((name) => expect(within(list).getByRole('listitem', { name })).toBeInTheDocument()),
+      NAMES.slice(0, 4).map((name) => expect(within(list).getByRole('img', { name })).toBeInTheDocument()),
     );
-    await expect(within(list).getByRole('listitem', { name: '2 more' })).toBeInTheDocument();
+    await expect(within(list).getByRole('img', { name: '2 more' })).toBeInTheDocument();
   },
 };

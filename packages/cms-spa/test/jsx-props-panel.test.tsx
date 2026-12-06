@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { afterEach, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
-import { parseFragmentMdx } from '@conloca/mdx/render';
+import { type JsonValue, parseFragmentMdx } from '@conloca/mdx/render';
 import type { MDXEditorMethods } from '@mdxeditor/editor';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -20,6 +20,7 @@ afterEach(() => {
 
 function select(props: MdxComponentProp[], attrs: SelectedBlock['attrs'] = {}) {
   const onPropChange = mock((_name: string, _value: unknown) => {});
+  const onFieldLeft = mock((_name: string, _value: JsonValue | null | undefined, _visit: symbol) => {});
   act(() =>
     setSelectedBlock({
       key: '1',
@@ -27,6 +28,7 @@ function select(props: MdxComponentProp[], attrs: SelectedBlock['attrs'] = {}) {
       descriptor: { name: 'Thing', kind: 'flow', props },
       attrs,
       onPropChange,
+      onFieldLeft,
       onRemove: () => {},
     }),
   );
@@ -36,7 +38,7 @@ function select(props: MdxComponentProp[], attrs: SelectedBlock['attrs'] = {}) {
       <button type="button">outside</button>
     </div>,
   );
-  return { ...view, onPropChange };
+  return { ...view, onPropChange, onFieldLeft };
 }
 
 const linkFields = { label: { type: 'string' }, href: { type: 'string' } } as const;
@@ -49,7 +51,7 @@ test('a list prop is edited with Add item and Remove, never as JSON text', () =>
   const { container, onPropChange } = select([
     { name: 'items', type: 'list', of: { type: 'object', fields: linkFields } },
   ]);
-  fireEvent.click(screen.getByRole('button', { name: '+ Add item' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add item' }));
   expect(onPropChange.mock.calls).toEqual([['items', [{}]]]);
 
   const label = screen.getByLabelText('Label');
@@ -71,7 +73,7 @@ test('a list prop is edited with Add item and Remove, never as JSON text', () =>
   for (const input of panel.querySelectorAll('input')) expect(input.value).not.toMatch(/^[[{]/);
 
   // Label keeps focus, as in Safari: the list length change alone commits.
-  fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove item 1' }));
   expect(onPropChange.mock.calls.at(-1)).toEqual(['items', []]);
 });
 
@@ -102,7 +104,7 @@ test('focus passing through a field without an edit writes nothing', () => {
     { name: 'cta', type: 'object', fields: linkFields },
   ]);
   const outside = screen.getByRole('button', { name: 'outside' });
-  const add = screen.getByRole('button', { name: '+ Add item' });
+  const add = screen.getByRole('button', { name: 'Add item' });
   add.focus();
   blurTo(add, outside);
   const label = screen.getByLabelText('Label');
@@ -127,7 +129,7 @@ test('a value written as code is shown read-only and never overwritten', () => {
     items: '[{ label: A }]',
   });
   expect(screen.getByText(/is code, not data, so it is not published; fix it in source mode/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: '+ Add item' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull();
   expect(onPropChange).not.toHaveBeenCalled();
 });
 
@@ -138,20 +140,20 @@ test('a list prop in the object-literal form prettier writes is editable, as pub
   if (node?.type !== 'mdxJsxFlowElement') throw new Error('no Thing element');
   select([{ name: 'items', type: 'list', of: { type: 'object', fields: linkFields } }], readAttrs(node));
   expect(screen.queryByText(/so it is not published/)).toBeNull();
-  expect(screen.getByRole('button', { name: '+ Add item' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add item' })).toBeTruthy();
   expect(screen.getByLabelText('Label')).toHaveProperty('value', 'A');
 });
 
 test('Add item commits even when a text input keeps focus, as in Safari', () => {
   const { onPropChange } = select([{ name: 'tags', type: 'list', of: { type: 'string' } }], { tags: ['a'] });
   screen.getByRole('textbox').focus();
-  fireEvent.click(screen.getByRole('button', { name: '+ Add item' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add item' }));
   expect(onPropChange.mock.calls).toEqual([['tags', ['a', '']]]);
 });
 
 test('a list of strings adds an empty string, not null', () => {
   const { onPropChange } = select([{ name: 'tags', type: 'list', of: { type: 'string' } }]);
-  fireEvent.click(screen.getByRole('button', { name: '+ Add item' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add item' }));
   expect(onPropChange.mock.calls).toEqual([['tags', ['']]]);
 });
 
@@ -164,12 +166,139 @@ test('scalar fields keep their controls', () => {
   expect(screen.getByRole('checkbox', { name: 'open' })).toBeTruthy();
 });
 
+/** A text prop's side-panel field, focused. */
+function focusedTitle(): HTMLInputElement {
+  const field = screen.getByLabelText('title');
+  if (!(field instanceof HTMLInputElement)) throw new Error('title is not an input');
+  field.focus();
+  return field;
+}
+
+for (const coEditing of [false, true]) {
+  test(`Enter after typing calls onFieldLeft once with the full value (${coEditing ? 'live' : 'saved'})`, () => {
+    const release = coEditing ? markLiveEditing() : () => {};
+    try {
+      const { onPropChange, onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: '' });
+      const field = focusedTitle();
+      for (const typed of ['W', 'Wh', 'Why']) fireEvent.change(field, { target: { value: typed } });
+      expect(onFieldLeft).not.toHaveBeenCalled();
+      fireEvent.keyDown(field, { key: 'Enter' });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(onFieldLeft.mock.calls).toEqual([['title', 'Why', expect.any(Symbol)]]);
+      // Co-editing writes each key as it is typed; otherwise only leaving the field writes.
+      expect(onPropChange.mock.calls).toEqual(
+        coEditing
+          ? [
+              ['title', 'W'],
+              ['title', 'Wh'],
+              ['title', 'Why'],
+            ]
+          : [],
+      );
+    } finally {
+      release();
+    }
+  });
+}
+
+test('a window blur hands what is typed to onFieldLeft for now; leaving after typing on hands the rest in the same visit', () => {
+  const { onPropChange, onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: '' });
+  const field = focusedTitle();
+  fireEvent.change(field, { target: { value: 'Why it' } });
+  // The window loses focus, then gets it back: the field keeps focus throughout.
+  fireEvent.blur(field);
+  expect(document.activeElement).toBe(field);
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value: 'Why it matters' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  // Enter ends the visit: what is typed after it is another one.
+  fireEvent.change(field, { target: { value: 'Why it matters!' } });
+  screen.getByRole('button', { name: 'outside' }).focus();
+  expect(onFieldLeft.mock.calls.map(([name, value]) => [name, value])).toEqual([
+    ['title', 'Why it'],
+    ['title', 'Why it matters'],
+    ['title', 'Why it matters!'],
+  ]);
+  const [paused, left, later] = onFieldLeft.mock.calls.map(([, , visit]) => visit);
+  expect(left).toBe(paused);
+  expect(later).not.toBe(paused);
+  expect(onPropChange).not.toHaveBeenCalled();
+});
+
+test('without co-editing, a key typed right after Enter stays when the value just left comes back', () => {
+  select([{ name: 'title', type: 'string' }], { title: '' });
+  const field = focusedTitle();
+  fireEvent.change(field, { target: { value: 'Why' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  fireEvent.change(field, { target: { value: 'Why?' } });
+  blockShowsTitle('Why');
+  expect(field.value).toBe('Why?');
+});
+
+test('Enter while composing does not call onFieldLeft', () => {
+  const { onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: '' });
+  const field = focusedTitle();
+  fireEvent.compositionStart(field);
+  fireEvent.change(field, { target: { value: 'Why' } });
+  fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+  expect(onFieldLeft).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(field);
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(onFieldLeft.mock.calls).toEqual([['title', 'Why', expect.any(Symbol)]]);
+});
+
+test('focus passing through without typing calls nothing', () => {
+  const { onPropChange, onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: 'Note' });
+  const outside = screen.getByRole('button', { name: 'outside' });
+  focusedTitle();
+  outside.focus();
+  expect(onFieldLeft).not.toHaveBeenCalled();
+  // Typed in, the field is left once; a later visit without typing leaves nothing more.
+  const field = focusedTitle();
+  fireEvent.change(field, { target: { value: 'Notes' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  outside.focus();
+  focusedTitle();
+  outside.focus();
+  expect(onFieldLeft.mock.calls).toEqual([['title', 'Notes', expect.any(Symbol)]]);
+  expect(onPropChange).not.toHaveBeenCalled();
+});
+
+test('without co-editing, leaving a field typed back to its value, or put back with Escape, writes nothing', () => {
+  const { onPropChange, onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: 'Note' });
+  const outside = screen.getByRole('button', { name: 'outside' });
+  for (const putBack of ['typing', 'Escape']) {
+    const field = focusedTitle();
+    fireEvent.change(field, { target: { value: 'Notes' } });
+    if (putBack === 'typing') fireEvent.change(field, { target: { value: 'Note' } });
+    else fireEvent.keyDown(field, { key: 'Escape' });
+    outside.focus();
+  }
+  expect(onFieldLeft).not.toHaveBeenCalled();
+  expect(onPropChange).not.toHaveBeenCalled();
+});
+
 /** The selected block shows `title`, as it does a render after a write reaches it. */
 function blockShowsTitle(title: string) {
   const selected = getSelectedBlock();
   if (!selected) throw new Error('nothing selected');
   act(() => setSelectedBlock({ ...selected, attrs: { title } }));
 }
+
+test('while co-editing, a value from elsewhere replacing what was typed (a teammate, an undo) leaves nothing to write on leaving', () => {
+  const release = markLiveEditing();
+  try {
+    const { onFieldLeft } = select([{ name: 'title', type: 'string' }], { title: 'Note' });
+    const field = focusedTitle();
+    fireEvent.change(field, { target: { value: 'Notes' } });
+    blockShowsTitle('Memo');
+    expect(field.value).toBe('Memo');
+    screen.getByRole('button', { name: 'outside' }).focus();
+    expect(onFieldLeft).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+});
 
 test('while co-editing, a side-panel text field writes each key as it is typed and keeps every key while the writes of the earlier keys come back', () => {
   const release = markLiveEditing();

@@ -77,7 +77,8 @@ describe('renaming a fragment', () => {
 
     typeInto(input, 'Фото');
 
-    expect(screen.getByText(NO_FILE_NAME).className).toContain('dark:text-red-08');
+    // The danger role has its own dark value, readable on the dark dialog.
+    expect(screen.getByText(NO_FILE_NAME).className).toContain('text-danger');
   });
 
   test('does not offer a rename to the file name the fragment already has, and says it has it', async () => {

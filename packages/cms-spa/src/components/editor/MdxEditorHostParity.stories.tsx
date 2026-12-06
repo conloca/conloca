@@ -376,7 +376,7 @@ export const TypingSurfaceMatchesHostTypography: Story = {
 
     // Inline code: readable ink on the host's inline-code background.
     expect(codeStyles['background-color']).toBe('rgb(30, 41, 59)');
-    expect(codeStyles.color).not.toBe('rgb(24, 24, 24)');
+    await expect(codeStyles.color).not.toBe('rgb(28, 25, 23)');
   },
 };
 
@@ -560,7 +560,7 @@ export const HostCssNeverReachesAdminChrome: Story = {
     // dark theme's `color` / `color-scheme` into `@layer cms-admin` so host
     // CSS can win inside the editor surround; this is the other half of that
     // trade — outside the surround, admin ink must be unchanged.
-    expect(styles.color).toBe('rgb(250, 250, 250)');
+    await expect(styles.color).toBe('rgb(250, 250, 249)');
     expect(getComputedStyle(document.documentElement).colorScheme).toBe('dark');
   },
 };
@@ -942,6 +942,62 @@ export const SiteLinkWithoutUnderlineStaysPlain: Story = {
 };
 
 /**
+ * A site whose theme uses the names the editor used to define on `:root` (`--color-accent`, `--color-muted`), a
+ * Tailwind colour name the editor's Tailwind also knows (stone 800) and its own `Inter Variable` face.
+ * The stone name is assembled at runtime: written out here, Tailwind's source scan would emit it into the editor's CSS.
+ */
+const SITE_STONE = ['--color', 'stone', '800'].join('-');
+const OLD_NAMES_CSS = `
+@font-face { font-family: "Inter Variable"; src: local("Arial"); }
+:root { ${SITE_STONE}: rgb(10, 20, 30); --color-accent: rgb(200, 30, 30); --color-muted: rgb(30, 160, 60); }
+p { color: var(${SITE_STONE}); font-family: "Inter Variable", serif; border-left: 3px solid var(--color-muted); text-decoration: underline solid var(--color-accent); }
+`;
+
+/** The site's route CSS behind a page and an editor holding one paragraph, beside an admin heading. */
+function OldNamesHarness() {
+  const [pageUrl, setPageUrl] = useState<string>();
+  useEffect(() => {
+    setSiteStyles([OLD_NAMES_CSS]);
+    const url = hostPageUrl(OLD_NAMES_CSS);
+    setPageUrl(url);
+    return () => {
+      setSiteStyles([]);
+      URL.revokeObjectURL(url);
+    };
+  }, []);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <h2 data-testid="admin-chrome-heading">Admin chrome heading</h2>
+        <div className="conloca-mdx-editor-surround" data-testid="surround" style={{ height: 320 }}>
+          {pageUrl && <CMSMDXEditor value={'A paragraph.\n'} onChange={() => {}} previewRouteUrl={pageUrl} />}
+        </div>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** The site keeps its colours and font in the editor; only the admin chrome is drawn in Conloca Inter. */
+export const ASiteThemeUsingTheEditorsOldNamesKeepsItsColoursAndFont: Story = {
+  render: () => <OldNamesHarness />,
+  play: async ({ canvasElement }) => {
+    const paragraph = await waitForElement<HTMLElement>(canvasElement, '.conloca-prose--editor p', 'paragraph');
+    await waitFor(
+      async () => {
+        const style = getComputedStyle(paragraph);
+        await expect(style.color).toBe('rgb(10, 20, 30)');
+        await expect(style.fontFamily).toMatch(/^"Inter Variable"/);
+        await expect(style.borderLeftColor).toBe('rgb(30, 160, 60)');
+        await expect(style.textDecorationColor).toBe('rgb(200, 30, 30)');
+      },
+      { timeout: 5000 },
+    );
+    const heading = within(canvasElement).getByTestId('admin-chrome-heading');
+    await expect(getComputedStyle(heading).fontFamily).toMatch(/^"Conloca Inter"/);
+  },
+};
+
+/**
  * Typing in the real editor reaches the markdown it serializes, survives the
  * editor being closed and reopened, and stays readable in both admin themes
  * against a host that ships a palette for each. The boundary is the editor's
@@ -977,19 +1033,23 @@ export const EditingSurvivesRemountAndThemeChanges: Story = {
     for (const theme of ['light', 'dark'] as const) {
       await userEvent.click(canvas.getByRole('button', { name: `Use ${theme} theme` }));
       await waitFor(
-        () => {
+        async () => {
           const current = canvasElement.querySelector<HTMLElement>('.conloca-prose--editor');
           const heading = current?.querySelector('h2');
           if (!current || !heading) throw new Error('Editor disappeared during theme change');
-          expect(canvas.getByTestId('surround').dataset.theme).toBe(theme);
-          expect(getComputedStyle(current).color).toBe(theme === 'light' ? 'rgb(51, 65, 85)' : 'rgb(226, 232, 240)');
-          expect(getComputedStyle(heading).color).toBe(theme === 'light' ? 'rgb(23, 37, 84)' : 'rgb(248, 250, 252)');
-          expect(paintedBackground(current)).toBe(theme === 'light' ? 'rgb(248, 250, 252)' : 'rgb(2, 6, 23)');
-          expect(getComputedStyle(document.documentElement).colorScheme).toBe(theme);
-          expect(getComputedStyle(canvas.getByTestId('admin-chrome-heading')).color).toBe(
-            theme === 'light' ? 'rgb(24, 24, 24)' : 'rgb(250, 250, 250)',
+          await expect(canvas.getByTestId('surround').dataset.theme).toBe(theme);
+          await expect(getComputedStyle(current).color).toBe(
+            theme === 'light' ? 'rgb(51, 65, 85)' : 'rgb(226, 232, 240)',
           );
-          expect(current.textContent).toContain(marker);
+          await expect(getComputedStyle(heading).color).toBe(
+            theme === 'light' ? 'rgb(23, 37, 84)' : 'rgb(248, 250, 252)',
+          );
+          await expect(paintedBackground(current)).toBe(theme === 'light' ? 'rgb(248, 250, 252)' : 'rgb(2, 6, 23)');
+          await expect(getComputedStyle(document.documentElement).colorScheme).toBe(theme);
+          await expect(getComputedStyle(canvas.getByTestId('admin-chrome-heading')).color).toBe(
+            theme === 'light' ? 'rgb(28, 25, 23)' : 'rgb(250, 250, 249)',
+          );
+          await expect(current.textContent).toContain(marker);
         },
         { timeout: 15000 },
       );

@@ -1,31 +1,21 @@
-@theme {
-  /* Puck's azure colors */
-  --color-azure-01: #00175d;
-  --color-azure-02: #002c77;
-  --color-azure-03: #014292;
-  --color-azure-04: #0158ad;
-  --color-azure-05: #3479be;
-  --color-azure-06: #6499cf;
-  --color-azure-07: #88b0da;
-  --color-azure-08: #abc7e5;
-  --color-azure-09: #cfdff0;
-  --color-azure-10: #e7eef7;
-  --color-azure-11: #f3f6fb;
-  --color-azure-12: #f7faff;
+@import "@conloca/ui/tokens.css";
+@import "@conloca/ui/components.css";
 
-  /* Puck's grey colors */
-  --color-grey-01: #181818;
-  --color-grey-02: #292929;
-  --color-grey-03: #404040;
-  --color-grey-04: #5a5a5a;
-  --color-grey-05: #767676;
-  --color-grey-06: #949494;
-  --color-grey-07: #ababab;
-  --color-grey-08: #c3c3c3;
-  --color-grey-09: #dcdcdc;
-  --color-grey-10: #efefef;
-  --color-grey-11: #f5f5f5;
-  --color-grey-12: #fafafa;
+@theme {
+  /* Puck's grey slots, luminance-matched to Conloca's stone so every hand-paired light/dark slot keeps its
+   * contrast. 06, 07 and 10 sit between two stone steps (color-mix values written as hex so they compute to rgb()). */
+  --color-grey-01: var(--conloca-ds-stone-900);
+  --color-grey-02: var(--conloca-ds-stone-800);
+  --color-grey-03: var(--conloca-ds-stone-700);
+  --color-grey-04: var(--conloca-ds-stone-600);
+  --color-grey-05: var(--conloca-ds-stone-500);
+  --color-grey-06: #928c87;
+  --color-grey-07: #bab6b2;
+  --color-grey-08: var(--conloca-ds-stone-300);
+  --color-grey-09: var(--conloca-ds-stone-200);
+  --color-grey-10: #eeedec;
+  --color-grey-11: var(--conloca-ds-stone-100);
+  --color-grey-12: var(--conloca-ds-stone-50);
 
   /* Also add other Puck colors for consistency */
   --color-green-01: #002000;
@@ -68,54 +58,284 @@
   --color-yellow-12: #fcfaf0;
 }
 
-/* Semantic surface tokens — flip in the .dark override below.
- * These are the only colors components should reach for when building
- * dialogs, panels, inputs, borders, and hover states. Raw grey-* palette
- * usage in new components creates dark-mode contrast bugs. */
+/* Role colours. Utilities read these private `--conloca-ds-role-*` variables, which flip in `.dark`; they never
+ * define a Tailwind or shadcn name (`--color-accent`, `--color-muted`…) a site's own theme in the preview owns. Each
+ * utility carries its own hover and dark values and is never paired with `hover:`/`dark:` variants: an embedding app's
+ * second Tailwind build puts its variants in a layer that cms-spa's `cms-admin` base utility beats. */
 :root {
-  --color-overlay: #ffffff; /* dialog/modal surface */
-  --color-panel: #ffffff; /* input bg, outline-button bg, side panels */
-  --color-subtle: #f5f5f5; /* recessed footer wash, info callouts */
-  --color-line: #dcdcdc; /* borders and dividers */
-  --color-hover: #f5f5f5; /* hover bg for ghost buttons, menu items */
+  --conloca-ds-role-page-bg: var(--conloca-ds-stone-50); /* outermost page surface (behind panels) */
+  --conloca-ds-role-overlay: var(--conloca-ds-absolute-white); /* dialog/modal surface */
+  --conloca-ds-role-panel: var(--conloca-ds-absolute-white); /* input bg, outline-button bg, side panels */
+  --conloca-ds-role-subtle: var(--conloca-ds-stone-100); /* recessed footer wash, info callouts */
+  --conloca-ds-role-segment-track: var(--conloca-ds-stone-100); /* segmented control track; dark sits below the panel */
+  --conloca-ds-role-segment-indicator: var(--conloca-ds-absolute-white);
+  --conloca-ds-role-line: var(--conloca-ds-stone-200); /* borders and dividers */
+  --conloca-ds-role-hover: var(--conloca-ds-stone-100); /* hover bg for ghost buttons, menu items */
+  --conloca-ds-role-selected: var(--conloca-ds-stone-200); /* grey highlight of a selected menu item */
+  --conloca-ds-role-foreground: var(--conloca-ds-stone-900); /* primary text on surfaces */
+  --conloca-ds-role-muted: var(--conloca-ds-stone-600); /* secondary text, captions */
+  --conloca-ds-role-primary: var(--conloca-ds-stone-800);
+  --conloca-ds-role-primary-hovered: var(--conloca-ds-stone-700);
+  --conloca-ds-role-primary-pressed: var(--conloca-ds-stone-950);
+  --conloca-ds-role-on-primary: var(--conloca-ds-stone-50);
+  --conloca-ds-role-link: var(--conloca-ds-stone-900);
+  --conloca-ds-role-link-hovered: var(--conloca-ds-stone-800);
+  /* Info/selected wash; below 3:1, so pair it with a non-fill cue. */
+  --conloca-ds-role-tint: var(--conloca-ds-lime-100);
+  --conloca-ds-role-focus: var(--conloca-ds-stone-800);
+  --conloca-ds-role-danger: var(--conloca-ds-red-700);
+  --conloca-ds-role-danger-subtle: var(--conloca-ds-red-50);
+  --conloca-ds-role-warning: var(--conloca-ds-amber-800);
+  --conloca-ds-role-warning-subtle: var(--conloca-ds-amber-50);
+  --conloca-ds-role-success: var(--conloca-ds-lime-800);
+  --conloca-ds-role-success-subtle: var(--conloca-ds-lime-50);
+  --conloca-ds-role-danger-fill: var(--conloca-ds-red-700);
+  --conloca-ds-role-danger-fill-hovered: var(--conloca-ds-red-800);
+  --conloca-ds-role-danger-fill-pressed: var(--conloca-ds-red-900);
+  --conloca-ds-role-danger-edge: var(--conloca-ds-red-200);
+  --conloca-ds-role-warning-edge: var(--conloca-ds-amber-200);
+  --conloca-ds-role-success-edge: var(--conloca-ds-lime-200);
+  --conloca-ds-role-disabled: var(--conloca-ds-stone-400);
+  --conloca-ds-role-disabled-fill: var(--conloca-ds-stone-200);
+  --conloca-ds-role-on-disabled-fill: var(--conloca-ds-stone-500);
+  --conloca-ds-role-control-hover-edge: var(--conloca-ds-stone-400);
+  --conloca-ds-role-placeholder: var(--conloca-ds-stone-500);
+  --conloca-ds-role-pressed: var(--conloca-ds-stone-200);
+  /* Indicators drawn over the site's page, which may be light or dark whatever the editor theme: fixed. */
+  --conloca-ds-overlay-ring: var(--conloca-ds-stone-500);
+  --conloca-ds-overlay-ring-halo: var(--conloca-ds-absolute-white);
+  --conloca-ds-peer-label: var(--conloca-ds-stone-800);
+  --conloca-ds-peer-label-bg: var(--conloca-ds-stone-50);
 }
 
 .dark {
-  --color-overlay: var(--color-grey-03); /* #404040 */
-  --color-panel: var(--color-grey-02); /* #292929 */
-  --color-subtle: var(--color-grey-02); /* #292929 */
-  --color-line: var(--color-grey-04); /* #5a5a5a */
-  --color-hover: var(--color-grey-04); /* #5a5a5a */
+  --conloca-ds-role-page-bg: var(--conloca-ds-stone-900);
+  --conloca-ds-role-overlay: var(--conloca-ds-stone-700);
+  --conloca-ds-role-panel: var(--conloca-ds-stone-800);
+  --conloca-ds-role-subtle: var(--conloca-ds-stone-800);
+  --conloca-ds-role-segment-track: var(--conloca-ds-stone-900);
+  --conloca-ds-role-segment-indicator: var(--conloca-ds-stone-700);
+  --conloca-ds-role-line: var(--conloca-ds-stone-600);
+  --conloca-ds-role-hover: var(--conloca-ds-stone-600);
+  --conloca-ds-role-selected: var(--conloca-ds-stone-700);
+  --conloca-ds-role-foreground: var(--conloca-ds-stone-50);
+  /* stone-300, not grey-07: muted text reads at 4.5:1 on a hovered row and on the tint. */
+  --conloca-ds-role-muted: var(--conloca-ds-stone-300);
+  --conloca-ds-role-primary: var(--conloca-ds-stone-100);
+  --conloca-ds-role-primary-hovered: var(--conloca-ds-stone-200);
+  --conloca-ds-role-primary-pressed: var(--conloca-ds-stone-300);
+  --conloca-ds-role-on-primary: var(--conloca-ds-stone-900);
+  --conloca-ds-role-link: var(--conloca-ds-stone-50);
+  --conloca-ds-role-link-hovered: var(--conloca-ds-stone-200);
+  --conloca-ds-role-tint: color-mix(in srgb, var(--conloca-ds-lime-300) 12%, transparent);
+  --conloca-ds-role-focus: var(--conloca-ds-stone-200);
+  --conloca-ds-role-danger: var(--conloca-ds-red-300);
+  --conloca-ds-role-danger-subtle: color-mix(in srgb, var(--conloca-ds-red-500) 16%, var(--conloca-ds-stone-800));
+  --conloca-ds-role-warning: var(--conloca-ds-amber-300);
+  --conloca-ds-role-warning-subtle: color-mix(in srgb, var(--conloca-ds-amber-500) 16%, var(--conloca-ds-stone-800));
+  --conloca-ds-role-success: var(--conloca-ds-lime-300);
+  --conloca-ds-role-success-subtle: color-mix(in srgb, var(--conloca-ds-lime-500) 16%, var(--conloca-ds-stone-800));
+  --conloca-ds-role-danger-fill: var(--conloca-ds-red-300);
+  --conloca-ds-role-danger-fill-hovered: var(--conloca-ds-red-200);
+  --conloca-ds-role-danger-fill-pressed: var(--conloca-ds-red-100);
+  --conloca-ds-role-danger-edge: color-mix(in srgb, var(--conloca-ds-role-danger) 40%, transparent);
+  --conloca-ds-role-warning-edge: color-mix(in srgb, var(--conloca-ds-role-warning) 40%, transparent);
+  --conloca-ds-role-success-edge: color-mix(in srgb, var(--conloca-ds-role-success) 40%, transparent);
+  --conloca-ds-role-disabled: var(--conloca-ds-stone-500);
+  --conloca-ds-role-disabled-fill: var(--conloca-ds-stone-700);
+  --conloca-ds-role-on-disabled-fill: var(--conloca-ds-stone-400);
+  --conloca-ds-role-control-hover-edge: var(--color-grey-07);
+  --conloca-ds-role-placeholder: var(--color-grey-07);
+  --conloca-ds-role-pressed: var(--conloca-ds-stone-500);
 }
 
-/* Semantic utilities — defined explicitly so they're guaranteed in the
- * generated CSS regardless of JIT scan state. Light/dark flip via the
- * :root vs .dark override of the tokens above. */
+/* Role utilities — defined explicitly so they're guaranteed in the generated CSS regardless of JIT scan state. */
+@utility bg-page {
+  background-color: var(--conloca-ds-role-page-bg);
+}
 @utility bg-overlay {
-  background-color: var(--color-overlay);
+  background-color: var(--conloca-ds-role-overlay);
 }
 @utility bg-panel {
-  background-color: var(--color-panel);
+  background-color: var(--conloca-ds-role-panel);
 }
 @utility bg-subtle {
-  background-color: var(--color-subtle);
+  background-color: var(--conloca-ds-role-subtle);
+}
+@utility bg-segment-track {
+  background-color: var(--conloca-ds-role-segment-track);
+}
+@utility bg-segment-indicator {
+  background-color: var(--conloca-ds-role-segment-indicator);
+}
+/* Segmented option and tab text; states live inside the utility so an embedding build's variants can't lose to it. */
+@utility text-segment {
+  color: var(--conloca-ds-role-muted);
+  &:is([data-pressed], [data-active]) {
+    color: var(--conloca-ds-role-foreground);
+  }
+  &[data-disabled] {
+    color: var(--conloca-ds-role-disabled);
+  }
 }
 @utility bg-hover {
-  background-color: var(--color-hover);
+  background-color: var(--conloca-ds-role-hover);
+}
+@utility bg-line {
+  background-color: var(--conloca-ds-role-line);
+}
+@utility animate-skeleton {
+  animation: conloca-ds-skeleton var(--conloca-ds-duration-pulse) var(--conloca-ds-ease-standard) infinite;
+}
+@keyframes conloca-ds-skeleton {
+  50% {
+    opacity: 0.5;
+  }
 }
 @utility border-line {
-  border-color: var(--color-line);
+  /* !important needed because host site's Tailwind preflight in the
+   * conloca-host-preview layer ships `*, ::before, ::after { border-color:
+   * currentcolor }`. That layer sits above cms-admin in the cascade, so
+   * a normal `.border-line { border-color: ... }` rule loses — chrome's
+   * borders end up rendering as currentColor (typically white in dark
+   * mode, against a dark panel: invisible-ish but technically a bug).
+   * Important author beats normal author across layers, so this is the
+   * minimal hammer that pins chrome's border color regardless of which
+   * Tailwind preflight is loaded alongside us. */
+  border-color: var(--conloca-ds-role-line) !important;
+}
+@utility bg-selected {
+  background-color: var(--conloca-ds-role-selected);
+}
+@utility text-foreground {
+  color: var(--conloca-ds-role-foreground);
+}
+@utility text-muted {
+  color: var(--conloca-ds-role-muted);
+}
+/* Underlined always: colour alone may not mark a link (WCAG 1.4.1). */
+@utility text-link {
+  color: var(--conloca-ds-role-link);
+  text-decoration-line: underline;
+  &:hover {
+    color: var(--conloca-ds-role-link-hovered);
+  }
+}
+/* Only controls react to hover and press, so an avatar or badge drawn in primary stays still. */
+@utility bg-primary {
+  background-color: var(--conloca-ds-role-primary);
+  &:is(button, a, [role="button"], [role="menuitem"]):not(:disabled, [aria-disabled="true"]) {
+    &:hover {
+      background-color: var(--conloca-ds-role-primary-hovered);
+    }
+    &:active {
+      background-color: var(--conloca-ds-role-primary-pressed);
+    }
+  }
+}
+@utility text-on-primary {
+  color: var(--conloca-ds-role-on-primary);
+}
+@utility bg-tint {
+  background-color: var(--conloca-ds-role-tint);
+}
+@utility border-primary {
+  border-color: var(--conloca-ds-role-primary);
+}
+@utility accent-primary {
+  accent-color: var(--conloca-ds-role-primary);
+}
+/* The ring colour only; call sites keep their `ring-2` and offset. */
+@utility ring-focus {
+  --tw-ring-color: var(--conloca-ds-role-focus);
+}
+@utility text-danger {
+  color: var(--conloca-ds-role-danger);
+}
+@utility text-warning {
+  color: var(--conloca-ds-role-warning);
+}
+@utility text-success {
+  color: var(--conloca-ds-role-success);
+}
+@utility bg-danger-subtle {
+  background-color: var(--conloca-ds-role-danger-subtle);
+}
+@utility bg-warning-subtle {
+  background-color: var(--conloca-ds-role-warning-subtle);
+}
+@utility bg-success-subtle {
+  background-color: var(--conloca-ds-role-success-subtle);
+}
+@utility outline-danger {
+  outline-color: var(--conloca-ds-role-danger-edge);
+}
+@utility outline-warning {
+  outline-color: var(--conloca-ds-role-warning-edge);
+}
+@utility outline-success {
+  outline-color: var(--conloca-ds-role-success-edge);
+}
+@utility bg-danger {
+  background-color: var(--conloca-ds-role-danger-fill);
+  &:is(button, a, [role="button"], [role="menuitem"]):not(:disabled, [aria-disabled="true"]) {
+    &:hover {
+      background-color: var(--conloca-ds-role-danger-fill-hovered);
+    }
+    &:active {
+      background-color: var(--conloca-ds-role-danger-fill-pressed);
+    }
+  }
+}
+@utility text-disabled {
+  color: var(--conloca-ds-role-disabled);
+}
+@utility bg-disabled {
+  background-color: var(--conloca-ds-role-disabled-fill);
+}
+
+@utility text-on-disabled-fill {
+  color: var(--conloca-ds-role-on-disabled-fill);
+}
+@utility outline-line {
+  outline-color: var(--conloca-ds-role-line);
+}
+@utility outline-focus {
+  outline-color: var(--conloca-ds-role-focus);
+}
+@utility outline-primary {
+  outline-color: var(--conloca-ds-role-primary);
+}
+@utility outline-hover-edge {
+  outline-color: var(--conloca-ds-role-control-hover-edge);
+}
+@utility placeholder-muted {
+  &::placeholder {
+    color: var(--conloca-ds-role-placeholder);
+  }
+}
+@utility bg-pressed {
+  background-color: var(--conloca-ds-role-pressed);
+}
+@utility shadow-floating {
+  box-shadow: 0 1px 4px -1px rgb(12 12 13 / 0.1);
+}
+@utility font-mono-eyebrow {
+  font-family: var(--conloca-ds-font-mono);
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 /* The dropdown chevron of `Select`. Here, in the public theme, so consumers of `@conloca/cms-spa/ui` get
- * it too. A background image cannot use `currentColor`, so each theme has its own stroke (grey-04 on
- * light, grey-08 on dark). A utility, not an arbitrary class: the data URI has spaces,
+ * it too. A background image cannot use `currentColor`, so each theme has its own fill (stone-600 on
+ * light, grey-07 on dark). A utility, not an arbitrary class: the data URI has spaces,
  * which would split a class attribute into tokens. Not named bg-*: tailwind-merge would read that as a
  * background colour and drop `bg-panel` or the position next to it. */
 @utility select-chevron {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' viewBox='0 0 20 20'><path stroke='%235a5a5a' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m5 7.5 5 5 5-5'/></svg>");
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' viewBox='0 0 24 24'><path fill='%2357534e' d='M17.2929 8.29289C17.6834 7.90237 18.3164 7.90237 18.707 8.29289C19.0975 8.68342 19.0975 9.31643 18.707 9.70696L12.707 15.707C12.5194 15.8945 12.2651 15.9999 11.9999 15.9999C11.7347 15.9999 11.4804 15.8945 11.2929 15.707L5.29289 9.70696C4.90237 9.31643 4.90237 8.68342 5.29289 8.29289C5.68342 7.90237 6.31643 7.90237 6.70696 8.29289L11.9999 13.5859L17.2929 8.29289Z'/></svg>");
 }
 @utility select-chevron-dark {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' viewBox='0 0 20 20'><path stroke='%23c3c3c3' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m5 7.5 5 5 5-5'/></svg>");
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' viewBox='0 0 24 24'><path fill='%23bab6b2' d='M17.2929 8.29289C17.6834 7.90237 18.3164 7.90237 18.707 8.29289C19.0975 8.68342 19.0975 9.31643 18.707 9.70696L12.707 15.707C12.5194 15.8945 12.2651 15.9999 11.9999 15.9999C11.7347 15.9999 11.4804 15.8945 11.2929 15.707L5.29289 9.70696C4.90237 9.31643 4.90237 8.68342 5.29289 8.29289C5.68342 7.90237 6.31643 7.90237 6.70696 8.29289L11.9999 13.5859L17.2929 8.29289Z'/></svg>");
 }
 
 /* Dark mode: selector strategy for manual toggle + system preference.
@@ -137,3 +357,25 @@
 @source "../src/components/ui/**/*.{ts,tsx}";
 @source "../src/components/dialog.tsx";
 @source "../src/components/toast.tsx";
+
+/* The focus role on every control, in both documents that import this theme. In `base`, below the Tailwind utilities
+ * and Puck's styles, so a component's own focus style wins and the browser's blue loses. Containers that hold the
+ * site's own content are left out: a site element with no focus style of its own keeps the browser's ring. */
+@layer base {
+  :where(
+    a[href],
+    button,
+    summary,
+    select,
+    [role="button"],
+    [role="menuitem"],
+    [role="tab"],
+    [role="option"],
+    [tabindex]:not([tabindex="-1"])
+  ):not(
+    :where(.mdxeditor-root-contenteditable, .conloca-mdx-editor-surround, [data-conloca-content-root]) *
+  ):focus-visible {
+    outline: 2px solid var(--conloca-ds-role-focus);
+    outline-offset: 2px;
+  }
+}

@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import {
   createMemoryRouter,
   createRoutesFromElements,
@@ -215,20 +215,20 @@ afterEach(() => {
 });
 
 describeRoute('/', () => {
-  test('shows the dashboard with the counts of what the site has', async () => {
+  test('shows the dashboard with the pages the site has', async () => {
     await seedPage('Home', '/');
     openCms('/');
 
     await showingHeading('Dashboard');
-    await settled(() => expect(screen.getByTestId('section-card-pages-count').textContent).toMatch(/^1\b/));
+    await settled(() => expect(screen.getAllByTestId('recent-activity-row')).toHaveLength(1));
   });
 
-  test('New Page opens the new-page dialog', async () => {
+  test('New page opens the new-page dialog', async () => {
     openCms('/');
     await showingHeading('Dashboard');
 
     // By its text, not its role: what matters is the dialog it opens, whatever element the control is.
-    fireEvent.click(screen.getByText('New Page'));
+    fireEvent.click(screen.getByText('New page'));
 
     await showing('create-page-dialog');
   });
@@ -248,11 +248,11 @@ describeRoute('/', () => {
     ['fragments', '/fragments', 'Fragments'],
     ['data', '/data', 'Data'],
     ['media', '/media', 'Media'],
-  ])('the %s card leads to its section', async (card, path, heading) => {
+  ])('the %s nav link leads to its section', async (_link, path, heading) => {
     const router = openCms('/');
     await showingHeading('Dashboard');
 
-    fireEvent.click(screen.getByTestId(`section-card-${card}`));
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: heading }));
 
     await showingHeading(heading);
     expect(router.state.location.pathname).toBe(path);
@@ -305,7 +305,10 @@ describeRoute('/pages/:id', () => {
 
     await showing('preview-button');
     fireEvent.click(screen.getByTestId('mock-puck-change'));
-    await settled(() => expect(isDisabled(screen.getByRole('button', { name: 'Save' }))).toBe(false));
+    // Save stays focusable while disabled, so it says so with aria-disabled.
+    await settled(() =>
+      expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('false'),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await settled(async () => {

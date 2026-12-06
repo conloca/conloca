@@ -1,5 +1,4 @@
-import { Search, Upload } from 'lucide-react';
-import { Button, Input, Select } from '../ui/index.js';
+import { Button, ConlocaSegmentedControl, SearchInput, Select } from '../ui/index.js';
 
 export type FileTypeFilter = 'all' | 'images' | 'svg';
 export type SortOption = 'date-newest' | 'date-oldest' | 'name-asc' | 'name-desc' | 'size-largest' | 'size-smallest';
@@ -17,8 +16,6 @@ interface MediaToolbarProps {
   onEnterSelectMode?: () => void;
   /** Called to exit select mode */
   onExitSelectMode?: () => void;
-  /** Called when Upload button is clicked */
-  onUploadClick?: () => void;
 }
 
 export function MediaToolbar({
@@ -31,38 +28,40 @@ export function MediaToolbar({
   isSelectMode,
   onEnterSelectMode,
   onExitSelectMode,
-  onUploadClick,
 }: MediaToolbarProps) {
   return (
     <div className="flex items-center gap-3 flex-wrap">
       {/* Search input */}
-      <div className="relative flex-1 min-w-[150px]">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-grey-04 dark:text-grey-07 z-10" />
-        <Input
-          size="sm"
-          type="text"
-          value={search}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search files..."
-          className="pl-9"
-        />
-      </div>
+      <SearchInput
+        size="sm"
+        value={search}
+        onChange={(e) => onSearchChange(e.target.value)}
+        onClear={() => onSearchChange('')}
+        placeholder="Search files..."
+        aria-label="Search files"
+        className="flex-1 min-w-[150px]"
+      />
 
       {/* File type filter */}
-      <Select
+      <ConlocaSegmentedControl
         size="sm"
+        aria-label="File type"
         value={fileType}
-        onChange={(e) => onFileTypeChange(e.target.value as FileTypeFilter)}
-        className="w-auto shrink-0"
-      >
-        <option value="all">All types</option>
-        <option value="images">Images</option>
-        <option value="svg">SVG</option>
-      </Select>
+        onValueChange={(value) => {
+          if (value === 'all' || value === 'images' || value === 'svg') onFileTypeChange(value);
+        }}
+        options={[
+          { label: 'All types', value: 'all' },
+          { label: 'Images', value: 'images' },
+          { label: 'SVG', value: 'svg' },
+        ]}
+        className="shrink-0"
+      />
 
       {/* Sort dropdown */}
       <Select
         size="sm"
+        aria-label="Sort media"
         value={sort}
         onChange={(e) => onSortChange(e.target.value as SortOption)}
         className="w-auto shrink-0"
@@ -82,18 +81,10 @@ export function MediaToolbar({
         </Button>
       ) : (
         onEnterSelectMode && (
-          <Button variant="outline" size="sm" onClick={onEnterSelectMode}>
+          <Button variant="secondary" size="sm" onClick={onEnterSelectMode}>
             Select
           </Button>
         )
-      )}
-
-      {/* Upload button */}
-      {onUploadClick && (
-        <Button variant="primary" size="sm" onClick={onUploadClick} className="flex items-center gap-2">
-          <Upload className="w-4 h-4" />
-          Upload
-        </Button>
       )}
     </div>
   );

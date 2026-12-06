@@ -1,12 +1,11 @@
 import type { JsonValue } from '@conloca/mdx/render';
-import { Trash2 } from 'lucide-react';
+import { Checkbox, Combobox, Select, Trash01Icon } from '@conloca/ui';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { shiftedOffset } from '../../live/markdown-binding.js';
 import { containsMarkdownMarkers, type MdxComponentProp } from '../../mdx-components.js';
 import { getSelectedBlock, isLiveEditing, useSelectedBlock } from '../../selected-block.js';
 import { HintForm } from '../forms/HintForm.js';
 import { normalizeFieldValue, propFieldHint } from './prop-field-hint.js';
-import { SearchableSelect } from './SearchableSelect.js';
 
 /**
  * Above this many options, swap the native `<select>` for the
@@ -57,7 +56,7 @@ export function JsxPropsPanel() {
           aria-label={`Remove ${title}`}
           className="conloca-jsx-props-panel__remove"
         >
-          <Trash2 size={14} aria-hidden /> Remove
+          <Trash01Icon size={14} aria-hidden /> Remove
         </button>
       </header>
       {props.length > 0 ? (
@@ -69,6 +68,11 @@ export function JsxPropsPanel() {
               rawValue={attrs[prop.name]}
               // The selection now, which a key typed before the panel re-renders must reach (one held once its block went).
               onChange={(next) => (getSelectedBlock() ?? selected).onPropChange(prop.name, next)}
+              onLeave={(next, visit) => {
+                const block = getSelectedBlock() ?? selected;
+                // Focus left for another block, which a press there selected first: what was typed is not for that one.
+                if (block.key === selected.key) (block.onFieldLeft ?? block.onPropChange)(prop.name, next, visit);
+              }}
             />
           ))}
         </div>
@@ -88,6 +92,8 @@ interface PropFieldProps {
   /** Apply a prop change. The block's bound handler accepts the full
    * value-type union; see `selected-block.ts` for the contract. */
   onChange: (value: JsonValue | null | undefined) => void;
+  /** The author left a text field after typing in it, or the window lost focus; see `SelectedBlock.onFieldLeft`. */
+  onLeave: (value: string, visit: symbol) => void;
 }
 
 /**
@@ -95,14 +101,15 @@ interface PropFieldProps {
  *
  *   - `string`  with options → `<select>`
  *   - `string`  without options → `<input type="text">`
- *   - `boolean` → `<input type="checkbox">`
+ *   - `boolean` → `Checkbox`
  *   - `number`  → `<input type="number">`
  *
  * While co-editing, every field writes as it is typed (see `useWrittenDraft`), so teammates see it and no way out of the
  * page drops it. Otherwise text and number inputs write once the field is left or on Enter, one undo step per visit;
- * checkboxes and selects write at once, their interactions being discrete.
+ * checkboxes and selects write at once, their interactions being discrete. Leaving a text field after typing in it
+ * goes to `onLeave`, which writes what follows from the whole value too (an outline anchor from a contents label).
  */
-function PropField({ prop, rawValue, onChange }: PropFieldProps) {
+function PropField({ prop, rawValue, onChange, onLeave }: PropFieldProps) {
   const display = prop.label ?? prop.name;
   const help = prop.help;
 
@@ -114,22 +121,24 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
     // the attribute entirely.
     const checked = rawValue === true || rawValue === 'true';
     return (
-      <label
+      <div
         className="conloca-jsx-props-panel__field conloca-jsx-props-panel__field--inline"
         data-conloca-panel-prop={prop.name}
       >
-        <input
-          type="checkbox"
+        <Checkbox
           checked={checked}
           onChange={(e) => onChange(e.target.checked ? true : null)}
           aria-label={display}
+          className="conloca-jsx-props-panel__label"
+          label={
+            <span>
+              {display}
+              {prop.required && <em aria-hidden> *</em>}
+            </span>
+          }
         />
-        <span className="conloca-jsx-props-panel__label">
-          {display}
-          {prop.required && <em aria-hidden> *</em>}
-        </span>
         {help && <small className="conloca-jsx-props-panel__help">{help}</small>}
-      </label>
+      </div>
     );
   }
 
@@ -170,25 +179,31 @@ function PropField({ prop, rawValue, onChange }: PropFieldProps) {
       </span>
       {prop.options && prop.options.length > 0 ? (
         prop.options.length > SEARCHABLE_THRESHOLD ? (
-          <SearchableSelect
+          <Combobox
             options={prop.options}
             value={stringValue}
-            onChange={(next) => onChange(next)}
+            onValueChange={(next) => onChange(next ?? '')}
             placeholder={display}
-            ariaLabel={display}
+            aria-label={display}
           />
         ) : (
-          <select value={stringValue} onChange={(e) => onChange(e.target.value)} aria-label={display}>
+          <Select size="sm" value={stringValue} onChange={(e) => onChange(e.target.value)} aria-label={display}>
             <option value="">—</option>
             {prop.options.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
             ))}
-          </select>
+          </Select>
         )
       ) : (
-        <TextInput value={stringValue} onCommit={(next) => onChange(next)} placeholder={display} ariaLabel={display} />
+        <TextInput
+          value={stringValue}
+          onCommit={(next) => onChange(next)}
+          onLeave={onLeave}
+          placeholder={display}
+          ariaLabel={display}
+        />
       )}
       {isMarkdown && (
         <small className="conloca-jsx-props-panel__help conloca-jsx-props-panel__help--md">
@@ -213,17 +228,26 @@ interface KeptCaret {
  * that is not a value yet. The block shows a write a render later, after the next key may be in the draft: such an echo
  * leaves the draft alone, any other value shown (a teammate's, an undo) replaces it, the caret of the text field typed
  * in staying by the text around it. `revert` puts back the value the field had when focused, or last committed.
+ * `leave` hands the draft to `onLeave` once the author is done with a field typed in this visit, co-edited or not;
+ * `windowBlur` hands it over for now, with the visit going on.
  */
 function useWrittenDraft<D>(
   shown: D,
   shownKey: string,
   keyOf: (draft: D) => string | undefined,
   write: (draft: D) => void,
+  onLeave?: (draft: D, visit: symbol) => void,
 ) {
   const [draft, setDraft] = useState(shown);
   const sent = useRef<string[]>([]);
   // Only a real edit commits: tabbing or clicking through the field leaves the value alone.
   const edited = useRef(false);
+  // Typed in since the field was focused: only then does leaving it write.
+  const typedThisVisit = useRef(false);
+  // The window lost focus during this visit, the field keeping it: the focus it gets back goes on with the visit.
+  const windowBlurred = useRef(false);
+  // This visit, as `onLeave` is told it: what a window blur handed over may be made again as the same visit ends.
+  const visit = useRef(Symbol('field visit'));
   const latest = useRef(shown);
   latest.current = shown;
   const atFocus = useRef(shown);
@@ -241,7 +265,9 @@ function useWrittenDraft<D>(
     // A value from elsewhere would end the composition; the composed text, written once it ends, goes over it.
     if (composing.current) return;
     sent.current = [];
+    // The value typed is gone from the field: leaving it has nothing of the author's to write.
     edited.current = false;
+    typedThisVisit.current = false;
     const field = document.activeElement;
     if (
       isLiveEditing() &&
@@ -260,29 +286,61 @@ function useWrittenDraft<D>(
     const at = shiftedOffset(kept.value, kept.field.value, kept.at);
     kept.field.setSelectionRange(at, at);
   });
-  const send = (value: D) => {
+  // Records `value` as written, so its echo leaves the draft alone; false for what the field last wrote or shows.
+  const record = (value: D) => {
     const key = keyOf(value);
-    if (key === undefined || key === (sent.current[sent.current.length - 1] ?? shownKey)) return;
+    if (key === undefined || key === (sent.current[sent.current.length - 1] ?? shownKey)) return false;
     sent.current.push(key);
-    write(value);
+    return true;
+  };
+  const send = (value: D) => {
+    if (record(value)) write(value);
   };
   const change = (next: D) => {
     setDraft(next);
     typed.current = next;
+    typedThisVisit.current = true;
     if (!isLiveEditing()) edited.current = true;
     else if (!composing.current) send(next);
+  };
+  const commit = (value: D = draft) => {
+    if (!edited.current) return;
+    edited.current = false;
+    atFocus.current = value;
+    send(value);
   };
   return {
     draft,
     change,
-    commit: (value: D = draft) => {
-      if (!edited.current) return;
+    commit,
+    /** The window lost focus, the field keeping it (as a click on Save around the editor's frame does): what is typed
+     * goes to `onLeave` with what follows from it, to be saved or published as it is, and the visit goes on. */
+    windowBlur: () => {
+      windowBlurred.current = true;
+      if (!typedThisVisit.current) return;
       edited.current = false;
-      atFocus.current = value;
-      send(value);
+      atFocus.current = draft;
+      if (record(draft) || isLiveEditing()) onLeave?.(draft, visit.current);
+    },
+    /** The author is done with the field (Enter, or focus moved on). Writes at once, inside that event: a co-edited
+     * field's undo step closes as focus leaves. */
+    leave: () => {
+      windowBlurred.current = false;
+      const ended = visit.current;
+      visit.current = Symbol('field visit');
+      if (!typedThisVisit.current) return;
+      typedThisVisit.current = false;
+      edited.current = false;
+      atFocus.current = draft;
+      // Co-edited, every key is written already and `onLeave` adds what follows; otherwise an unchanged value is no
+      // edit, as for `commit`. Recorded, its echo leaves a key typed meanwhile (after Enter) in the draft.
+      if (record(draft) || isLiveEditing()) onLeave?.(draft, ended);
     },
     focus: () => {
+      // Focus back from another window: the same visit.
+      if (windowBlurred.current) return;
       atFocus.current = draft;
+      typedThisVisit.current = false;
     },
     revert: () => change(atFocus.current),
     /** Props for the element holding the field(s), to write an input method's text once its composition ends. */
@@ -299,7 +357,7 @@ function useWrittenDraft<D>(
 }
 
 /** A list or object prop as `HintForm` fields, never JSON text. */
-function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
+function StructuredField({ prop, rawValue, onChange }: Omit<PropFieldProps, 'onLeave'>) {
   const container = useRef<HTMLFieldSetElement>(null);
   // A cleared object removes the attribute; an empty list stays `[]`.
   const written = (normalized: JsonValue) =>
@@ -359,33 +417,50 @@ function StructuredField({ prop, rawValue, onChange }: PropFieldProps) {
   );
 }
 
-/** Text input. Enter commits the value as typed; Escape puts back the value it had when focused, or last committed. */
+/**
+ * Text input. Enter, or focus moving on, hands the value as typed to `onLeave`; the window losing focus (the field keeps
+ * it) hands it over too, in a visit that goes on, the author not being done yet. Escape puts back the value it had when
+ * focused, or last handed over.
+ */
 function TextInput({
   value,
   onCommit,
+  onLeave,
   placeholder,
   ariaLabel,
 }: {
   value: string;
   onCommit: (value: string) => void;
+  onLeave: (value: string, visit: symbol) => void;
   placeholder?: string;
   ariaLabel?: string;
 }) {
-  const field = useWrittenDraft(value, value, (draft) => draft, onCommit);
+  const field = useWrittenDraft(value, value, (draft) => draft, onCommit, onLeave);
+  // Closing or leaving the page with the field focused fires no blur: the field is left all the same, while its writes
+  // can still go out (it does nothing unless typed in).
+  const leaveField = useRef(field.leave);
+  leaveField.current = field.leave;
+  useEffect(() => {
+    const leave = () => leaveField.current();
+    window.addEventListener('pagehide', leave);
+    return () => window.removeEventListener('pagehide', leave);
+  }, []);
   return (
     <input
       type="text"
       value={field.draft}
       onChange={(e) => field.change(e.target.value)}
       onFocus={field.focus}
-      onBlur={() => field.commit()}
+      onBlur={(e) =>
+        e.currentTarget.ownerDocument.activeElement === e.currentTarget ? field.windowBlur() : field.leave()
+      }
       {...field.composition}
       onKeyDown={(e) => {
         // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          field.commit();
+          field.leave();
         } else if (e.key === 'Escape') {
           e.preventDefault();
           field.revert();

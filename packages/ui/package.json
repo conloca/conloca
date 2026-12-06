@@ -1,0 +1,157 @@
+{
+  "name": "@conloca/ui",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/conloca/conloca.git",
+    "directory": "packages/ui"
+  },
+  "main": "./dist/ts/index.js",
+  "module": "./dist/ts/index.js",
+  "dependencies": {
+    "@base-ui/react": "^1.8.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.6.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@fontsource-variable/roboto-mono": "5.2.8",
+    "@svgr/core": "8.1.0",
+    "@svgr/plugin-jsx": "8.1.0",
+    "@types/react": "19.2.18",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/ts/index.d.ts",
+      "import": "./dist/ts/index.js",
+      "default": "./dist/ts/index.js"
+    },
+    "./tokens.css": {
+      "types": "./src/stylesheet.d.ts",
+      "default": "./src/tokens.css"
+    },
+    "./components.css": {
+      "types": "./src/stylesheet.d.ts",
+      "default": "./src/components.css"
+    },
+    "./fonts.css": {
+      "types": "./src/stylesheet.d.ts",
+      "default": "./dist/fonts.css"
+    },
+    "./icons/*.svg": "./icons/*.svg"
+  },
+  "files": [
+    "dist",
+    "src",
+    "icons",
+    "!src/**/*.test.*",
+    "!**/*.tsbuildinfo"
+  ],
+  "scripts": {
+    "test": "nx run ui:test --outputStyle=stream"
+  },
+  "nx": {
+    "targets": {
+      "build": {
+        "//": "Restates the two inferred dependencies and adds the fonts the ./fonts.css export ships.",
+        "dependsOn": [
+          "^build",
+          "tsc-js",
+          "build-fonts"
+        ]
+      },
+      "build-fonts": {
+        "executor": "nx:run-commands",
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/codegen/build-fonts.ts",
+          "{projectRoot}/package.json",
+          "{workspaceRoot}/bun.lock"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/fonts.css",
+          "{projectRoot}/dist/files"
+        ],
+        "options": {
+          "command": "bun codegen/build-fonts.ts",
+          "cwd": "{projectRoot}"
+        }
+      },
+      "generate-icons": {
+        "executor": "nx:run-commands",
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/icons/**/*",
+          "{projectRoot}/codegen/generate-icons.ts"
+        ],
+        "outputs": [
+          "{projectRoot}/src/icons"
+        ],
+        "options": {
+          "command": "bun codegen/generate-icons.ts",
+          "cwd": "{projectRoot}"
+        }
+      },
+      "test": {
+        "dependsOn": [
+          "typecheck-tests",
+          "^build",
+          "test-packed"
+        ],
+        "executor": "@smoothbricks/nx-plugin:bounded-exec",
+        "options": {
+          "command": "bun test --timeout=0 --conditions=production",
+          "cwd": "{projectRoot}",
+          "idleTimeoutMs": 180000,
+          "killAfterMs": 10000
+        }
+      },
+      "lint": {},
+      "test-packed": {
+        "//": "The packed shape is a function of the built outputs, the stylesheets and icons shipped as written, the manifest and the locked dependency closure; cached on exactly those.",
+        "executor": "nx:run-commands",
+        "cache": true,
+        "inputs": [
+          {
+            "dependentTasksOutputFiles": "**/*",
+            "transitive": true
+          },
+          "{projectRoot}/src/**/*.css",
+          "{projectRoot}/icons/**/*",
+          "{projectRoot}/package.json",
+          "{workspaceRoot}/bun.lock",
+          "{workspaceRoot}/tooling/packaging/**/*"
+        ],
+        "dependsOn": [
+          "build",
+          "^build"
+        ],
+        "options": {
+          "command": "bun tooling/packaging/test-packed.ts ui",
+          "cwd": "{workspaceRoot}"
+        }
+      }
+    },
+    "tags": [
+      "npm:public"
+    ],
+    "name": "ui"
+  },
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "type": "module",
+  "types": "./dist/ts/index.d.ts",
+  "license": "FSL-1.1-ALv2"
+}

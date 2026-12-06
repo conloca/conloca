@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { getContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import type { CMSMDXEditorProps } from '../src/components/editor/CMSMDXEditor.js';
@@ -13,7 +13,7 @@ import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { getSelectedBlock, setSelectedBlock } from '../src/selected-block.js';
 import { setSiteRender } from '../src/site-render.js';
 import { configureUI } from '../src/ui-config.js';
-import { setupTestAPI, testApi } from './test-utils.js';
+import { pressOption, setupTestAPI, testApi } from './test-utils.js';
 
 const routers: ReturnType<typeof createMemoryRouter>[] = [];
 const Callout = () => null;
@@ -102,7 +102,7 @@ async function expectRefused(surface: HTMLTextAreaElement, value: string, messag
 test('the Save button refuses, names the component and lists the vocabulary', async () => {
   const { surface, writes } = await openFragment();
   fireEvent.change(surface, { target: { value: '<Unknown />' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await expectRefused(surface, '<Unknown />', unknownMessage);
   expect(document.body.textContent).toContain('<Unknown>');
   expect(document.body.textContent).toContain('Callout');
@@ -156,7 +156,7 @@ test('the navigation unsaved-changes dialog save refuses and stays on the page',
   const { id, router, surface, writes } = await openFragment();
   fireEvent.change(surface, { target: { value: '<Unknown />' } });
   fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
-  await screen.findByRole('heading', { name: 'Discard changes?' });
+  await screen.findByRole('heading', { name: 'Save changes to gate?' });
   fireEvent.click(screen.getByRole('button', { name: 'Save and go back' }));
   await expectRefused(surface, '<Unknown />', unknownMessage);
   expect(router.state.location.pathname).toBe(`/fragments/${id}`);
@@ -168,10 +168,10 @@ test('the locale-switch unsaved-changes dialog save refuses and keeps the locale
   const { surface, writes } = await openFragment();
   fireEvent.change(surface, { target: { value: '<Unknown />' } });
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId('locale-option-nl'));
-  fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+  pressOption(await screen.findByTestId('locale-option-nl'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
   await expectRefused(surface, '<Unknown />', unknownMessage);
-  expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+  expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
   expect(writes).not.toHaveBeenCalled();
 });
 
@@ -179,19 +179,60 @@ test('the conflict overwrite refuses', async () => {
   const { surface, writes } = await openFragment();
   writes.mockImplementation(async (input) => ({ success: false, reason: 'stale_write', currentEtag: input.etag }));
   fireEvent.change(surface, { target: { value: '<Callout tone="info">x</Callout>' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  await screen.findByRole('dialog', { name: 'Conflict Detected' });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
   act(() => editorChange?.('<Unknown />'));
-  fireEvent.click(screen.getByRole('button', { name: 'Force Save' }));
-  await expectRefused(surface, '<Unknown />', unknownMessage);
+  const conflict = screen.getByRole('dialog', { name: 'This page changed while you were editing' });
+  fireEvent.click(within(conflict).getByRole('button', { name: 'Overwrite theirs' }));
+  // The refusal's reason shows inside the conflict dialog; no Save Failed modal covers it.
+  expect((await within(conflict).findByRole('alert')).textContent).toContain(unknownMessage);
+  expect(screen.queryByRole('heading', { name: 'Save Failed' })).toBeNull();
+  expect(surface.value).toBe('<Unknown />');
+  expect(isOpenEditorDirty()).toBe(true);
   expect(writes).toHaveBeenCalledTimes(1);
+});
+
+test('backing out of a refused overwrite keeps the editor on its own etag', async () => {
+  const { surface, writes } = await openFragment();
+  writes.mockImplementation(async () => ({ success: false, reason: 'stale_write', currentEtag: 'etag-theirs' }));
+  fireEvent.change(surface, { target: { value: '# Mine' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const conflict = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  const ownEtag = writes.mock.calls[0]?.[0].etag;
+  act(() => editorChange?.('<Unknown />'));
+  fireEvent.click(within(conflict).getByRole('button', { name: 'Overwrite theirs' }));
+  await within(conflict).findByRole('alert');
+
+  fireEvent.click(within(conflict).getByRole('button', { name: 'Cancel' }));
+  // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+  await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+  act(() => editorChange?.('# Mine again'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(ownEtag).not.toBe('etag-theirs');
+  expect(writes.mock.calls[1]?.[0].etag).toBe(ownEtag);
+});
+
+test('without the server etag the conflict downloads the fragment as MDX', async () => {
+  const { id, surface, writes } = await openFragment();
+  writes.mockImplementation(async () => ({ success: false, reason: 'stale_write' }));
+  const downloads: string[] = [];
+  spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push(this.download);
+  });
+  fireEvent.change(surface, { target: { value: '# Mine' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const conflict = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  fireEvent.click(within(conflict).getByRole('button', { name: 'Download my version' }));
+  expect(downloads).toEqual([`${id}.mdx`]);
 });
 
 test('a pasted import line refuses the save', async () => {
   const { surface, writes } = await openFragment();
   const value = 'import X from "./x"\n\nHi';
   fireEvent.change(surface, { target: { value } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await expectRefused(surface, value, "Fragments can't contain import or export lines (line 1).");
   expect(writes).not.toHaveBeenCalled();
 });
@@ -201,7 +242,7 @@ test('with the empty vocabulary an existing component is refused with "This site
   const { surface, writes } = await openFragment('<Callout tone="info">x</Callout>');
   const value = '<Callout tone="info">x</Callout>\n\nMore';
   fireEvent.change(surface, { target: { value } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await expectRefused(surface, value, 'This site offers no components in fragments.');
   expect(writes).not.toHaveBeenCalled();
 });
@@ -219,8 +260,8 @@ test('a valid fragment saves as before', async () => {
   const { id, surface, writes } = await openFragment();
   const value = '<Callout tone="info">x</Callout>';
   fireEvent.change(surface, { target: { value } });
-  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  await screen.findByRole('button', { name: 'Saved' });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Saved', { selector: '[aria-label="Save status"] [data-slot="badge"]' });
   expect(writes).toHaveBeenCalledTimes(1);
   expect(writes.mock.calls[0]?.[0]).toMatchObject({ id, locale: 'en', data: { content: { mdx: value } } });
   await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
@@ -237,10 +278,11 @@ test('opening the editor and switching locale clear a block selected in another 
   } as const;
   setSelectedBlock(stale);
   await openFragment();
-  expect(getSelectedBlock()).toBeNull();
+  // The editor clears in a passive effect, which can run after the commit `findBy` resolves on.
+  await waitFor(() => expect(getSelectedBlock()).toBeNull());
   setSelectedBlock(stale);
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId('locale-option-nl'));
+  pressOption(await screen.findByTestId('locale-option-nl'));
   await screen.findByDisplayValue('# Voettekst');
-  expect(getSelectedBlock()).toBeNull();
+  await waitFor(() => expect(getSelectedBlock()).toBeNull());
 });

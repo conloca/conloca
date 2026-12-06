@@ -1,44 +1,59 @@
+import { menuContentClasses, menuItemClasses } from '@conloca/ui';
 import { LexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
   LexicalTypeaheadMenuPlugin,
   MenuOption,
   useBasicTypeaheadTriggerMatch,
 } from '@lexical/react/LexicalTypeaheadMenuPlugin';
-import { type ReactNode, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { readOnly$, useCellValue } from '@mdxeditor/editor';
+import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MdxComponentDescriptor } from '../../../mdx-components.js';
-import { useOfferedMdxComponents } from '../offered-mdx-components.js';
-import { dispatchInsert, useInsertPublishers } from './insert-payload.js';
+import { cn } from '../../../utils/cn.js';
+import {
+  BUILT_IN_INSERTS,
+  type BuiltInKey,
+  dispatchInsert,
+  useInsertPublishers,
+  useRunBuiltIn,
+  useSiteInserts,
+} from './insert-payload.js';
+import { canInsert, insertKindOf, insertTargetOf, useInsertSite } from './insert-placement.js';
 
-class MdxComponentOption extends MenuOption {
-  constructor(public descriptor: MdxComponentDescriptor) {
-    super(descriptor.name);
+/** One entry; a built-in is keyed by its `BuiltInKey`, so a site component named like one never clashes. */
+class InsertOption extends MenuOption {
+  constructor(
+    readonly insert: BuiltInKey | MdxComponentDescriptor,
+    readonly label: string,
+    readonly description: string | undefined,
+    /** What a query is matched against, lower-cased; the first two (name and label) rank an exact query first. */
+    readonly words: readonly string[],
+  ) {
+    super(typeof insert === 'string' ? insert : insert.name);
   }
 }
 
-function matchesQuery(descriptor: MdxComponentDescriptor, query: string): boolean {
-  if (!query) return true;
-  const q = query.toLowerCase();
-  const haystack = [
-    descriptor.name,
-    descriptor.insert?.label ?? '',
-    descriptor.insert?.description ?? '',
-    ...(descriptor.insert?.keywords ?? []),
-  ]
-    .join(' ')
-    .toLowerCase();
-  return haystack.includes(q);
+const builtInOption = ({ key, label }: (typeof BUILT_IN_INSERTS)[number]) =>
+  new InsertOption(key, label, undefined, [label.toLowerCase()]);
+
+function siteOption(descriptor: MdxComponentDescriptor): InsertOption {
+  const { name, insert } = descriptor;
+  const label = insert?.label ?? name;
+  const words = [name, label, insert?.description ?? '', ...(insert?.keywords ?? [])];
+  return new InsertOption(
+    descriptor,
+    label,
+    insert?.description,
+    words.map((w) => w.toLowerCase()),
+  );
 }
 
 /**
- * Slash menu for inserting registered MDX components and snippets.
+ * Slash menu: the same entries as the toolbar's Insert, built-ins first, as one flat list (categories are ignored:
+ * typeahead works better flat). Entries that cannot go where the caret is are left out rather than shown disabled.
  *
- * Triggers on `/` (via `useBasicTypeaheadTriggerMatch`). The query filters
- * descriptors by name, label, description, and keywords. JSX descriptors
- * route through `insertJsx$` (typed Lexical decorator node); snippet
- * descriptors route through `insertMarkdown$` (raw MDX spliced at the
- * cursor). Categories are intentionally ignored here — typeahead works
- * better as a flat list than as nested sections.
+ * Triggers on `/` (via `useBasicTypeaheadTriggerMatch`). The query filters entries by name, label, description, and
+ * keywords; an entry named exactly what the author typed goes first.
  */
 export function SlashMenuPlugin() {
   // Read the Lexical context directly (not via useLexicalComposerContext) so
@@ -51,53 +66,45 @@ export function SlashMenuPlugin() {
   // to re-render with a populated context.
   const ctx = useContext(LexicalComposerContext);
   const editor = ctx?.[0] ?? null;
-  const allComponents = useOfferedMdxComponents();
-  const publishers = useInsertPublishers();
   const [queryString, setQueryString] = useState<string | null>(null);
+  // Read only while this menu is open, in its own editor, where the caret is: every body and table cell has a menu,
+  // which would otherwise read its target on each render.
+  const target = insertTargetOf(queryString === null ? null : editor, useInsertSite());
+  const readOnly = useCellValue(readOnly$);
+  const inserts = useSiteInserts(target);
+  const publishers = useInsertPublishers(target);
+  const runBuiltIn = useRunBuiltIn(target);
 
   const triggerFn = useBasicTypeaheadTriggerMatch('/', { minLength: 0, maxLength: 32 });
 
-  const options = useMemo<MdxComponentOption[]>(() => {
-    // Auto-discovered descriptors from `/__cms/api/registry` carry
-    // `insert: { label, category }` only after the dev server picks up
-    // the latest `merge-registry.ts`. Synthesize a default for anything
-    // that reaches us without one so the slash menu surfaces every
-    // block-level component the editor knows about, no server restart
-    // required. Hosts that want different labels can still override by
-    // setting `insert` explicitly. Same fallback strategy as
-    // `InsertMdxComponentButton`.
-    const visible = allComponents.map((d) =>
-      d.insert
-        ? d
-        : {
-            ...d,
-            insert: { label: d.name, category: d.kind === 'flow' ? 'Components' : 'Patterns' },
-          },
-    );
-    const query = (queryString ?? '').toLowerCase();
-    const exact = (d: MdxComponentDescriptor) =>
-      query !== '' && (d.name.toLowerCase() === query || d.insert?.label.toLowerCase() === query);
-    // An entry named exactly what the author typed goes first; the rest keep the site's order.
-    const matching = visible.filter((d) => matchesQuery(d, query));
-    return [...matching.filter(exact), ...matching.filter((d) => !exact(d))].map((d) => new MdxComponentOption(d));
-  }, [allComponents, queryString]);
+  const query = (queryString ?? '').toLowerCase();
+  const matching = [
+    ...BUILT_IN_INSERTS.filter((b) => canInsert(b.kind, target, readOnly)).map(builtInOption),
+    ...inserts.filter((d) => canInsert(insertKindOf(d), target, readOnly)).map(siteOption),
+  ].filter((option) => option.words.join(' ').includes(query));
+  // An entry named exactly what the author typed goes first; the rest keep their order.
+  const exact = (option: InsertOption) => query !== '' && option.words.slice(0, 2).includes(query);
+  const options = [...matching.filter(exact), ...matching.filter((option) => !exact(option))];
 
-  const onSelectOption = useCallback(
-    (option: MdxComponentOption, nodeToReplace: import('lexical').TextNode | null, closeMenu: () => void) => {
-      if (!editor) return;
-      editor.update(() => {
-        if (nodeToReplace) nodeToReplace.remove();
-      });
-      dispatchInsert(option.descriptor, publishers);
-      closeMenu();
-    },
-    [editor, publishers],
-  );
+  const onSelectOption = (
+    option: InsertOption,
+    nodeToReplace: import('lexical').TextNode | null,
+    closeMenu: () => void,
+  ) => {
+    if (!editor) return;
+    const insert = () =>
+      typeof option.insert === 'string' ? runBuiltIn(option.insert) : dispatchInsert(option.insert, publishers);
+    // The typed `/query` goes first, and the insert starts once that edit is committed and the editor is out of its
+    // update, as for the toolbar's. Placed while it was pending, an insert beside a line took a copy of the line with
+    // the query still in it into its undo step, and one undo brought the hidden query back into the document.
+    editor.update(() => nodeToReplace?.remove(), { onUpdate: () => queueMicrotask(insert) });
+    closeMenu();
+  };
 
   if (!editor) return null;
 
   return (
-    <LexicalTypeaheadMenuPlugin<MdxComponentOption>
+    <LexicalTypeaheadMenuPlugin<InsertOption>
       onQueryChange={setQueryString}
       onSelectOption={onSelectOption}
       triggerFn={triggerFn}
@@ -108,14 +115,8 @@ export function SlashMenuPlugin() {
       ) => {
         const anchor = anchorElementRef.current;
         if (!anchor || opts.length === 0) return null;
-        // Color classes use the cms-admin semantic palette (bg-panel,
-        // bg-selected, bg-hover, text-muted, text-foreground, border-line)
-        // rather than bare Tailwind utilities. Same rationale as
-        // InsertMdxComponentButton — the typeahead anchor is somewhere in
-        // the editor's prose surface, alongside the host site's injected
-        // CSS that ships its own bare-utility class names. Semantic tokens
-        // map to CSS vars the host's Tailwind never generates, so
-        // collisions are impossible by construction.
+        // Drawn with the kit's menu tokens: semantic classes mapping to CSS vars the host site's Tailwind never
+        // generates, so the site's injected CSS around the caret cannot collide with them.
         return createPortal(
           <SlashMenuList anchor={anchor} optionCount={opts.length}>
             {opts.map((opt, index) => {
@@ -127,17 +128,19 @@ export function SlashMenuPlugin() {
                   ref={(el) => opt.setRefElement(el)}
                   role="option"
                   aria-selected={isSelected}
-                  className={`block w-full text-left px-3 py-1.5 ${isSelected ? 'bg-selected' : 'hover:bg-hover'}`}
+                  data-highlighted={isSelected ? '' : undefined}
+                  className={cn(menuItemClasses, 'h-auto w-full flex-col items-start gap-0 py-1.5 text-left')}
                   onMouseDown={(event) => {
                     event.preventDefault();
                     selectOptionAndCleanUp(opt);
                   }}
-                  onMouseEnter={() => setHighlightedIndex(index)}
+                  // A pointer that moves takes the highlight; rows scrolling under a resting one (no movement) do not.
+                  onMouseMove={(event) => {
+                    if ((event.movementX || event.movementY) && !isSelected) setHighlightedIndex(index);
+                  }}
                 >
-                  <div className="font-medium">{opt.descriptor.insert?.label ?? opt.descriptor.name}</div>
-                  {opt.descriptor.insert?.description ? (
-                    <div className="text-xs text-muted">{opt.descriptor.insert.description}</div>
-                  ) : null}
+                  <div className="font-medium">{opt.label}</div>
+                  {opt.description ? <div className="text-[0.75rem] text-muted">{opt.description}</div> : null}
                 </button>
               );
             })}
@@ -217,7 +220,7 @@ function SlashMenuList({ anchor, optionCount, children }: SlashMenuListProps) {
       <div
         ref={menuRef}
         role="listbox"
-        className="scrollbar-visible z-50 min-w-[14rem] overflow-auto rounded-md border border-line bg-panel shadow-md py-1 text-sm text-foreground"
+        className={cn(menuContentClasses, 'scrollbar-visible overflow-auto')}
         // Hidden at the top left for the first measurement, before the layout effect places it.
         style={{ position: 'fixed', ...(placement ?? { top: 0, left: 0, visibility: 'hidden' }) }}
         data-slash-menu

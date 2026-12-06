@@ -1,4 +1,4 @@
-import { FileText, Plus } from 'lucide-react';
+import { EmptyState, Plus01Icon } from '@conloca/ui';
 import { useState } from 'react';
 import { usePageConversion } from '../../hooks/index.js';
 import { editorWriteAccess } from '../../write-access.js';
@@ -12,29 +12,33 @@ export function NoPagesYet({ onCreatePage }: { onCreatePage: () => void }) {
   const writable = editorWriteAccess().writable;
 
   return (
-    <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
-      <FileText className="h-12 w-12 text-grey-06 dark:text-grey-05 mb-4" />
-      <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-2" data-testid="no-pages-message">
-        No Conloca pages yet
-      </h2>
-      <p className="text-grey-04 dark:text-grey-07 max-w-md mb-4">
-        Conloca edits pages that are stored as content.
-        {offer &&
-          " Pages that are still Astro files can be made editable by whoever maintains the site's code: Conloca gives you a prompt for your developer or coding agent."}
-      </p>
-      {writable && (
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          {offer && (
-            <Button variant="outline" onClick={() => setConverting(true)}>
-              Make an existing page editable
-            </Button>
-          )}
-          <Button onClick={onCreatePage} className="gap-2">
-            <Plus className="h-4 w-4" />
-            Create Page
-          </Button>
-        </div>
-      )}
+    <div className="py-12 px-4">
+      <EmptyState
+        title={<span data-testid="no-pages-message">No pages yet</span>}
+        description={
+          <>
+            Conloca edits pages that are stored as content.
+            {offer &&
+              " Pages that are still Astro files can be made editable by whoever maintains the site's code: Conloca gives you a prompt for your developer or coding agent."}
+          </>
+        }
+        actions={
+          writable && (
+            <>
+              {/* The header hides its New page while this one shows, so the hook id moves here. */}
+              <Button size="md" onClick={onCreatePage} data-testid="new-page-button">
+                <Plus01Icon />
+                New page
+              </Button>
+              {offer && (
+                <Button size="md" variant="secondary" onClick={() => setConverting(true)}>
+                  Make an existing page editable
+                </Button>
+              )}
+            </>
+          )
+        }
+      />
       {offer && <MakePagesEditableDialog open={converting} onOpenChange={setConverting} offer={offer} />}
     </div>
   );

@@ -7,8 +7,9 @@ import { useSiteRender } from '../../site-render.js';
 export const FragmentModeContext = createContext(false);
 
 /**
- * The components an editor offers. A page gets every descriptor; a fragment gets the snippets and the vocabulary's
- * components, with a plain flow descriptor for each vocabulary component the registry does not describe.
+ * The components an editor knows, as its parser reads them. A page gets every descriptor; a fragment gets the snippets
+ * and the vocabulary's components, with a plain flow descriptor for each vocabulary component the registry does not
+ * describe.
  */
 export function offeredMdxComponents(
   descriptors: MdxComponents,
@@ -24,12 +25,27 @@ export function offeredMdxComponents(
   return [...kept, ...synthesized];
 }
 
-export function useOfferedMdxComponents(): MdxComponents {
+/**
+ * The components an editor offers to insert: those it knows, less, on a page, the vocabulary's components that have
+ * no `import`. Only fragments render those, so a page could not.
+ */
+function insertableMdxComponents(
+  descriptors: MdxComponents,
+  fragment: boolean,
+  vocabulary: FragmentVocabulary,
+): MdxComponents {
+  if (fragment) return offeredMdxComponents(descriptors, vocabulary);
+  const fragmentOnly = Object.keys(vocabulary.components);
+  return descriptors.filter((d) => !isJsxDescriptor(d) || d.import !== undefined || !fragmentOnly.includes(d.name));
+}
+
+/**
+ * `insertableMdxComponents` for the editor this is rendered in. On a page that is less than the editor knows, so what
+ * reads a block already in the document uses `offeredMdxComponents` instead.
+ */
+export function useInsertableMdxComponents(): MdxComponents {
   const fragment = useContext(FragmentModeContext);
   const descriptors = useMdxComponents();
   const { vocabulary } = useSiteRender();
-  return useMemo(
-    () => offeredMdxComponents(descriptors, fragment ? vocabulary : undefined),
-    [descriptors, fragment, vocabulary],
-  );
+  return useMemo(() => insertableMdxComponents(descriptors, fragment, vocabulary), [descriptors, fragment, vocabulary]);
 }

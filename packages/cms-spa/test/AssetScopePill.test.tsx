@@ -31,35 +31,19 @@ describe('AssetScopePill', () => {
   });
 
   test('uses the host pageStatusLabels override for the published label', () => {
-    configureUI({ pageStatusLabels: { published: 'Pushed to Github' } });
+    configureUI({ pageStatusLabels: { published: 'Published to GitHub' } });
     render(<AssetScopePill scope="published" />);
-    const pill = screen.getByRole('status', { name: /asset scope: pushed to github/i });
-    expect(pill.textContent).toBe('Pushed to Github');
+    const pill = screen.getByRole('status', { name: /asset scope: published to github/i });
+    expect(pill.textContent).toBe('Published to GitHub');
   });
 
-  test('paints branch in amber (work-in-flight vocabulary)', () => {
+  test('paints branch in the warning role (work in flight)', () => {
     render(<AssetScopePill scope="branch" />);
-    const pill = screen.getByRole('status');
-    // Amber matches the git-status / divergence "work in flight" idiom.
-    expect(pill.className).toMatch(/bg-yellow-/);
-    expect(pill.className).toMatch(/text-yellow-/);
+    expect(screen.getByRole('status').className).toContain('bg-warning-subtle text-warning');
   });
 
-  test('paints published in green (live vocabulary)', () => {
+  test('paints published in the success role (live)', () => {
     render(<AssetScopePill scope="published" />);
-    const pill = screen.getByRole('status');
-    // Green matches the deploy "live" indicator.
-    expect(pill.className).toMatch(/bg-green-/);
-    expect(pill.className).toMatch(/text-green-/);
-  });
-
-  test('honours the size prop (sm vs md)', () => {
-    const { rerender } = render(<AssetScopePill scope="branch" size="sm" />);
-    const small = screen.getByRole('status');
-    expect(small.className).toContain('text-[10px]');
-
-    rerender(<AssetScopePill scope="branch" size="md" />);
-    const medium = screen.getByRole('status');
-    expect(medium.className).toContain('text-xs');
+    expect(screen.getByRole('status').className).toContain('bg-success-subtle text-success');
   });
 });

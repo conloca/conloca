@@ -1,11 +1,9 @@
-import { Loader2 } from 'lucide-react';
 import { useId } from 'react';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from '../../utils/pageMetadata.js';
 import { type FieldInfo, type FormFields, fieldsOfHostSchema, formatFieldLabel } from '../../utils/schema-fields.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
-import { Input, Select, Textarea } from '../ui/index.js';
-import { ChipArrayField } from './ChipArrayField.js';
+import { Checkbox, ChipInput, Input, Select, Textarea } from '../ui/index.js';
 
 interface SchemaFormProps {
   /**
@@ -21,8 +19,7 @@ interface SchemaFormProps {
    */
   fields?: FormFields | null;
   values: Record<string, unknown>;
-  onChange: (values: Record<string, unknown>) => void;
-  isLoading?: boolean;
+  onChange: (values: SchemaFormProps['values']) => void;
   className?: string;
   /** The id of a note about every date field here; their controls name it in `aria-describedby`. */
   datesDescribedBy?: string;
@@ -32,26 +29,10 @@ interface SchemaFormProps {
  * Renders a form from a host schema or a field record.
  * Fields are rendered automatically based on their {@link FieldInfo}.
  */
-export function SchemaForm({
-  schema,
-  fields,
-  values,
-  onChange,
-  isLoading,
-  className,
-  datesDescribedBy,
-}: SchemaFormProps) {
+export function SchemaForm({ schema, fields, values, onChange, className, datesDescribedBy }: SchemaFormProps) {
   const handleFieldChange = (field: string, value: unknown) => {
     onChange({ ...values, [field]: value });
   };
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="h-6 w-6 animate-spin text-azure-04 dark:text-azure-08" />
-      </div>
-    );
-  }
 
   if (!fields && schema && !isHostSchema(schema)) {
     return (
@@ -214,19 +195,17 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
     case 'boolean':
       return (
         <div>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={(value as boolean) || false}
-              onChange={(e) => onChange(e.target.checked)}
-              className="w-4 h-4 rounded-md border-grey-09 text-azure-04 focus:ring-azure-04"
-            />
-            <span className="text-sm font-medium text-grey-01 dark:text-grey-12">
-              {label}
-              {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
-            </span>
-          </label>
-          {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07 ml-6">{description}</p>}
+          <Checkbox
+            checked={Boolean(value)}
+            onChange={(e) => onChange(e.target.checked)}
+            label={
+              <span className="font-medium">
+                {label}
+                {required && <span className="ml-1 text-danger">*</span>}
+              </span>
+            }
+          />
+          {description && <p className="mt-1 ml-6 text-sm text-muted">{description}</p>}
         </div>
       );
 
@@ -237,10 +216,11 @@ function SchemaField({ name, fieldInfo, value, onChange, datesDescribedBy }: Sch
             {label}
             {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
           </label>
-          <ChipArrayField
-            inputId={inputId}
-            value={Array.isArray(value) ? (value as string[]) : []}
-            onChange={(newValue) => onChange(newValue)}
+          <ChipInput
+            id={inputId}
+            placeholder="Type and press Enter to add"
+            values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
+            onValuesChange={(newValue) => onChange(newValue)}
           />
           {description && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{description}</p>}
         </div>

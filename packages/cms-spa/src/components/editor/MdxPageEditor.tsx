@@ -1,29 +1,35 @@
 import {
   getContentAPIClient,
+  metaString,
   StaleWriteError,
   type UpdateResult,
+  useContent,
   useLocalizedContent,
   useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
+import { ArrowLeftIcon, Button, EmptyState, IconButton, Settings01Icon } from '@conloca/ui';
 import cn from 'clsx';
-import { ExternalLink, Settings } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { reportNoPage } from '../../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
+import type { ChromeState } from '../../frame/protocol.js';
 import { useSiteBaseUrl } from '../../hooks/index.js';
 import { useErrorModal } from '../../hooks/useErrorModal.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
-import { useDocChannel } from '../../live/doc-channel.js';
+import { downloadText } from '../../lib/download-text.js';
+import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { hasHeldWork, markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { useLiveDoc, useLiveStatus, usePresencePeers } from '../../live/use-live.js';
+import { setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
-import { PeerAvatars } from '../conflicts/PeerAvatars.js';
+import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
@@ -32,8 +38,13 @@ import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { shouldBlockLeave } from '../dialogs/unsaved-guard.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 import { DocsPreviewButton } from './DocsPreviewButton.js';
+import { HoldPageSkeleton } from './EditorBodySkeleton.js';
+import { EditorHeader, PublishedPageLink, SaveButton, SaveStatusSlot } from './EditorHeader.js';
 import { JsxPropsPanel } from './JsxPropsPanel.js';
 import { LocaleSelector } from './LocaleSelector.js';
+import { loadFailureMessage } from './load-failure-message.js';
+import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
+import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
@@ -60,10 +71,17 @@ export function MdxPageEditor({
   initialLocale?: string;
   existingLocales?: readonly string[];
 } = {}) {
+  // Try again on a failed open mounts the live editor afresh, which opens the page's doc again in the locale that failed.
+  const [retry, setRetry] = useState<{ attempt: number; locale?: string }>({ attempt: 0 });
   // Each mode renders its own leave dialog in its loading, failed and ready screens: a locale switch reopens, and the
   // old doc may still owe work.
   return useDocChannel() ? (
-    <LiveMdxPageEditor initialLocale={initialLocale} existingLocales={existingLocales} />
+    <LiveMdxPageEditor
+      key={retry.attempt}
+      initialLocale={retry.locale ?? initialLocale}
+      existingLocales={existingLocales}
+      onRetry={(locale) => setRetry(({ attempt }) => ({ attempt: attempt + 1, locale }))}
+    />
   ) : (
     <SavedMdxPageEditor initialLocale={initialLocale} existingLocales={existingLocales} />
   );
@@ -80,6 +98,8 @@ export function usePeerBlockOutlines(docKey: string, root: HTMLElement | null): 
     const clear = () => {
       for (const element of marked) {
         element.style.outline = '';
+        element.style.outlineOffset = '';
+        element.style.boxShadow = '';
         delete element.dataset.peerName;
       }
       marked.clear();
@@ -90,7 +110,9 @@ export function usePeerBlockOutlines(docKey: string, root: HTMLElement | null): 
         const index = /^block:(\d+)$/.exec(peer.selection.blockId ?? '')?.[1];
         const element = index === undefined ? null : root.children.item(Number(index));
         if (!(element instanceof HTMLElement)) continue;
-        element.style.outline = '2px solid var(--color-azure-04, #2563eb)';
+        element.style.outline = '2px solid var(--conloca-ds-overlay-ring)';
+        element.style.outlineOffset = '2px';
+        element.style.boxShadow = '0 0 0 2px var(--conloca-ds-overlay-ring-halo)';
         element.dataset.peerName = peer.user.name;
         marked.add(element);
       }
@@ -104,6 +126,18 @@ export function usePeerBlockOutlines(docKey: string, root: HTMLElement | null): 
       clear();
     };
   }, [peers, root]);
+}
+
+/**
+ * The props panel reads a selection shared across editors; a block from another or a disposed editor must not show.
+ * Cleared on mount, on unmount and whenever the editor remounts under a new `editorKey`.
+ */
+function useOwnBlockSelection(editorKey: string) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear again when the editor remounts under a new key.
+  useEffect(() => {
+    setSelectedBlock(null);
+    return () => setSelectedBlock(null);
+  }, [editorKey]);
 }
 
 /** Keeps a live translation mounted until its unsynced work is kept or the author confirms leaving. */
@@ -136,6 +170,159 @@ function useLiveLocaleNavigation(initialLocale: string) {
   return { currentLocale, handleLocaleChange, leaveDialog };
 }
 
+interface MdxPageChrome {
+  /** The page's stored data has been read: until then its name and address are not known. */
+  loaded: boolean;
+  id: string | undefined;
+  currentLocale: string;
+  availableLocales: string[];
+  publishedPathname: string | undefined;
+  pagePathname: string;
+  pageMetadata: PageMetadata | null;
+  peers: ChromeState['peers'];
+  save: ChromeState['save'];
+  handlers: Required<Pick<HostChromeHandlers, 'locale' | 'pageSettings' | 'exit'>> & Pick<HostChromeHandlers, 'save'>;
+}
+
+/** One path segment percent-encoded; encodeURIComponent leaves !'()*~, which a site path does not carry bare either. */
+function encodeSegment(part: string): string {
+  return encodeURIComponent(part).replace(/[!'()*~]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/** `pathname` as the shell takes a site path: each segment percent-encoded, as a browser sends it (`/c++` → `/c%2B%2B`). */
+function sitePath(pathname: string): string {
+  const path = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  return path.split('/').map(encodeSegment).join('/');
+}
+
+/**
+ * With `embeddedChrome`, hands the MDX page's header to the embedding shell's toolbar: what it shows and what its
+ * buttons do. Returns the Recent versions dialog the toolbar's ⋯ opens.
+ */
+function useMdxPageChrome({
+  loaded,
+  id,
+  currentLocale,
+  availableLocales,
+  publishedPathname,
+  pagePathname,
+  pageMetadata,
+  peers,
+  save,
+  handlers,
+}: MdxPageChrome): ReactElement | null {
+  const draftPage = draftToolsPage(id, currentLocale);
+  // A locale with no stored version yet (a translation being written) has no name of its own: it takes the page's
+  // name from another locale. Until the page's versions are read, the id is all there is to name it by.
+  const { data: manifest, isPending: manifestPending } = useContent(id ?? '');
+  const otherName = Object.values(manifest?.locales ?? {})
+    .map((version) => metaString(version?.meta.title) || version?.pathname)
+    .find(Boolean);
+  const name = pageMetadata?.title || publishedPathname || otherName || (manifestPending ? undefined : pagePathname);
+  const draftActions = useDraftChromeActions(draftPage, name ?? '');
+  // Built only for a shell to read: the standalone header shows all of this itself. Until the page is read and named
+  // the shell keeps its places, rather than name the page by its id.
+  const embedded = getUIConfig().embeddedChrome === true && loaded && name !== undefined;
+  useHostChrome(
+    embedded
+      ? {
+          // The tooltip's address: none yet, never the page's id.
+          page: { title: name, path: publishedPathname ?? '', back: 'Back to pages', settings: true },
+          save,
+          // The shell opens this path on the site it is bound to, itself: never an address the page names.
+          preview: publishedPathname
+            ? { pending: false, path: sitePath(publishedPathname) }
+            : { pending: false, path: '', disabledReason: MDX_PREVIEW_NO_ADDRESS },
+          locale: { current: currentLocale, available: availableLocales },
+          peers,
+          drafts: draftPage !== null,
+        }
+      : null,
+    {
+      ...handlers,
+      locale: (locale) => {
+        if (availableLocales.includes(locale)) handlers.locale(locale);
+      },
+      versions: draftActions.versions,
+      discard: draftActions.discard,
+    },
+  );
+  return draftActions.dialog;
+}
+
+/**
+ * The live MDX page's header: drawn here, or with `embeddedChrome` handed to the embedding shell's toolbar instead.
+ */
+function LiveMdxPageToolbar({
+  loaded,
+  id,
+  live,
+  currentLocale,
+  availableLocales,
+  publishedPathname,
+  pagePathname,
+  pageMetadata,
+  formattingOpen,
+  onFormattingOpenChange,
+  onLocaleChange,
+  onOpenSettings,
+  onBack,
+}: {
+  loaded: boolean;
+  id: string | undefined;
+  live: FrameLiveDoc;
+  currentLocale: string;
+  availableLocales: string[];
+  publishedPathname: string | undefined;
+  pagePathname: string;
+  pageMetadata: PageMetadata | null;
+  formattingOpen: boolean;
+  onFormattingOpenChange: (open: boolean) => void;
+  onLocaleChange: (locale: string) => void;
+  onOpenSettings: () => void;
+  onBack: () => void;
+}) {
+  const { buildUrl } = useSiteBaseUrl();
+  const peers = usePresencePeers(live.docKey);
+  const dialog = useMdxPageChrome({
+    loaded,
+    id,
+    currentLocale,
+    availableLocales,
+    publishedPathname,
+    pagePathname,
+    pageMetadata,
+    peers: peoplePresent(peers, live.user.id).map((peer) => ({ name: peer.user.name })),
+    save: null,
+    handlers: { locale: onLocaleChange, pageSettings: onOpenSettings, exit: onBack },
+  });
+  if (getUIConfig().embeddedChrome === true) return dialog;
+  const draftPage = draftToolsPage(id, currentLocale);
+  return (
+    <EditorHeader
+      back={<IconButton icon={ArrowLeftIcon} label="Back to pages" tooltipSide="bottom" onClick={onBack} />}
+      title={`Edit: ${pagePathname}`}
+      formatting={{ open: formattingOpen, onOpenChange: onFormattingOpenChange }}
+      actions={
+        <>
+          <PeerAvatars live={live} />
+          <LocaleSelector currentLocale={currentLocale} availableLocales={availableLocales} onChange={onLocaleChange} />
+          <DocsPreviewButton />
+          {publishedPathname && <PublishedPageLink href={buildUrl(publishedPathname)} />}
+          <IconButton
+            icon={Settings01Icon}
+            label="Page settings"
+            tooltipSide="bottom"
+            onClick={onOpenSettings}
+            data-testid="mdx-page-settings"
+          />
+          {draftPage && <PageDraftMenu page={draftPage} label={pageMetadata?.title || pagePathname} inHeader />}
+        </>
+      }
+    />
+  );
+}
+
 /**
  * The co-editing branch: the body is bound to the page's shared doc. Page settings are the page's own, not in that doc
  * (it holds the body only), and are read and written as on a live Puck page.
@@ -143,15 +330,19 @@ function useLiveLocaleNavigation(initialLocale: string) {
 function LiveMdxPageEditor({
   initialLocale,
   existingLocales,
+  onRetry,
 }: {
   initialLocale: string;
   existingLocales: readonly string[];
+  onRetry: (locale: string) => void;
 }) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
   const { currentLocale, handleLocaleChange, leaveDialog } = useLiveLocaleNavigation(initialLocale);
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
+  const [formattingOpen, setFormattingOpen] = useState(false);
+  const embedded = getUIConfig().embeddedChrome === true;
   const { data: sitesConfig } = useSitesConfig();
   const availableLocales = Array.from(new Set([...(sitesConfig?.globalLocales || ['en']), ...existingLocales]));
   // The page as stored: its identity (pathname, collection) and its settings; its body comes from the shared doc.
@@ -162,8 +353,8 @@ function LiveMdxPageEditor({
   const channel = useDocChannel();
   const docKey = live?.docKey ?? '';
   const [editorRoot, setEditorRoot] = useState<HTMLElement | null>(null);
+  useOwnBlockSelection(docKey);
   usePeerBlockOutlines(docKey, editorRoot);
-  const { buildUrl } = useSiteBaseUrl();
   const publishedPathname = loadedContent?.localized?.pathname;
   const pagePathname = publishedPathname || id || 'page';
 
@@ -201,82 +392,46 @@ function LiveMdxPageEditor({
 
   if (liveDoc.state === 'failed') {
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-page gap-4">
-        <div className="text-red-04 dark:text-red-08">Failed to load page: {liveDoc.message}</div>
-        <button
-          type="button"
-          onClick={() => navigate('/pages')}
-          className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-        >
-          Back to Pages
-        </button>
+      <>
+        <MdxPageLoadFailure
+          message={liveDoc.message}
+          onRetry={() => onRetry(currentLocale)}
+          onBack={() => navigate('/pages')}
+        />
         {leaveDialog}
-      </div>
+      </>
     );
   }
 
   if (!live || !bound) {
     return (
-      <div className="flex items-center justify-center h-full bg-page">
-        <div className="flex items-center gap-3 text-muted">
-          <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-azure-04" />
-          <span>Loading page…</span>
-        </div>
+      <>
+        <HoldPageSkeleton header="mdx" page={{ existingLocales, pathname: publishedPathname }} />
         {leaveDialog}
-      </div>
+      </>
     );
   }
 
-  const draftPage = draftToolsPage(id, currentLocale);
   return (
-    <div className="h-full flex flex-col bg-page">
-      <header className="flex items-center justify-between gap-4 px-4 py-2 border-b border-line bg-overlay shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => navigate('/pages')}
-            aria-label="Back to pages"
-            className="p-2 rounded text-muted hover:bg-hover"
-          >
-            ←
-          </button>
-          <h1 className="text-base font-medium text-foreground truncate">Edit: {pagePathname}</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <PeerAvatars live={live} />
-          <LocaleSelector
-            currentLocale={currentLocale}
-            availableLocales={availableLocales}
-            onChange={handleLocaleChange}
-          />
-          <DocsPreviewButton />
-          {publishedPathname && (
-            <a
-              href={buildUrl(publishedPathname)}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open published page in a new tab"
-              title="Open published page"
-              className="p-2 rounded text-muted hover:bg-hover"
-            >
-              <ExternalLink size={16} aria-hidden />
-            </a>
-          )}
-          <button
-            type="button"
-            onClick={() => liveSettings.openLatest(() => setMetadataDialogOpen(true))}
-            aria-label="Page settings"
-            title="Page settings"
-            className="p-2 rounded text-muted hover:bg-hover"
-            data-testid="mdx-page-settings"
-          >
-            <Settings size={16} aria-hidden />
-          </button>
-          {draftPage && <PageDraftMenu page={draftPage} label={pageMetadata?.title || pagePathname} />}
-        </div>
-      </header>
+    <div className="conloca-editor-route h-full flex flex-col bg-page">
+      <LiveMdxPageToolbar
+        // The body comes from the shared doc, which may open before the page's stored data is read.
+        loaded={loadedContent !== undefined}
+        id={id}
+        live={live}
+        currentLocale={currentLocale}
+        availableLocales={availableLocales}
+        publishedPathname={publishedPathname}
+        pagePathname={pagePathname}
+        pageMetadata={pageMetadata}
+        formattingOpen={formattingOpen}
+        onFormattingOpenChange={setFormattingOpen}
+        onLocaleChange={handleLocaleChange}
+        onOpenSettings={() => liveSettings.openLatest(() => setMetadataDialogOpen(true))}
+        onBack={() => navigate('/pages')}
+      />
       <DraftNoticeStrip id={id} locale={currentLocale} docKey={live.docKey} />
-      <div className="flex-1 overflow-hidden flex flex-row min-h-0">
+      <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0">
         <div
           className={cn('flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround', {
             dark: resolvedTheme === 'dark',
@@ -286,6 +441,8 @@ function LiveMdxPageEditor({
           <CMSMDXEditor
             key={live.docKey}
             value={bound.value}
+            // Embedded, nothing in the frame toggles the formatting row: it is always shown.
+            toolbarOpen={embedded || formattingOpen}
             previewRouteUrl={publishedPathname || undefined}
             // The live plugin writes every change; there is nothing to save.
             onChange={() => {}}
@@ -315,14 +472,6 @@ function LiveMdxPageEditor({
   );
 }
 
-const SAVE_BUTTON_LABELS = {
-  idle: 'Save',
-  saving: 'Saving…',
-  saved: '✓ Saved',
-  error: 'Retry save',
-  conflict: 'Conflict',
-} satisfies Record<SaveState, string>;
-
 interface SavedMdxPageToolbarProps {
   id: string | undefined;
   currentLocale: string;
@@ -334,6 +483,8 @@ interface SavedMdxPageToolbarProps {
   saveState: SaveState;
   isDirty: boolean;
   hideSave: boolean;
+  formattingOpen: boolean;
+  onFormattingOpenChange: (open: boolean) => void;
   onCancel: () => void;
   onLocaleChange: (locale: string) => void;
   onOpenMetadata: () => void;
@@ -351,82 +502,75 @@ function SavedMdxPageToolbar({
   saveState,
   isDirty,
   hideSave,
+  formattingOpen,
+  onFormattingOpenChange,
   onCancel,
   onLocaleChange,
   onOpenMetadata,
   onSave,
 }: SavedMdxPageToolbarProps) {
   const { buildUrl } = useSiteBaseUrl();
+  // The toolbar's buttons do what the header's did, and wait like them while a locale loads.
+  // Mounted once the page is read.
+  const dialog = useMdxPageChrome({
+    loaded: true,
+    id,
+    currentLocale,
+    availableLocales,
+    publishedPathname,
+    pagePathname,
+    pageMetadata,
+    peers: [],
+    save: hideSave ? null : { state: saveState, dirty: isDirty },
+    handlers: {
+      locale: onLocaleChange,
+      pageSettings: () => {
+        if (!localeLoading) onOpenMetadata();
+      },
+      exit: onCancel,
+      ...(hideSave
+        ? {}
+        : {
+            save: () => {
+              if (!localeLoading) onSave();
+            },
+          }),
+    },
+  });
+  if (getUIConfig().embeddedChrome === true) return dialog;
   const draftPage = draftToolsPage(id, currentLocale);
   return (
-    <header className="flex items-center justify-between gap-4 px-4 py-2 border-b border-line bg-overlay shrink-0">
-      <div className="flex items-center gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={onCancel}
-          aria-label="Back to pages"
-          className="p-2 rounded text-muted hover:bg-hover"
-        >
-          ←
-        </button>
-        <h1 className="text-base font-medium text-foreground truncate">Edit: {pagePathname}</h1>
-      </div>
-      <div className="flex items-center gap-2">
-        <LocaleSelector
-          currentLocale={currentLocale}
-          availableLocales={availableLocales}
-          onChange={onLocaleChange}
-          disabled={localeLoading}
-        />
-        <DocsPreviewButton />
-        {publishedPathname && (
-          <a
-            // Resolve against the site (siteBaseUrl), not
-            // the editor origin — the same rule Puck's preview links follow.
-            // A bare relative pathname here would open the page on the
-            // editor's own origin instead of the site.
-            href={buildUrl(publishedPathname)}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Open published page in a new tab"
-            title="Open published page"
-            className="p-2 rounded text-muted hover:bg-hover"
-          >
-            <ExternalLink size={16} aria-hidden />
-          </a>
-        )}
-        <button
-          type="button"
-          onClick={() => onOpenMetadata()}
-          aria-label="Page settings"
-          title="Page settings"
-          className="p-2 rounded text-muted hover:bg-hover"
-          data-testid="mdx-page-settings"
-          disabled={localeLoading}
-        >
-          <Settings size={16} aria-hidden />
-        </button>
-        {draftPage && <PageDraftMenu page={draftPage} label={pageMetadata?.title || pagePathname} />}
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={saveState === 'saving'}
-          className="px-3 py-1.5 text-sm border border-line rounded text-foreground hover:bg-hover disabled:opacity-50"
-        >
-          Cancel
-        </button>
-        {!hideSave && (
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={localeLoading || saveState === 'saving' || (!isDirty && saveState === 'idle')}
-            className="px-3 py-1.5 text-sm bg-accent text-accent-foreground rounded hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {SAVE_BUTTON_LABELS[saveState]}
-          </button>
-        )}
-      </div>
-    </header>
+    <EditorHeader
+      back={<IconButton icon={ArrowLeftIcon} label="Back to pages" tooltipSide="bottom" onClick={onCancel} />}
+      title={`Edit: ${pagePathname}`}
+      saveStatus={!hideSave && <SaveStatusSlot saveState={saveState} />}
+      formatting={{ open: formattingOpen, onOpenChange: onFormattingOpenChange }}
+      actions={
+        <>
+          <LocaleSelector
+            currentLocale={currentLocale}
+            availableLocales={availableLocales}
+            onChange={onLocaleChange}
+            disabled={localeLoading}
+          />
+          <DocsPreviewButton />
+          {publishedPathname && <PublishedPageLink href={buildUrl(publishedPathname)} />}
+          <IconButton
+            icon={Settings01Icon}
+            label="Page settings"
+            tooltipSide="bottom"
+            onClick={() => onOpenMetadata()}
+            data-testid="mdx-page-settings"
+            disabled={localeLoading}
+          />
+          {draftPage && <PageDraftMenu page={draftPage} label={pageMetadata?.title || pagePathname} inHeader />}
+          <Button variant="secondary" onClick={onCancel} disabled={saveState === 'saving'}>
+            Cancel
+          </Button>
+          {!hideSave && <SaveButton saveState={saveState} isDirty={isDirty} onSave={onSave} disabled={localeLoading} />}
+        </>
+      }
+    />
   );
 }
 
@@ -438,6 +582,7 @@ interface SavedMdxPageLoadStateProps {
   error: Error | null;
   isPaused: boolean;
   onBack: () => void;
+  existingLocales: readonly string[];
 }
 
 function SavedMdxPageLoadState({
@@ -448,6 +593,7 @@ function SavedMdxPageLoadState({
   error,
   isPaused,
   onBack,
+  existingLocales,
 }: SavedMdxPageLoadStateProps) {
   // The failure branch must come BEFORE the loading splash: a failed load
   // never produces content, so a splash-first ordering spins forever and the
@@ -463,34 +609,14 @@ function SavedMdxPageLoadState({
   // failure — `switchLocale` deliberately clears the buffer so the user can
   // author the new locale in place.
   if (!isContentLoaded && (error || !isLoading) && !hasLoadedContent) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full bg-page gap-4">
-        <div className="text-red-04 dark:text-red-08">
-          Failed to load page: {firstLoadFailureMessage(error, isPaused)}
-        </div>
-        <button
-          type="button"
-          onClick={onBack}
-          className="px-4 py-2 bg-azure-04 text-white rounded-md hover:bg-azure-03 transition-colors"
-        >
-          Back to Pages
-        </button>
-      </div>
-    );
+    return <MdxPageLoadFailure message={firstLoadFailureMessage(error, isPaused)} onBack={onBack} />;
   }
 
   // Render the loading splash until we have the initial markdown — MDXEditorLib
   // only reads `markdown` once on mount, so we can't safely render the editor
   // with a placeholder empty string and update it later.
   if (isLoading || !isContentLoaded) {
-    return (
-      <div className="flex items-center justify-center h-full bg-page">
-        <div className="flex items-center gap-3 text-muted">
-          <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-azure-04" />
-          <span>Loading page…</span>
-        </div>
-      </div>
-    );
+    return <HoldPageSkeleton header="mdx" page={{ existingLocales }} />;
   }
 
   return children;
@@ -515,6 +641,12 @@ function SavedMdxPageEditor({
 
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
   const { showError, errorModalProps } = useErrorModal();
+  // Set while the conflict dialog's overwrite runs: that dialog shows the save's failure itself, so no modal covers it.
+  const saveErrorSinkRef = useRef<((message: string, reason?: string) => void) | null>(null);
+  const reportSaveError = (message: string, error?: unknown) =>
+    saveErrorSinkRef.current
+      ? saveErrorSinkRef.current(message, error instanceof Error ? error.message : undefined)
+      : showError(message, error);
 
   // Live editor content. Hoisted up here (vs. inside the modal) so Cmd+S in
   // BaseMDXEditor and the click-Save button both read the latest value — the
@@ -522,6 +654,7 @@ function SavedMdxPageEditor({
   // keydown effect closes over the `value` prop.
   const [content, setContent] = useState<string>('');
   const [discardVersion, setDiscardVersion] = useState(0);
+  useOwnBlockSelection(`${id}-${currentLocale}-${discardVersion}`);
   const [localeLoading, setLocaleLoading] = useState(false);
   const [localeLoadError, setLocaleLoadError] = useState<string | null>(null);
   // We can't safely render <CMSMDXEditor value=""> until the loaded content
@@ -534,6 +667,7 @@ function SavedMdxPageEditor({
 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
+  const [formattingOpen, setFormattingOpen] = useState(false);
   // Live preview is intentionally omitted for pages: page-level MDX often
   // imports JSX components scoped by the host site's MDX provider, which
   // the in-browser compiler used by the preview pane can't resolve.
@@ -666,7 +800,7 @@ function SavedMdxPageEditor({
         return reportConflict({ success: false, reason: 'stale_write', currentEtag: err.currentEtag });
       }
       console.error('Failed to save mdx page:', err);
-      showError(switchedAway() ? `Failed to save the ${currentLocale} version` : 'Failed to save page', err);
+      reportSaveError(switchedAway() ? `Failed to save the ${currentLocale} version` : 'Failed to save page', err);
       setSaveState(switchedAway() ? 'idle' : 'error');
       return 'error';
     }
@@ -702,6 +836,7 @@ function SavedMdxPageEditor({
   }, [isDirty]);
 
   const ui = getUIConfig();
+  const embedded = ui.embeddedChrome === true;
   const hideSave = ui.hideEditorSave === true;
   // When `hosted` is set, the host app owns Cmd/Ctrl+S (its window binding
   // fires once the editor leaves the combo alone), so drop the editor-level shortcut
@@ -849,8 +984,9 @@ function SavedMdxPageEditor({
       error={error}
       isPaused={isPaused}
       onBack={() => navigate('/pages')}
+      existingLocales={existingLocales}
     >
-      <div className="h-full flex flex-col bg-page">
+      <div className="conloca-editor-route h-full flex flex-col bg-page">
         <SavedMdxPageToolbar
           id={id}
           currentLocale={currentLocale}
@@ -862,6 +998,8 @@ function SavedMdxPageEditor({
           saveState={saveState}
           isDirty={isDirty}
           hideSave={hideSave}
+          formattingOpen={formattingOpen}
+          onFormattingOpenChange={setFormattingOpen}
           onCancel={handleCancel}
           onLocaleChange={handleLocaleChange}
           onOpenMetadata={() => setMetadataDialogOpen(true)}
@@ -876,7 +1014,7 @@ function SavedMdxPageEditor({
         {/* `min-h-0` is required on flex children that themselves overflow —
           without it the editor pane can't shrink past its content height
           and the page-level scrollbar takes over instead of the editor's. */}
-        <div className="flex-1 overflow-hidden flex flex-row min-h-0" inert={localeLoading}>
+        <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0" inert={localeLoading}>
           {/* `conloca-mdx-editor-surround` — paints the area around the
             prose card with the host body bg (set by the
             useInjectHostStyles bridge after auto-discovered host CSS
@@ -899,6 +1037,7 @@ function SavedMdxPageEditor({
               // from the initial prop and doesn't reactively swap it).
               key={`${id}-${currentLocale}-${discardVersion}`}
               value={content}
+              toolbarOpen={embedded || formattingOpen}
               readOnly={localeLoading}
               // Pull the host's real CSS for this page's published route.
               // The id (`vx-…`) is Conloca's storage key, not a URL — the
@@ -936,6 +1075,7 @@ function SavedMdxPageEditor({
           navigate). beforeunload handles reload / tab close inside the hook. */}
         {blocker.state === 'blocked' && !conflict && (
           <UnsavedChangesDialog
+            pageName={pageMetadata?.title || pagePathname}
             pending={saveState === 'saving'}
             onSave={async () => {
               localeLoadAttempt.current += 1;
@@ -976,6 +1116,7 @@ function SavedMdxPageEditor({
           page after dismissing). */}
         {showLocaleUnsavedDialog && !conflict && (
           <UnsavedChangesDialog
+            pageName={pageMetadata?.title || pagePathname}
             pending={saveState === 'saving'}
             onSave={handleLocaleUnsavedSave}
             onDiscard={handleLocaleUnsavedDiscard}
@@ -991,10 +1132,23 @@ function SavedMdxPageEditor({
               window.location.reload();
             }}
             onForceSave={async (newEtag) => {
-              setConflict(null);
-              setCurrentEtag(newEtag);
-              await persist(content, newEtag);
+              // The server's etag is used for this write only: adopted on success, so a failed overwrite leaves the
+              // editor's next plain save refused again rather than silently writing over theirs.
+              let failure = 'Your version was not saved.';
+              saveErrorSinkRef.current = (message, reason) => {
+                failure = `Your version was not saved: ${message}${reason ? ` (${reason})` : ''}.`;
+              };
+              let status: PersistStatus;
+              try {
+                status = await persist(content, newEtag);
+              } finally {
+                saveErrorSinkRef.current = null;
+              }
+              if (status === 'saved') setConflict(null);
+              if (status === 'error') throw new Error(failure);
+              return status;
             }}
+            onDownload={() => downloadText(`${id || 'page'}.mdx`, content)}
             onCancel={() => {
               setConflict(null);
               setSaveState('idle');
@@ -1013,5 +1167,37 @@ function SavedMdxPageEditor({
         <ErrorModal {...errorModalProps} title="Save Failed" />
       </div>
     </SavedMdxPageLoadState>
+  );
+}
+
+/** The MDX page editor's load failure: the reason, Try again when it may help, and the way back to the list. */
+function MdxPageLoadFailure({
+  message,
+  onRetry,
+  onBack,
+}: {
+  message: string;
+  onRetry?: () => void;
+  onBack: () => void;
+}) {
+  // No page editor follows, so an embedding shell's toolbar holds no places for its actions.
+  useEffect(reportNoPage, []);
+  return (
+    <div className="flex h-full items-center justify-center bg-page p-6">
+      <EmptyState
+        eyebrow="ERROR"
+        tone="danger"
+        title="This page didn't load"
+        description={loadFailureMessage(message)}
+        actions={
+          <>
+            {onRetry && <Button onClick={onRetry}>Try again</Button>}
+            <Button variant={onRetry ? 'secondary' : 'primary'} onClick={onBack}>
+              Back to pages
+            </Button>
+          </>
+        }
+      />
+    </div>
   );
 }

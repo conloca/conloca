@@ -1,6 +1,6 @@
 import { useLocalizedContent } from '@conloca/content-api-client';
-import { useEffect, useRef, useState } from 'react';
-import { cn } from '../../utils/cn.js';
+import { Combobox } from '@conloca/ui';
+import { useMemo, useState } from 'react';
 import { CreateFragmentDialog } from '../editor/CreateFragmentDialog.js';
 import { Button } from '../ui/index.js';
 import { MDXEditField } from './MDXEditField.js';
@@ -41,35 +41,29 @@ function addToRecentlyUsed(fragmentId: string) {
   }
 }
 
+/** Recently used first, then the rest under their category; the Combobox lists each group where it first appears. */
+function groupedOptions(options: ContentFragmentOption[]) {
+  const recentIds = getRecentlyUsed();
+  const recent = recentIds.flatMap((id) => options.filter((option) => option.value === id));
+  const rest = options.filter((option) => !recentIds.includes(option.value));
+  return [...recent, ...rest].map(({ value, label, description, category }) => ({
+    value,
+    label,
+    description,
+    group: recentIds.includes(value) ? 'Recently used' : category || 'Uncategorized',
+    // Listed under Recently used, a fragment is still found by its category.
+    keywords: category,
+  }));
+}
+
 export function ContentFragmentSelectorField({ value, onChange, options }: ContentFragmentSelectorFieldProps) {
   const { data: entry } = useLocalizedContent(value || '', 'en');
   const selectedOption = options.find((option) => option.value === value);
+  // Stable between renders: a new list mid-search would make the field rewrite the typed text.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a pick (a new value) reorders Recently used.
+  const listed = useMemo(() => groupedOptions(options), [options, value]);
 
   const [showCreateDialog, setShowCreateDialog] = useState(false);
-
-  // Searchable dropdown state
-  const [isOpen, setIsOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const inputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  // Close dropdown on outside click
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-        setSearchQuery('');
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
-
-  const handleCreateStart = () => {
-    setIsOpen(false);
-    setShowCreateDialog(true);
-  };
 
   // CreateFragmentDialog already calls `createContent` server-side with the
   // template-rendered MDX. We just need to wire the new fragment id into the
@@ -84,158 +78,22 @@ export function ContentFragmentSelectorField({ value, onChange, options }: Conte
   const handleSelectFragment = (fragmentId: string) => {
     addToRecentlyUsed(fragmentId);
     onChange(fragmentId);
-    setIsOpen(false);
-    setSearchQuery('');
   };
-
-  // Build grouped + filtered options
-  const recentIds = getRecentlyUsed();
-  const query = searchQuery.toLowerCase();
-  const filteredOptions = options.filter(
-    (opt) =>
-      opt.label.toLowerCase().includes(query) ||
-      opt.description?.toLowerCase().includes(query) ||
-      opt.category?.toLowerCase().includes(query),
-  );
-
-  // Group by category
-  const recentOptions = recentIds
-    .map((id) => options.find((o) => o.value === id))
-    .filter((o): o is ContentFragmentOption => !!o && filteredOptions.includes(o));
-
-  const categories = new Map<string, ContentFragmentOption[]>();
-  for (const opt of filteredOptions) {
-    if (recentOptions.includes(opt) && !query) continue; // Don't duplicate recently-used in "All" when not searching
-    const cat = opt.category || 'Uncategorized';
-    if (!categories.has(cat)) categories.set(cat, []);
-    categories.get(cat)?.push(opt);
-  }
-  const chevronIcon = (
-    <svg
-      aria-hidden="true"
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      className="mr-2 shrink-0 text-grey-04 dark:text-grey-07"
-    >
-      <path d="M19 9l-7 7-7-7" />
-    </svg>
-  );
 
   return (
     <div className="space-y-3">
       <div>
-        <label
-          htmlFor="content-fragment-selector"
-          className="mb-1 block text-xs font-medium uppercase tracking-wide text-grey-04 dark:text-grey-07"
-        >
+        <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-grey-04 dark:text-grey-07">
           Reusable Content Fragment
-        </label>
-
-        {/* Searchable combobox */}
-        <div ref={dropdownRef} className="relative">
-          {isOpen ? (
-            <div className="flex w-full items-center rounded-md border border-line bg-panel text-sm">
-              <input
-                ref={inputRef}
-                id="content-fragment-selector"
-                role="combobox"
-                aria-expanded={isOpen}
-                aria-haspopup="listbox"
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setIsOpen(false);
-                    setSearchQuery('');
-                  }
-                }}
-                placeholder="Search fragments..."
-                className="w-full rounded-md bg-transparent px-3 py-2 text-sm outline-none"
-              />
-              {chevronIcon}
-            </div>
-          ) : (
-            <button
-              id="content-fragment-selector"
-              type="button"
-              aria-expanded={isOpen}
-              aria-haspopup="listbox"
-              className="flex w-full items-center rounded-md border border-line bg-panel text-sm cursor-pointer"
-              onClick={() => {
-                setIsOpen(true);
-                setTimeout(() => inputRef.current?.focus(), 0);
-              }}
-            >
-              <span className={cn('block w-full px-3 py-2 text-left', { 'text-grey-04 dark:text-grey-07': !value })}>
-                {selectedOption?.label || 'Select a content fragment'}
-              </span>
-              {chevronIcon}
-            </button>
-          )}
-
-          {isOpen && (
-            <div
-              role="listbox"
-              className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-md border border-line bg-overlay shadow-lg"
-            >
-              {/* Clear selection */}
-              {value && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectFragment('')}
-                  className="w-full px-3 py-2 text-left text-xs text-grey-04 dark:text-grey-07 hover:bg-hover dark:hover:text-grey-09"
-                >
-                  Clear selection
-                </button>
-              )}
-
-              {/* Recently used */}
-              {recentOptions.length > 0 && !query && (
-                <>
-                  <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-grey-04 dark:text-grey-07">
-                    Recently Used
-                  </div>
-                  {recentOptions.map((opt) => (
-                    <FragmentOptionItem
-                      key={`recent-${opt.value}`}
-                      option={opt}
-                      isSelected={opt.value === value}
-                      onClick={() => handleSelectFragment(opt.value)}
-                    />
-                  ))}
-                </>
-              )}
-
-              {/* Categorized options */}
-              {[...categories.entries()].map(([category, opts]) => (
-                <div key={category}>
-                  <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-grey-04 dark:text-grey-07">
-                    {category}
-                  </div>
-                  {opts.map((opt) => (
-                    <FragmentOptionItem
-                      key={opt.value}
-                      option={opt}
-                      isSelected={opt.value === value}
-                      onClick={() => handleSelectFragment(opt.value)}
-                    />
-                  ))}
-                </div>
-              ))}
-
-              {filteredOptions.length === 0 && (
-                <div className="px-3 py-4 text-center text-xs text-grey-04 dark:text-grey-07">
-                  No fragments match &ldquo;{searchQuery}&rdquo;
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        </span>
+        <Combobox
+          options={listed}
+          value={value || null}
+          onValueChange={(next) => handleSelectFragment(next ?? '')}
+          placeholder="Search fragments..."
+          aria-label="Reusable Content Fragment"
+          emptyText="No fragments match"
+        />
       </div>
 
       {selectedOption?.description ? (
@@ -243,9 +101,14 @@ export function ContentFragmentSelectorField({ value, onChange, options }: Conte
       ) : null}
 
       <div className="flex gap-2">
-        <Button variant="outline" size="sm" onClick={handleCreateStart}>
+        <Button variant="secondary" size="sm" onClick={() => setShowCreateDialog(true)}>
           Create New Fragment
         </Button>
+        {value ? (
+          <Button variant="ghost" size="sm" onClick={() => onChange('')}>
+            Clear selection
+          </Button>
+        ) : null}
       </div>
 
       {entry ? <MDXEditField entry={entry} /> : null}
@@ -256,35 +119,5 @@ export function ContentFragmentSelectorField({ value, onChange, options }: Conte
         onCreated={handleFragmentCreated}
       />
     </div>
-  );
-}
-
-function FragmentOptionItem({
-  option,
-  isSelected,
-  onClick,
-}: {
-  option: ContentFragmentOption;
-  isSelected: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="option"
-      aria-selected={isSelected}
-      onClick={onClick}
-      className={cn('group flex w-full flex-col items-start px-3 py-2 text-left', {
-        'bg-azure-10 dark:bg-azure-02': isSelected,
-        'hover:bg-hover dark:hover:text-grey-09': !isSelected,
-      })}
-    >
-      <span className="text-sm">{option.label}</span>
-      {option.description && (
-        <span className="text-[11px] leading-snug text-grey-04 dark:text-grey-07 dark:group-hover:text-grey-09 line-clamp-1">
-          {option.description}
-        </span>
-      )}
-    </button>
   );
 }

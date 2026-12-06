@@ -374,13 +374,20 @@ In the fragment editor:
   style, such as an eyebrow: its body is one line of text. The toolbar's Block type dropdown lists it after Paragraph,
   Quote and the headings, and shows it while the caret is inside one. Choosing it turns the selected lines into the
   component, each holding its line; choosing Paragraph, Quote or a heading turns the component's lines back. Every
-  component, block type or not, stays in the `/` menu and Insert component.
+  component, block type or not, stays in the Insert and `/` menus.
+- **Insert and `/`.** Insert, the toolbar's `+` button, lists the editor's Picture, Table, Divider line and Code block
+  first, then the site's components and snippets: those whose `insert` has no `category`, then one group per category (a
+  component with no `insert` at all counts as "Components", a snippet as "Patterns"), in the order the categories first
+  appear. The `/` menu holds the same entries in one list. With the caret inside an `outline` component (see Component
+  outline below), both leave out `outline` components, so neither menu puts one inside another. Where only a line fits
+  (a table cell, or the body of a component written inside a line of text), Insert disables the blocks and `/` leaves
+  them out; in a text style's line they go beside the line instead.
 - **Hidden props.** A top-level prop with `hidden: true` is kept out of the settings panel; its value is kept as
   written.
 - **Outline anchors.** For a component the render module declares as an `outline` entry (see Component outline below),
-  the editor fills in the anchor prop from the contents text when the author sets the text and the component has no
-  anchor yet. It never changes an anchor that exists, so links to it keep working when the text changes. Pair it with
-  `hidden: true` on the anchor prop so authors only write the contents text.
+  the editor fills in the anchor prop from the contents text when the author leaves the text field (Enter, moving away,
+  or closing the page) and the component has no anchor yet. It never changes an anchor that exists, so links to it keep
+  working when the text changes. Pair it with `hidden: true` on the anchor prop so authors only write the contents text.
 - **The save check.** The editor refuses to save a fragment the renderer would refuse or change: a parse failure,
   `import`/`export` lines, `{…}` expressions, a component the vocabulary lacks, a prop value that is not valid JSON, a
   `{...spread}` or code in an attribute, or a declared prop of the wrong type. The message names the component or line;
@@ -490,10 +497,16 @@ Starlight components are declared the same way as any other component — the CM
 Copy the props you need from each component's source (e.g.
 `node_modules/@astrojs/starlight/user-components/<Component>.astro`).
 
-In the editor, registered components appear in two places:
+In the editor, registered components appear in two menus:
 
-- A slash menu, opened by typing `/` in the body. Filter by name, label, description, or keywords.
-- A toolbar dropdown next to the admonition button, listing block-level (`kind: 'flow'`) components.
+- Insert, the toolbar's `+` button: the editor's Picture, Table, Divider line and Code block first, then the components
+  and snippets grouped by `insert.category`. Where only a line fits (a table cell, or a component's body on an MDX
+  page), it disables the blocks.
+- The `/` menu, opened by typing `/` in the body: the same entries in one list, without those that cannot go at the
+  caret. Filter by name, label, description, or keywords.
+
+On an MDX page the menus leave out a component the fragment render module declares when its descriptor has no `import`:
+only fragments can render it.
 
 ### Auto-import injection (and its pruning caveat)
 

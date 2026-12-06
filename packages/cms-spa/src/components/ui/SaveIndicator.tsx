@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
+import { AlertTriangleIcon, Check01Icon, Spinner, X01Icon } from '@conloca/ui';
 import type { SaveState } from '../../types.js';
 import { cn } from '../../utils/cn.js';
 
@@ -11,24 +11,24 @@ export function SaveIndicator({ state, className }: SaveIndicatorProps) {
   const stateConfig = {
     idle: null,
     saving: {
-      icon: <Loader2 className="lucide lucide-loader-2 h-4 w-4 animate-spin" />,
+      icon: <Spinner />,
       text: 'Saving...',
-      className: 'text-grey-04',
+      className: 'text-muted',
     },
     saved: {
-      icon: <Check className="lucide lucide-check h-4 w-4" />,
+      icon: <Check01Icon className="h-4 w-4" />,
       text: 'Saved',
-      className: 'text-green-06',
+      className: 'text-success',
     },
     error: {
-      icon: <X className="lucide lucide-x h-4 w-4" />,
+      icon: <X01Icon className="h-4 w-4" />,
       text: 'Error',
-      className: 'text-red-04 dark:text-red-08',
+      className: 'text-danger',
     },
     conflict: {
-      icon: <AlertTriangle className="lucide lucide-alert-triangle h-4 w-4" />,
+      icon: <AlertTriangleIcon className="h-4 w-4" />,
       text: 'Conflict',
-      className: 'text-yellow-06',
+      className: 'text-warning',
     },
   };
 

@@ -293,6 +293,8 @@ export const fragmentComponents = defineFragmentComponents({ components: { Callo
 
 - `elements` restyles the HTML markdown produces (`elements: { h2: SectionHeading }`); `outline` makes a component a
   contents entry.
+- An `outline` component is listed only when both its id prop and its text prop are non-empty strings. The editor fills
+  the id from the text when the author leaves the field; anything else (an agent, a script) must write both.
 - An `mdxComponents` descriptor of the same name (from `schemasPath`) gives the component its label, insert hint and
   settings fields. A component without one is still offered, with no settings.
 - Authors write `<Callout>text</Callout>`, or `<Name prop="text" />` without children. Prop values are JSON (`{3}`,

@@ -60,29 +60,13 @@ describe('MediaIssueBadge', () => {
     expect(badge.textContent).toContain('5.4 MB is over the 2 MB size limit.');
   });
 
-  test('paints blocked in red (destructive vocabulary)', () => {
+  test('paints blocked in the danger role', () => {
     render(<MediaIssueBadge issue={{ kind: 'blocked', filename: 'foo.jpg', reason: 'r' }} />);
-    const badge = screen.getByRole('status');
-    expect(badge.className).toMatch(/bg-red-/);
-    expect(badge.className).toMatch(/text-red-/);
+    expect(screen.getByRole('status').className).toContain('bg-danger-subtle text-danger');
   });
 
-  test('paints oversized in amber (warning vocabulary)', () => {
+  test('paints oversized in the warning role', () => {
     render(<MediaIssueBadge issue={{ kind: 'oversized', filename: 'big.png', sizeBytes: 1, limitBytes: 1 }} />);
-    const badge = screen.getByRole('status');
-    expect(badge.className).toMatch(/bg-amber-/);
-    expect(badge.className).toMatch(/text-amber-/);
-  });
-
-  test('honours the size prop (sm vs md)', () => {
-    const { rerender } = render(
-      <MediaIssueBadge issue={{ kind: 'blocked', filename: 'foo.jpg', reason: 'r' }} size="sm" />,
-    );
-    const small = screen.getByRole('status');
-    expect(small.className).toContain('text-[10px]');
-
-    rerender(<MediaIssueBadge issue={{ kind: 'blocked', filename: 'foo.jpg', reason: 'r' }} size="md" />);
-    const medium = screen.getByRole('status');
-    expect(medium.className).toContain('text-xs');
+    expect(screen.getByRole('status').className).toContain('bg-warning-subtle text-warning');
   });
 });

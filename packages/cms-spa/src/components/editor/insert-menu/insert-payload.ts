@@ -1,8 +1,18 @@
 import { type JsonValue, parseFragmentMdx } from '@conloca/mdx/render';
+import { $createHorizontalRuleNode } from '@lexical/react/LexicalHorizontalRuleNode';
 // Import gurx hooks from @mdxeditor/editor, not @mdxeditor/gurx: its re-export is the module instance the editor's
 // realm context comes from.
-import { activeEditor$, insertJsx$, insertMarkdown$, usePublisher, useRealm } from '@mdxeditor/editor';
-import { $getSelection, $isNodeSelection } from 'lexical';
+import {
+  insertCodeBlock$,
+  insertDecoratorNode$,
+  insertJsx$,
+  insertMarkdown$,
+  insertTable$,
+  openNewImageDialog$,
+  type Realm,
+  usePublisher,
+  useRealm,
+} from '@mdxeditor/editor';
 import type { Root } from 'mdast';
 import type { MdxJsxFlowElement, MdxJsxTextElement } from 'mdast-util-mdx-jsx';
 import { useMemo } from 'react';
@@ -13,6 +23,9 @@ import {
   type MdxComponentProp,
   type MdxJsxComponentDescriptor,
 } from '../../../mdx-components.js';
+import { useSiteRender } from '../../../site-render.js';
+import { useInsertableMdxComponents } from '../offered-mdx-components.js';
+import { type InsertKind, type InsertTarget, insertKindOf, placeForInsert } from './insert-placement.js';
 
 type InsertJsxAttrValue = string | { type: 'expression'; value: string };
 
@@ -134,42 +147,70 @@ export interface InsertPublishers {
   markdown: (value: string) => void;
 }
 
+/** The editor's own inserts, which both menus offer before the site's components and snippets. */
+export type BuiltInKey = 'builtin:picture' | 'builtin:table' | 'builtin:divider' | 'builtin:code';
+
+export const BUILT_IN_INSERTS: readonly { key: BuiltInKey; label: string; kind: InsertKind }[] = [
+  { key: 'builtin:picture', label: 'Picture', kind: 'inline' },
+  { key: 'builtin:table', label: 'Table', kind: 'block' },
+  { key: 'builtin:divider', label: 'Divider line', kind: 'block' },
+  { key: 'builtin:code', label: 'Code block', kind: 'block' },
+];
+
 /**
- * A caret right after the selected component. An arrow key onto a block component selects the component itself, and
- * MDXEditor inserts only at a caret: `insertJsx$` silently inserts nothing, and `insertMarkdown$` replaces the
- * selected component with the snippet.
+ * Runs a built-in insert where `target` says: a picture opens the picker at the caret, the rest land as blocks. Takes
+ * no hooks, so a keyboard shortcut can run it too.
  */
-function $caretAfterSelectedComponent(): void {
-  const selection = $getSelection();
-  if (!$isNodeSelection(selection)) return;
-  const nodes = selection.getNodes();
-  const last = nodes[nodes.length - 1];
-  if (!last) return;
-  const after = last.getIndexWithinParent() + 1;
-  last.getParentOrThrow().select(after, after);
+export function runBuiltIn(realm: Realm, target: InsertTarget | null, key: BuiltInKey): void {
+  if (key === 'builtin:picture') {
+    placeForInsert(realm, target, 'inline');
+    realm.pub(openNewImageDialog$);
+    return;
+  }
+  placeForInsert(realm, target, 'block');
+  if (key === 'builtin:table') realm.pub(insertTable$, { rows: 3, columns: 3 });
+  else if (key === 'builtin:divider') realm.pub(insertDecoratorNode$, () => $createHorizontalRuleNode());
+  else realm.pub(insertCodeBlock$, {});
+}
+
+/** `runBuiltIn` for the menus, in the editor `target` names. */
+export function useRunBuiltIn(target: InsertTarget | null): (key: BuiltInKey) => void {
+  const realm = useRealm();
+  return (key) => runBuiltIn(realm, target, key);
+}
+
+/** The site's components and snippets the menus offer where `target` is: a contents entry is left out inside one, at any depth. */
+export function useSiteInserts(target: InsertTarget | null): readonly MdxComponentDescriptor[] {
+  const offered = useInsertableMdxComponents();
+  const { vocabulary } = useSiteRender();
+  const inOutline = !!target?.inOutline;
+  return useMemo(
+    () => (inOutline ? offered.filter((d) => !vocabulary.outline?.[d.name]) : offered),
+    [offered, vocabulary, inOutline],
+  );
 }
 
 /**
  * The slash menu's and toolbar's publishers. Each insert lands in the editor the author was last in (a component's
- * body is its own editor), at its caret, or right after the component selected there.
+ * body is its own editor), where `placeForInsert` puts it.
  */
-export function useInsertPublishers(): InsertPublishers {
+export function useInsertPublishers(target: InsertTarget | null): InsertPublishers {
   const realm = useRealm();
   const publishJsx = usePublisher(insertJsx$);
   const publishMarkdown = usePublisher(insertMarkdown$);
-  return useMemo<InsertPublishers>(() => {
-    const toCaret = () => realm.getValue(activeEditor$)?.update($caretAfterSelectedComponent, { discrete: true });
-    return {
+  return useMemo<InsertPublishers>(
+    () => ({
       jsx: (payload) => {
-        toCaret();
+        placeForInsert(realm, target, insertKindOf(payload));
         publishJsx(payload);
       },
       markdown: (value) => {
-        toCaret();
+        placeForInsert(realm, target, 'block');
         publishMarkdown(value);
       },
-    };
-  }, [realm, publishJsx, publishMarkdown]);
+    }),
+    [realm, target, publishJsx, publishMarkdown],
+  );
 }
 
 /**

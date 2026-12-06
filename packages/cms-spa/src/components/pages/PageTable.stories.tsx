@@ -73,7 +73,7 @@ export const CustomStatusLabelAtPhoneWidth: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
   beforeEach: () => {
     const previous = getUIConfig();
-    configureUI({ pageStatusLabels: { published: 'Pushed to Github' } });
+    configureUI({ pageStatusLabels: { published: 'Published to GitHub' } });
     return () => configureUI(previous);
   },
   render: (args) => (
@@ -85,13 +85,19 @@ export const CustomStatusLabelAtPhoneWidth: Story = {
     const canvas = within(canvasElement);
     const wrapper = canvas.getByRole('table').parentElement;
     if (!wrapper) throw new Error('Expected the page table wrapper');
-    const badge = canvas.getAllByText('Pushed to Github').find((element) => element.getBoundingClientRect().width > 0);
+    const badge = canvas
+      .getAllByText('Published to GitHub')
+      .find((element) => element.getBoundingClientRect().width > 0);
     if (!badge) throw new Error('Expected a visible status badge');
     const preview = canvas.getByRole('button', { name: 'Preview Home' });
     await expect(badge).toBeVisible();
     await expect(wrapper.clientWidth).toBeLessThanOrEqual(320);
     await expect(wrapper.scrollWidth).toBeLessThanOrEqual(wrapper.clientWidth);
-    await expect(badge.getBoundingClientRect().right).toBeLessThanOrEqual(preview.getBoundingClientRect().left);
+    // On a phone the status sits under the row's actions and wraps inside their cell.
+    const actions = preview.closest('td');
+    if (!actions) throw new Error('Expected the actions cell');
+    await expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(preview.getBoundingClientRect().bottom);
+    await expect(badge.getBoundingClientRect().right).toBeLessThanOrEqual(actions.getBoundingClientRect().right);
     await userEvent.click(preview);
     await expect(args.onPreview).toHaveBeenCalledWith('/home');
     await expect(args.onDelete).not.toHaveBeenCalled();

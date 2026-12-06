@@ -1,9 +1,20 @@
-import { Database, Edit2, ExternalLink, FileJson, MoreVertical, Settings, Trash2 } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
-import { useClickOutside } from '../../hooks/index.js';
+import {
+  CodeFile01Icon,
+  Database01Icon,
+  DotsVerticalIcon,
+  Edit01Icon,
+  IconButton,
+  LinkExternalIcon,
+  MenuContent,
+  MenuItem,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+  Settings01Icon,
+  Trash01Icon,
+} from '@conloca/ui';
+import cn from 'clsx';
 import { getUIConfig } from '../../ui-config.js';
-import { cn } from '../../utils/cn.js';
-import { menuOpensUp } from '../../utils/menu-placement.js';
 
 interface DataEntryCardProps {
   id: string;
@@ -26,6 +37,13 @@ function getEditorLink(projectRoot: string, collection: string, name: string, lo
   return `vscode://file${filePath}`;
 }
 
+/**
+ * A data entry card's box; the loading grid draws its placeholders in the same box. A column, so the footer can sit on
+ * the bottom of a card the grid row stretched to its tallest card.
+ */
+export const DATA_ENTRY_CARD_CLASS =
+  'flex flex-col rounded-md border border-grey-09 bg-white p-4 dark:border-grey-03 dark:bg-grey-02';
+
 export function DataEntryCard({
   id,
   title,
@@ -37,28 +55,21 @@ export function DataEntryCard({
   onEditProperties,
   onDelete,
 }: DataEntryCardProps) {
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [menuUp, setMenuUp] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  const closeMenu = useCallback(() => setIsMenuOpen(false), []);
-  useClickOutside(menuRef, closeMenu, isMenuOpen);
-
   const config = getUIConfig();
   const firstLocale = locales[0] || 'en';
   const editorLink =
     config.projectRoot && name ? getEditorLink(config.projectRoot, collection, name, firstLocale) : null;
 
   return (
-    <div className="bg-white dark:bg-grey-02 border border-grey-09 dark:border-grey-03 rounded-md p-4 hover:border-azure-04 transition-colors">
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Database className="h-4 w-4 text-grey-04 dark:text-grey-07" />
+    <div className={cn(DATA_ENTRY_CARD_CLASS, 'transition-colors hover:border-grey-07')}>
+      <div className="flex items-start justify-between gap-2 mb-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Database01Icon className="h-4 w-4 shrink-0 text-grey-04 dark:text-grey-07" />
           <h3 className="font-medium text-grey-01 dark:text-grey-12" data-testid={`data-title-${id}`}>
             {title}
           </h3>
         </div>
-        <span className="px-2 py-1 text-xs bg-grey-11 dark:bg-grey-03 rounded-md">{collection}</span>
+        <span className="shrink-0 px-2 py-1 text-xs bg-grey-11 dark:bg-grey-03 rounded-md">{collection}</span>
       </div>
 
       {description && (
@@ -67,7 +78,7 @@ export function DataEntryCard({
         </p>
       )}
 
-      <div className="flex items-center justify-between">
+      <div className="mt-auto flex items-center justify-between">
         <div className="flex gap-1">
           {locales.map((locale) => (
             <span
@@ -79,83 +90,41 @@ export function DataEntryCard({
             </span>
           ))}
         </div>
-        <div className="flex gap-2 relative">
+        <div className="flex gap-2">
           <button
             type="button"
             onClick={onEditData}
             className="p-1 hover:bg-grey-11 dark:hover:bg-grey-03 rounded-md transition-colors"
             title="Edit data"
           >
-            <Edit2 className="h-4 w-4 text-azure-04 dark:text-azure-08" />
+            <Edit01Icon className="h-4 w-4 text-foreground" />
           </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              setMenuUp(menuOpensUp(e.currentTarget.getBoundingClientRect(), window.innerHeight, 200));
-              setIsMenuOpen(!isMenuOpen);
-            }}
-            className="p-1 hover:bg-grey-11 dark:hover:bg-grey-03 rounded-md transition-colors"
-            title="More actions"
-            aria-label="More actions"
-          >
-            <MoreVertical className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-          </button>
-
-          {/* Dropdown Menu */}
-          {isMenuOpen && (
-            <div
-              ref={menuRef}
-              className={cn(
-                'absolute right-0 w-48 bg-white dark:bg-grey-03 border border-grey-09 dark:border-grey-03 rounded-md shadow-lg z-10',
-                menuUp ? 'bottom-8' : 'top-8',
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  onEditData();
-                  setIsMenuOpen(false);
-                }}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors"
-              >
-                <FileJson className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                <span>Edit Data</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onEditProperties();
-                  setIsMenuOpen(false);
-                }}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors"
-              >
-                <Settings className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                <span>Properties</span>
-              </button>
+          <MenuRoot>
+            <MenuTrigger
+              render={<IconButton icon={DotsVerticalIcon} label="More actions" size="sm" tooltipAlign="end" />}
+            />
+            <MenuContent align="end">
+              <MenuItem onClick={onEditData}>
+                <CodeFile01Icon size={16} aria-hidden />
+                Edit Data
+              </MenuItem>
+              <MenuItem onClick={onEditProperties}>
+                <Settings01Icon size={16} aria-hidden />
+                Properties
+              </MenuItem>
               {editorLink && (
-                <a
-                  href={editorLink}
-                  onClick={() => setIsMenuOpen(false)}
-                  className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-grey-11 dark:hover:bg-grey-03 transition-colors"
-                >
-                  <ExternalLink className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-                  <span>Open in Editor</span>
-                </a>
+                <MenuItem render={<a href={editorLink} />}>
+                  <LinkExternalIcon size={16} aria-hidden />
+                  Open in Editor
+                </MenuItem>
               )}
-              <div className="border-t border-grey-09 dark:border-grey-03 my-1" />
-              <button
-                type="button"
-                onClick={() => {
-                  onDelete();
-                  setIsMenuOpen(false);
-                }}
-                className="w-full px-4 py-2 text-left flex items-center gap-2 hover:bg-red-11 dark:hover:bg-red-02 transition-colors text-red-04 dark:text-red-08"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>Delete</span>
-              </button>
-            </div>
-          )}
+              <MenuSeparator />
+              <MenuItem danger onClick={onDelete}>
+                <Trash01Icon size={16} aria-hidden />
+                Delete
+              </MenuItem>
+            </MenuContent>
+          </MenuRoot>
         </div>
       </div>
     </div>

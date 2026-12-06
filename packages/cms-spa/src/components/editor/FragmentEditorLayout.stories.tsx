@@ -5,6 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { createRef, type ReactNode, useEffect, useState } from 'react';
 import { expect, userEvent, waitFor } from 'storybook/test';
+import {
+  type HeldHostWrappers,
+  type HostWrappersAnswer,
+  holdHostWrappers,
+  typeAcrossTheWrapperArrival,
+} from '../../../.storybook/held-wrappers.js';
 import '../../main.css';
 import { setMdxComponents } from '../../mdx-components.js';
 import { setSiteRender } from '../../site-render.js';
@@ -80,8 +86,8 @@ function page(css: string, body: string): string {
 }
 
 /**
- * A published page whose prose wrapper spaces its own children, the way conloca.com's `.conloca-prose` does, and
- * draws a box the editor must show once.
+ * A published page whose prose wrapper spaces its own children, as a site's prose class can, and draws a box the editor
+ * must show once.
  */
 function flowPage(wrapper: string): string {
   const css = `@layer base { p, h2 { margin: 0; } }
@@ -281,7 +287,7 @@ export const WrapperBoxAndLayoutDrawnOnce: Story = {
   },
 };
 
-/** A site section that draws its own box and spaces its own children, as conloca.com's `.conloca-prose__section`. */
+/** A site section that draws its own box and spaces its own children. */
 const Section = ({ children }: { children?: ReactNode }) => <section className="site-section">{children}</section>;
 const Eyebrow = ({ children }: { children?: ReactNode }) => <p className="site-eyebrow">{children}</p>;
 
@@ -378,6 +384,69 @@ export const TypingAfterABlockDrawnInlineComponent: Story = {
   },
 };
 
+/** A section that draws its label only with both an anchor and a label: the rule a contents list follows. */
+const NumberedSection = ({ id, label, children }: { id?: unknown; label?: unknown; children?: ReactNode }) => {
+  const anchor = typeof id === 'string' && id !== '' ? id : undefined;
+  return (
+    <section className="site-section" id={anchor}>
+      {anchor && typeof label === 'string' && label !== '' && <p className="site-section-label">{label}</p>}
+      {children}
+    </section>
+  );
+};
+
+/**
+ * A copy of a published site's section-label rule, with generic class and counter names: the prose wrapper resets a
+ * counter and each section label steps it, drawn before the label as "01 — ".
+ */
+const SECTION_COUNTER_CSS = `.conloca-prose { counter-reset: site-section; }
+.conloca-prose .site-section-label { margin-bottom: 24px; counter-increment: site-section; }
+.conloca-prose .site-section-label::before { content: counter(site-section, decimal-leading-zero) " — "; }`;
+
+/**
+ * Two contents sections, each body its own editor: the counter keeps counting across them in the canvas, as on the
+ * page ("01 — First", "02 — Second"). Text readers skip CSS counters, so the play checks that both labels render with
+ * the rule on them, and the visual review checks the numbers.
+ */
+export const SectionLabelsCountAcrossComponentBodies: Story = {
+  args: {
+    value:
+      '<Section id="first" label="First">\nOne.\n</Section>\n\n<Section id="second" label="Second">\nTwo.\n</Section>\n',
+  },
+  beforeEach: () => {
+    setSiteRender({
+      vocabulary: defineFragmentComponents({
+        components: { Section: NumberedSection },
+        outline: { Section: { id: 'id', text: 'label' } },
+      }),
+    });
+    setMdxComponents([{ name: 'Section', kind: 'flow', hasChildren: true }]);
+    return () => {
+      setSiteRender({});
+      setMdxComponents([]);
+    };
+  },
+  render: (args) => (
+    <FramedEditor
+      html={page(
+        SECTION_COUNTER_CSS,
+        `<main><div class="conloca-prose"><section class="site-section" id="first"><p class="site-section-label">First</p>
+<p>One.</p></section><section class="site-section" id="second"><p class="site-section-label">Second</p><p>Two.</p>
+</section></div></main>`,
+      )}
+      value={args.value}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    await editableSettles(canvasElement, async (editable) => {
+      const labels = [...editable.querySelectorAll('section.site-section > .site-section-label')];
+      await expect(labels.map((label) => label.textContent)).toEqual(['First', 'Second']);
+      const numbers = labels.map((label) => getComputedStyle(label, '::before').content);
+      await expect(numbers).toEqual(Array(2).fill('counter(site-section, decimal-leading-zero) " — "'));
+    });
+  },
+};
+
 /**
  * A component whose own class sizes its text relative to its parent, decorates it, makes it see-through and moves it.
  * The editor's body carries that class too (so the site's flow rules reach the body's blocks), but must not apply any
@@ -447,5 +516,99 @@ export const ComponentDecorationDrawnOnce: Story = {
       if (!lead?.querySelector(':scope > [contenteditable].site-lead p')) throw new Error('the lead body has no class');
       await expect(leadLook(lead)).toEqual(published);
     });
+  },
+};
+
+/** The dev server names the site's `section` as the element around the fragment's content. */
+const SECTION_ROOT: HostWrappersAnswer = {
+  content: { tagName: 'section', className: 'site-section' },
+  codeBlock: null,
+};
+let held: HeldHostWrappers = { release() {}, restore() {} };
+
+/** The fragment editor on the site's dev server, which names the content root once `held` is released. */
+function HeldWrapperEditor({ value }: { value: string }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <CMSMDXEditor ref={editorRef} value={value} onChange={() => {}} previewRouteUrl="/held/" fragment />
+    </QueryClientProvider>
+  );
+}
+
+function holdSectionRoot() {
+  held = holdHostWrappers(SECTION_ROOT);
+  return held.restore;
+}
+
+/** A word typed while the editor learns the element around the content lands whole, and the caret stays put. */
+export const TypingAcrossTheContentRootArrival: Story = {
+  args: { value: 'Hello\n' },
+  beforeEach: holdSectionRoot,
+  render: (args) => <HeldWrapperEditor value={args.value} />,
+  play: async ({ canvasElement }) => {
+    const paragraph = await find<HTMLElement>(canvasElement, '[contenteditable="true"] p');
+    await typeAcrossTheWrapperArrival(held, SECTION_ROOT, paragraph, [' wo', 'r', 'ld']);
+    await waitFor(() => expect(editorRef.current?.getMarkdown()).toBe('Hello world\n'));
+  },
+};
+
+/** The same inside a component's body: its own editor keeps the caret too. */
+export const TypingInAComponentBodyAcrossTheContentRootArrival: Story = {
+  args: { value: '<Section>\nInside\n</Section>\n' },
+  beforeEach: () => {
+    setSiteRender({ vocabulary: defineFragmentComponents({ components: { Section } }) });
+    setMdxComponents([{ name: 'Section', kind: 'flow', hasChildren: true }]);
+    const restore = holdSectionRoot();
+    return () => {
+      restore();
+      setSiteRender({});
+      setMdxComponents([]);
+    };
+  },
+  render: (args) => <HeldWrapperEditor value={args.value} />,
+  play: async ({ canvasElement }) => {
+    const body = await find<HTMLElement>(canvasElement, 'section.site-section > [contenteditable] p');
+    await typeAcrossTheWrapperArrival(held, SECTION_ROOT, body, [' wo', 'r', 'ld']);
+    await waitFor(() =>
+      expect(canvasElement.querySelector('section.site-section > [contenteditable]')?.textContent).toBe('Inside world'),
+    );
+  },
+};
+
+/** The dev server also names the site's frame around code blocks. */
+const CODE_FRAME: HostWrappersAnswer = {
+  ...SECTION_ROOT,
+  codeBlock: [
+    { tagName: 'div', className: 'site-code' },
+    { tagName: 'figure', className: 'site-frame' },
+  ],
+};
+
+/** The same in a code block, which moves into the site's code frame meanwhile. */
+export const TypingInACodeBlockAcrossTheCodeFrameArrival: Story = {
+  args: { value: '```js\nconst a = 1;\n```\n' },
+  beforeEach: () => {
+    held = holdHostWrappers(CODE_FRAME);
+    return held.restore;
+  },
+  render: (args) => <HeldWrapperEditor value={args.value} />,
+  play: async ({ canvasElement }) => {
+    const line = await find<HTMLElement>(canvasElement, '.cm-content .cm-line');
+    await typeAcrossTheWrapperArrival(held, CODE_FRAME, line, [' wo', 'r', 'ld']);
+    await expect(canvasElement.querySelector('div.site-code > figure.site-frame .cm-content')).not.toBeNull();
+    await waitFor(() => expect(editorRef.current?.getMarkdown()).toBe('```js\nconst a = 1; world\n```\n'));
+  },
+};
+
+/** A filename typed while the code frame arrives stays in its field, not yet written, and saves on leaving it. */
+export const TypingAFilenameAcrossTheCodeFrameArrival: Story = {
+  ...TypingInACodeBlockAcrossTheCodeFrameArrival,
+  play: async ({ canvasElement }) => {
+    const field = await find<HTMLInputElement>(canvasElement, 'input.conloca-code-block__filename');
+    await typeAcrossTheWrapperArrival(held, CODE_FRAME, field, ['ma', 'in', '.js']);
+    await expect(field.value).toBe('main.js');
+    await expect(editorRef.current?.getMarkdown()).toBe('```js\nconst a = 1;\n```\n');
+    field.blur();
+    await waitFor(() => expect(editorRef.current?.getMarkdown()).toBe('```js title="main.js"\nconst a = 1;\n```\n'));
   },
 };

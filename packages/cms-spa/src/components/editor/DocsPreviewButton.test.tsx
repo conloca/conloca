@@ -19,7 +19,7 @@ describe('DocsPreviewButton', () => {
     render(<DocsPreviewButton />);
     const button = screen.getByRole('button', { name: /Preview/ });
     expect(button.getAttribute('aria-disabled')).toBe('true');
-    expect(button.getAttribute('title')).toBe("Full-page preview isn't available for docs pages yet");
+    expect(screen.getByText("Full-page preview isn't available for docs pages yet").dataset.slot).toBe('tooltip');
   });
 
   test('explains itself in a toast when clicked', async () => {

@@ -13,6 +13,8 @@ export {
 } from './components/conflicts/FieldConflictPicker.js';
 // The host fragment block's props; @conloca/astro-cms re-exports this for host sites.
 export type { ContentFragmentSectionProps } from './components/editor/PageEditorWrapper.js';
+// Why an embedding shell's Preview is off for a page with no published address
+export { MDX_PREVIEW_NO_ADDRESS } from './components/editor/preview-availability.js';
 export { FolderTreeSidebar } from './components/media/FolderTreeSidebar.js';
 // Export media components for MDX editor image picker
 export { MediaLibrary } from './components/media/MediaLibrary.js';

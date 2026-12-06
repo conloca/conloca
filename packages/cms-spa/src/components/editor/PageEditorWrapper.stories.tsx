@@ -12,11 +12,16 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, screen, userEvent, waitFor, within } from 'storybook/test';
+import { clickWhenInteractive } from '../../../.storybook/popup.js';
+import { largeText } from '../../../.storybook/reachable.js';
+import { createFakeDocChannel } from '../../../test/fake-doc-channel.js';
 import '../../main.css';
+import { openEditorChrome } from '../../editor-chrome.js';
+import { revealEditedField } from '../../frame/editor-frame.js';
 import { getMdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
-import { getUIConfig } from '../../ui-config.js';
+import { configureUI, getUIConfig } from '../../ui-config.js';
 import { Toaster } from '../toast.js';
 import { PageEditorWrapper } from './PageEditorWrapper.js';
 
@@ -231,24 +236,64 @@ class ThreeLocaleContentAPI extends TranslatedContentAPI {
   }
 }
 
-/** Holds the manifest refresh while an older cached manifest is available. */
+/** Holds the manifest refresh while an older cached manifest is available; `single` drops the French version. */
 class HeldManifestContentAPI extends TranslatedContentAPI {
   manifestReads = 0;
   private readonly manifestGate = Promise.withResolvers<void>();
+  private readonly localizedGate = Promise.withResolvers<void>();
+
+  /** Reads of a page locale asked for after the manifest was let through. */
+  localizedReads = 0;
+  private manifestReleased = false;
+
+  constructor(
+    type: 'puck' | 'mdx',
+    private readonly single = false,
+    private readonly holdLocalized = false,
+    /** `english only`: the page has no French, on a site that has; `untitled`: the page has no title. */
+    private readonly variant?: 'english only' | 'untitled',
+  ) {
+    super(type);
+  }
 
   releaseManifest(): void {
+    this.manifestReleased = true;
     this.manifestGate.resolve();
+  }
+
+  releaseLocalized(): void {
+    this.localizedGate.resolve();
   }
 
   override async getContent(id: string): Promise<ContentEntry | null> {
     this.manifestReads += 1;
     await this.manifestGate.promise;
-    return super.getContent(id);
+    const entry = await super.getContent(id);
+    if (!entry || !(this.single || this.variant === 'english only')) return entry;
+    const { fr: _fr, ...locales } = entry.locales;
+    return { ...entry, locales };
+  }
+
+  override async getLocalized(id: string, locale: string) {
+    if (this.manifestReleased) this.localizedReads += 1;
+    if (this.holdLocalized) await this.localizedGate.promise;
+    const entry = await super.getLocalized(id, locale);
+    if (!entry || this.variant !== 'untitled') return entry;
+    return { ...entry, localized: { ...entry.localized, meta: { ...entry.localized.meta, title: '' } } };
+  }
+
+  override async getSitesConfig() {
+    return this.single
+      ? { sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }
+      : super.getSitesConfig();
   }
 }
 
 /** The content API of the story on screen, installed by its `beforeEach`. */
 let api = new HeldSaveContentAPI();
+
+/** The status `FrameNoticeRow` shows; the header's save status is a second, named one. */
+const NOTICE = '[data-slot="banner"][role="status"]';
 
 function createPageEditorRouter(locale?: string) {
   return createMemoryRouter([{ path: '/pages/:id', element: <PageEditorWrapper puckConfig={CONFIG} /> }], {
@@ -283,6 +328,14 @@ function SavingPageEditor({
 /** Long enough for a save that landed to reach the screen: the cache update, a resolve of the page, two renders. */
 const afterTheSaveLands = () => new Promise((resolve) => setTimeout(resolve, 1000));
 
+/** The page is still loading: the editor's own layout stands in, announced as "Loading page", with no loading copy. */
+async function expectTheEditorSkeleton(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement);
+  await expect(canvas.getByText('Loading page')).toHaveAttribute('role', 'status');
+  await expect(canvasElement.querySelector('[aria-busy="true"] [data-slot="skeleton"]')).toBeVisible();
+  await expect(canvas.queryByText('Loading...')).not.toBeInTheDocument();
+}
+
 const meta = {
   title: 'Editor/PageEditorWrapper',
   parameters: { layout: 'fullscreen' },
@@ -316,7 +369,7 @@ export const TypingDuringASaveKeepsTheText: Story = {
     await afterTheSaveLands();
 
     await expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Saved part and more');
-    await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false');
     // The same editor: the save did not replace it, which would also have dropped its focus and selection.
     await expect(title.isConnected).toBe(true);
 
@@ -371,8 +424,9 @@ function refusedSave(reason: 'page_too_large' | 'busy', message: string): Story 
       // The toast fades in once mounted.
       await waitFor(() => expect(canvas.getByText(message)).toBeVisible(), { timeout: 5000 });
       await expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Kept title');
-      // The save button shows the error state and stays enabled, so the kept edits can be saved again.
-      await expect(canvas.getByRole('button', { name: 'Error' })).toBeEnabled();
+      // The status badge says the save failed, and Save stays enabled, so the kept edits can be saved again.
+      await expect(canvas.getByText('Not saved')).toBeVisible();
+      await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false');
       await expect(canvas.queryByRole('dialog')).toBeNull();
     },
   };
@@ -403,10 +457,14 @@ export const OpensTheSelectedPuckLocale: Story = {
   },
 };
 
+function pickLocaleOption(locale: string) {
+  return clickWhenInteractive(() => within(document.body).getByTestId(`locale-option-${locale}`));
+}
+
 async function chooseEditorLocale(canvasElement: HTMLElement, locale: string) {
   const canvas = within(canvasElement);
   await userEvent.click(await canvas.findByRole('combobox', { name: 'Locale' }, { timeout: 10_000 }));
-  await userEvent.click(await within(document.body).findByRole('option', { name: locale }));
+  await pickLocaleOption(locale);
 }
 
 function editorLocaleSelection(type: 'puck' | 'mdx', count: 2 | 3): Story {
@@ -422,11 +480,12 @@ function editorLocaleSelection(type: 'puck' | 'mdx', count: 2 | 3): Story {
       const canvas = within(canvasElement);
       const selector = await canvas.findByRole('combobox', { name: 'Locale' }, { timeout: 10_000 });
       await userEvent.click(selector);
-      const choices = await within(document.body).findAllByRole('option');
+      // The locale list's own options: Puck's zoom `<select>` and the MDX toolbar's lists share the document.
+      const choices = await within(document.body).findAllByTestId(/^locale-option-/);
       await expect(choices.map((choice) => choice.textContent)).toEqual(
         count === 3 ? ['en', 'fr', 'nl'] : ['en', 'fr'],
       );
-      await userEvent.click(within(document.body).getByRole('option', { name: 'fr' }));
+      await pickLocaleOption('fr');
       const assertLocale = async (title: string, heading: string) => {
         if (type === 'puck') {
           await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue(title), {
@@ -443,7 +502,7 @@ function editorLocaleSelection(type: 'puck' | 'mdx', count: 2 | 3): Story {
       }
       await chooseEditorLocale(canvasElement, 'en');
       await assertLocale('Page', 'Hello');
-      await expect(canvas.queryByRole('heading', { name: 'Unsaved Changes' })).not.toBeInTheDocument();
+      await expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     },
   };
 }
@@ -470,9 +529,9 @@ function mdxExistingLocalesRemainSelectable(configuredLocales: string[]): Story 
       if (configuredLocales.includes('nl')) {
         await chooseEditorLocale(canvasElement, 'nl');
         await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('nl'));
-        await expect(canvas.queryByText('Failed to load page: Not found')).not.toBeInTheDocument();
+        await expect(canvas.queryByText('Not found')).not.toBeInTheDocument();
         await expect(canvas.queryByRole('heading', { name: 'Bonjour' })).not.toBeInTheDocument();
-        await expect(canvas.getByRole('button', { name: 'Save' })).toBeDisabled();
+        await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
       }
       await chooseEditorLocale(canvasElement, 'en');
       await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
@@ -498,15 +557,15 @@ export const OnlyExistingPuckLocalesAreSelectable: Story = {
     await userEvent.clear(title);
     await userEvent.type(title, 'My English draft');
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
-    const options = await within(document.body).findAllByRole('option');
+    const options = await within(document.body).findAllByTestId(/^locale-option-/);
     await expect(options.map((option) => option.textContent)).toEqual(['en', 'fr']);
     await expect(within(document.body).queryByRole('option', { name: 'nl' })).not.toBeInTheDocument();
-    await userEvent.click(within(document.body).getByRole('option', { name: 'fr' }));
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await pickLocaleOption('fr');
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My English draft');
-    await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
+    await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
     await expect(api.saves).toBe(0);
   },
 };
@@ -533,16 +592,16 @@ export const ChoosingLocaleProtectsUnsavedEdits: Story = {
     await userEvent.clear(title);
     await userEvent.type(title, 'My unsaved English title');
     await chooseEditorLocale(canvasElement, 'fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My unsaved English title');
-    await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
+    await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
     await expect(localeSelectorRouter.state.location.search).toBe('?locale=en&panel=settings');
 
     await chooseEditorLocale(canvasElement, 'fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
     await expect(localeSelectorRouter.state.location.search).toBe('?locale=fr&panel=settings');
     await expect(localeSelectorRouter.state.historyAction).toBe('REPLACE');
@@ -553,12 +612,12 @@ export const ChoosingLocaleProtectsUnsavedEdits: Story = {
     await userEvent.clear(savedTitle);
     await userEvent.type(savedTitle, 'My saved English title');
     await chooseEditorLocale(canvasElement, 'nl');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Save & Continue' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Save and leave' }));
     await waitFor(() => expect(api.saves).toBe(1));
     await expect(api.savedLocales).toEqual(['en']);
     await expect(savedTitle).toHaveValue('My saved English title');
-    await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
+    await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
     api.release();
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Dutch page'), {
       timeout: 10_000,
@@ -589,22 +648,24 @@ export const CanceledSaveKeepsTheLatestLocaleChoice: Story = {
     await userEvent.clear(title);
     await userEvent.type(title, 'My English draft');
     await chooseEditorLocale(canvasElement, 'fr');
-    await userEvent.click(await canvas.findByRole('button', { name: 'Save & Continue' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
     await waitFor(() => expect(api.saves).toBe(1));
-    await expect(canvas.getByRole('button', { name: 'Save & Continue' })).toBeDisabled();
-    await expect(canvas.getByRole('button', { name: 'Discard Changes' })).toBeDisabled();
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await expect(screen.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
+    await expect(screen.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
 
     await chooseEditorLocale(canvasElement, 'nl');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
     api.release();
     await waitFor(() => expect(api.page.localized.content.puckData.root.props.title).toBe('My English draft'));
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Save & Continue' })).toBeEnabled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled'),
+    );
     await expect(localeSelectorRouter.state.location.search).toBe('?locale=en');
-    await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
-    await expect(canvas.getByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
+    await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
+    await expect(screen.getByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Dutch page'));
     await expect(localeSelectorRouter.state.location.search).toBe('?locale=nl');
     await expect(api.savedLocales).toEqual(['en']);
@@ -637,13 +698,537 @@ export const OpensTheSelectedLocaleAfterManifestRefresh: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await waitFor(() => expect(staleManifestApi.manifestReads).toBe(1));
-    await expect(canvas.getByText('Loading...')).toBeVisible();
+    await expectTheEditorSkeleton(canvasElement);
     await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
 
     staleManifestApi.releaseManifest();
     const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 10_000 });
     await expect(title).toHaveValue('French page');
     await expect(staleManifestApi.manifestReads).toBe(1);
+  },
+};
+
+/**
+ * While the page is read, the editor shows its own layout, then the page replaces it. The page is opened cold (nothing
+ * cached), from the list, which says its kind: the skeleton draws that editor's header, wrapping as it will. The
+ * route's read and the editor's own hand over through one skeleton: its status node is never replaced.
+ */
+const LOADING_VIEWPORTS = {
+  viewport: {
+    options: {
+      phone320: { name: 'Phone 320', styles: { width: '320px', height: '640px' } },
+      phone390: { name: 'Phone 390', styles: { width: '390px', height: '844px' } },
+      tablet768: { name: 'Tablet 768', styles: { width: '768px', height: '1024px' } },
+      tablet800: { name: 'Tablet 800', styles: { width: '800px', height: '1024px' } },
+      desktop1280: { name: 'Desktop 1280', styles: { width: '1280px', height: '800px' } },
+      desktop1580: { name: 'Desktop 1580', styles: { width: '1580px', height: '900px' } },
+    },
+  },
+};
+
+function expectEditorBoundary(actual: number, expected: number) {
+  return expect(Math.abs(actual - expected)).toBeLessThanOrEqual(2);
+}
+
+type Edges = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+const EDGES = ['left', 'right', 'top', 'bottom'] as const;
+
+/** The edges, of each named loaded rectangle, more than 2px from where the skeleton drew it: empty when none moved. */
+function movedEdges(pairs: readonly (readonly [string, Edges, Edges])[]) {
+  return pairs.flatMap(([name, loaded, drawn]) =>
+    EDGES.filter((edge) => Math.abs(loaded[edge] - drawn[edge]) > 2).map(
+      (edge) => `${name}.${edge}: ${loaded[edge]} vs ${drawn[edge]}`,
+    ),
+  );
+}
+
+type Pane = 'editor' | 'palette' | 'properties' | 'nav';
+const PANES: readonly Pane[] = ['editor', 'palette', 'properties', 'nav'];
+
+/** The skeleton's canvas: the frame the page is drawn in, and the bar of zoom and device controls above it. */
+interface CanvasSkeleton {
+  frame?: DOMRect;
+  controls?: DOMRect;
+  controlItems: DOMRect[];
+}
+
+function canvasSkeleton(canvasElement: HTMLElement): CanvasSkeleton {
+  const controls = canvasElement.querySelector('[data-testid="editor-skeleton-canvas-controls"]');
+  return {
+    frame: canvasElement.querySelector('[data-testid="editor-skeleton-frame"]')?.getBoundingClientRect(),
+    controls: controls?.getBoundingClientRect(),
+    controlItems: controls ? visibleRects(controls, '[data-slot="skeleton"]') : [],
+  };
+}
+
+/** The shown matches, left to right. */
+function visibleRects(root: Element, selector: string) {
+  return [...root.querySelectorAll(selector)]
+    .map((node) => node.getBoundingClientRect())
+    .filter((rect) => rect.width > 0)
+    .toSorted((a, b) => a.left - b.left);
+}
+
+/** Puck's canvas frame, its controls bar and each control in it lie within 2px of where the skeleton drew them. */
+async function expectPuckCanvasGeometry(canvasElement: HTMLElement, skeleton: CanvasSkeleton) {
+  const frame = canvasElement.querySelector('[class*="_PuckCanvas-inner_"]');
+  const controls = canvasElement.querySelector('[class*="_PuckCanvas-controls_"]');
+  if (!frame || !controls) throw new Error('The loaded Puck canvas has no frame or controls bar.');
+  const items = visibleRects(controls, 'button, select');
+  // Infinitely far, so a shape the skeleton lacks shows as moved.
+  const missing = {
+    left: Number.NEGATIVE_INFINITY,
+    right: Number.NEGATIVE_INFINITY,
+    top: Number.NEGATIVE_INFINITY,
+    bottom: Number.NEGATIVE_INFINITY,
+  };
+  await expect(
+    movedEdges([
+      ['frame', frame.getBoundingClientRect(), skeleton.frame ?? missing],
+      ['controls', controls.getBoundingClientRect(), skeleton.controls ?? missing],
+      ...items.map((item, index) => [`control ${index}`, item, skeleton.controlItems[index] ?? missing] as const),
+    ]),
+  ).toEqual([]);
+  await expect(skeleton.controlItems.length).toBe(items.length);
+}
+
+/** The vertical centre of the icon inside `button`. */
+function iconCentre(button: Element | null): number {
+  const icon = button?.querySelector('svg');
+  if (!icon) throw new Error('The canvas controls have no such icon button.');
+  const rect = icon.getBoundingClientRect();
+  return (rect.top + rect.bottom) / 2;
+}
+
+/** Embedded, the canvas's Undo icon is centred with Puck's device icons, within 1px. */
+async function expectUndoCentredWithDeviceIcons(canvasElement: HTMLElement) {
+  const controls = canvasElement.querySelector('[class*="_ViewportControls-actionsInner_"]');
+  if (!controls) throw new Error('The loaded Puck canvas has no controls.');
+  const undo = iconCentre(controls.querySelector('[aria-label="Undo"]'));
+  const device = iconCentre(controls.querySelector('button[title*="Mobile"]'));
+  await expect(Math.abs(undo - device)).toBeLessThanOrEqual(1);
+}
+
+/**
+ * Embedded, the canvas controls row lies on the screen and every control in it can be reached: on the screen, or by
+ * scrolling the row when it is wider than the screen; none is cut off where scrolling cannot reach. The page does not
+ * scroll sideways for them.
+ */
+async function expectCanvasControlsReachable(canvasElement: HTMLElement) {
+  const row = canvasElement.querySelector<HTMLElement>('[class*="_ViewportControls-actionsInner_"]');
+  if (!row) throw new Error('The loaded Puck canvas has no controls.');
+  const width = document.documentElement.clientWidth;
+  await expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  const box = row.getBoundingClientRect();
+  await expect(box.left).toBeGreaterThanOrEqual(0);
+  await expect(box.right).toBeLessThanOrEqual(width);
+  const cutOff = () =>
+    visibleRects(row, 'button, select')
+      .filter((rect) => rect.left < box.left - 0.5 || rect.right > box.right + 0.5)
+      .map((rect) => `${rect.left}..${rect.right}`);
+  row.scrollLeft = 0;
+  const atStart = visibleRects(row, 'button, select');
+  await expect(atStart[0]?.left ?? box.left).toBeGreaterThanOrEqual(box.left - 0.5);
+  if (row.scrollWidth > row.clientWidth) {
+    await expect(['auto', 'scroll']).toContain(getComputedStyle(row).overflowX);
+    row.scrollLeft = row.scrollWidth;
+    const atEnd = visibleRects(row, 'button, select');
+    await expect(atEnd.at(-1)?.right ?? box.right).toBeLessThanOrEqual(box.right + 0.5);
+    row.scrollLeft = 0;
+  } else {
+    await expect(cutOff()).toEqual([]);
+  }
+}
+
+/** Each of the loaded editor's panes lies within 2px of the skeleton's; a pane the skeleton keeps at zero width stays so. */
+async function expectLoadingBodyGeometry(
+  canvasElement: HTMLElement,
+  page: LoadingPage,
+  skeleton: Record<Pane, DOMRect | undefined> & { canvas: CanvasSkeleton; tools?: DOMRect },
+) {
+  if (page.endsWith('puck')) {
+    const loaded = {
+      editor: canvasElement.querySelector<HTMLElement>('[class*="_PuckCanvas_"]'),
+      palette: canvasElement.querySelector<HTMLElement>('[class*="_Sidebar--left_"]'),
+      properties: canvasElement.querySelector<HTMLElement>('[class*="_Sidebar--right_"]'),
+      nav: canvasElement.querySelector<HTMLElement>('[class*="PuckLayout-nav"]'),
+    };
+    // Puck keeps its room on a short screen: the editor scrolls rather than crushing the canvas.
+    const surface = canvasElement.querySelector('[data-canvas-surface]');
+    if (!surface) throw new Error('The loaded Puck editor has no canvas surface.');
+    await expect(getComputedStyle(surface).minHeight).toBe('400px');
+    const moved = PANES.flatMap((name) => {
+      const pane = loaded[name];
+      const drawn = skeleton[name];
+      if (!pane || !drawn) throw new Error(`The loaded Puck editor or its skeleton has no ${name} pane.`);
+      const bounds = pane.getBoundingClientRect();
+      if (drawn.width !== 0) return movedEdges([[name, bounds, drawn]]);
+      return bounds.width > 2 ? [`${name}.width: ${bounds.width} vs 0`] : [];
+    });
+    await expect(moved).toEqual([]);
+    await expectPuckCanvasGeometry(canvasElement, skeleton.canvas);
+    // The rail is as big as its items need: none of its labels is cut off.
+    const { nav } = loaded;
+    if (!nav) throw new Error('The loaded Puck editor has no plugin rail.');
+    await expect(nav.scrollWidth).toBeLessThanOrEqual(nav.clientWidth);
+    await expect(nav.scrollHeight).toBeLessThanOrEqual(nav.clientHeight);
+    return;
+  }
+  const editor = canvasElement.querySelector<HTMLElement>('.conloca-mdx-editor-surround');
+  const properties = canvasElement.querySelector<HTMLElement>('.conloca-jsx-props-panel');
+  if (!editor || !properties || !skeleton.editor || !skeleton.properties) {
+    throw new Error('The loaded MDX editor or its skeleton has no editor or properties pane.');
+  }
+  const editorBounds = editor.getBoundingClientRect();
+  const propertiesBounds = properties.getBoundingClientRect();
+  await expectEditorBoundary(editorBounds.left, skeleton.editor.left);
+  await expectEditorBoundary(editorBounds.right, skeleton.editor.right);
+  await expectEditorBoundary(propertiesBounds.left, skeleton.properties.left);
+  await expectEditorBoundary(propertiesBounds.right, skeleton.properties.right);
+  // Embedded, the formatting row is always shown at the top of the editor pane, where the skeleton drew its place.
+  if (!page.startsWith('embedded')) return;
+  const toolbar = canvasElement.querySelector('.mdxeditor-toolbar-wrap');
+  if (!toolbar || !skeleton.tools) throw new Error('The loaded MDX editor or its skeleton has no formatting row.');
+  await expect(movedEdges([['tools', toolbar.getBoundingClientRect(), skeleton.tools]])).toEqual([]);
+}
+
+/** The header's visible controls, left to right: what sits in the header row, not what floats below it. */
+function headerControls(header: Element, selector: string) {
+  const row = header.getBoundingClientRect();
+  return [...header.querySelectorAll(selector)]
+    .map((control) => control.getBoundingClientRect())
+    .filter((rect) => rect.width > 0 && rect.top >= row.top && rect.bottom <= row.bottom);
+}
+
+/** The loaded Puck header fills the skeleton's row, and each of its controls sits where the skeleton drew it. */
+async function expectPuckHeaderGeometry(canvasElement: HTMLElement, skeleton: { row: DOMRect; controls: DOMRect[] }) {
+  const header = canvasElement.querySelector('header');
+  if (!header) throw new Error('The loaded Puck editor has no header.');
+  const controls = headerControls(header, 'button, a[href]');
+  await expect(controls.length).toBe(skeleton.controls.length);
+  await expect(
+    movedEdges([
+      ['header', header.getBoundingClientRect(), skeleton.row],
+      ...controls.map((control, index) => [`control ${index}`, control, skeleton.controls[index] ?? control] as const),
+    ]),
+  ).toEqual([]);
+}
+
+type LoadingPage =
+  | 'puck'
+  | 'one-locale puck'
+  | 'untitled puck'
+  | 'embedded puck'
+  | 'single-locale live mdx'
+  | 'two-locale saved mdx'
+  | 'embedded single-locale live mdx'
+  | 'embedded two-locale saved mdx';
+
+/** Text at 150 %, the size between the large-text stories' 200 % and the default; returns its undo. */
+function textAt150() {
+  document.documentElement.style.fontSize = '150%';
+  return () => document.documentElement.style.removeProperty('font-size');
+}
+
+let loadingApi: HeldManifestContentAPI;
+let loadingClient: QueryClient;
+let loadingRouter: ReturnType<typeof createMemoryRouter>;
+const loadingShowsTheEditorSkeleton = (
+  page: LoadingPage,
+  size: keyof typeof LOADING_VIEWPORTS.viewport.options,
+  text: 100 | 150 | 200 = 100,
+): Story => ({
+  parameters: LOADING_VIEWPORTS,
+  globals: { viewport: { value: size, isRotated: false } },
+  beforeEach: () => {
+    const resetText = text === 200 ? largeText() : text === 150 ? textAt150() : undefined;
+    const type = page.endsWith('puck') ? 'puck' : 'mdx';
+    const previous = getContentAPIClient();
+    const previousUi = getUIConfig();
+    configureUI({
+      ...previousUi,
+      ...(page.startsWith('embedded') ? { embeddedChrome: true } : {}),
+      ...(page.endsWith('live mdx') ? { docChannel: createFakeDocChannel({ mdx: '# Hello' }).channel } : {}),
+    });
+    loadingApi = new HeldManifestContentAPI(
+      type,
+      page.endsWith('live mdx'),
+      type === 'puck',
+      page === 'one-locale puck' ? 'english only' : page === 'untitled puck' ? 'untitled' : undefined,
+    );
+    loadingClient = new QueryClient(getUIConfig().queryClientOptions);
+    loadingRouter = createMemoryRouter([{ path: '/pages/:id', element: <PageEditorWrapper puckConfig={CONFIG} /> }], {
+      initialEntries: [{ pathname: `/pages/${PAGE.id}`, state: { page: { type, pathname: PAGE.localized.pathname } } }],
+    });
+    setContentAPIClient(loadingApi);
+    return () => {
+      loadingApi.releaseManifest();
+      loadingApi.releaseLocalized();
+      loadingClient.clear();
+      setContentAPIClient(previous);
+      configureUI(previousUi);
+      resetText?.();
+    };
+  },
+  render: () => <SavingPageEditor client={loadingClient} router={loadingRouter} />,
+  play: async ({ canvasElement }) => {
+    const type = page.endsWith('puck') ? 'puck' : 'mdx';
+    const width = Number.parseInt(LOADING_VIEWPORTS.viewport.options[size].styles.width, 10);
+    await waitFor(() => expect(document.documentElement.clientWidth).toBe(width));
+    await waitFor(() => expect(loadingApi.manifestReads).toBe(1));
+    // Only the held page read is left in flight: the sites config the header's locales come from has landed.
+    await waitFor(() => expect(loadingClient.isFetching()).toBe(1));
+    await expectTheEditorSkeleton(canvasElement);
+    // Every page editor reports its header once it is open: until then an embedding toolbar holds its places.
+    await expect(openEditorChrome().page).toBeNull();
+    await expect(openEditorChrome().noPage).toBeUndefined();
+    const canvas = within(canvasElement);
+    const status = canvas.getByText('Loading page');
+    // Any other "Loading page" node seen before the page lands is a remount: a second announcement of the same wait.
+    let replacedStatus = false;
+    const observer = new MutationObserver(() => {
+      // queryAll: two regions at once is the remount case, and a throw in an observer callback would be swallowed.
+      if (canvas.queryAllByText('Loading page').some((node) => node !== status)) replacedStatus = true;
+    });
+    observer.observe(canvasElement, { childList: true, subtree: true });
+    if (type === 'puck') {
+      // Puck's header lists the page's own locales, known from its versions: measured once those land, its read held.
+      loadingApi.releaseManifest();
+      await waitFor(() => expect(loadingApi.localizedReads).toBeGreaterThan(0));
+    }
+    const skeletonHeader = canvas.queryByTestId('editor-skeleton-header')?.getBoundingClientRect().height ?? 0;
+    const skeleton = {
+      tools: canvas.queryByTestId('editor-skeleton-tools')?.getBoundingClientRect(),
+      editor: canvas.queryByTestId('editor-skeleton-editor')?.getBoundingClientRect(),
+      palette: canvas.queryByTestId('editor-skeleton-palette')?.getBoundingClientRect(),
+      properties: canvas.queryByTestId('editor-skeleton-properties')?.getBoundingClientRect(),
+      nav: canvas.queryByTestId('editor-skeleton-nav')?.getBoundingClientRect(),
+      canvas: canvasSkeleton(canvasElement),
+    };
+    const skeletonHeaderRow = canvas.queryByTestId('editor-skeleton-header');
+    // The title's shape comes first; the rest are the controls.
+    const puckHeader = skeletonHeaderRow && {
+      row: skeletonHeaderRow.getBoundingClientRect(),
+      controls: headerControls(skeletonHeaderRow, '[data-slot="skeleton"]').slice(1),
+    };
+    loadingApi.releaseManifest();
+    loadingApi.releaseLocalized();
+    // Puck's fields panel is closed on a phone and in the shell, so its editor shows as Puck's own root. A phone's MDX
+    // header folds its actions behind More actions; an embedded MDX page has no header, its formatting row shown.
+    await waitFor(
+      () =>
+        expect(
+          page.endsWith('puck')
+            ? canvasElement.querySelector('[class*="Puck"]')
+            : page.startsWith('embedded')
+              ? canvasElement.querySelector('.mdxeditor-toolbar-wrap')
+              : size === 'phone390'
+                ? canvas.getByRole('button', { name: 'More actions' })
+                : canvas.getByRole('link', { name: 'Open published page in a new tab' }),
+        ).toBeVisible(),
+      { timeout: 10_000 },
+    );
+    await waitFor(() => expect(canvasElement.querySelector('[aria-busy="true"]')).toBeNull());
+    observer.disconnect();
+    // The same node all along: the skeleton neither remounted nor announced a second time.
+    await expect(replacedStatus).toBe(false);
+    // The loaded header takes the skeleton's row, so the canvas below does not move when the page lands.
+    await expectEditorBoundary(
+      canvasElement.querySelector('header')?.getBoundingClientRect().height ?? 0,
+      skeletonHeader,
+    );
+    await expectLoadingBodyGeometry(canvasElement, page, skeleton);
+    if (page.startsWith('embedded') && type === 'mdx' && size === 'tablet768' && text === 100) {
+      // The in-between width the story is for: the formatting row wrapped onto a second line.
+      const toolbar = canvasElement.querySelector('.mdxeditor-toolbar-wrap')?.getBoundingClientRect();
+      await expect(toolbar?.height).toBeGreaterThan(60);
+    }
+    if (page === 'embedded puck') {
+      await expectUndoCentredWithDeviceIcons(canvasElement);
+      await expectCanvasControlsReachable(canvasElement);
+    }
+    await expect(openEditorChrome().noPage).toBeUndefined();
+    if (page.startsWith('embedded')) await waitFor(() => expect(openEditorChrome().page).not.toBeNull());
+    if (type === 'puck' && page !== 'embedded puck') {
+      if (!puckHeader) throw new Error('The Puck skeleton has no header.');
+      await expectPuckHeaderGeometry(canvasElement, puckHeader);
+    }
+  },
+});
+export const LoadingShowsTheEditorSkeleton: Story = loadingShowsTheEditorSkeleton('puck', 'desktop1280');
+export const PuckMatchesTheLoadedHeaderOnAPhone: Story = loadingShowsTheEditorSkeleton('puck', 'phone390');
+export const PuckMatchesTheLoadedHeaderAtLargeText: Story = loadingShowsTheEditorSkeleton('puck', 'phone390', 200);
+export const PuckMatchesTheLoadedHeaderAtLargeTextOnADesktop: Story = loadingShowsTheEditorSkeleton(
+  'puck',
+  'desktop1280',
+  200,
+);
+/**
+ * From 638px to about 875px the header's width shares the columns' room, title included. A title is not known before
+ * the page is read, so the skeleton draws Puck's own for an untitled page; with that title the columns hold still.
+ */
+export const PuckKeepsItsColumnsOnATablet: Story = loadingShowsTheEditorSkeleton('untitled puck', 'tablet768');
+export const PuckKeepsItsColumnsOnAWideTablet: Story = loadingShowsTheEditorSkeleton('untitled puck', 'tablet800');
+/** A page in one locale on a two-locale site: Puck's header has no locale picker, so neither has the skeleton. */
+export const OneLocalePuckHasNoLocalePicker: Story = loadingShowsTheEditorSkeleton('one-locale puck', 'desktop1280');
+export const EmbeddedPuckHasNoHeaderRow: Story = loadingShowsTheEditorSkeleton('embedded puck', 'desktop1280');
+export const EmbeddedPuckHasNoHeaderRowOnAPhone: Story = loadingShowsTheEditorSkeleton('embedded puck', 'phone390');
+export const EmbeddedPuckHasNoHeaderRowOnASmallPhone: Story = loadingShowsTheEditorSkeleton(
+  'embedded puck',
+  'phone320',
+);
+export const MdxLoadingShowsTheEditorSkeleton: Story = loadingShowsTheEditorSkeleton(
+  'two-locale saved mdx',
+  'desktop1280',
+);
+export const MdxMatchesTheLoadedHeaderOnAPhone: Story = loadingShowsTheEditorSkeleton(
+  'two-locale saved mdx',
+  'phone390',
+);
+export const LiveMdxMatchesTheLoadedHeader: Story = loadingShowsTheEditorSkeleton(
+  'single-locale live mdx',
+  'desktop1280',
+);
+export const LiveMdxMatchesTheLoadedHeaderOnAPhone: Story = loadingShowsTheEditorSkeleton(
+  'single-locale live mdx',
+  'phone390',
+);
+/** Embedded, an MDX page has no header row: the skeleton draws the formatting row where the loaded one lands. */
+export const EmbeddedLiveMdxMatchesTheLoadedToolsRow: Story = loadingShowsTheEditorSkeleton(
+  'embedded single-locale live mdx',
+  'desktop1280',
+);
+export const EmbeddedLiveMdxMatchesTheLoadedToolsRowOnAPhone: Story = loadingShowsTheEditorSkeleton(
+  'embedded single-locale live mdx',
+  'phone390',
+);
+export const EmbeddedMdxMatchesTheLoadedToolsRow: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'desktop1280',
+);
+export const EmbeddedMdxMatchesTheLoadedToolsRowOnAPhone: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'phone390',
+);
+/** At 768 the pane is too narrow for the formatting row's one line and too wide to scroll it: it wraps in two. */
+export const EmbeddedMdxMatchesTheLoadedToolsRowOnATablet: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'tablet768',
+);
+/** At 200 % text the toolbar's icons keep their pixels while its spacing and select grow: so does the skeleton. */
+export const EmbeddedMdxMatchesTheLoadedToolsRowAtLargeText: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'phone390',
+  200,
+);
+export const EmbeddedMdxMatchesTheLoadedToolsRowAtLargeTextOnATablet: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'tablet768',
+  200,
+);
+export const EmbeddedMdxMatchesTheLoadedToolsRowAtLargeTextOnADesktop: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'desktop1280',
+  200,
+);
+/**
+ * At 150 % text a 1100px pane holds the formatting row on one line, where a placeholder that grew all its sizes with the
+ * text would wrap it: its icons keep their pixels.
+ */
+export const EmbeddedMdxMatchesTheLoadedToolsRowAtMidText: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'desktop1580',
+  150,
+);
+
+/** The room a phone keyboard leaves: 60 % of a 390×844 phone, the size the frame shrinks to. */
+const KEYBOARD_VIEWPORTS = {
+  viewport: {
+    options: { phone390Keyboard: { name: 'Phone 390, keyboard open', styles: { width: '390px', height: '506px' } } },
+  },
+};
+
+/** With the keyboard open Puck's bottom tab bar steps aside: the focused field stays in view, nothing fixed over it. */
+export const KeyboardHidesPuckTabs: Story = {
+  parameters: KEYBOARD_VIEWPORTS,
+  globals: { viewport: { value: 'phone390Keyboard', isRotated: false } },
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    api = new HeldSaveContentAPI();
+    setContentAPIClient(api);
+    return () => {
+      delete document.documentElement.dataset.keyboard;
+      setContentAPIClient(previous);
+    };
+  },
+  render: function KeyboardEditor() {
+    const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+    const [router] = useState(() => createPageEditorRouter());
+    return (
+      <QueryClientProvider client={queryClient}>
+        <div style={{ height: '100dvh' }}>
+          <RouterProvider router={router} />
+        </div>
+      </QueryClientProvider>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(document.documentElement.clientWidth).toBe(390));
+    const canvas = within(canvasElement);
+    // A phone opens the page's fields from Puck's tab bar, then types into one.
+    const fields = await waitFor(
+      () => {
+        const nav = canvasElement.querySelector<HTMLElement>('[class*="PuckLayout-nav"]');
+        if (!nav) throw new Error('Puck has no tab bar yet.');
+        return within(nav).getByText('Fields');
+      },
+      { timeout: 10_000 },
+    );
+    await userEvent.click(fields);
+    const title = await canvas.findByRole('textbox', { name: 'title' });
+    title.focus();
+    document.documentElement.dataset.keyboard = 'open';
+    // What the page runs on `viewport.keyboard`, once Puck's panel has finished opening.
+    await waitFor(async () => {
+      revealEditedField(document);
+      const field = title.getBoundingClientRect();
+      await expect(field.top, 'the field is below the top').toBeGreaterThanOrEqual(0);
+      await expect(field.bottom, 'the field is above the keyboard').toBeLessThanOrEqual(window.innerHeight);
+    });
+    const tabs = canvasElement.querySelector<HTMLElement>('[class*="PuckLayout-nav"]');
+    await expect(tabs, 'Puck draws its tab bar').not.toBeNull();
+    await expect(tabs?.getBoundingClientRect().height, 'the tab bar steps aside').toBe(0);
+    const layout = canvasElement.querySelector<HTMLElement>('[class*="_PuckLayout-inner_"]');
+    if (!layout) throw new Error('Puck has no layout grid.');
+    await expect(getComputedStyle(layout).gridTemplateRows.split(' ').at(-1), 'no empty band where it was').toBe('0px');
+  },
+};
+
+/** A page opened by its address alone has no known kind: the skeleton guesses no header row, only the body. */
+export const UnknownPageKindHasNoHeaderRow: Story = {
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    loadingApi = new HeldManifestContentAPI('mdx', false, true);
+    setContentAPIClient(loadingApi);
+    return () => {
+      loadingApi.releaseManifest();
+      loadingApi.releaseLocalized();
+      setContentAPIClient(previous);
+    };
+  },
+  render: () => <SavingPageEditor />,
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(loadingApi.manifestReads).toBe(1));
+    const canvas = within(canvasElement);
+    await expect(canvas.getByText('Loading page')).toHaveAttribute('role', 'status');
+    await expect(canvas.queryByTestId('editor-skeleton-header')).toBeNull();
+    await expect(canvasElement.querySelector('[data-slot="skeleton"].h-full')).toBeNull();
+    loadingApi.releaseManifest();
+    const skeletonHeader = await canvas.findByTestId('editor-skeleton-header');
+    const skeletonHeaderHeight = skeletonHeader.getBoundingClientRect().height;
+    loadingApi.releaseLocalized();
+    await waitFor(() => expect(canvas.getByRole('link', { name: 'Open published page in a new tab' })).toBeVisible());
+    await expect(canvasElement.querySelector('header')?.getBoundingClientRect().height ?? 0).toBe(skeletonHeaderHeight);
   },
 };
 
@@ -721,7 +1306,7 @@ export const PendingMdxLocaleReadBlocksComponentEdits: Story = {
     await userEvent.type(title, 'Saved component title');
     await userEvent.tab();
     await chooseEditorLocale(canvasElement, 'fr');
-    await userEvent.click(await canvas.findByRole('button', { name: 'Save & Continue' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
     await pendingMdxLocaleApi.localeReadStarted.promise;
     await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toBeDisabled());
 
@@ -785,7 +1370,7 @@ export const AddingEnglishKeepsTheCurrentEdit: Story = {
 
     await expect(title.isConnected).toBe(true);
     await expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('My unsaved French title');
-    await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false');
   },
 };
 
@@ -825,14 +1410,14 @@ export const FallbackLocaleCanSwitchToANewTranslation: Story = {
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My French draft');
     await chooseEditorLocale(canvasElement, 'en');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
+    await expect(await screen.findByRole('heading', { name: 'Save changes to French page?' })).toBeVisible();
     await expect(fallbackLocaleRouter.state.location.search).toBe('?locale=fr&panel=settings');
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My French draft');
     await chooseEditorLocale(canvasElement, 'en');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to French page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Page'));
     await expect(fallbackLocaleRouter.state.location.search).toBe('?locale=en&panel=settings');
   },
@@ -859,34 +1444,34 @@ export const ChangingLocaleProtectsUnsavedEdits: Story = {
     // A clean editor can change locale without a confirmation.
     await localeNavigationRouter.navigate('/pages/vx-page?locale=fr');
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
-    await expect(canvas.queryByRole('heading', { name: 'Unsaved Changes' })).not.toBeInTheDocument();
+    await expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await localeNavigationRouter.navigate('/pages/vx-page?locale=en');
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Page'));
 
     const title = canvas.getByRole('textbox', { name: 'title' });
     await userEvent.clear(title);
     await userEvent.type(title, 'My unsaved English title');
-    await expect(canvas.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false');
 
     // Other query parameters keep the same editor and do not ask to discard its draft.
     await localeNavigationRouter.navigate('/pages/vx-page?locale=en&panel=settings');
     await expect(localeNavigationRouter.state.location.search).toBe('?locale=en&panel=settings');
-    await expect(canvas.queryByRole('heading', { name: 'Unsaved Changes' })).not.toBeInTheDocument();
+    await expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My unsaved English title');
 
     await localeNavigationRouter.navigate('/pages/vx-page?locale=fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
     await expect(localeNavigationRouter.state.location.search).toBe('?locale=en&panel=settings');
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(canvas.queryByRole('heading', { name: 'Unsaved Changes' })).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My unsaved English title');
     await expect(localeNavigationRouter.state.location.search).toBe('?locale=en&panel=settings');
 
     await localeNavigationRouter.navigate('/pages/vx-page?locale=fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
     await expect(localeNavigationRouter.state.location.search).toBe('?locale=fr');
     await expect(title.isConnected).toBe(false);
@@ -978,7 +1563,7 @@ function refreshPageLocalesOnEntry(translated: boolean): Story {
     play: async ({ canvasElement }) => {
       const canvas = within(canvasElement);
       await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
-      await expect(canvas.getByText('Loading...')).toBeVisible();
+      await expectTheEditorSkeleton(canvasElement);
       await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
       manifestRecoveryApi.releaseManifest(1, translated ? 'translated' : 'english');
       await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue('Page');
@@ -1008,7 +1593,7 @@ export const OpensCachedLocaleAfterAnEntryRefreshFailure: Story = {
     manifestRecoveryApi.failManifest(2);
     const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 });
     await expect(title).toHaveValue('Page');
-    await expect(canvas.getByRole('status')).toHaveTextContent('Showing cached page versions');
+    await expect(canvasElement.querySelector(NOTICE)).toHaveTextContent('Showing cached page versions');
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(3));
     manifestRecoveryApi.releaseManifest(3, 'translated');
@@ -1038,9 +1623,9 @@ function reenterAfterCachedFailure(locale: 'en' | 'fr'): Story {
       await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(4));
       // Let the held request's first render paint; Puck's own resolver can also temporarily hide its textbox.
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      await expect(canvas.getByText('Loading...')).toBeVisible();
-      await expect(canvas.queryByRole('status')).not.toBeInTheDocument();
-      await expect(canvas.queryByText(/Failed to load page/)).not.toBeInTheDocument();
+      await expectTheEditorSkeleton(canvasElement);
+      await expect(canvasElement.querySelector(NOTICE)).toBeNull();
+      await expect(canvas.queryByRole('heading', { name: "This page didn't load" })).not.toBeInTheDocument();
       await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
       manifestRecoveryApi.releaseManifest(4, 'translated');
       await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue(
@@ -1079,7 +1664,7 @@ export const OpensCachedLocaleWhileOffline: Story = {
     const canvas = within(canvasElement);
     const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 });
     await expect(title).toHaveValue('Page');
-    await expect(canvas.getByRole('status')).toHaveTextContent('Showing cached page versions');
+    await expect(canvasElement.querySelector(NOTICE)).toHaveTextContent('Showing cached page versions');
     await expect(manifestRecoveryApi.manifestReads).toBe(0);
     await userEvent.clear(title);
     await userEvent.type(title, 'My offline draft');
@@ -1090,8 +1675,8 @@ export const OpensCachedLocaleWhileOffline: Story = {
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My offline draft');
     await chooseEditorLocale(canvasElement, 'fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
   },
 };
@@ -1111,8 +1696,8 @@ export const OfflineSwitchToAnUncachedTranslationWaitsForConnection: Story = {
     await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 })).toHaveValue('Page');
     await chooseEditorLocale(canvasElement, 'fr');
     await expect(await canvas.findByText(/Reconnect to load this page version/)).toBeVisible();
-    await expect(canvas.queryByText('Failed to load page: Not found')).not.toBeInTheDocument();
-    await expect(canvas.getByRole('button', { name: 'Back to Pages' })).toBeVisible();
+    await expect(canvas.queryByText('Not found')).not.toBeInTheDocument();
+    await expect(canvas.getByRole('button', { name: 'Back to pages' })).toBeVisible();
     await expect(manifestRecoveryRouter.state.location.search).toBe('?locale=fr');
     onlineManager.setOnline(true);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
@@ -1147,13 +1732,17 @@ export const OfflineMdxEntryWaitsForUncachedContent: Story = {
   render: () => <RecoveringManifestEditor />,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(await canvas.findByText('Failed to load page: Reconnect to load this page version.')).toBeVisible();
-    await expect(canvas.queryByText('Failed to load page: Not found')).not.toBeInTheDocument();
-    await expect(canvas.getByRole('button', { name: 'Back to Pages' })).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+    await waitFor(() => expect(openEditorChrome().noPage).toBe(true));
+    await expect(canvas.getByText('Reconnect to load this page version.')).toBeVisible();
+    await expect(canvas.queryByText('Not found')).not.toBeInTheDocument();
+    await expect(canvas.getByRole('button', { name: 'Back to pages' })).toBeVisible();
     await expect(api.reads).toBe(0);
     onlineManager.setOnline(true);
     await expect(await canvas.findByRole('heading', { name: 'Hello' }, { timeout: 5_000 })).toBeVisible();
-    await expect(canvas.queryByText(/Failed to load page/)).not.toBeInTheDocument();
+    await expect(canvas.queryByRole('heading', { name: "This page didn't load" })).not.toBeInTheDocument();
+    // The failure screen going drops its hold: the page editor that opened is free to report its header.
+    await waitFor(() => expect(openEditorChrome().noPage).toBeUndefined());
   },
 };
 
@@ -1164,7 +1753,7 @@ export const WaitsForConnectionBeforeResolvingAnUncachedLocale: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText(/Reconnect to load the latest page versions/)).toBeVisible();
-    await expect(canvas.getByRole('button', { name: 'Back to Pages' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Back to pages' })).toBeVisible();
     await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
     await expect(manifestRecoveryRouter.state.location.search).toBe('?locale=fr');
     await expect(manifestRecoveryApi.manifestReads).toBe(0);
@@ -1191,12 +1780,12 @@ export const KeepsDirtyEditorAfterABackgroundManifestFailure: Story = {
     manifestRecoveryApi.failManifest(2);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(3), { timeout: 5_000 });
     manifestRecoveryApi.failManifest(3);
-    await expect(await canvas.findByRole('status')).toHaveTextContent('Showing cached page versions');
+    await waitFor(() => expect(canvasElement.querySelector(NOTICE)).toHaveTextContent('Showing cached page versions'));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('Draft survives a failed refresh');
     await chooseEditorLocale(canvasElement, 'fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await expect(title).toHaveValue('Draft survives a failed refresh');
     await expect(manifestRecoveryRouter.state.location.search).toBe('?locale=en');
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
@@ -1206,26 +1795,42 @@ export const KeepsDirtyEditorAfterABackgroundManifestFailure: Story = {
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('Draft survives a failed refresh');
     await chooseEditorLocale(canvasElement, 'fr');
-    await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Discard Changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
   },
 };
 
-/** A known HTTP access refusal must retain the existing failure behavior even when a page is cached. */
-function refusesCachedPage(status: 401 | 403, alreadyEditing = false): Story {
+/**
+ * A known HTTP access refusal must retain the existing failure behavior even when a page is cached. `editing` opens the
+ * page first: with `typed` the author has edited it, with `embedded` an embedding shell's toolbar holds its header.
+ */
+function refusesCachedPage(status: 401 | 403, editing?: 'typed' | 'embedded'): Story {
   return {
-    beforeEach: () => prepareManifestRecovery(60_000, 'en'),
+    beforeEach: () => {
+      const previousUi = getUIConfig();
+      if (editing === 'embedded') configureUI({ ...previousUi, embeddedChrome: true });
+      const cleanup = prepareManifestRecovery(60_000, 'en');
+      return () => {
+        cleanup();
+        configureUI(previousUi);
+      };
+    },
     render: () => <RecoveringManifestEditor />,
     play: async ({ canvasElement }) => {
       const canvas = within(canvasElement);
       await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
       let read = 1;
-      if (alreadyEditing) {
+      if (editing) {
         manifestRecoveryApi.releaseManifest(1, 'translated');
-        const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 });
-        await userEvent.clear(title);
-        await userEvent.type(title, 'Draft before access was refused');
+        if (editing === 'typed') {
+          const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 });
+          await userEvent.clear(title);
+          await userEvent.type(title, 'Draft before access was refused');
+        } else {
+          // Embedded, the page's fields follow the selection; the reported header proves the editor is open.
+          await waitFor(() => expect(openEditorChrome().page).not.toBeNull(), { timeout: 5_000 });
+        }
         void manifestRecoveryClient.invalidateQueries({ queryKey: ['content', PAGE.id], exact: true });
         read = 2;
         await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(read));
@@ -1234,7 +1839,11 @@ function refusesCachedPage(status: 401 | 403, alreadyEditing = false): Story {
       manifestRecoveryApi.failManifest(read, failure);
       await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(read + 1), { timeout: 5_000 });
       manifestRecoveryApi.failManifest(read + 1, failure);
-      await expect(await canvas.findByText('Failed to load page: Access refused')).toBeVisible();
+      await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+      await expect(canvas.getByText('Access refused')).toBeVisible();
+      // No page editor follows: an embedding toolbar holds no places for its actions, the open page's header gone too.
+      await waitFor(() => expect(openEditorChrome().noPage).toBe(true));
+      await expect(openEditorChrome().page).toBeNull();
       await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
       await expect(canvas.queryByText(/Showing cached page versions/)).not.toBeInTheDocument();
     },
@@ -1243,7 +1852,8 @@ function refusesCachedPage(status: 401 | 403, alreadyEditing = false): Story {
 
 export const CachedPageRespectsUnauthorizedResponse = refusesCachedPage(401);
 export const CachedPageRespectsForbiddenResponse = refusesCachedPage(403);
-export const EditingPageRespectsAccessRevocation = refusesCachedPage(403, true);
+export const EditingPageRespectsAccessRevocation = refusesCachedPage(403, 'typed');
+export const EmbeddedEditingPageRespectsAccessRevocation = refusesCachedPage(403, 'embedded');
 
 export const CachedPageCanRetryAServiceFailure: Story = {
   beforeEach: () => prepareManifestRecovery(60_000, 'en'),
@@ -1256,7 +1866,7 @@ export const CachedPageCanRetryAServiceFailure: Story = {
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2), { timeout: 5_000 });
     manifestRecoveryApi.failManifest(2, failure);
     await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 })).toHaveValue('Page');
-    await expect(canvas.getByRole('status')).toHaveTextContent('Showing cached page versions');
+    await expect(canvasElement.querySelector(NOTICE)).toHaveTextContent('Showing cached page versions');
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(3));
     manifestRecoveryApi.releaseManifest(3, 'translated');
@@ -1276,7 +1886,8 @@ function refusesUnknownFailure(failure: Error): Story {
       manifestRecoveryApi.failManifest(1, failure);
       await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2), { timeout: 5_000 });
       manifestRecoveryApi.failManifest(2, failure);
-      await expect(await canvas.findByText('Failed to load page: Unexpected page failure')).toBeVisible();
+      await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+      await expect(canvas.getByText('Unexpected page failure')).toBeVisible();
       await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
     },
   };
@@ -1296,7 +1907,8 @@ export const CachedPageRespectsConfirmedDeletion: Story = {
     void manifestRecoveryClient.invalidateQueries({ queryKey: ['content', PAGE.id], exact: true });
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2));
     manifestRecoveryApi.releaseManifest(2, 'missing');
-    await expect(await canvas.findByText('Failed to load page: Not found')).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+    await expect(canvas.getByText('Not found')).toBeVisible();
     await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
   },
 };
@@ -1308,10 +1920,31 @@ export const FallsBackAfterAnUnchangedManifestRefresh: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
-    await expect(canvas.getByText('Loading...')).toBeVisible();
+    await expectTheEditorSkeleton(canvasElement);
     manifestRecoveryApi.releaseManifest(1);
     await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 3_000 })).toHaveValue('Page');
     await expect(manifestRecoveryApi.manifestReads).toBe(1);
+  },
+};
+
+/** A page that didn't load says so in an empty state: the server's message, Try again first, Back to pages beside it. */
+export const LoadErrorOffersTryAgain: Story = {
+  beforeEach: () => prepareManifestRecovery(),
+  render: () => <RecoveringManifestEditor />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
+    manifestRecoveryApi.failManifest(1);
+    await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2), { timeout: 5_000 });
+    manifestRecoveryApi.failManifest(2);
+    const heading = await canvas.findByRole('heading', { name: "This page didn't load" });
+    const state = heading.closest<HTMLElement>('[data-slot="empty-state"]');
+    if (!state) throw new Error('the load error is not an empty state');
+    const failure = within(state);
+    await expect(failure.getByText('ERROR')).toBeVisible();
+    await expect(failure.getByText('Manifest refresh failed')).toBeVisible();
+    await expect(failure.getByRole('button', { name: 'Try again' })).toHaveClass('bg-primary');
+    await expect(failure.getByRole('button', { name: 'Back to pages' })).toHaveClass('bg-panel');
   },
 };
 
@@ -1325,7 +1958,8 @@ export const RecoversAfterAManifestRefreshFailure: Story = {
     manifestRecoveryApi.failManifest(1);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2), { timeout: 5_000 });
     manifestRecoveryApi.failManifest(2);
-    await expect(await canvas.findByText('Failed to load page: Manifest refresh failed')).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+    await expect(canvas.getByText('Manifest refresh failed')).toBeVisible();
     await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
     await expect(manifestRecoveryRouter.state.location.search).toBe('?locale=fr');
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
@@ -1344,7 +1978,8 @@ export const RecoversWhenAMissingPageReappears: Story = {
     const canvas = within(canvasElement);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
     manifestRecoveryApi.releaseManifest(1, 'missing');
-    await expect(await canvas.findByText('Failed to load page: Not found')).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: "This page didn't load" })).toBeVisible();
+    await expect(canvas.getByText('Not found')).toBeVisible();
 
     void manifestRecoveryClient.invalidateQueries({ queryKey: ['content', PAGE.id] });
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2));
@@ -1365,7 +2000,7 @@ export const WaitsForAReplacementManifestRefresh: Story = {
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2));
     // Let a canceled promise settle while the replacement request remains held.
     await new Promise((resolve) => setTimeout(resolve, 150));
-    await expect(canvas.getByText('Loading...')).toBeVisible();
+    await expectTheEditorSkeleton(canvasElement);
     await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
 
     manifestRecoveryApi.releaseManifest(2, 'translated');
@@ -1387,7 +2022,7 @@ export const ReturningAfterAnInterruptedNavigationRefreshesLocales: Story = {
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(2));
     await manifestRecoveryRouter.navigate(`/pages/${PAGE.id}?locale=en`);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(3));
-    await expect(canvas.getByText('Loading...')).toBeVisible();
+    await expectTheEditorSkeleton(canvasElement);
     manifestRecoveryApi.releaseManifest(3, 'translated');
     await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue('Page');
     await chooseEditorLocale(canvasElement, 'fr');
@@ -1411,7 +2046,7 @@ export const ReturningToAPageUsesItsCurrentManifest: Story = {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await manifestRecoveryRouter.navigate(`/pages/${PAGE.id}?locale=fr`);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(3));
-    await expect(canvas.getByText('Loading...')).toBeVisible();
+    await expectTheEditorSkeleton(canvasElement);
     manifestRecoveryApi.releaseManifest(3);
 
     await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 3_000 })).toHaveValue('Page');

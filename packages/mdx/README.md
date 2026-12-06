@@ -10,12 +10,15 @@ Universal MDX package for both browser and Node.js environments.
 - **BaseMDXEditor** - Lower-level editor primitive that accepts the image-dialog hook used by the CMS SPA's
   media-library integration, and an optional `imagePreviewHandler(src) => Promise<string>` that maps an image's `src` to
   the URL the editor canvas shows (for example an object URL of unpublished bytes); the saved markdown keeps the
-  original `src`
+  original `src`. Both editors take `insertButtons={false}`, which leaves out the toolbar's image, table, thematic break
+  and code block buttons for a host that offers those inserts its own way
 - **codeBlockWrapperInfo$** - Editor realm cell a host publishes so the editor's fenced code blocks inherit the host
   site's own code-block classes
 - **externalHistory$** - Editor realm cell a host publishes (`{ canUndo, canRedo }`, or `null`) when a history of its
   own handles Undo and Redo in place of the editor's, such as a shared document's; the toolbar's Undo and Redo buttons
   follow it while it is set
+- **useKeptMounted** - Hook that keeps an editing area mounted, with its caret, while the element holding it changes tag
+  (eg once the host site's content wrapper is known)
 
 If you are building inside `@conloca/cms-spa`, prefer `CMSMDXEditor` there for the integrated media-library image
 picker.

@@ -19,7 +19,7 @@ import type { ReactNode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import type * as Y from 'yjs';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
-import { setupTestAPI, testApi } from '../../../test/test-utils.js';
+import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
 import type { DraftToolsHost } from '../../draft-tools.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
@@ -188,8 +188,9 @@ function nextFrame(): Promise<void> {
 }
 
 async function chooseLocale(locale: string): Promise<void> {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId(`locale-option-${locale}`));
+  // A locale switch reopens the editor behind its loading skeleton, which has no picker until the new doc opens.
+  fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
+  pressOption(await screen.findByTestId(`locale-option-${locale}`));
 }
 
 /** The not-applied notice's held text, as its Copy button hands it to the clipboard. */
@@ -325,7 +326,8 @@ describe('FragmentEditor bound to a shared doc', () => {
       act(() => {
         editor.dispatchCommand(UNDO_COMMAND, undefined);
       });
-      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+      await waitFor(() => expect(screen.queryByRole('alert') === null).toBe(true));
       expect(fake.channel.held()).toBeNull();
       await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([true, true]));
       expect(root.textContent).toContain('Hi');
@@ -480,10 +482,60 @@ describe('FragmentEditor bound to a shared doc', () => {
   it('does not open a fragment that is not MDX live', async () => {
     const { router } = await mount('', { type: 'puck' });
     const open = spyOn(fake.channel, 'open');
-    expect(await screen.findByText(/Failed to load fragment: .*not MDX/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: "This fragment didn't load" })).toBeTruthy();
+    expect(screen.getByText(/not MDX/)).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Fragments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/fragments'));
+  });
+
+  // The QA finding: the servers did not answer, and the screen said only "offline" with no way to try again.
+  it('names why the fragment did not open and offers Try again, which opens it again', async () => {
+    const { id } = await mount('Hello\n');
+    const reason = "Can't reach the servers right now.";
+    const open = spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error(reason)));
+    expect(await screen.findByRole('heading', { name: "This fragment didn't load" })).toBeTruthy();
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await rootEditor();
+    expect(open.mock.calls.filter(([req]) => req.id === id)).toHaveLength(2);
+    expect(screen.queryByRole('heading', { name: "This fragment didn't load" })).toBeNull();
+  });
+
+  it('reopens the switched-to locale on Try again, not the one the editor opened in', async () => {
+    const { id } = await openLive('Hello\n', { locales: { en: 'Hello\n', nl: 'Hoi\n' } });
+    const open = spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error('No answer')));
+    await chooseLocale('nl');
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await rootEditor();
+    expect(open.mock.calls.map(([req]) => req)).toEqual([
+      { kind: 'mdx', id, locale: 'nl' },
+      { kind: 'mdx', id, locale: 'nl' },
+    ]);
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl');
+  });
+
+  it('keeps a not-applied edit to copy across Try again', async () => {
+    const { editor } = await openLive(CALLOUT_INTRO, { locales: { en: CALLOUT_INTRO, nl: 'Hoi\n' } });
+    renameComponent(editor, 'Callout', 'Unknown');
+    await screen.findByRole('alert');
+    await chooseLocale('nl');
+    await waitFor(() => expect(document.querySelector('[role="alert"]') === null).toBe(true));
+    await chooseLocale('en');
+    await screen.findByTestId('held-edit-not-applied');
+    spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error('No answer')));
+    await chooseLocale('nl');
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await rootEditor();
+    expect(await copiedHeldText('the locale was switched')).toContain('Unknown');
+  });
+
+  it("says the server didn't answer, never the browser's words, when the fragment's read never reached it", async () => {
+    await mount('Hello\n');
+    spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect(await screen.findByRole('heading', { name: "This fragment didn't load" })).toBeTruthy();
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+    expect(screen.getByText("The server didn't answer. Check your connection, then try again.")).toBeTruthy();
   });
 
   // A locale switch reopens, so the missing and failed screens must still ask while the old doc owes work.
@@ -503,7 +555,7 @@ describe('FragmentEditor bound to a shared doc', () => {
     const discardPage = mock(async () => ({ ok: true as const }));
     const { id } = await openLive('Hello\n', { draftTools: { ...draftTools(), discardPage } });
     const trigger = screen.getByRole('button', { name: 'Page draft' });
-    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(trigger);
     expect(await screen.findByRole('menuitem', { name: 'Recent versions' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Discard changes' }));
     await waitFor(() => expect(discardPage).toHaveBeenCalledWith({ site: 'web', id, locale: 'en' }));
@@ -550,9 +602,9 @@ describe('FragmentEditor bound to a shared doc', () => {
 });
 
 describe('FragmentEditor without a doc channel', () => {
-  it('saves with Save edits', async () => {
+  it('saves with Save', async () => {
     await mount('Hello\n', { channel: false });
-    expect(await screen.findByRole('button', { name: 'Save edits' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Page draft' })).toBeNull();
   });
 });

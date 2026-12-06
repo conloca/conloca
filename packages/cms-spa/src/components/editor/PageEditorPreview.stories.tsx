@@ -87,7 +87,10 @@ export const PendingAndRecovery: Story = {
     });
     await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'false'));
     await expect(button).toHaveAttribute('aria-disabled', 'true');
-    await expect(await screen.findByText(NO_PREVIEW_BUILD)).toBeInTheDocument();
+    // The toast's copy, not the same words in the control's own tooltip.
+    await expect(
+      await screen.findByText(NO_PREVIEW_BUILD, { ignore: 'script, style, [data-slot="tooltip"]' }),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'));
     await expect(getUIConfig().openPreview).toHaveBeenCalledTimes(2);

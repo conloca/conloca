@@ -661,6 +661,74 @@ describe('createPuckBinding', () => {
     expect(JSON.parse(copied)).toMatchObject({ puckData: withProps(failed, 'h2', { title: 'More' }) });
   });
 
+  it('copies the held view as it is at the click, not as it was when the notice showed', async () => {
+    const fake = createFakeDocChannel({ data: { title: 'not a puck page' } });
+    const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+    const binding = createPuckBinding(live, BASE);
+    const failed = withProps(BASE, 'h1', { title: 'Mine' });
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    binding.change(failed);
+    logged.mockRestore();
+    render(<PuckHeldNotice binding={binding} />);
+    binding.change(withProps(failed, 'h2', { title: 'Later' }));
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text: string) => {
+          copied = text;
+        },
+      },
+      configurable: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    expect(JSON.parse(copied)).toMatchObject({ puckData: withProps(failed, 'h2', { title: 'Later' }) });
+  });
+
+  it('takes back Copied when a later copy is refused', async () => {
+    const fake = createFakeDocChannel({ data: { title: 'not a puck page' } });
+    const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+    const binding = createPuckBinding(live, BASE);
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    binding.change(withProps(BASE, 'h1', { title: 'Mine' }));
+    logged.mockRestore();
+    render(<PuckHeldNotice binding={binding} />);
+    let refuse = false;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async () => {
+          if (refuse) throw new Error('denied');
+        },
+      },
+      configurable: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    refuse = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Copied' }));
+    await screen.findByText('Copy failed. The text is selected.');
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull();
+  });
+
+  it('selects the held view to copy by hand when the clipboard refuses, and never says Copied', async () => {
+    const fake = createFakeDocChannel({ data: { title: 'not a puck page' } });
+    const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+    const binding = createPuckBinding(live, BASE);
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    binding.change(withProps(BASE, 'h1', { title: 'Mine' }));
+    logged.mockRestore();
+    render(<PuckHeldNotice binding={binding} />);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async () => Promise.reject(new Error('denied')) },
+      configurable: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await screen.findByText('Copy failed. The text is selected.');
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull();
+    const text = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Your changes' }).value;
+    expect(JSON.parse(text)).toMatchObject({ puckData: withProps(BASE, 'h1', { title: 'Mine' }) });
+  });
+
   it('writes typing into a just-inserted item into that item, with no re-seed between', async () => {
     const fake = createFakeDocChannel({ puckData: withList(BASE, 'h1', 'buttons', [{ label: 'a' }]) });
     const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
@@ -778,6 +846,100 @@ describe('createPuckBinding', () => {
     const after = readPuckData(live.doc);
     expect(propsOf(after, 'h1')?.title).toBe('One');
     expect(propsOf(after, 'h2')?.title).toBe('Theirs');
+  });
+});
+
+// Seen on a live page: the Hero's `align`, not in the file (its default showed), set to Center, then Undo. The doc lost
+// the key, and the re-seed kept Center from what Puck showed, so the editor showed Center until a reload showed Left.
+/** A binding on BASE handed `loaded` (by default with h1 and h2's `tone` default merged in), re-seeding with it. */
+async function openWithDefaults(loaded: Data = addToneDefault(BASE)) {
+  const fake = createFakeDocChannel({ puckData: BASE });
+  const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+  const binding = createPuckBinding(live, loaded, addToneDefault);
+  return { fake, live, binding };
+}
+
+/** A teammate takes prop `key` out of h1 in the parent's doc. */
+function deleteH1Prop(fake: ReturnType<typeof createFakeDocChannel>, docKey: string, key: string): void {
+  fake.parentEdit(docKey, (doc) => doc.getMap<Y.Map<Y.Map<unknown>>>('blocks').get('h1')?.get('props')?.delete(key));
+}
+
+describe('createPuckBinding when the doc loses a prop the file did not store', () => {
+  it('re-seeds the default after Undo takes back the first set of a defaulted prop, and after each Redo and Undo', async () => {
+    const { live, binding } = await openWithDefaults();
+    binding.change(withProps(binding.shadow, 'h1', { tone: 'loud' }));
+    const steps: [() => void, string][] = [
+      [() => binding.undo.undo(), 'plain'],
+      [() => binding.undo.redo(), 'loud'],
+      [() => binding.undo.undo(), 'plain'],
+    ];
+    for (const [step, tone] of steps) {
+      step();
+      const shown = binding.reseed();
+      expect(shown && propsOf(shown, 'h1')?.tone).toBe(tone);
+      // Puck echoes the re-seed: the shown default is not written as this user's change.
+      if (shown) binding.change(shown);
+      expect(propsOf(readPuckData(live.doc), 'h1')?.tone).toBe(tone === 'plain' ? undefined : tone);
+    }
+  });
+
+  it('re-seeds no value after Undo takes back the first set of a prop with no default', async () => {
+    const { binding } = await openWithDefaults();
+    binding.change(withProps(binding.shadow, 'h1', { note: 'Mine' }));
+    binding.undo.undo();
+    const shown = binding.reseed();
+    expect(shown && propsOf(shown, 'h1')).not.toHaveProperty('note');
+  });
+
+  it("re-seeds the default after a teammate takes out a prop the user was shown, and keeps the load's resolved props", async () => {
+    const { fake, live, binding } = await openWithDefaults(
+      withProps(addToneDefault(BASE), 'h1', { derived: 'resolved' }),
+    );
+    fake.parentEdit(live.docKey, (doc) => {
+      doc.getMap<Y.Map<Y.Map<unknown>>>('blocks').get('h1')?.get('props')?.set('tone', 'loud');
+    });
+    expect(propsOf(binding.reseed() ?? BASE, 'h1')?.tone).toBe('loud');
+    deleteH1Prop(fake, live.docKey, 'tone');
+    expect(propsOf(binding.reseed() ?? BASE, 'h1')).toMatchObject({ tone: 'plain', derived: 'resolved' });
+  });
+
+  it('re-seeds the value the load resolved once the doc loses a prop it stored otherwise', async () => {
+    // h1's resolveData answered `fresh` on load; the doc holds an older answer a teammate's edit wrote.
+    const stored = withProps(BASE, 'h1', { summary: 'old' });
+    const fake = createFakeDocChannel({ puckData: stored });
+    const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+    const binding = createPuckBinding(live, withProps(stored, 'h1', { summary: 'fresh' }));
+    deleteH1Prop(fake, live.docKey, 'summary');
+    expect(propsOf(binding.reseed() ?? BASE, 'h1')?.summary).toBe('fresh');
+  });
+
+  it('re-seeds no value for a prop resolveData cleared after deriving it on load', async () => {
+    const { fake, live, binding } = await openWithDefaults(
+      withProps(addToneDefault(BASE), 'h1', { derived: 'resolved' }),
+    );
+    const typed = { ...propsOf(binding.shadow, 'h1'), id: 'h1', title: 'Mine' };
+    const cleared = { ...typed, derived: undefined };
+    binding.fieldResolveStarted('h1', typed)(cleared);
+    binding.change(withProps(binding.shadow, 'h1', cleared));
+    setH1Subtitle(fake, live.docKey, 'Theirs');
+    const shown = binding.reseed();
+    expect(shown && propsOf(shown, 'h1')).toMatchObject({ title: 'Mine', subtitle: 'Theirs' });
+    expect(shown && propsOf(shown, 'h1')?.derived).toBeUndefined();
+  });
+
+  it('writes no prop back that a teammate took out while Puck still showed it, when the user then types', async () => {
+    const fake = createFakeDocChannel({ puckData: BASE });
+    const live = await fake.channel.open({ kind: 'puck', id: 'p', locale: 'en' });
+    const binding = createPuckBinding(live);
+    binding.change(withProps(binding.shadow, 'h1', { note: 'Mine' }));
+    // h2's field change waits on resolveData, so another change makes the next keystroke's base.
+    binding.fieldResolveStarted('h2', { ...propsOf(binding.shadow, 'h2'), id: 'h2', title: 'T' });
+    deleteH1Prop(fake, live.docKey, 'note');
+    // Before the re-seed lands, Puck hands over a change and the user types in h1, both from its view with the note.
+    binding.change(withProps(binding.shadow, 'h2', { subtitle: 'Sub' }));
+    binding.fieldResolveStarted('h1', { ...propsOf(binding.shadow, 'h1'), id: 'h1', title: 'One!' });
+    expect(propsOf(readPuckData(live.doc), 'h1')).toMatchObject({ title: 'One!' });
+    expect(propsOf(readPuckData(live.doc), 'h1')).not.toHaveProperty('note');
   });
 });
 

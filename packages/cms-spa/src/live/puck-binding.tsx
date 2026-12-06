@@ -5,6 +5,7 @@
 
 import { mergeContent } from '@conloca/content-api/merge';
 import { applyContentDiff, applyItemChanges, type ItemIds, readItemIds, serializeDoc } from '@conloca/content-api/ydoc';
+import { Textarea } from '@conloca/ui';
 import {
   type ComponentConfig,
   type Config,
@@ -13,8 +14,10 @@ import {
   type DefaultComponentProps,
   useGetPuck,
 } from '@puckeditor/core';
-import { createContext, type ReactNode, useContext, useEffect, useMemo } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type * as Y from 'yjs';
+import { FrameNotices } from '../components/notices/FrameNoticeRow.js';
+import type { FrameNotice } from '../components/notices/frame-notices.js';
 import { type FrameLiveDoc, HELD_WRITE_FAILED, LOCAL_ORIGIN, useDocChannel } from './doc-channel.js';
 import type { PresencePeer } from './messages.js';
 import { createListUndo, interceptUndoKeys } from './undo.js';
@@ -208,10 +211,29 @@ function narrowed(shown: Props, resolve: SettledResolve): Props {
   return props;
 }
 
-/** `next` with each block's and root's props Puck was shown kept under the doc's: resolved props the doc never stored. */
+/**
+ * Each block's and root's props in `shown` that `stored` lacks or holds otherwise, by id: what the load resolved or
+ * defaulted. A doc that holds no page (`undefined`: its first write holds the replica) stores none.
+ */
+function unstoredProps(shown: Data, stored: Data | undefined): Map<string, Props> {
+  const doc = stored ? propsById(stored) : new Map<string, Props>();
+  const byId = new Map<string, Props>();
+  for (const [id, props] of propsById(shown)) {
+    const own = doc.get(id) ?? {};
+    byId.set(id, Object.fromEntries(Object.entries(props).filter(([key, value]) => !same(own[key], value))));
+  }
+  return byId;
+}
+
+/** `next` with each block's and root's props Puck was shown kept under the doc's: Puck's view, the doc's changes in. */
 function keepShownProps(next: Data, shown: Data): Data {
   const before = propsById(shown);
   return mapData(next, (id, props) => ({ ...before.get(id), ...props }));
+}
+
+/** `next` with each block's and root's `unstored` props kept under the doc's. */
+function keepUnstoredProps(next: Data, unstored: Map<string, Props>): Data {
+  return mapData(next, (id, props) => ({ ...unstored.get(id), ...props }));
 }
 
 /**
@@ -228,7 +250,9 @@ function withPuckRoot(data: Data): Data {
 
 /**
  * `shown` is what Puck was handed on load; `prepare` gives a re-seed the load's shape (default props). Resolved props
- * the doc never stored stay from what Puck showed, under the doc's values.
+ * the doc did not hold as shown at load stay as the load showed them, under the doc's values. Not as Puck shows them
+ * since: a prop the doc loses (Undo of its first set, a teammate's delete) must leave the view, not stay at its last
+ * value.
  *
  * A field change's entry lives until Puck hands its block over (that and every older settled entry of the block go),
  * its block leaves the doc, or its resolveData throws: never on a timer, since Puck hands the block over only once
@@ -240,6 +264,7 @@ export function createPuckBinding(
   prepare: (data: Data) => Data = (data) => data,
 ): PuckBinding {
   const shape = (data: Data) => withPuckRoot(prepare(data));
+  const unstored = unstoredProps(withPuckRoot(shown), readPuckData(live.doc));
   let shadow = heldViews.get(live) ?? withPuckRoot(shown);
   /** The ids of `shadow`'s list items; lists the doc does not hold (resolved defaults) have none. */
   let shadowIds = readItemIds(live.doc);
@@ -273,6 +298,13 @@ export function createPuckBinding(
       // only a resolveData that never answers keeps its entry for good, and Puck's own pending promise holds that call
       // in memory anyway.
       keep((other) => resolves.indexOf(other) > at || other.id !== id || other.settled === null);
+      // A prop resolveData now clears is written as no key: the load's value must not come back with a re-seed.
+      const cleared = resolve.settled.derived.filter((key) => resolve.settled.props[key] === undefined);
+      if (cleared.length > 0) {
+        const kept = { ...unstored.get(id) };
+        for (const key of cleared) Reflect.deleteProperty(kept, key);
+        unstored.set(id, kept);
+      }
       const out = narrowed(current, resolve);
       // A re-seed is needed only when Puck shows something other than what is written.
       if (!sameProps(out, props)) changed = true;
@@ -314,7 +346,8 @@ export function createPuckBinding(
       if (ids) {
         shadowIds = ids;
         // Another block's change lacks the keystrokes a waiting resolve wrote; the doc holds them, so it is the next
-        // keystroke's base (as a re-seed's), or that keystroke inserts again what they inserted.
+        // keystroke's base (as a re-seed's), or that keystroke inserts again what they inserted. With what Puck shows
+        // kept, keys the doc lost included: the keystroke is built on that view, and would write them back.
         if (wasTyped && resolves.length > 0)
           typed = { data: shape(keepShownProps(readPuckData(live.doc), handed)), ids: readItemIds(live.doc) };
         // Puck still shows the stale copies: a re-seed shows it the doc again.
@@ -325,7 +358,7 @@ export function createPuckBinding(
     },
     reseed() {
       if (live.held) return null;
-      const next = shape(keepShownProps(readPuckData(live.doc), shadow));
+      const next = shape(keepUnstoredProps(readPuckData(live.doc), unstored));
       shadow = next;
       typed = null;
       shadowIds = readItemIds(live.doc);
@@ -448,6 +481,11 @@ const PuckBindingContext = createContext<PuckBinding | null>(null);
 /** Puck's overrides are module-stable, so the parts inside <Puck> read the binding from here. */
 export function PuckBindingProvider({ binding, children }: { binding: PuckBinding | null; children: ReactNode }) {
   return <PuckBindingContext.Provider value={binding}>{children}</PuckBindingContext.Provider>;
+}
+
+/** The binding the editor gave <Puck>, or null on a page saved with Save. */
+export function usePuckBinding(): PuckBinding | null {
+  return useContext(PuckBindingContext);
 }
 
 const usePuck = createUsePuck();
@@ -580,20 +618,59 @@ export function PeerOutline({ children, componentId }: { children: ReactNode; co
   );
 }
 
-/** Above the canvas while the replica is held: the editor is read-only, and the user's view can be copied out. */
+/** While the replica is held, a pinned frame notice: the editor is read-only, and the user's view can be copied out. */
 export function PuckHeldNotice({ binding }: { binding: PuckBinding }) {
   const channel = useDocChannel();
-  if (!binding.live.held) return null;
-  return (
-    <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-      <span>{channel?.held() ?? HELD_WRITE_FAILED}</span>
-      <button
-        type="button"
-        className="px-3 py-1 border border-line rounded"
-        onClick={() => void navigator.clipboard.writeText(JSON.stringify({ puckData: binding.shadow }, null, 2))}
-      >
-        Copy changes
-      </button>
-    </div>
-  );
+  // The view the user copies keeps changing while held, so the text is read at the click, not at render.
+  const [refused, setRefused] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  // The field may mount in the frame row after this renders, so it selects itself as it mounts.
+  const selectField = useCallback((field: HTMLTextAreaElement | null) => {
+    field?.focus();
+    field?.select();
+  }, []);
+  if (!binding.live.held) return <FrameNotices notices={[]} />;
+  const copy = async () => {
+    const text = JSON.stringify({ puckData: binding.shadow }, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      setRefused(null);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setRefused(text);
+    }
+  };
+  const notice: FrameNotice = {
+    id: 'puck-held',
+    kind: 'held',
+    tone: 'warning',
+    alert: true,
+    text: channel?.held() ?? HELD_WRITE_FAILED,
+    action: { label: copied ? 'Copied' : 'Copy changes', run: () => void copy() },
+    ...(refused === null
+      ? {}
+      : {
+          body: (
+            <div className="flex w-full flex-col gap-2 pb-2">
+              <Textarea
+                key={refused}
+                readOnly
+                rows={4}
+                aria-label="Your changes"
+                value={refused}
+                ref={selectField}
+                className="font-[family-name:var(--conloca-ds-font-mono)]"
+              />
+              <p className="text-xs leading-4 text-danger">Copy failed. The text is selected.</p>
+            </div>
+          ),
+        }),
+  };
+  return <FrameNotices notices={[notice]} />;
 }

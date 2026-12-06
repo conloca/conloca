@@ -59,11 +59,18 @@ afterEach(() => {
   configureUI({ hosted: undefined, readOnly: undefined });
 });
 
-/** The status the dot of the activity row titled `title` announces. */
+/** The status beside the dot of the activity row titled `title`; it must be visible, not screen-reader only. */
 async function dotStatusOf(title: string): Promise<string> {
   const row = (await screen.findByText(title)).closest('a');
   if (!row) throw new Error(`no row for ${title}`);
-  return within(row).getByText(/^Status:/).textContent ?? '';
+  // The visible label span: its own text is the status, with "Status: " prefixed for screen readers only.
+  const status = within(row).getByText(
+    (_, el) =>
+      el?.tagName === 'SPAN' &&
+      el.firstElementChild?.classList.contains('sr-only') === true &&
+      (el.textContent ?? '').startsWith('Status:'),
+  );
+  return status.textContent ?? '';
 }
 
 function renderRecentActivity() {
@@ -83,18 +90,16 @@ describe('Dashboard recent activity status', () => {
     expect(await dotStatusOf('Live page')).toBe('Status: published');
   });
 
-  test('uses configured status text for the dot and announcement, then clears it on reconfiguration', async () => {
-    configureUI({ hosted: true, pageStatusLabels: { published: 'Pushed to Github' } });
+  test('uses configured status text for the announcement, then clears it on reconfiguration', async () => {
+    configureUI({ hosted: true, pageStatusLabels: { published: 'Published to GitHub' } });
     renderRecentActivity();
-    expect(await dotStatusOf('Live page')).toBe('Status: Pushed to Github');
-    expect(screen.getByTitle('Pushed to Github')).toBeTruthy();
+    expect(await dotStatusOf('Live page')).toBe('Status: Published to GitHub');
     expect(await dotStatusOf('Fresh page')).toBe('Status: draft');
     cleanup();
 
     configureUI({});
     renderRecentActivity();
     expect(await dotStatusOf('Live page')).toBe('Status: published');
-    expect(screen.getByTitle('published')).toBeTruthy();
-    expect(screen.queryByTitle('Pushed to Github')).toBeNull();
+    expect(screen.queryByText(/Published to GitHub/)).toBeNull();
   });
 });

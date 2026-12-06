@@ -9,7 +9,7 @@ export interface PageConflicts {
   conflicts: PageConflict[];
   /** The anchor whose choice is being sent. */
   pendingAnchor?: string;
-  /** Anchors whose block was removed: only `Keep mine` settles them. */
+  /** Anchors whose block was removed: only `Yours` settles them. */
   goneAnchors: ReadonlySet<string>;
   pick: (conflict: PageConflict, choice: ConflictChoice) => Promise<void>;
   /** The last refusal, with the anchor it answers. */
@@ -55,7 +55,7 @@ function refusalText(outcome: Extract<ResolveConflictOutcome, { ok: false }>): s
     case 'changed':
       return 'Changed just now. Check the values again.';
     case 'anchor-gone':
-      return 'This block was removed. Keep yours to settle it.';
+      return 'This block was removed. Choose Yours, then Save choice to settle it.';
     case 'not-found':
       // Settled in another tab: the list refreshes without it.
       return null;

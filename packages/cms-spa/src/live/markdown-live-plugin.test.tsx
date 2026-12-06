@@ -235,7 +235,8 @@ test('a teammate edit inside the body being typed in shows both edits and puts t
   live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello'), 'Hey '));
   await frames();
   const { body, nested } = await bodyWith(live.container, 'Hey Hello!');
-  await waitFor(() => expect(document.activeElement).toBe(body));
+  // Plain booleans in this file's polls: a failing toBe(body) makes bun's expect pretty-print both elements, which blocks for seconds.
+  await waitFor(() => expect(document.activeElement === body).toBe(true));
   // The text after the caret did not change, so the caret stays after the user's `!`.
   expect(caretOffset(nested)).toBe('Hey Hello!'.length);
   expect(live.text.toJSON()).toContain('Hey Hello!');
@@ -353,7 +354,8 @@ test('a key typed into a body the moment it mounts is written when the editor cl
     BODY,
     typeOnMount(() => queueMicrotask(() => live?.unmount())),
   );
-  await waitFor(() => expect(live?.container.querySelector('.conloca-generic-block')).toBeNull());
+  // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+  await waitFor(() => expect(live?.container.querySelector('.conloca-generic-block') === null).toBe(true));
   expect(live.text.toJSON()).toBe('<Callout>\n\nHello!\n\n</Callout>\n\nOther\n');
 });
 
@@ -454,7 +456,7 @@ test("a teammate edit after the caret in the body being typed in leaves the care
   live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Hello!') + 'Hello!'.length, ' there'));
   await frames();
   const { body, nested } = await bodyWith(live.container, 'Hello! there');
-  await waitFor(() => expect(document.activeElement).toBe(body));
+  await waitFor(() => expect(document.activeElement === body).toBe(true));
   expect(caretOffset(nested)).toBe('Hello!'.length);
 });
 
@@ -467,7 +469,7 @@ test('undo in a component body reverts the typing and shows it at once', async (
   await frames();
   expect(live.text.toJSON()).toBe(BODY);
   const { body } = await bodyWith(live.container, 'Hello');
-  await waitFor(() => expect(document.activeElement).toBe(body));
+  await waitFor(() => expect(document.activeElement === body).toBe(true));
 });
 
 test('a toolbar action on a body still applies when a teammate edit lands between leaving the body and the click', async () => {
@@ -627,7 +629,7 @@ test('the side panel lets go of a component a teammate replaced with something e
   });
   await frames();
   await waitFor(() => expect(live.container.textContent).toContain('Gone'));
-  await waitFor(() => expect(live.queryByLabelText('title')).toBeNull());
+  await waitFor(() => expect(live.queryByLabelText('title') === null).toBe(true));
 });
 
 // The editor puts an empty paragraph after a last component, which writes no block of the text: it is no misalignment.
@@ -712,14 +714,14 @@ for (const { change, name: changeName } of [
         expect(live.text.toJSON()).toBe(left);
         // Back on the page, the panel of the gone component closes; the notice stays, with the text to copy.
         act(() => live.container.querySelector<HTMLElement>('[contenteditable="true"]')?.focus());
-        await waitFor(() => expect(document.querySelector(selector)).toBeNull());
+        await waitFor(() => expect(document.querySelector(selector) === null).toBe(true));
         expect(live.getByRole('alert').textContent).toContain(last);
         expect(hasHeldWork()).toBe(true);
         await act(async () => {
           fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
         });
         expect(copied.join()).toContain(last);
-        await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+        await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
         expect(hasHeldWork()).toBe(false);
         live.unmount();
         expect(live.text.toJSON()).toBe(left);
@@ -977,7 +979,7 @@ for (const { name, selector, keys } of PANEL_FIELDS) {
     expect(live.getByRole('alert').textContent).toContain(last);
     // Anywhere but a side-panel field (here the toolbar), the panel of the gone component closes; the notice stays.
     act(() => live.getByLabelText('Bold').focus());
-    await waitFor(() => expect(document.querySelector(selector)).toBeNull());
+    await waitFor(() => expect(document.querySelector(selector) === null).toBe(true));
     expect(live.getByRole('alert').textContent).toContain(last);
   });
 }
@@ -1812,7 +1814,7 @@ test('a teammate text the editor cannot read opens the Source view, editable, so
   expect(live.text.toJSON()).toBe('Hello\n\n<Callout />');
   act(() => realm.pub(viewMode$, 'rich-text'));
   await frames();
-  await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+  await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
   const root = live.container.querySelector<HTMLElement>('[contenteditable]');
   const editor = root && getNearestEditorFromDOMNode(root);
   if (!editor) throw new Error('no editor');
@@ -1872,7 +1874,7 @@ test('fixing in the Source view with nothing typed yet, a teammate fix shows the
   live.teammate((shared) => shared.insert(shared.toJSON().indexOf('<Cal') + 4, 'lout />'));
   await frames();
   await waitFor(() => expect(realm.getValue(markdown$)).toContain('<Callout />'));
-  await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+  await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
   act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout title="a" />'));
   await sourcePause();
   expect(live.text.toJSON()).toBe('Hello\n\n<Callout title="a" />\n');
@@ -1884,7 +1886,7 @@ test('fixed from the Source view and shown by a teammate change, an edit in the 
   await sourcePause();
   live.teammate((shared) => shared.insert(shared.length, '\nMore\n'));
   await frames();
-  await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+  await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
   expect(live.text.toJSON()).toBe('Hello\n\n<Callout />\n\nMore\n');
   // An edit the rich-text editor makes while the Source view stays open, as a side-panel field's.
   const editor = realm.getValue(rootEditor$);
@@ -1926,7 +1928,7 @@ test('fixing in the Source view with text not written yet, a teammate change is 
       fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
     });
     expect(copied).toEqual(['Hello\n\n<Callout title="a" />']);
-    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+    await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
     expect(hasHeldWork()).toBe(false);
   } finally {
     Reflect.deleteProperty(navigator, 'clipboard');
@@ -2534,7 +2536,7 @@ for (const { name, change, left } of [
         fireEvent.click(live.getByRole('button', { name: 'Copy text' }));
       });
       expect(copied).toEqual(['Notes {x<']);
-      await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+      await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
       expect(hasHeldWork()).toBe(false);
       live.unmount();
       expect(live.text.toJSON()).toBe(left);
@@ -2837,7 +2839,7 @@ test("keys typed in place in two children of a component a teammate removes are 
     act(() => {
       fireEvent.click(live.getByRole('button', { name: 'Dismiss' }));
     });
-    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+    await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
   } finally {
     site.mockRestore();
   }
@@ -3088,7 +3090,7 @@ test('a component selected inside a body a teammate rebuilds leaves the side pan
   live.teammate((shared) => shared.insert(shared.toJSON().indexOf('Outer'), 'The '));
   await frames();
   await waitFor(() => expect(live.container.textContent).toContain('The Outer'));
-  await waitFor(() => expect(live.queryByLabelText('title')).toBeNull());
+  await waitFor(() => expect(live.queryByLabelText('title') === null).toBe(true));
 });
 
 test('unmounting the editor stops observing the shared text and releases its undo and hold subscriptions', async () => {
@@ -3413,7 +3415,7 @@ describe('in a fragment, an edit the save check refuses', () => {
     await sourcePause();
     expect(live.text.toJSON()).toContain('Hello.');
     expect(live.writes()).toBe(1);
-    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+    await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
     act(() => realm.pub(viewMode$, 'rich-text'));
     await frames();
     expect(live.writes()).toBe(1);

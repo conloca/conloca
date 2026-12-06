@@ -505,7 +505,10 @@ describe('createDispatcher — the preview route is rate-limited per IP', () => 
     expect(answer.headers.get('retry-after')).toBe('10');
     expect(answer.headers.get('cache-control')).toBe('private, no-store');
     expect(answer.headers.get('x-robots-tag')).toBe('noindex');
-    expect(await answer.text()).toContain('Too many preview requests — try again in a few seconds');
+    const html = await answer.text();
+    expect(html).toContain('Too many preview requests — try again in a few seconds');
+    expect(html).toContain('font-family: "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif');
+    expect(html).toContain('prefers-color-scheme: dark');
     expect(loads()).toBe(0);
   });
 

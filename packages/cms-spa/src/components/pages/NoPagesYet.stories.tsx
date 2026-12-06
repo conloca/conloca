@@ -47,8 +47,8 @@ type Story = StoryObj<typeof meta>;
 export const WithAstroPages: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(canvas.getByRole('heading', { name: 'No Conloca pages yet' })).toBeVisible();
+    await expect(canvas.getByRole('heading', { name: 'No pages yet' })).toBeVisible();
     await expect(canvas.getByRole('button', { name: 'Make an existing page editable' })).toBeEnabled();
-    await expect(canvas.getByRole('button', { name: 'Create Page' })).toBeEnabled();
+    await expect(canvas.getByRole('button', { name: 'New page' })).toBeEnabled();
   },
 };

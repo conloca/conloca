@@ -1,4 +1,5 @@
 import { useLocalizedContent } from '@conloca/content-api-client';
+import { Skeleton, SkeletonGroup } from '@conloca/ui';
 import { MDXEditField } from '../fields/MDXEditField.js';
 import { MDXContent } from '../puck/index.js';
 
@@ -56,10 +57,9 @@ export function FragmentContentWrapper({ contentId, locale }: { contentId: strin
 
   if (isPending) {
     return (
-      <div className="flex items-center justify-center p-8 text-grey-04 dark:text-grey-07">
-        <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-azure-04 mr-3" />
-        Loading content...
-      </div>
+      <SkeletonGroup label="Loading content" className="p-8">
+        <Skeleton shape="block" />
+      </SkeletonGroup>
     );
   }
 

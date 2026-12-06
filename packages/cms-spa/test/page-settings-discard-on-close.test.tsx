@@ -82,7 +82,7 @@ const closeWithoutSaving: [string, () => void][] = [
   [
     'a click on the backdrop',
     () => {
-      const backdrop = screen.getByRole('dialog').previousElementSibling;
+      const backdrop = document.querySelector('[data-slot="dialog-backdrop"]');
       if (!backdrop) throw new Error('the dialog has no backdrop');
       // The dialog closes on the click that completes a press outside it, not on the press alone.
       fireEvent.pointerDown(backdrop);
@@ -99,7 +99,8 @@ describe('Page settings closed without saving', () => {
     fireEvent.change(field('Title'), { target: { value: 'Half-typed tit' } });
     fireEvent.change(field('Author'), { target: { value: 'Someone else' } });
     close();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
 
     await openSettings();
     expect(field('Title').value).toBe('Saved title');
@@ -112,7 +113,7 @@ describe('Page settings closed without saving', () => {
     await openSettings();
     fireEvent.change(field('Author'), { target: { value: 'Someone else' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
 
     await openSettings();
     // Compared as a boolean: a failed match between two elements prints the whole document.

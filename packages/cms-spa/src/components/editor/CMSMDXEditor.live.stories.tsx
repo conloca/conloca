@@ -1,4 +1,5 @@
 import { EditorView } from '@codemirror/view';
+import { ContentAPIClient, getContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import {
   createRootEditorSubscription$,
@@ -24,7 +25,7 @@ import {
   UNDO_COMMAND,
 } from 'lexical';
 import { createRef, type ReactNode, type RefObject, useMemo, useState } from 'react';
-import { expect, userEvent, waitFor } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
 import {
@@ -1577,6 +1578,102 @@ export const LiveTypeInComponentBodyDuringTeammateEdit: Story = {
   },
 };
 
+const SiteSection = ({ children }: { children?: ReactNode }) => <section className="site-section">{children}</section>;
+
+/** A Section with `Hello` in its body, and `Other` after it, for a teammate to edit while Insert is open. */
+const sectionVocabulary = () => {
+  setSiteRender({ vocabulary: defineFragmentComponents({ components: { Section: SiteSection } }) });
+  return () => setSiteRender({});
+};
+const renderSection = () => <SoloEditor initial={'<Section>\n\nHello\n\n</Section>\n\nOther\n'} fragment />;
+
+/** Opens Insert with the caret at the end of the Section's body. */
+async function openInsertInSection(canvasElement: HTMLElement): Promise<void> {
+  const body = await waitFor(() => {
+    const element = canvasElement.querySelector<HTMLElement>('section.site-section [contenteditable="true"] p');
+    if (!element) throw new Error('site section not rendered');
+    return element;
+  });
+  await userEvent.click(body);
+  getNearestEditorFromDOMNode(body)?.update(() => $getRoot().getLastChildOrThrow().selectEnd(), { discrete: true });
+  await userEvent.click(within(canvasElement).getByRole('button', { name: 'Insert' }));
+  await within(document.body).findByRole('menuitem', { name: 'Table' });
+}
+
+/** A teammate writes `Hey ` before `Hello`, in the Section's body. */
+async function teammateEditsTheSection(): Promise<void> {
+  soloTeammateEdit((text) => text.insert(text.toJSON().indexOf('Hello'), 'Hey '));
+  await nextFrame();
+  await nextFrame();
+}
+
+/**
+ * Insert is open over a Section's body when a teammate's edit to that Section arrives: the edit waits for the menu, as
+ * for any editor control, and choosing Table puts the table in that Section, next to the teammate's edit.
+ */
+export const LiveInsertDuringTeammateEditToTheSection: Story = {
+  beforeEach: sectionVocabulary,
+  render: renderSection,
+  play: async ({ canvasElement }) => {
+    await openInsertInSection(canvasElement);
+    await teammateEditsTheSection();
+    await userEvent.click(within(document.body).getByRole('menuitem', { name: 'Table' }));
+    await waitFor(() => expect(solo.text.toJSON()).toMatch(/^<Section>\s*Hey Hello\s*\|[^<]*<\/Section>\s*Other\s*$/));
+    await waitFor(() => expect(solo.editor?.getRootElement()?.textContent).toContain('Hey Hello'));
+    await expect(canvasElement.querySelector('section.site-section table')).toBeTruthy();
+  },
+};
+
+/** Closing Insert with Escape puts focus back in the Section's body, and the teammate's edit that waited shows. */
+export const LiveInsertEscapeShowsTheTeammateEdit: Story = {
+  beforeEach: sectionVocabulary,
+  render: renderSection,
+  play: async ({ canvasElement }) => {
+    await openInsertInSection(canvasElement);
+    await teammateEditsTheSection();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(solo.editor?.getRootElement()?.textContent).toContain('Hey Hello'));
+    // The edit rebuilds the Section; the caret goes back into its body once that is shown again.
+    await waitFor(() =>
+      expect(document.activeElement?.closest('section.site-section [contenteditable="true"]')).toBeTruthy(),
+    );
+  },
+};
+
+/**
+ * A teammate's edit to the Section arrives while the picture picker, opened from Insert in that Section's body, is open:
+ * the picker is the editor's own dialog, so the edit waits for it, and the picture chosen lands at the caret in the
+ * Section, next to the teammate's edit. Were the picker not marked so, the edit would rebuild the Section under it and
+ * the picture would go nowhere.
+ */
+export const LivePictureDuringTeammateEditToTheSection: Story = {
+  beforeEach: () => {
+    const resetVocabulary = sectionVocabulary();
+    const was = getContentAPIClient();
+    const photo = { filename: 'photo.png', originalName: 'photo.png', mimeType: 'image/png', size: 1, uploadedAt: '' };
+    const onePicture = async () => Response.json({ assets: [photo], folders: [] });
+    setContentAPIClient(new ContentAPIClient({ fetch: Object.assign(onePicture, { preconnect: fetch.preconnect }) }));
+    return () => {
+      setContentAPIClient(was);
+      resetVocabulary();
+    };
+  },
+  render: renderSection,
+  play: async ({ canvasElement }) => {
+    await openInsertInSection(canvasElement);
+    await userEvent.click(within(document.body).getByRole('menuitem', { name: 'Picture' }));
+    const picker = await within(document.body).findByRole('dialog', { name: 'Select Image' });
+    const tile = await within(picker).findByRole('button', { name: 'photo.png' });
+    await teammateEditsTheSection();
+    await userEvent.click(tile);
+    await waitFor(() =>
+      expect(solo.text.toJSON()).toMatch(
+        /^<Section>\s*Hey Hello!\[[^\]]*\]\([^)]*photo\.png\)\s*<\/Section>\s*Other\s*$/,
+      ),
+    );
+  },
+};
+
 /** The page editor's shape: the editor, and the side panel its selected component publishes to. */
 function SoloWithPanel({ initial }: { initial: string }) {
   return (
@@ -1737,16 +1834,60 @@ async function frames(count: number): Promise<void> {
   }
 }
 
+/**
+ * Runs the page's frame callbacks on demand, a frame per task, as well as in real frames: a wait the editor counts in
+ * frames then passes as fast as tasks run, however slowly the machine draws. A callback that `until` did not run by `stop`
+ * runs in a real frame, under the id it was given.
+ */
+function drivenFrames() {
+  const request = window.requestAnimationFrame.bind(window);
+  const cancel = window.cancelAnimationFrame.bind(window);
+  const queued = new Map<number, FrameRequestCallback>();
+  window.requestAnimationFrame = (callback) => {
+    const id = request((time) => {
+      if (queued.delete(id)) callback(time);
+    });
+    queued.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => {
+    queued.delete(id);
+    cancel(id);
+  };
+  return {
+    /** Runs frames until `done`, at most `most` of them. */
+    async until(done: () => boolean, most = 1000) {
+      for (let index = 0; index < most && !done(); index++) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- frames come one after another, each in its own task
+        await pause(0);
+        const frame = [...queued.values()];
+        queued.clear();
+        const time = performance.now();
+        for (const callback of frame) callback(time);
+      }
+    },
+    stop() {
+      window.requestAnimationFrame = request;
+      window.cancelAnimationFrame = cancel;
+    },
+  };
+}
+
 /** Hides the solo editor's component bodies from a lookup inside a block while on, as a body whose preview is slow. */
 function slowBodies() {
   // oxlint-disable-next-line typescript/unbound-method -- put back as it was, and only ever called with `.call`
   const original = Element.prototype.querySelectorAll;
   let hidden = false;
+  let lookups = 0;
   Element.prototype.querySelectorAll = function (this: Element, selector: string) {
     const inSolo = this.closest('[data-lexical-editor="true"]') === solo.editor?.getRootElement();
-    return original.call(this, hidden && inSolo && selector === '[data-lexical-editor="true"]' ? ':not(*)' : selector);
+    const hide = hidden && inSolo && selector === '[data-lexical-editor="true"]';
+    if (hide) lookups++;
+    return original.call(this, hide ? ':not(*)' : selector);
   };
   return {
+    /** How often a body was looked for while hidden: the editor looks once a frame while it waits for one. */
+    lookups: () => lookups,
     set: (next: boolean) => {
       hidden = next;
     },
@@ -1779,7 +1920,16 @@ export const LiveKeysHeldThroughSecondRebuild: Story = {
       soloTeammateEdit((text) => text.insert(text.toJSON().indexOf('Hey'), 'Oh '));
       await frames(3);
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true, cancelable: true }));
-      await frames(130);
+      // Past the 120 frames the editor waits for a body when no key waits for it, counted, not timed: slow frames
+      // would take the story past its time limit.
+      const looked = slow.lookups();
+      const driven = drivenFrames();
+      try {
+        await driven.until(() => slow.lookups() > looked + 120);
+      } finally {
+        driven.stop();
+      }
+      await expect(slow.lookups() - looked).toBeGreaterThan(120);
       slow.set(false);
     } finally {
       slow.restore();
@@ -1889,7 +2039,10 @@ export const LiveKeyHeldThenBlockRemoved: Story = {
       await waitFor(() => expect(heldAlert(canvasElement)).toBeDefined());
       await waitFor(() => expect(solo.text.toJSON().trimEnd()).toMatch(/Other\n+x$/));
       await expect(shouldBlockLeave(null, false, true)).toBe(false);
-      const buttons = [...(heldAlert(canvasElement)?.querySelectorAll('button') ?? [])].map((b) => b.textContent);
+      // Dismiss is an icon button, named by its label.
+      const buttons = [...(heldAlert(canvasElement)?.querySelectorAll('button') ?? [])].map(
+        (b) => b.getAttribute('aria-label') ?? b.textContent,
+      );
       await expect(buttons).toEqual(['Copy text', 'Dismiss']);
       await userEvent.click([...(heldAlert(canvasElement)?.querySelectorAll('button') ?? [])][1] ?? document.body);
       await waitFor(() => expect(heldAlert(canvasElement)).toBeUndefined());

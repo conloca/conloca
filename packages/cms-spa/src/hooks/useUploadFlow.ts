@@ -4,7 +4,7 @@ import {
   useImportAssetUrl,
   useUploadAsset,
 } from '@conloca/content-api-client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { prepareImageUpload } from '../media/prepare-image-upload.js';
 import { buildUploadFormData } from './useUpload.js';
 
@@ -31,7 +31,6 @@ interface UseUploadFlowOptions {
 
 export interface UseUploadFlowReturn {
   // State
-  isDragOver: boolean;
   altText: string;
   setAltText: (v: string) => void;
   pendingFile: File | null;
@@ -40,18 +39,16 @@ export interface UseUploadFlowReturn {
   importUrl: string;
   setImportUrl: (v: string) => void;
   uploadProgress: UploadProgress | null;
-  fileInputRef: React.RefObject<HTMLInputElement | null>;
   previewUrl: string | null;
   // Derived
   isUploading: boolean;
   error: Error | null;
+  /** The picked file was refused in the browser (wrong type, too large to shrink): it cannot be uploaded as it is. */
+  refused: boolean;
   uploadMutationIsPending: boolean;
   importMutationIsPending: boolean;
   // Handlers
-  handleFiles: (fileList: FileList | null) => void;
-  handleDragOver: (e: React.DragEvent) => void;
-  handleDragLeave: (e: React.DragEvent) => void;
-  handleDrop: (e: React.DragEvent) => void;
+  handleFiles: (files: ArrayLike<File> | null) => void;
   handleUpload: () => Promise<void>;
   handleImportUrl: () => void;
   handleCancel: () => void;
@@ -60,7 +57,6 @@ export interface UseUploadFlowReturn {
 }
 
 export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUploadFlowOptions): UseUploadFlowReturn {
-  const [isDragOver, setIsDragOver] = useState(false);
   const [altText, setAltText] = useState('');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [activeTab, setActiveTab] = useState<'file' | 'url'>('file');
@@ -70,7 +66,6 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   const [processingError, setProcessingError] = useState<Error | null>(null);
   /** True while a picked photo is shrunk, so a second click cannot send it twice. */
   const [isPreparing, setIsPreparing] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const uploadMutation = useUploadAsset();
   const importMutation = useImportAssetUrl();
@@ -99,8 +94,6 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
     setUploadProgress(null);
     setProcessingError(null);
     setActiveTab('file');
-    setIsDragOver(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   }, []);
 
   const handleSingleFile = useCallback((file: File) => {
@@ -158,31 +151,12 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   );
 
   const handleFiles = useCallback(
-    (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      const files = Array.from(fileList);
-      handleMultipleFiles(files);
+    (files: ArrayLike<File> | null) => {
+      if (!files || files.length === 0) return;
+      // Never rejects: each upload settles inside Promise.allSettled.
+      void handleMultipleFiles(Array.from(files));
     },
     [handleMultipleFiles],
-  );
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  }, []);
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-  }, []);
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      setIsDragOver(false);
-      handleFiles(e.dataTransfer.files);
-    },
-    [handleFiles],
   );
 
   const handleUpload = async () => {
@@ -205,7 +179,6 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
         // Reset shared state
         setPendingFile(null);
         setAltText('');
-        if (fileInputRef.current) fileInputRef.current.value = '';
         onUploadComplete?.();
         onSuccess?.();
       },
@@ -233,11 +206,9 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
     setPendingFile(null);
     setAltText('');
     setProcessingError(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return {
-    isDragOver,
     altText,
     setAltText,
     pendingFile,
@@ -246,16 +217,13 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
     importUrl,
     setImportUrl,
     uploadProgress,
-    fileInputRef,
     previewUrl,
     isUploading,
     error,
+    refused: pendingFile !== null && processingError !== null,
     uploadMutationIsPending: uploadMutation.isPending,
     importMutationIsPending: importMutation.isPending,
     handleFiles,
-    handleDragOver,
-    handleDragLeave,
-    handleDrop,
     handleUpload,
     handleImportUrl,
     handleCancel,

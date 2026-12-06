@@ -1,5 +1,5 @@
+import { Separator } from '@conloca/ui';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Separator } from './Separator.js';
 
 // Canary: smoke-renders a pure leaf component.
 const meta = {

@@ -7,7 +7,9 @@ import {
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
-import { expect, fn, spyOn, userEvent, within } from 'storybook/test';
+import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
+import { focusSettled } from '../../.storybook/focus.js';
+import { expectBusyIgnoresPresses } from '../../.storybook/press-busy.js';
 import '../main.css';
 import { UploadModal } from '../components/media/UploadModal.js';
 import { prepareImageUpload } from './prepare-image-upload.js';
@@ -169,16 +171,62 @@ export const UploadModalShowsTheRefusal: Story = {
   name: 'UploadModal shows the refusal sentence',
   play: async ({ canvasElement }) => {
     sent.mockClear();
-    const input = canvasElement.querySelector('input[type="file"]');
+    const input = canvasElement.ownerDocument.body.querySelector('input[type="file"]');
     if (!(input instanceof HTMLInputElement)) throw new Error('no file input');
     const banner = new File([new Uint8Array(DEFAULT_MAX_FILE_SIZE + 1)], 'banner.gif', { type: 'image/gif' });
 
     await userEvent.upload(input, banner);
-    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Upload' }));
+    await userEvent.click(within(canvasElement.ownerDocument.body).getByRole('button', { name: 'Upload' }));
 
     await expect(
-      await within(canvasElement).findByText(tooLargeRefusal('banner.gif', banner.size, DEFAULT_MAX_FILE_SIZE)),
+      await within(canvasElement.ownerDocument.body).findByText(
+        tooLargeRefusal('banner.gif', banner.size, DEFAULT_MAX_FILE_SIZE),
+      ),
     ).toBeVisible();
     await expect(sent).not.toHaveBeenCalled();
+  },
+};
+
+/** A refused file leaves nothing to upload: Upload turns off and the tile shows a file icon, not a broken preview. */
+export const RefusedUploadDisablesUpload: Story = {
+  play: async ({ canvasElement }) => {
+    sent.mockClear();
+    const body = within(canvasElement.ownerDocument.body);
+    const input = canvasElement.ownerDocument.body.querySelector('input[type="file"]');
+    if (!(input instanceof HTMLInputElement)) throw new Error('no file input');
+    const banner = new File([new Uint8Array(DEFAULT_MAX_FILE_SIZE + 1)], 'banner.gif', { type: 'image/gif' });
+
+    await userEvent.upload(input, banner);
+    await userEvent.click(body.getByRole('button', { name: 'Upload' }));
+
+    await body.findByText(tooLargeRefusal('banner.gif', banner.size, DEFAULT_MAX_FILE_SIZE));
+    await expect(body.getByRole('button', { name: 'Upload' })).toBeDisabled();
+    const frame = canvasElement.ownerDocument.body.querySelector('[data-slot="asset-tile-frame"]');
+    await expect(frame?.querySelector('img')).toBeNull();
+    await expect(frame?.parentElement?.parentElement?.querySelector('svg')).not.toBeNull();
+    await expect(body.queryByAltText('Preview')).toBeNull();
+    await expect(sent).not.toHaveBeenCalled();
+  },
+};
+
+/** While a file uploads, Upload keeps focus and ignores click, Enter and Space. */
+export const UploadingIgnoresPresses: Story = {
+  play: async ({ canvasElement }) => {
+    sent.mockClear();
+    const held = Promise.withResolvers<Response>();
+    sent.mockImplementationOnce(() => held.promise);
+    const body = within(canvasElement.ownerDocument.body);
+    const input = canvasElement.ownerDocument.body.querySelector('input[type="file"]');
+    if (!(input instanceof HTMLInputElement)) throw new Error('no file input');
+    await userEvent.upload(input, new File([new Uint8Array(16)], 'note.gif', { type: 'image/gif' }));
+    // The picked file replaces the drop zone, and with it the file field that had focus: the dialog takes focus back
+    // now and once more a frame later, which would pull it off Upload pressed in between.
+    await waitFor(() => expect(body.getByRole('dialog')).toHaveFocus());
+    await focusSettled();
+    await userEvent.click(body.getByRole('button', { name: 'Upload' }));
+    const uploading = await body.findByRole('button', { name: 'Uploading...' });
+    await expect(sent).toHaveBeenCalledTimes(1);
+    await expectBusyIgnoresPresses(uploading, () => sent.mock.calls.length);
+    held.resolve(Response.json({}, { status: 201 }));
   },
 };

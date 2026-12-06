@@ -109,6 +109,8 @@ commonly pick up:
 | `--conloca-prose-color`                       | MDX baseline text color           | Override the L0 default                                   |
 | `--conloca-code-bg` / `--conloca-code-border` | Code chrome                       | Optional host overrides                                   |
 
+`--conloca-ds-*` is reserved for Conloca's design tokens; do not define names in it.
+
 Admin light/dark (`conloca-theme`) is separate from your public site theme. The probe mirrors the **admin** resolved
 scheme so typing stays coherent in the editor; it does not sticky-store your brand font across sessions.
 

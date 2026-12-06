@@ -7,9 +7,9 @@ import {
 } from '@conloca/content-api-client';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { requiredBio } from '../../../test/fixtures/typia/host-schemas.js';
@@ -61,7 +61,7 @@ function holdCreate(): Promise<{ id: string; etag: string }> {
   return promise;
 }
 
-function DataEditorRoute({ id }: { id: string }) {
+function DataEditorRoute({ id, onDelete }: Pick<ComponentProps<typeof DataEditor>, 'id' | 'onDelete'>) {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   // The live leave guard needs a data router.
   const [router] = useState(() =>
@@ -76,6 +76,7 @@ function DataEditorRoute({ id }: { id: string }) {
             existingLocales={['en']}
             schema={requiredBio}
             create={holdCreate}
+            onDelete={onDelete}
           />
         ),
       },
@@ -122,8 +123,8 @@ export const AvatarsOnePerPerson: Story = {
     });
     const list = await canvas.findByRole('list', { name: 'People on this page' });
     await expect(within(list).getAllByRole('listitem')).toHaveLength(2);
-    await expect(within(list).getByRole('listitem', { name: 'Maria Lopez' })).toHaveTextContent('ML');
-    await expect(within(list).getByRole('listitem', { name: 'Ben' })).toBeVisible();
+    await expect(within(list).getByRole('img', { name: 'Maria Lopez' })).toHaveTextContent('ML');
+    await expect(within(list).getByRole('img', { name: 'Ben' })).toBeVisible();
   },
 };
 
@@ -135,10 +136,59 @@ export const NewEntryGoesLiveOnceCreated: Story = {
     const name = await canvas.findByLabelText(/^Name/);
     await userEvent.type(name, 'Bo');
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+    // While the create is in flight Save keeps its name and says it is working.
+    await expect(canvas.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-busy', 'true');
     await userEvent.type(canvas.getByLabelText(/^Name/), 'b');
     finishCreate({ id: 'new-1', etag: 'e1' });
     await waitFor(() => expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull());
     await waitFor(() => expect(serializeDoc(live.parent(openDocKey('new-1'))).data).toMatchObject({ name: 'Bob' }));
     await expect(canvas.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Bob');
+  },
+};
+
+/** Delete asks first: Cancel keeps the entry, and only the dialog's Delete removes it. */
+export const DeleteAsks: Story = {
+  args: { id: 'anna', onDelete: fn(async () => undefined) },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByLabelText(/^Name/);
+    await userEvent.click(canvas.getByRole('button', { name: 'Delete' }));
+    const dialog = await within(document.body).findByRole('dialog', { name: 'Delete data entry' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(within(document.body).queryByRole('dialog')).toBeNull());
+    await expect(args.onDelete).not.toHaveBeenCalled();
+    await userEvent.click(canvas.getByRole('button', { name: 'Delete' }));
+    const again = await within(document.body).findByRole('dialog', { name: 'Delete data entry' });
+    await userEvent.click(within(again).getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => expect(args.onDelete).toHaveBeenCalledTimes(1));
+  },
+};
+
+/**
+ * While the entry's doc opens, the editor shows its real locale row with the form's fields as skeletons under it and
+ * no loading copy, then the form replaces them.
+ */
+export const LoadingShowsTheFormSkeleton: Story = {
+  args: { id: 'anna' },
+  beforeEach: () => {
+    const previousUi = getUIConfig();
+    live = createFakeDocChannel({ data: { name: 'Anna' } }, { holdOpen: true });
+    configureUI({ ...previousUi, docChannel: live.channel });
+    return () => {
+      live.releaseOpens();
+      configureUI(previousUi);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText('Loading data')).toHaveAttribute('role', 'status');
+    await expect(canvasElement.querySelectorAll('[aria-busy="true"] [data-slot="skeleton"]')).toHaveLength(8);
+    const row = canvas.getByText('Locale:').parentElement;
+    if (!row) throw new Error('No locale row.');
+    const rowWhileLoading = row.getBoundingClientRect();
+    live.releaseOpens();
+    await expect(await canvas.findByDisplayValue('Anna')).toBeVisible();
+    await expect(canvasElement.querySelector('[aria-busy="true"]')).toBeNull();
+    await expect(row.getBoundingClientRect()).toEqual(rowWhileLoading);
   },
 };

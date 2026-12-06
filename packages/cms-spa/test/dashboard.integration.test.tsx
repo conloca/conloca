@@ -84,14 +84,10 @@ describe('CMSDashboard Integration', () => {
 
     renderWithProviders(<CMSDashboard />, {}, false);
 
-    // Wait for content to appear using new section-card test IDs
-    const pagesCard = await screen.findByTestId('section-card-pages');
-
-    // Check stats are displayed
-    expect(pagesCard).toHaveTextContent('2'); // Total pages for default site
-    expect(screen.getByTestId('section-card-fragments')).toHaveTextContent('2'); // Total fragments
-    expect(screen.getByText('Pages')).toBeInTheDocument();
-    expect(screen.getByText('Fragments')).toBeInTheDocument();
+    // The default site's two pages show as recent-activity rows; fragments are not listed.
+    const rows = await screen.findAllByTestId('recent-activity-row');
+    expect(rows).toHaveLength(2);
+    expect(screen.queryByText('Hero')).toBeNull();
   });
 
   test('shows empty state when no content exists', async () => {
@@ -99,23 +95,21 @@ describe('CMSDashboard Integration', () => {
 
     renderWithProviders(<CMSDashboard />, {}, false);
 
-    // Wait for dashboard title to appear
     await screen.findByTestId('dashboard-title');
 
-    // Should show zero counts using the count-specific test IDs
-    expect(screen.getByTestId('section-card-pages-count')).toHaveTextContent('0');
-    expect(screen.getByTestId('section-card-fragments-count')).toHaveTextContent('0');
+    expect(await screen.findByRole('heading', { name: 'No pages yet' })).toBeTruthy();
+    expect(screen.queryAllByTestId('recent-activity-row')).toHaveLength(0);
   });
 
-  test('a failed pages load keeps Recent Activity and does not claim the site has no Conloca pages', async () => {
+  test('a failed pages load keeps Recent activity and does not claim the site has no pages', async () => {
     mockAPIError(API_ROUTES.SITE_PAGES('default'), 500, ErrorCodes.WRITE_ERROR, 'Server error');
 
     renderWithProviders(<CMSDashboard />, {}, false);
 
-    // The pages count shows once the pages request has settled.
-    await screen.findByTestId('section-card-pages-count');
-    expect(screen.queryByRole('heading', { name: 'No Conloca pages yet' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Recent Activity' })).toBeTruthy();
+    // Recent activity reports the failed load once the pages request has settled.
+    await screen.findByText('Failed to load recent activity');
+    expect(screen.queryByRole('heading', { name: 'No pages yet' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeTruthy();
   });
 
   test('recent activity calls a page a draft from the instant its unpublish time arrives', async () => {

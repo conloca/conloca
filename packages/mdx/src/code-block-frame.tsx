@@ -1,3 +1,4 @@
+import { Check01Icon, Copy01Icon } from '@conloca/ui';
 import {
   Cell,
   type CodeBlockEditorDescriptor,
@@ -6,8 +7,8 @@ import {
   useCellValue,
   useCodeBlockEditorContext,
 } from '@mdxeditor/editor';
-import { Check, Copy } from 'lucide-react';
 import { type ChangeEvent, createElement, type ReactElement, useCallback, useEffect, useMemo, useState } from 'react';
+import { useKeptMounted } from './kept-mounted.js';
 
 /**
  * Frame chrome around the editor's fenced code blocks — header bar with
@@ -104,7 +105,7 @@ function CopyButton({ code }: { code: string }) {
       aria-label={copied ? 'Copied' : 'Copy code'}
       title={copied ? 'Copied' : 'Copy code'}
     >
-      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {copied ? <Check01Icon size={14} aria-hidden="true" /> : <Copy01Icon size={14} aria-hidden="true" />}
     </button>
   );
 }
@@ -210,17 +211,18 @@ function ConlocaCodeBlockEditor(props: CodeBlockEditorProps) {
   const chain = useCellValue(codeBlockWrapperInfo$) ?? [];
   const frameLink = chain.length > 0 ? chain[chain.length - 1] : null;
   const outerLinks = frameLink ? chain.slice(0, -1) : [];
+  // The chain usually arrives after the author can type, and changes the
+  // tags around the code and the filename: both stay mounted across it, so
+  // neither loses the caret or a filename not yet committed.
+  const [titleHolder, title] = useKeptMounted(<FilenameInput meta={props.meta} code={props.code} />);
+  const [codeHolder, code] = useKeptMounted(<CodeMirrorEditor {...props} />);
 
   const frameInner = (
     <>
       <figcaption className="conloca-code-block__header header">
-        <span className="title">
-          <FilenameInput meta={props.meta} code={props.code} />
-        </span>
+        <span className="title" ref={titleHolder} />
       </figcaption>
-      <pre className="conloca-code-block__pre">
-        <CodeMirrorEditor {...props} />
-      </pre>
+      <pre className="conloca-code-block__pre" ref={codeHolder} />
       {/* `.copy` matches expressive-code's expected slot name so any
           `.frame .copy` styling from the host paints. We host only the
           copy button here — language selection lives in MDXEditor's
@@ -244,9 +246,16 @@ function ConlocaCodeBlockEditor(props: CodeBlockEditorProps) {
 
   // Wrap outer links from inside out. `reduceRight` so the first
   // chain link ends up as the outermost rendered element.
-  return outerLinks.reduceRight<ReactElement>(
+  const framed = outerLinks.reduceRight<ReactElement>(
     (kids, link) => createElement(link.tagName, { className: link.className }, kids),
     frame,
+  );
+  return (
+    <>
+      {framed}
+      {title}
+      {code}
+    </>
   );
 }
 

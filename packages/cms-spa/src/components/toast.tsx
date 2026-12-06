@@ -1,5 +1,15 @@
 import 'sonner/dist/styles.css';
+import {
+  AlertTriangleIcon,
+  buttonClasses,
+  CheckCircle01Icon,
+  InfoCircleIcon,
+  Spinner,
+  XCircle01Icon,
+} from '@conloca/ui';
+import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Toaster as SonnerToaster, type ToasterProps } from 'sonner';
+import { cn } from '../utils/cn.js';
 
 /**
  * Toast primitive surface for `@conloca/cms-spa/toast`.
@@ -16,7 +26,10 @@ import { Toaster as SonnerToaster, type ToasterProps } from 'sonner';
  *   `toast.success(...)`, `toast.error(...)`, etc. directly.
  * - `Toaster` wraps `sonner`'s `Toaster` with cms-spa defaults:
  *     - `position="bottom-right"` — quiet corner that doesn't compete with
- *       a host app's top bar / banner stack.
+ *       a host app's top bar / banner stack. Below 640px it is `top-center`,
+ *       `mobileTopOffset` from the top: at the bottom a phone toast covered
+ *       pinned actions. Below 200px of CSS viewport (a phone at 200% zoom),
+ *       it moves another 2rem down so it clears the first page controls.
  *     - `theme="system"` — Sonner reads `prefers-color-scheme` for its
  *       internal `data-sonner-theme` attribute. cms-spa's manual `.dark`
  *       class drives any Tailwind classes consumers add via `className` /
@@ -28,8 +41,14 @@ import { Toaster as SonnerToaster, type ToasterProps } from 'sonner';
  *       action button that doesn't fit beside it wraps onto its own line.
  *       Sonner keeps the button on the message's line at full width, so a
  *       long label squeezed the message into a column one letter wide that
- *       ran up the whole page. The `!` is needed: utilities sit in a cascade
- *       layer, which loses to Sonner's unlayered rules.
+ *       ran up the whole page. The action is the editor's secondary small
+ *       button. The `!` is needed: utilities sit in a cascade layer, which
+ *       loses to Sonner's unlayered rules.
+ *     - Sonner's colour variables read the role colours, so toasts flip with
+ *       the editor's `.dark`; a failure toast says so in its text, with no fill.
+ *     - The toaster stacks below the dialog backdrop, and an open modal makes
+ *       it `inert`: Base UI leaves `aria-live` regions outside its modal
+ *       reachable, so a toast action could otherwise be focused or clicked.
  *   All props spread last so consumers can override width, z-index,
  *   classNames, toastOptions, etc.
  *
@@ -47,20 +66,92 @@ import { Toaster as SonnerToaster, type ToasterProps } from 'sonner';
 export type { ExternalToast, ToastClassnames, ToasterProps, ToastT } from 'sonner';
 export { toast } from 'sonner';
 
-const TOAST_CLASS_NAMES = {
-  toast: 'flex-wrap!',
-  content: 'basis-48!',
-  actionButton: 'h-auto! min-h-6 max-w-full py-1',
+/** The `@conloca/ui` icons in place of Sonner's own, for every toast type. */
+const TOAST_ICONS: ToasterProps['icons'] = {
+  success: <CheckCircle01Icon size={16} />,
+  info: <InfoCircleIcon size={16} />,
+  warning: <AlertTriangleIcon size={16} />,
+  error: <XCircle01Icon size={16} />,
+  loading: <Spinner decorative />,
 };
 
-export function Toaster(props: ToasterProps) {
+const TOAST_CLASS_NAMES = {
+  toast: 'flex-wrap! text-sm! leading-5! shadow-floating!',
+  content: 'basis-48!',
+  actionButton: cn(
+    buttonClasses({ variant: 'secondary', size: 'sm' }),
+    'h-auto! min-h-[1.75rem] max-w-full whitespace-normal py-1 rounded-[8px]! px-[8px]! text-[0.75rem]! bg-panel! text-foreground! outline-1! outline-solid! outline-line! not-disabled:hover:bg-hover! focus-visible:outline-2! focus-visible:outline-focus!',
+  ),
+};
+
+/** Sonner's colours from the role variables, and the stacking below the dialog backdrop (`z-40`). */
+const TOASTER_CLASS =
+  'z-30! [--normal-bg:var(--conloca-ds-role-overlay)]! [--normal-border:var(--conloca-ds-role-line)]! [--normal-text:var(--conloca-ds-role-foreground)]! [--border-radius:12px]!';
+
+function subscribeToModals(onChange: () => void) {
+  // Dialogs portal into the body, and a few hand-rolled ones render in place: watch for one being added or removed,
+  // skipping edits inside rich-text surfaces, which are most of the mutations and never hold a dialog.
+  const observer = new MutationObserver((records) => {
+    if (records.some((record) => !(record.target instanceof Element && record.target.closest('[contenteditable]')))) {
+      onChange();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
+
+/**
+ * Inert while a modal dialog is open. The observer sets the attribute itself rather than through React state: the
+ * dialogs it reacts to often mount or unmount on a library's timer, and a state update from there is outside any act().
+ */
+function InertUnderModal({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const update = () =>
+      ref.current?.toggleAttribute('inert', document.querySelector('[role="dialog"][aria-modal="true"]') !== null);
+    update();
+    return subscribeToModals(update);
+  }, []);
   return (
-    <SonnerToaster
-      position="bottom-right"
-      theme="system"
-      richColors={false}
-      toastOptions={{ classNames: TOAST_CLASS_NAMES }}
-      {...props}
-    />
+    <div ref={ref} className="contents">
+      {children}
+    </div>
+  );
+}
+
+const PHONE = '(width < 40rem)';
+const ZOOMED_PHONE = '(width < 12.5rem)';
+function subscribeToPhone(onChange: () => void) {
+  const queries = [window.matchMedia(PHONE), window.matchMedia(ZOOMED_PHONE)];
+  for (const query of queries) query.addEventListener('change', onChange);
+  return () => {
+    for (const query of queries) query.removeEventListener('change', onChange);
+  };
+}
+
+export function Toaster({ mobileTopOffset = '0.5rem', ...props }: ToasterProps & { mobileTopOffset?: string }) {
+  const viewport = useSyncExternalStore(
+    subscribeToPhone,
+    () =>
+      window.matchMedia(ZOOMED_PHONE).matches ? 'zoomed-phone' : window.matchMedia(PHONE).matches ? 'phone' : 'wide',
+    () => 'wide',
+  );
+  const phone = viewport !== 'wide';
+  const top = viewport === 'zoomed-phone' ? `calc(${mobileTopOffset} + 2rem)` : mobileTopOffset;
+  return (
+    <InertUnderModal>
+      <SonnerToaster
+        position={phone ? 'top-center' : 'bottom-right'}
+        // Sonner applies `mobileOffset` only below its own 600px; `offset` covers 600–640px.
+        offset={phone ? { top } : undefined}
+        mobileOffset={phone ? { top } : undefined}
+        theme="system"
+        richColors={false}
+        className={TOASTER_CLASS}
+        toastOptions={{ classNames: TOAST_CLASS_NAMES }}
+        icons={TOAST_ICONS}
+        {...props}
+      />
+    </InertUnderModal>
   );
 }

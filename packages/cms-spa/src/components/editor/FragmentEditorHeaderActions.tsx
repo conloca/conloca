@@ -1,7 +1,7 @@
-import { Check } from 'lucide-react';
 import type { SaveState } from '../../types.js';
+import { SaveButton, SaveStatusSlot } from './EditorHeader.js';
 
-/** Save edits persists this fragment; the editor's back arrow owns navigation. */
+/** Save persists this fragment; the editor's back arrow owns navigation. */
 interface FragmentStatusFacts {
   saveState: SaveState;
   isDirty: boolean;
@@ -26,21 +26,6 @@ export function fragmentStatusText({ saveState, isDirty, savedSinceOpen }: Fragm
   return 'No unsaved changes.';
 }
 
-function saveButtonLabel(saveState: SaveState): string {
-  switch (saveState) {
-    case 'saving':
-      return 'Saving…';
-    case 'saved':
-      return 'Saved';
-    case 'error':
-      return 'Retry save';
-    case 'conflict':
-      return 'Conflict';
-    default:
-      return 'Save edits';
-  }
-}
-
 interface FragmentEditorHeaderActionsProps extends Pick<FragmentStatusFacts, 'saveState' | 'isDirty'> {
   /** The host's chrome is the only save affordance. */
   saveHidden: boolean;
@@ -50,28 +35,26 @@ interface FragmentEditorHeaderActionsProps extends Pick<FragmentStatusFacts, 'sa
 /** Id of the status line, so the control can point at the reason it is disabled. */
 export const FRAGMENT_STATUS_ID = 'fragment-editor-status';
 
+/** The page editors' save badge, fed the fragment's own reading of its save state; EditorHeader's `saveStatus`. */
+export function FragmentSaveStatus({ saveState, isDirty }: Pick<FragmentStatusFacts, 'saveState' | 'isDirty'>) {
+  return <SaveStatusSlot saveState={visibleSaveState(saveState, isDirty)} />;
+}
+
+/** The page editors' Save, fed the fragment's own reading of its save state. */
 export function FragmentEditorHeaderActions({
   saveState,
   isDirty,
   saveHidden,
   onSave,
 }: FragmentEditorHeaderActionsProps) {
-  const displayState = visibleSaveState(saveState, isDirty);
-  const saving = displayState === 'saving';
   if (saveHidden) return null;
   return (
-    <button
-      type="button"
-      onClick={onSave}
-      // An in-flight save or a clean buffer has no new write to submit.
-      disabled={saving || !isDirty}
-      aria-describedby={FRAGMENT_STATUS_ID}
-      title="Save your changes to this fragment."
-      className="px-3 py-1.5 text-sm bg-accent text-accent-foreground rounded hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1"
-      data-testid="fragment-editor-save"
-    >
-      {displayState === 'saved' && <Check aria-hidden className="h-4 w-4" />}
-      {saveButtonLabel(displayState)}
-    </button>
+    <SaveButton
+      saveState={visibleSaveState(saveState, isDirty)}
+      isDirty={isDirty}
+      onSave={onSave}
+      describedBy={FRAGMENT_STATUS_ID}
+      testId="fragment-editor-save"
+    />
   );
 }

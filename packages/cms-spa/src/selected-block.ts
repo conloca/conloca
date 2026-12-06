@@ -41,6 +41,12 @@ export interface SelectedBlock {
    * the right mdast shape — string literal, JSX shorthand, or
    * expression. */
   onPropChange: (name: string, value: JsonValue | null | undefined) => void;
+  /** The author left this field (Enter or a real blur) after typing in it, or the window lost focus with typed text in
+   * it: write the value and anything derived from it in one step. Calls from one visit to the field get the same
+   * `visit`, a new symbol each visit; the window losing focus does not end the visit, so what a call derived may be made
+   * again from the value a later call of the same visit hands over. Without it, the panel writes the value through
+   * `onPropChange`. */
+  onFieldLeft?: (name: string, value: JsonValue | null | undefined, visit: symbol) => void;
   /** Remove the block from the document. */
   onRemove: () => void;
 }
@@ -50,8 +56,8 @@ interface SharedState {
   subscribers: Set<(next: SelectedBlock | null) => void>;
   /** Optional: state made by an older copy of this module has none. */
   drafts?: Set<() => void>;
-  /** Co-editing bindings open now (see `markLiveEditing`); optional as `drafts` is. */
-  live?: number;
+  /** The document of each co-editing binding open now (see `markLiveEditing`); optional as `drafts` is. */
+  liveIn?: Document[];
 }
 
 declare global {
@@ -156,12 +162,21 @@ export function commitDrafts(): void {
  */
 export function markLiveEditing(): () => void {
   const state = getState();
-  state.live = (state.live ?? 0) + 1;
+  state.liveIn = [...openDocuments(state.liveIn), document];
   return () => {
-    state.live = (state.live ?? 1) - 1;
+    const at = state.liveIn?.indexOf(document) ?? -1;
+    if (at >= 0) state.liveIn?.splice(at, 1);
   };
 }
 
 export function isLiveEditing(): boolean {
-  return (getState().live ?? 0) > 0;
+  return openDocuments(getState().liveIn).length > 0;
+}
+
+/**
+ * The registry can sit on the parent window, which outlives a frame dropped with its editor still open: that editor's
+ * binding never releases, and must not leave every later editor in the parent writing its fields as they are typed.
+ */
+function openDocuments(documents: Document[] = []): Document[] {
+  return documents.filter((doc) => doc.defaultView !== null);
 }

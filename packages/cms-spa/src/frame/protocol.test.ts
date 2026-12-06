@@ -71,6 +71,14 @@ describe('the draft tools', () => {
   });
 });
 
+describe('the host chrome', () => {
+  test('reads hostChrome from init and ignores it when absent', () => {
+    expect(readControlMessage({ ...BASE_INIT, hostChrome: true })).toMatchObject({ kind: 'init', hostChrome: true });
+    expect(readControlMessage(BASE_INIT)).not.toHaveProperty('hostChrome');
+    expect(readControlMessage({ ...BASE_INIT, hostChrome: 'yes' })).not.toHaveProperty('hostChrome');
+  });
+});
+
 describe('the editor frame contract', () => {
   test('the page speaks a protocol inside the parent range', () => {
     expect(EDITOR_HOST_PROTOCOL).toBe(1);

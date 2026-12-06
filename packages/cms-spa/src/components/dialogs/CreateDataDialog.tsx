@@ -1,70 +1,81 @@
 import { useState } from 'react';
 import { dataEditableFields } from '../../content-form-fields.js';
+import * as Dialog from '../dialog.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
-import { Button, Select } from '../ui/index.js';
+import { Banner, Button, Select } from '../ui/index.js';
 
 interface CreateDataDialogProps {
   collections: string[];
   isPending: boolean;
   onClose: () => void;
-  onCreate: (collection: string, values: Record<string, unknown>) => void;
+  /** Rejects with why the entry cannot be created, which the dialog shows. */
+  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- SchemaForm's values: its fields' values, validated by the form.
+  onCreate: (collection: string, values: Record<string, unknown>) => Promise<void>;
 }
 
 export function CreateDataDialog({ collections, isPending, onClose, onCreate }: CreateDataDialogProps) {
   const [selectedCollection, setSelectedCollection] = useState(collections[0] || '');
   const [formValues, setFormValues] = useState<Record<string, unknown>>({ title: '' });
+  const [failure, setFailure] = useState<string | null>(null);
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     const title = ((formValues.title as string) || '').trim();
     if (!title || !selectedCollection) return;
-    onCreate(selectedCollection, formValues);
+    setFailure(null);
+    try {
+      await onCreate(selectedCollection, formValues);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'Failed to create data entry. Please try again.');
+    }
   };
 
   const isValid = ((formValues.title as string) || '').trim() && selectedCollection;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-      role="dialog"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') onClose();
-      }}
-    >
-      <div className="bg-overlay rounded-lg p-6 w-full max-w-md" data-testid="create-data-dialog">
-        <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-4">Create New Data Entry</h2>
-        <div className="mb-4">
-          <label htmlFor="data-collection" className="block text-sm font-medium mb-2 text-grey-01 dark:text-grey-12">
-            Collection
-          </label>
-          <Select
-            id="data-collection"
-            value={selectedCollection}
-            onChange={(e) => setSelectedCollection(e.target.value)}
-          >
-            {collections.map((col) => (
-              <option key={col} value={col}>
-                {col}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div className="mb-4">
+    // The read of the collection's names shows its failure here, so the dialog stays until it answers.
+    <Dialog.Root open onOpenChange={(open) => open || isPending || onClose()}>
+      <Dialog.Content size="sm" data-testid="create-data-dialog">
+        <Dialog.Header title="Create New Data Entry" closeDisabled={isPending} />
+        <Dialog.Body className="flex flex-col gap-4">
+          {/* A plain label: e2e drives the select by its `#data-collection` id, which Field would replace. */}
+          <div className="flex flex-col gap-[6px]">
+            <label htmlFor="data-collection" className="text-sm leading-5 font-medium text-foreground">
+              Collection
+            </label>
+            <Select
+              id="data-collection"
+              value={selectedCollection}
+              onChange={(e) => setSelectedCollection(e.target.value)}
+            >
+              {collections.map((col) => (
+                <option key={col} value={col}>
+                  {col}
+                </option>
+              ))}
+            </Select>
+          </div>
           <SchemaForm fields={dataEditableFields} values={formValues} onChange={setFormValues} />
-        </div>
-        <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={onClose}>
+          {failure && (
+            <Banner variant="danger" layout="inline">
+              {failure}
+            </Banner>
+          )}
+        </Dialog.Body>
+        <Dialog.Footer>
+          <Button variant="ghost" onClick={onClose} disabled={isPending}>
             Cancel
           </Button>
           <Button
             variant="primary"
-            onClick={handleCreate}
+            onClick={() => void handleCreate()}
             disabled={!isValid || isPending}
+            focusableWhenDisabled={isPending}
             data-testid="create-data-submit"
           >
             {isPending ? 'Creating...' : 'Create'}
           </Button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

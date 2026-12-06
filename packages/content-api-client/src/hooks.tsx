@@ -819,16 +819,17 @@ export function useBulkDeleteAssets() {
   return useMutation({
     mutationFn: async (paths: string[]) => {
       let successCount = 0;
-      let failCount = 0;
+      // The paths that could not be deleted, so the caller can name them.
+      const failed: string[] = [];
       for (const path of paths) {
         try {
           await client.deleteAsset(path);
           successCount++;
         } catch {
-          failCount++;
+          failed.push(path);
         }
       }
-      return { successCount, failCount };
+      return { successCount, failCount: failed.length, failed };
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.assets() });

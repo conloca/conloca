@@ -38,9 +38,9 @@ export const ChooseAndCopy: Story = {
     const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'));
     const pricing = dialog.getByRole('checkbox', { name: '/pricing' });
     await expect(pricing).not.toBeChecked();
-    await expect(dialog.getByRole('button', { name: 'Copy prompt' })).toBeDisabled();
+    await expect(dialog.queryByRole('button', { name: 'Copy prompt' })).toBeNull();
     await userEvent.click(pricing);
     await userEvent.click(dialog.getByRole('button', { name: 'Copy prompt' }));
-    await expect(await dialog.findByText('Copied. Paste it into your coding agent.')).toBeVisible();
+    await expect(await dialog.findByRole('button', { name: 'Copied' })).toBeVisible();
   },
 };

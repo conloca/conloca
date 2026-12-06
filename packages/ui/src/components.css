@@ -1,0 +1,2 @@
+/* Makes every Tailwind build that imports this file draw the components' classes. */
+@source "./components";

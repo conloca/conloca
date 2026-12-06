@@ -1,7 +1,5 @@
 import type { FieldConflict } from '@conloca/content-api';
-import * as Dialog from '@radix-ui/react-dialog';
 import cn from 'clsx';
-import { X } from 'lucide-react';
 import type React from 'react';
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type -- Form state intentionally mirrors SchemaForm/HintForm's validated Record<string, unknown> contract until schema parsing materializes PageMetadata. */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -17,9 +15,10 @@ import {
   toDatetimeLocalValue,
   unflattenFromHints,
 } from '../../utils/pageMetadata.js';
+import * as Dialog from '../dialog.js';
 import { HintForm } from '../forms/HintForm.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
-import { Button, FieldError, IconButton, Input } from '../ui/index.js';
+import { Banner, Button, Field, Input } from '../ui/index.js';
 
 type Assert<T extends true> = T;
 type DialogCoreField = 'title' | keyof typeof pathnameOnlyFields | keyof typeof seoPublishingFields;
@@ -113,41 +112,30 @@ export function PageMetadataDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" />
-        <Dialog.Content
-          className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 bg-overlay rounded-lg shadow-lg p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto"
-          onOpenAutoFocus={(event) => {
-            if (focusField === undefined) return;
-            if (focusSettingField(formRef.current, focusField)) {
-              event.preventDefault();
-              return;
-            }
-            console.warn(`This page's settings have no "${focusField}" field; Page settings opened at the top.`);
-          }}
-        >
-          <div className="flex items-center justify-between mb-4">
-            <Dialog.Title className="text-lg font-semibold">{headerLabel}</Dialog.Title>
-            <Dialog.Close asChild>
-              <IconButton icon={X} ariaLabel="Close" variant="ghost" />
-            </Dialog.Close>
-          </div>
-
-          {/* Dialog.Content mounts the form on every open, so each open starts from the page's saved
+      <Dialog.Content
+        size="lg"
+        initialFocus={() => {
+          if (focusField === undefined) return true;
+          if (focusSettingField(formRef.current, focusField)) return false;
+          console.warn(`This page's settings have no "${focusField}" field; Page settings opened at the top.`);
+          return true;
+        }}
+      >
+        <Dialog.Header title={headerLabel} />
+        {/* Dialog.Content mounts the form on every open, so each open starts from the page's saved
               settings and closing without saving discards the edits. */}
-          <PageMetadataForm
-            formRef={formRef}
-            page={page}
-            etag={etag}
-            live={live}
-            descriptor={descriptor}
-            onSave={onSave}
-            onSaved={() => onOpenChange?.(false)}
-            pathnameNote={pathnameNote}
-            publishDateNote={publishDateNote ?? hostNote ?? undefined}
-          />
-        </Dialog.Content>
-      </Dialog.Portal>
+        <PageMetadataForm
+          formRef={formRef}
+          page={page}
+          etag={etag}
+          live={live}
+          descriptor={descriptor}
+          onSave={onSave}
+          onSaved={() => onOpenChange?.(false)}
+          pathnameNote={pathnameNote}
+          publishDateNote={publishDateNote ?? hostNote ?? undefined}
+        />
+      </Dialog.Content>
     </Dialog.Root>
   );
 }
@@ -321,104 +309,101 @@ function PageMetadataForm({
     if (mounted.current && revision.current === submittedRevision) onSaved();
   };
 
-  const titleId = useId();
-  const titleErrorId = `${titleId}-error`;
   const publishDateNoteId = useId();
   // Named only while shown, so the date fields never point at an element that is not there.
   const datesDescribedBy = mode !== 'none' && publishDateNote ? publishDateNoteId : undefined;
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit}>
-      {/* Live, no edits while a save is out: the form would hold values the next save sends from a version that is gone. */}
-      <fieldset disabled={live && saving}>
-        {/* Rendered here rather than by SchemaForm so the field can point at its error. */}
-        {mode === 'full' && (
-          <div data-field-name="title">
-            <label htmlFor={titleId} className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
-              Title
-              <span className="text-red-04 dark:text-red-08 ml-1">*</span>
-            </label>
-            <Input
-              id={titleId}
-              type="text"
-              value={typeof coreValues.title === 'string' ? coreValues.title : ''}
-              onChange={(e) => changeCoreValues({ ...coreValues, title: e.target.value || undefined })}
-              aria-invalid={titleMissing}
-              aria-describedby={titleMissing ? titleErrorId : undefined}
-            />
-            <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">Page title for SEO and browser tab</p>
-            {titleMissing && (
-              <FieldError id={titleErrorId} className="mt-1">
-                Enter a page title before saving.
-              </FieldError>
-            )}
-          </div>
-        )}
-        <fieldset disabled={pathnameNote !== undefined} className={cn({ 'mt-6': mode === 'full' })}>
-          <SchemaForm fields={pathnameOnlyFields} values={coreValues} onChange={changeCoreValues} />
-          {pathnameNote && <p className="mt-1 text-sm text-grey-04 dark:text-grey-07">{pathnameNote}</p>}
-        </fieldset>
+    <form ref={formRef} onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+      <Dialog.Body>
+        {/* Live, no edits while a save is out: the form would hold values the next save sends from a version that is gone. */}
+        <fieldset disabled={live && saving}>
+          {/* Rendered here rather than by SchemaForm so the field can point at its error. */}
+          {mode === 'full' && (
+            <div data-field-name="title">
+              <Field
+                label={
+                  <>
+                    Title<span className="ml-1 text-danger">*</span>
+                  </>
+                }
+                error={titleMissing && 'Enter a page title before saving.'}
+              >
+                <Input
+                  type="text"
+                  value={typeof coreValues.title === 'string' ? coreValues.title : ''}
+                  onChange={(e) => changeCoreValues({ ...coreValues, title: e.target.value || undefined })}
+                />
+              </Field>
+            </div>
+          )}
+          <fieldset disabled={pathnameNote !== undefined} className={cn({ 'mt-6': mode === 'full' })}>
+            <SchemaForm fields={pathnameOnlyFields} values={coreValues} onChange={changeCoreValues} />
+            {pathnameNote && <p className="mt-1 text-sm text-muted">{pathnameNote}</p>}
+          </fieldset>
 
-        {descriptor &&
-          (descriptor.ui ? (
-            <HintForm
-              className="mt-6"
-              hints={descriptor.ui}
-              groups={descriptor.groups}
-              values={customValues}
-              onChange={changeCustomValues}
-            />
-          ) : (
+          {descriptor &&
+            (descriptor.ui ? (
+              <HintForm
+                className="mt-6"
+                hints={descriptor.ui}
+                groups={descriptor.groups}
+                values={customValues}
+                onChange={changeCustomValues}
+                disabled={live && saving}
+              />
+            ) : (
+              <SchemaForm
+                className="mt-6"
+                schema={descriptor.schema}
+                values={customValues}
+                onChange={changeCustomValues}
+              />
+            ))}
+
+          {mode === 'full' && (
             <SchemaForm
               className="mt-6"
-              schema={descriptor.schema}
-              values={customValues}
-              onChange={changeCustomValues}
+              fields={seoPublishingFields}
+              values={coreValues}
+              onChange={changeCoreValues}
+              datesDescribedBy={datesDescribedBy}
             />
-          ))}
+          )}
+          {mode === 'minimal' && (
+            <SchemaForm
+              className="mt-6"
+              fields={publishWindowFields}
+              values={coreValues}
+              onChange={changeCoreValues}
+              datesDescribedBy={datesDescribedBy}
+            />
+          )}
+          {datesDescribedBy && (
+            <p id={datesDescribedBy} className="mt-1 text-sm text-muted">
+              {publishDateNote}
+            </p>
+          )}
+        </fieldset>
 
-        {mode === 'full' && (
-          <SchemaForm
-            className="mt-6"
-            fields={seoPublishingFields}
-            values={coreValues}
-            onChange={changeCoreValues}
-            datesDescribedBy={datesDescribedBy}
-          />
-        )}
-        {mode === 'minimal' && (
-          <SchemaForm
-            className="mt-6"
-            fields={publishWindowFields}
-            values={coreValues}
-            onChange={changeCoreValues}
-            datesDescribedBy={datesDescribedBy}
-          />
-        )}
-        {datesDescribedBy && (
-          <p id={datesDescribedBy} className="mt-1 text-sm text-grey-04 dark:text-grey-07">
-            {publishDateNote}
+        {titleMissing && mode !== 'full' && (
+          <p role="alert" className="mt-6 text-sm text-danger">
+            Enter a page title before saving.
           </p>
         )}
-      </fieldset>
+        {saveError && (
+          <Banner variant="danger" layout="inline" className="mt-6">
+            {saveError}
+          </Banner>
+        )}
+      </Dialog.Body>
 
-      {titleMissing && mode !== 'full' && <FieldError className="mt-6">Enter a page title before saving.</FieldError>}
-      {saveError && (
-        <p role="alert" className="mt-6 text-sm text-red-04 dark:text-red-08">
-          {saveError}
-        </p>
-      )}
-
-      <div className="flex gap-2 pt-6">
-        <Button type="submit" variant="primary" className="flex-1" disabled={saving || titleMissing}>
+      <Dialog.Footer>
+        <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+        <Button type="submit" variant="primary" disabled={saving || titleMissing} focusableWhenDisabled={saving}>
           {saving ? 'Saving…' : 'Save'}
         </Button>
-        <Dialog.Close asChild>
-          <Button variant="outline" className="flex-1">
-            Cancel
-          </Button>
-        </Dialog.Close>
-      </div>
+      </Dialog.Footer>
     </form>
   );
 }

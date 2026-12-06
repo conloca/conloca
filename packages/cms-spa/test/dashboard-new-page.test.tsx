@@ -1,9 +1,9 @@
 /// <reference lib="dom" />
 /**
- * The Dashboard's New Page button.
+ * The Dashboard's New page button.
  *
  * It used to be a link to the Pages list, so an author who clicked it landed on a list and had to
- * click the list's own New Page button. It now opens the same create-page dialog in place.
+ * click the list's own New page button. It now opens the same create-page dialog in place.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -32,11 +32,13 @@ function renderDashboardWithRoutes() {
   );
 }
 
-describe('Dashboard New Page button', () => {
+describe('Dashboard New page button', () => {
   test('opens the create-page dialog and stays on the Dashboard', async () => {
     renderDashboardWithRoutes();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New Page' }));
+    // The header's New page leaves once the empty site loads; click the empty state's, which stays.
+    await screen.findByRole('heading', { name: 'No pages yet' });
+    fireEvent.click(screen.getByRole('button', { name: 'New page' }));
 
     expect(await screen.findByTestId('page-title-input')).toBeDefined();
     expect(screen.getByTestId('dashboard-title')).toBeDefined();
@@ -46,7 +48,8 @@ describe('Dashboard New Page button', () => {
   test('creates the page from the dialog and opens its editor', async () => {
     renderDashboardWithRoutes();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New Page' }));
+    await screen.findByRole('heading', { name: 'No pages yet' });
+    fireEvent.click(screen.getByRole('button', { name: 'New page' }));
     fireEvent.change(await screen.findByTestId('page-title-input'), { target: { value: 'Team' } });
     // Create waits for the path check; a short error keeps each poll cheap.
     await waitFor(() => {

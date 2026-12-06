@@ -331,14 +331,10 @@ class DescriptorBuilder {
       hasChildren: true, // default — most components accept a body slot.
       props,
       import: { from: this.source, ...(this.defaultExport ? { default: true } : {}) },
-      // Default `insert` metadata so the toolbar's "Insert component"
-      // dropdown surfaces every auto-discovered component. Without
-      // this, the toolbar's filter (`if (!d.insert) return false`)
-      // hides the entry and users have no way to add the block from
-      // the UI — only typed-out JSX would work. Hosts can still
-      // override label/category via sidecar `cmsConfig` on the
-      // component file (when that lands), but the sensible default
-      // is the component's own name in a single "Components" bucket.
+      // Default `insert` metadata: the editor's Insert and `/` menus
+      // show an auto-discovered component under its own name, in
+      // one "Components" group. Hosts change the label and category
+      // in the overrides folder (`src/cms-overrides` by default).
       insert: { label: this.name, category: 'Components' },
       ...(Object.keys(requiredAttributes).length > 0 ? { defaults: { attributes: requiredAttributes } } : {}),
     };

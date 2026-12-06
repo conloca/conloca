@@ -1,6 +1,7 @@
 import type { FieldConflict } from '@conloca/content-api';
 import type { Config } from '@puckeditor/core';
 import { cn } from '../../utils/cn.js';
+import { decisionCount } from '../notices/frame-notices.js';
 import { resolveConflictLabel } from './conflict-label.js';
 import { type ConflictChoice, FieldConflictPicker } from './FieldConflictPicker.js';
 
@@ -14,9 +15,11 @@ export interface FieldConflictListProps<C extends FieldConflict = FieldConflict>
   age?: (conflict: C) => string | undefined;
   /** The anchor whose choice is being sent; only that picker waits. */
   pendingAnchor?: string;
-  /** Anchors whose block was removed: their pickers offer only `Keep mine`. */
+  /** Anchors whose block was removed: their pickers offer only `Yours`. */
   goneAnchors?: ReadonlySet<string>;
   onPick: (anchor: string, choice: ConflictChoice) => void;
+  /** Off where the host already shows and announces the count (a notice's Review button). */
+  showCount?: boolean;
 }
 
 /** Every field on a page waiting for a decision, with a count screen readers announce as it changes. */
@@ -30,13 +33,15 @@ export function FieldConflictList<C extends FieldConflict>({
   pendingAnchor,
   goneAnchors,
   onPick,
+  showCount = true,
 }: FieldConflictListProps<C>) {
-  const count = conflicts.length;
   return (
     <section className={cn('flex flex-col gap-3')}>
-      <p role="status" className={cn('text-sm font-medium')}>
-        {count === 1 ? '1 field needs a decision' : `${count} fields need a decision`}
-      </p>
+      {showCount ? (
+        <p role="status" className={cn('text-sm font-medium')}>
+          {decisionCount(conflicts.length)}
+        </p>
+      ) : null}
       {conflicts.map((conflict) => {
         const by = theirsBy?.(conflict);
         const ago = age?.(conflict);

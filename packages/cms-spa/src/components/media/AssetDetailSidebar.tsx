@@ -1,5 +1,13 @@
 import { APIClientError, ErrorCodes, formatFileSize } from '@conloca/content-api-client';
-import { FolderInput, Loader2, Trash2, X } from 'lucide-react';
+import {
+  DialogRoot,
+  FolderDownloadIcon,
+  SheetContent,
+  Skeleton,
+  SkeletonGroup,
+  Trash01Icon,
+  X01Icon,
+} from '@conloca/ui';
 import { useMemo, useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
 import { useAssetUsage, useDeleteAsset, useMoveAssets, useUpdateAssetMetadata } from '../../hooks/index.js';
@@ -185,205 +193,208 @@ export function AssetDetailSidebar({
 
   const dimensions = asset.width && asset.height ? `${asset.width} x ${asset.height}` : null;
 
-  return (
+  const panel = (
     <>
-      <button
-        type="button"
-        aria-label="Close detail panel"
-        onClick={onClose}
-        className="md:hidden fixed inset-0 bg-black/50 backdrop-blur-sm z-30"
-      />
-      <div className="fixed inset-y-0 right-0 z-40 w-full max-w-sm shadow-2xl md:static md:max-w-none md:w-80 md:z-auto md:shadow-none border-l border-line bg-white dark:bg-grey-02 flex flex-col h-full overflow-hidden">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-line">
-          <div className="flex-1 min-w-0 flex flex-col gap-1">
-            <h3 className="font-semibold text-grey-01 dark:text-grey-12 truncate" title={asset.filename}>
-              {asset.filename}
-            </h3>
-            {/* Scope pill — `md` variant here (vs `sm` on AssetCard
-                corners). Sits below the filename so the branch
-                context is visible at a glance without competing
-                with the asset name itself. Renders nothing when no
-                host bridge is installed. */}
-            {scope ? <AssetScopePill scope={scope} size="md" /> : null}
-            {/* Issue badge — `md` paints the host's full reason /
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-line">
+        {/* items-start: each badge as wide as its words, not the panel */}
+        <div className="flex-1 min-w-0 flex flex-col items-start gap-1">
+          <h3 className="max-w-full font-semibold text-grey-01 dark:text-grey-12 truncate" title={asset.filename}>
+            {asset.filename}
+          </h3>
+          {/* Scope pill below the filename, so the branch context is visible at a glance without competing with the
+                asset name. Renders nothing when no host bridge is installed. */}
+          {scope ? <AssetScopePill scope={scope} /> : null}
+          {/* Issue badge — `md` paints the host's full reason /
                 oversized delta so the sidebar explains itself
                 without forcing the user back to a separate diagnostics
                 surface. Stacks beneath the scope pill. */}
-            {issue ? <MediaIssueBadge issue={issue} size="md" /> : null}
-          </div>
-          <IconButton icon={X} ariaLabel="Close" title="Close" onClick={onClose} variant="ghost" />
+          {issue ? <MediaIssueBadge issue={issue} size="md" /> : null}
+        </div>
+        <IconButton tooltipSide="bottom" icon={X01Icon} label="Close" onClick={onClose} variant="ghost" size="sm" />
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        {/* Thumbnail preview */}
+        <div className="aspect-square bg-subtle flex items-center justify-center overflow-hidden border-b border-line">
+          {src ? (
+            // A vector has no pixels to blur, so it scales up to the box; a photo stops at its own size.
+            <img
+              src={src}
+              alt={asset.alt || asset.originalName}
+              className={
+                asset.mimeType === 'image/svg+xml'
+                  ? 'h-full w-full object-contain'
+                  : 'max-w-full max-h-full object-contain'
+              }
+            />
+          ) : null}
         </div>
 
-        <div className="flex-1 overflow-y-auto">
-          {/* Thumbnail preview */}
-          <div className="aspect-square bg-subtle flex items-center justify-center overflow-hidden border-b border-line">
-            {src ? (
-              <img src={src} alt={asset.alt || asset.originalName} className="max-w-full max-h-full object-contain" />
-            ) : null}
+        {/* File info (read-only) */}
+        <div className="p-4 space-y-3 border-b border-line">
+          <div>
+            <dt className="font-mono text-xs leading-4 uppercase text-muted">Filename</dt>
+            <dd className="text-sm leading-5 text-foreground break-all">{asset.filename}</dd>
           </div>
-
-          {/* File info (read-only) */}
-          <div className="p-4 space-y-3 border-b border-line">
-            <div>
-              <dt className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide">Filename</dt>
-              <dd className="text-sm text-grey-01 dark:text-grey-12 break-all">{asset.filename}</dd>
+          {(asset.size > 0 || dimensions) && (
+            <div className="grid grid-cols-2 gap-3">
+              {asset.size > 0 && (
+                <div>
+                  <dt className="font-mono text-xs leading-4 uppercase text-muted">Size</dt>
+                  <dd className="text-sm leading-5 text-foreground">{formatFileSize(asset.size)}</dd>
+                </div>
+              )}
+              {dimensions && (
+                <div>
+                  <dt className="font-mono text-xs leading-4 uppercase text-muted">Dimensions</dt>
+                  <dd className="text-sm leading-5 text-foreground">{dimensions}</dd>
+                </div>
+              )}
             </div>
-            {(asset.size > 0 || dimensions) && (
-              <div className="grid grid-cols-2 gap-3">
-                {asset.size > 0 && (
-                  <div>
-                    <dt className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide">Size</dt>
-                    <dd className="text-sm text-grey-01 dark:text-grey-12">{formatFileSize(asset.size)}</dd>
-                  </div>
-                )}
-                {dimensions && (
-                  <div>
-                    <dt className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide">Dimensions</dt>
-                    <dd className="text-sm text-grey-01 dark:text-grey-12">{dimensions}</dd>
-                  </div>
-                )}
-              </div>
-            )}
-            {asset.uploadedAt && (
-              <div>
-                <dt className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide">Uploaded</dt>
-                <dd className="text-sm text-grey-01 dark:text-grey-12">{formatDate(asset.uploadedAt)}</dd>
-              </div>
-            )}
-            {asset.mimeType && (
-              <div>
-                <dt className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide">Type</dt>
-                <dd className="text-sm text-grey-01 dark:text-grey-12">{asset.mimeType}</dd>
-              </div>
-            )}
-          </div>
-
-          {/* Editable fields */}
-          <div className="p-4 space-y-4 border-b border-line">
+          )}
+          {asset.uploadedAt && (
             <div>
-              <label
-                htmlFor="alt-text"
-                className="block text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide mb-1"
-              >
-                Alt Text
-              </label>
-              <Input
-                size="sm"
-                id="alt-text"
-                type="text"
-                value={altText}
-                onChange={(e) => setAltText(e.target.value)}
-                onBlur={handleAltBlur}
-                placeholder="Describe this image for accessibility"
-              />
+              <dt className="font-mono text-xs leading-4 uppercase text-muted">Uploaded</dt>
+              <dd className="text-sm leading-5 text-foreground">{formatDate(asset.uploadedAt)}</dd>
             </div>
+          )}
+          {asset.mimeType && (
             <div>
-              <label
-                htmlFor="tags"
-                className="block text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide mb-1"
-              >
-                Tags
-              </label>
-              <Input
-                size="sm"
-                id="tags"
-                type="text"
-                value={tagsInput}
-                onChange={(e) => setTagsInput(e.target.value)}
-                onBlur={handleTagsBlur}
-                placeholder="Comma-separated tags"
-              />
-              <p className="mt-1 text-xs text-grey-04 dark:text-grey-07">Separate tags with commas</p>
+              <dt className="font-mono text-xs leading-4 uppercase text-muted">Type</dt>
+              <dd className="text-sm leading-5 text-foreground">{asset.mimeType}</dd>
             </div>
-            {changedNotice && (
-              <p role="alert" className="text-xs text-red-04 dark:text-red-08">
-                {CHANGED_MEANWHILE}
-              </p>
-            )}
-          </div>
+          )}
+        </div>
 
-          {/* Usage section */}
-          <div className="p-4 border-b border-line">
-            <h4 className="text-xs text-grey-04 dark:text-grey-07 uppercase tracking-wide mb-2">Used In</h4>
-            {isLoadingUsage ? (
-              <div className="flex items-center gap-2 text-grey-04 dark:text-grey-07 text-sm">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Loading usage...</span>
+        {/* Editable fields */}
+        <div className="p-4 space-y-4 border-b border-line">
+          <div>
+            <label htmlFor="alt-text" className="block font-mono text-xs leading-4 uppercase text-muted mb-1">
+              Alt Text
+            </label>
+            <Input
+              size="sm"
+              id="alt-text"
+              type="text"
+              value={altText}
+              onChange={(e) => setAltText(e.target.value)}
+              onBlur={handleAltBlur}
+              placeholder="Describe this image for accessibility"
+            />
+          </div>
+          <div>
+            <label htmlFor="tags" className="block font-mono text-xs leading-4 uppercase text-muted mb-1">
+              Tags
+            </label>
+            <Input
+              size="sm"
+              id="tags"
+              type="text"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              onBlur={handleTagsBlur}
+              placeholder="Comma-separated tags"
+            />
+            <p className="mt-1 text-xs text-grey-04 dark:text-grey-07">Separate tags with commas</p>
+          </div>
+          {changedNotice && (
+            <p role="alert" className="text-xs text-danger">
+              {CHANGED_MEANWHILE}
+            </p>
+          )}
+        </div>
+
+        {/* Usage section */}
+        <div className="p-4 border-b border-line">
+          <h4 className="font-mono text-xs leading-4 uppercase text-muted mb-2">Used In</h4>
+          {isLoadingUsage ? (
+            <SkeletonGroup label="Loading usage" className="flex flex-col gap-2">
+              {[0, 1, 2].map((line) => (
+                <Skeleton key={line} />
+              ))}
+            </SkeletonGroup>
+          ) : usageData && usageData.length > 0 ? (
+            <ul className="space-y-1">
+              {usageData.map((usage) => (
+                <li key={`${usage.page}-${usage.field}`} className="text-sm text-grey-01 dark:text-grey-12">
+                  <span className="font-medium">{usage.page}</span>
+                  <span className="text-grey-04 dark:text-grey-07"> - {usage.field}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-grey-04 dark:text-grey-07">Not used in any pages</p>
+          )}
+        </div>
+
+        {/* Move section */}
+        <div className="p-4 border-b border-line">
+          <button
+            type="button"
+            onClick={() => setShowMoveDialog(true)}
+            className="flex items-center gap-2 px-3 py-2 text-grey-04 dark:text-grey-07 hover:text-grey-01 dark:hover:text-grey-12 text-sm transition-colors"
+          >
+            <FolderDownloadIcon className="w-4 h-4" />
+            <span>Move to Folder</span>
+          </button>
+        </div>
+
+        {/* Delete section */}
+        <div className="p-4">
+          {confirmDelete ? (
+            <div className="space-y-2" data-testid="asset-delete-confirm">
+              <p className="text-sm text-danger">Delete this asset permanently?</p>
+              <AssetUsageList paths={[path]} onSettled={setUsageSettled} />
+              <div className="flex gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={handleDelete}
+                  disabled={deleteAsset.isPending || !usageSettled}
+                  className="flex-1"
+                >
+                  {deleteAsset.isPending ? 'Deleting...' : 'Yes, Delete'}
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => setConfirmDelete(false)} className="flex-1">
+                  Cancel
+                </Button>
               </div>
-            ) : usageData && usageData.length > 0 ? (
-              <ul className="space-y-1">
-                {usageData.map((usage) => (
-                  <li key={`${usage.page}-${usage.field}`} className="text-sm text-grey-01 dark:text-grey-12">
-                    <span className="font-medium">{usage.page}</span>
-                    <span className="text-grey-04 dark:text-grey-07"> - {usage.field}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-grey-04 dark:text-grey-07">Not used in any pages</p>
-            )}
-          </div>
-
-          {/* Move section */}
-          <div className="p-4 border-b border-line">
+            </div>
+          ) : (
             <button
               type="button"
-              onClick={() => setShowMoveDialog(true)}
-              className="flex items-center gap-2 px-3 py-2 text-grey-04 dark:text-grey-07 hover:text-grey-01 dark:hover:text-grey-12 text-sm transition-colors"
+              onClick={handleDelete}
+              className="flex items-center gap-2 px-3 py-2 text-danger hover:text-red-03 dark:hover:text-red-09 text-sm transition-colors"
             >
-              <FolderInput className="w-4 h-4" />
-              <span>Move to Folder</span>
+              <Trash01Icon className="w-4 h-4" />
+              <span>Delete Asset</span>
             </button>
-          </div>
-
-          {/* Delete section */}
-          <div className="p-4">
-            {confirmDelete ? (
-              <div className="space-y-2" data-testid="asset-delete-confirm">
-                <p className="text-sm text-red-04 dark:text-red-08">Delete this asset permanently?</p>
-                <AssetUsageList paths={[path]} onSettled={setUsageSettled} />
-                <div className="flex gap-2">
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onClick={handleDelete}
-                    disabled={deleteAsset.isPending || !usageSettled}
-                    className="flex-1"
-                  >
-                    {deleteAsset.isPending ? 'Deleting...' : 'Yes, Delete'}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)} className="flex-1">
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleDelete}
-                className="flex items-center gap-2 px-3 py-2 text-red-04 dark:text-red-08 hover:text-red-03 dark:hover:text-red-09 text-sm transition-colors"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete Asset</span>
-              </button>
-            )}
-          </div>
+          )}
         </div>
-
-        {/* Move folder dialog */}
-        <MoveFolderDialog
-          isOpen={showMoveDialog}
-          assetCount={1}
-          currentFolder={assetFolder}
-          onMove={handleMove}
-          onCancel={() => setShowMoveDialog(false)}
-          isMoving={moveAssets.isPending}
-          confirmDisabled={!usageSettled}
-        >
-          <AssetUsageList paths={[path]} onSettled={setUsageSettled} />
-        </MoveFolderDialog>
       </div>
+
+      {/* Move folder dialog */}
+      <MoveFolderDialog
+        isOpen={showMoveDialog}
+        assetCount={1}
+        currentFolder={assetFolder}
+        onMove={handleMove}
+        onCancel={() => setShowMoveDialog(false)}
+        isMoving={moveAssets.isPending}
+        confirmDisabled={!usageSettled}
+      >
+        <AssetUsageList paths={[path]} onSettled={setUsageSettled} />
+      </MoveFolderDialog>
     </>
+  );
+
+  return (
+    // Over the grid at every width, so the grid keeps its columns; full screen on a phone.
+    <DialogRoot open onOpenChange={(open) => open || onClose()}>
+      <SheetContent side="right" className="overflow-hidden max-md:w-full" aria-label={asset.filename}>
+        {panel}
+      </SheetContent>
+    </DialogRoot>
   );
 }

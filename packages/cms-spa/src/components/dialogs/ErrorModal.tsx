@@ -1,6 +1,5 @@
-import { AlertTriangle, X } from 'lucide-react';
-import { useEffect } from 'react';
-import { Button, IconButton } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Button, CodeBlock, Disclosure } from '../ui/index.js';
 
 export interface ErrorModalProps {
   isOpen: boolean;
@@ -15,29 +14,8 @@ export interface ErrorModalProps {
   }>;
 }
 
-const variantMap = {
-  primary: 'primary',
-  secondary: 'outline',
-  danger: 'destructive',
-} as const;
-
+/** A modal on the kit Dialog: opened over another one (a leave prompt whose save failed), it stacks on top. */
 export function ErrorModal({ isOpen, onClose, title = 'Error', message, error, actions = [] }: ErrorModalProps) {
-  // Close on escape key
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   const getErrorDetails = () => {
     if (!error) return null;
 
@@ -52,43 +30,40 @@ export function ErrorModal({ isOpen, onClose, title = 'Error', message, error, a
     return JSON.stringify(error, null, 2);
   };
 
-  const errorDetails = getErrorDetails();
+  const errorDetails = isOpen ? getErrorDetails() : null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50">
-      <div className="bg-overlay rounded-lg shadow-xl w-full max-w-md mx-4">
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-line">
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-red-04 dark:text-red-08" />
-            <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-          </div>
-          <IconButton icon={X} ariaLabel="Close error dialog" onClick={onClose} variant="ghost" />
-        </div>
-
-        {/* Content */}
-        <div className="p-4">
-          <p className="text-foreground mb-4">{message}</p>
+    <Dialog.Root open={isOpen} onOpenChange={(open) => open || onClose()}>
+      <Dialog.Content size="sm">
+        <Dialog.Header
+          title={
+            <>
+              {/* Hidden from the name: the title alone names the dialog. */}
+              <span aria-hidden="true" className="mb-1 block font-mono text-xs leading-4 uppercase text-danger">
+                Error
+              </span>
+              {title}
+            </>
+          }
+          closeLabel="Close error dialog"
+        />
+        <Dialog.Body className="flex flex-col gap-4 text-sm leading-5">
+          <p className="text-foreground">{message}</p>
 
           {errorDetails && (
-            <details className="mb-4">
-              <summary className="text-sm text-muted cursor-pointer hover:text-foreground transition-colors">
-                Show technical details
-              </summary>
-              <pre className="mt-2 p-3 bg-subtle rounded-md text-xs text-foreground overflow-x-auto max-h-40 overflow-y-auto">
-                {errorDetails}
-              </pre>
-            </details>
+            <Disclosure summary="Show technical details">
+              <div className="max-h-40 overflow-y-auto">
+                <CodeBlock>{errorDetails}</CodeBlock>
+              </div>
+            </Disclosure>
           )}
-        </div>
-
-        {/* Actions */}
-        <div className="flex justify-end gap-3 p-4 border-t border-line">
+        </Dialog.Body>
+        <Dialog.Footer>
           {actions.length > 0 ? (
             actions.map((action) => (
               <Button
                 key={action.label}
-                variant={variantMap[action.variant || 'secondary']}
+                variant={action.variant ?? 'secondary'}
                 onClick={() => {
                   action.onClick();
                   onClose();
@@ -102,8 +77,8 @@ export function ErrorModal({ isOpen, onClose, title = 'Error', message, error, a
               Dismiss
             </Button>
           )}
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

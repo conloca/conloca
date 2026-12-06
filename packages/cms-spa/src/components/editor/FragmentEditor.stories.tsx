@@ -11,14 +11,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { $getRoot, getNearestEditorFromDOMNode, type LexicalNode } from 'lexical';
 import { type ReactNode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, screen, spyOn, userEvent, waitFor, within } from 'storybook/test';
+import { clickWhenInteractive } from '../../../.storybook/popup.js';
+import { expectToolbarReachable, largeText, type SmallViewport, smallViewport } from '../../../.storybook/reachable.js';
+import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import '../../main.css';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { CmsSpaApp } from '../../CmsSpaApp.js';
+import type { DraftToolsHost } from '../../draft-tools.js';
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../../editor-flush.js';
+import { revealEditedField } from '../../frame/editor-frame.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
+import { setMdxComponents } from '../../mdx-components.js';
 import { setSiteRender } from '../../site-render.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
+import { CMSLayout } from '../CMSLayout.js';
 import type { CMSMDXEditorProps } from './CMSMDXEditor.js';
 import { FragmentEditor } from './FragmentEditor.js';
 
@@ -26,7 +33,7 @@ import { FragmentEditor } from './FragmentEditor.js';
  * The fragment editor as its route mounts it: loading and saving a fragment through the content API, with a plain
  * textarea standing in for the MDX surface (the stories are about the header and exit actions, not about typing).
  *
- * Save edits persists changes without navigating; Back requests navigation through the real unsaved-changes dialog.
+ * Save persists changes without navigating; Back requests navigation through the real unsaved-changes dialog.
  */
 
 type UpdateInput = Parameters<ContentAPIClient['updateLocalized']>[0];
@@ -38,6 +45,7 @@ const FRAGMENT: LocalizedEntry = {
   site: 'default',
   collection: 'fragments',
   localized: {
+    name: 'shared-footer',
     locale: 'en',
     etag: 'v1',
     created: '2026-10-28T00:00:00.000Z',
@@ -111,6 +119,13 @@ class FragmentContentAPI extends ContentAPIClient {
       localized: { ...localized, etag, content: { mdx: savedMdx(input) } },
     });
     return { success: true, etag };
+  }
+}
+
+/** The site offers a locale for which this fragment has no version yet. */
+class MissingLocaleContentAPI extends FragmentContentAPI {
+  override async getSitesConfig() {
+    return { sites: { default: { locales: ['en', 'de'], defaultLocale: 'en' } }, globalLocales: ['en', 'de'] };
   }
 }
 
@@ -225,30 +240,42 @@ function TextareaFragmentSurface({ value, onChange }: CMSMDXEditorProps) {
 }
 
 /** Where the editor's exits lead, so a click on Back shows on screen. */
-function FragmentEditorRoute({ entry, keyboard = false }: { entry: string; keyboard?: boolean }) {
+function FragmentEditorRoute({
+  entry,
+  keyboard = false,
+  production = false,
+  withLayout = false,
+}: {
+  entry: string;
+  keyboard?: boolean;
+  production?: boolean;
+  withLayout?: boolean;
+}) {
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }),
   );
   // The unsaved-changes guard needs a data router.
-  const [router] = useState(() =>
-    createMemoryRouter(
-      [
-        {
-          path: '/fragments/:id',
-          element: <FragmentEditor EditorComponent={keyboard ? BaseMDXEditor : TextareaFragmentSurface} />,
-        },
-        { path: '/pages/:pageId', element: <p data-testid="dest-page">The page editor</p> },
-        { path: '/fragments', element: <p data-testid="dest-fragments">The fragments list</p> },
-      ],
+  const [router] = useState(() => {
+    const routes = [
       {
-        initialEntries: [entry],
+        path: '/fragments/:id',
+        element: (
+          <FragmentEditor
+            {...(production ? {} : { EditorComponent: keyboard ? BaseMDXEditor : TextareaFragmentSurface })}
+          />
+        ),
       },
-    ),
-  );
+      { path: '/pages/:pageId', element: <p data-testid="dest-page">The page editor</p> },
+      { path: '/fragments', element: <p data-testid="dest-fragments">The fragments list</p> },
+    ];
+    return createMemoryRouter(withLayout ? [{ element: <CMSLayout />, children: routes }] : routes, {
+      initialEntries: [entry],
+    });
+  });
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
-        <div style={{ height: '480px' }}>
+        <div style={{ height: withLayout ? '100vh' : '480px' }}>
           <RouterProvider router={router} />
         </div>
       </QueryClientProvider>
@@ -287,11 +314,196 @@ async function openEditor(canvasElement: HTMLElement) {
   return { canvas, surface };
 }
 
+function compactFragmentChrome(view: SmallViewport, text: 100 | 200): Story {
+  return {
+    ...smallViewport(view),
+    beforeEach: () => {
+      const resetApi = installStoryApi(new FragmentContentAPI(), { hosted: true });
+      const resetText = text === 200 ? largeText() : undefined;
+      return () => {
+        resetText?.();
+        resetApi();
+      };
+    },
+    render: () => <FragmentEditorRoute entry={FROM_LIST} production withLayout />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement);
+      const editorViewport = (
+        await canvas.findByRole('textbox', { name: 'editable markdown' }, { timeout: 10_000 })
+      ).closest<HTMLElement>('.mdxeditor-diff-source-wrapper');
+      const header = canvas.getByRole('heading', { name: /^Edit:/, level: 1 }).closest('header');
+      const toolbar = canvas.getByRole('toolbar', { hidden: true });
+      if (!header || !editorViewport) throw new Error('The fragment editor has no chrome boundary.');
+      await document.fonts.ready;
+      const editorTop = editorViewport.getBoundingClientRect().top;
+      const chromeRows = [...canvasElement.querySelectorAll<HTMLElement>('header')].filter((row) => {
+        const box = row.getBoundingClientRect();
+        return row.checkVisibility() && box.height > 0 && box.bottom <= editorTop + 0.5;
+      });
+      await expect(chromeRows).toHaveLength(2);
+      await expect(editorTop).toBeLessThanOrEqual(text === 200 ? 208 : 104);
+      await expect(toolbar).not.toBeVisible();
+      // One press on the row shows the toolbar.
+      const formattingToggle = canvas.getByRole('button', { name: 'Show formatting tools' });
+      await userEvent.click(formattingToggle);
+      await expect(canvas.getByRole('toolbar')).toBe(toolbar);
+      const controls = [...toolbar.querySelectorAll<HTMLElement>('button, [role="radio"], [role="combobox"]')].filter(
+        (control) => control.checkVisibility() && !control.matches(':disabled, [aria-disabled="true"]'),
+      );
+      await expect(controls.length).toBeGreaterThan(10);
+      await waitFor(() => expect(controls[0]).toHaveFocus());
+      for (const control of controls) {
+        control.focus();
+        // oxlint-disable-next-line no-await-in-loop -- focus scrolling is stateful; each control must settle before the next.
+        await waitFor(async () => {
+          const focused = control.getBoundingClientRect();
+          const visible = toolbar.getBoundingClientRect();
+          await expect(focused.left).toBeGreaterThanOrEqual(Math.max(0, visible.left));
+          await expect(focused.right).toBeLessThanOrEqual(Math.min(window.innerWidth, visible.right));
+        });
+      }
+      const body = editorViewport.querySelector<HTMLElement>('[contenteditable="true"]');
+      if (!body) throw new Error('The editor has no text.');
+      await expectToolbarReachable(toolbar, body);
+      // Escape from inside the toolbar closes it and gives focus back to its toggle.
+      await userEvent.keyboard('{Escape}');
+      await expect(toolbar).not.toBeVisible();
+      await waitFor(() => expect(formattingToggle).toHaveFocus());
+      await userEvent.click(formattingToggle);
+      await expect(toolbar).toBeVisible();
+      const hideFormatting = canvas.getByRole('button', { name: 'Hide formatting tools' });
+      const hideFormattingBox = hideFormatting.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        hideFormattingBox.left + hideFormattingBox.width / 2,
+        hideFormattingBox.top + hideFormattingBox.height / 2,
+      );
+      await expect(hit === hideFormatting || hideFormatting.contains(hit)).toBe(true);
+      await userEvent.click(hideFormatting);
+      await expect(toolbar).not.toBeVisible();
+      await waitFor(() => expect(formattingToggle).toHaveFocus());
+      await expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+    },
+  };
+}
+
+/** The fragment keeps one editor-header row; one press on it shows the formatting tools above the document. */
+export const CompactChromeAt320 = compactFragmentChrome('phone320', 100);
+export const CompactChromeAt320DoubleText = compactFragmentChrome('phone320', 200);
+export const CompactChromeAt390 = compactFragmentChrome('phone390', 100);
+export const CompactChromeAt390DoubleText = compactFragmentChrome('phone390', 200);
+export const CompactChromeAt320Zoomed = compactFragmentChrome('zoom320', 100);
+export const CompactChromeAt390Zoomed = compactFragmentChrome('zoom390', 100);
+
+/** A missing locale has no editor to format, so its header does not advertise formatting controls. */
+export const MissingLocaleHidesFormatting: Story = {
+  ...smallViewport('phone390'),
+  globals: { viewport: { value: 'phone390', isRotated: false } },
+  beforeEach: installMissingLocaleLiveFrame(),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} production />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const document = within(canvasElement.ownerDocument.body);
+    await canvas.findByRole('textbox', { name: 'editable markdown' }, { timeout: 10_000 });
+    const moreActions = canvas.getByRole('button', { name: 'More actions' });
+    await userEvent.click(moreActions);
+    await expect(canvas.getByRole('button', { name: 'Show formatting tools' })).toBeVisible();
+    await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
+    await userEvent.click(await document.findByRole('option', { name: 'de' }));
+    await expect(await canvas.findByText('No de version of this fragment yet.')).toBeVisible();
+    if (moreActions.getAttribute('aria-expanded') === 'false') {
+      await userEvent.click(moreActions);
+    }
+    await expect(canvas.queryByRole('button', { name: /show formatting/i })).not.toBeInTheDocument();
+  },
+};
+
+const FRAGMENT_KEYBOARD_VIEWPORTS = {
+  viewport: {
+    options: {
+      phone320: { name: 'Phone 320, keyboard open', styles: { width: '320px', height: '341px' } },
+      phone390: { name: 'Phone 390, keyboard open', styles: { width: '390px', height: '506px' } },
+    },
+  },
+};
+
+/** The fragment's real scroll region keeps the audit's minimum room and its caret block remains hit-visible. */
+function fragmentKeepsKeyboardRoom(width: 320 | 390, text: 100 | 200): Story {
+  return {
+    tags: ['!dev', '!autodocs'],
+    parameters: FRAGMENT_KEYBOARD_VIEWPORTS,
+    globals: { viewport: { value: width === 320 ? 'phone320' : 'phone390', isRotated: false } },
+    beforeEach: () => {
+      const next = new FragmentContentAPI();
+      const filler = Array.from({ length: 30 }, (_, index) => `Filler paragraph ${index + 1}.`).join('\n\n');
+      next.entries.set(`${FRAGMENT.id}/en`, {
+        ...FRAGMENT,
+        localized: {
+          ...FRAGMENT.localized,
+          content: { mdx: `${FRAGMENT.localized.content.mdx}\n\n${filler}\n\nLast line.` },
+        },
+      });
+      const cleanup = installStoryApi(next, { hosted: false });
+      const resetText = text === 200 ? largeText() : undefined;
+      document.documentElement.dataset.keyboard = 'open';
+      return () => {
+        delete document.documentElement.dataset.keyboard;
+        resetText?.();
+        cleanup();
+      };
+    },
+    render: () => <FragmentEditorRoute entry={FROM_LIST} keyboard />,
+    play: async ({ canvasElement }) => {
+      await waitFor(() => expect(document.documentElement.clientWidth).toBe(width));
+      const editable = await within(canvasElement).findByRole(
+        'textbox',
+        { name: 'editable markdown' },
+        { timeout: 10_000 },
+      );
+      const header = canvasElement.querySelector<HTMLElement>('header.conloca-editor-header');
+      await expect(header, 'the header is mounted').not.toBeNull();
+      await expect(header?.checkVisibility(), 'the header steps aside').toBe(false);
+      const region = editable.closest<HTMLElement>('.mdxeditor-diff-source-wrapper');
+      if (!region) throw new Error('The fragment scroll region is missing.');
+      const room = window.innerHeight;
+      const regionBox = region.getBoundingClientRect();
+      const visible = Math.max(0, Math.min(room, regionBox.bottom) - Math.max(0, regionBox.top));
+      await expect(visible, 'the actual fragment scroll region').toBeGreaterThanOrEqual(
+        room * (text === 200 ? 0.35 : 0.5),
+      );
+      const last = within(editable).getByText('Last line.');
+      const lastText = last.firstChild;
+      if (!lastText) throw new Error('The last paragraph has no text.');
+      editable.focus();
+      document.getSelection()?.collapse(lastText, 0);
+      revealEditedField(document);
+      await expect(editable).toHaveFocus();
+      const block = last.getBoundingClientRect();
+      const visibleTop = Math.max(0, region.getBoundingClientRect().top);
+      const visibleBottom = Math.min(room, region.getBoundingClientRect().bottom);
+      await expect(block.top, 'the caret block is inside the fragment editor').toBeGreaterThanOrEqual(visibleTop - 0.5);
+      await expect(block.bottom, 'the caret block is above the keyboard').toBeLessThanOrEqual(visibleBottom + 0.5);
+      const hit = document.elementFromPoint(block.left + Math.min(8, block.width / 2), block.top + block.height / 2);
+      await expect(
+        hit === last || (hit instanceof Element && last.contains(hit)),
+        'the caret block is hit-visible',
+      ).toBe(true);
+    },
+  };
+}
+
+export const KeyboardKeepsFragmentRoom320 = fragmentKeepsKeyboardRoom(320, 100);
+export const KeyboardKeepsFragmentRoom390LargeText = fragmentKeepsKeyboardRoom(390, 200);
+
 const status = (canvas: { getByTestId(id: string): HTMLElement }) => canvas.getByTestId('fragment-editor-status');
+type Canvas = { getByRole(role: 'button' | 'status', options: { name: string; hidden: boolean }): HTMLElement };
+/** The header's Save, which always says Save; `hidden` reads it under an open dialog. */
+const saveButton = (canvas: Canvas, hidden = false) => canvas.getByRole('button', { name: 'Save', hidden });
+/** The header's save badge, which carries the save state. */
+const saveBadge = (canvas: Canvas, hidden = false) => canvas.getByRole('status', { name: 'Save status', hidden });
 
 /**
- * With external publication, opened from a page. A fresh fragment has nothing to save; typing arms Save edits, saving keeps the draft and
- * the status line reports local save success; the button settles to Saved and cannot re-send the same text.
+ * With external publication, opened from a page. A fresh fragment has nothing to save; typing arms Save, saving keeps
+ * the draft and the status line reports local save success; the badge says Saved and Save cannot re-send the same text.
  */
 export const EmbeddedFromPageSaveEdits: Story = {
   beforeEach: () => installStoryApi(new FragmentContentAPI(), { hosted: true }),
@@ -299,7 +511,7 @@ export const EmbeddedFromPageSaveEdits: Story = {
   play: async ({ canvasElement }) => {
     const { canvas, surface } = await openEditor(canvasElement);
     await expect(status(canvas)).toHaveTextContent('No unsaved changes.');
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeDisabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expect(canvas.getByTestId('shared-fragment-banner')).toHaveTextContent(
       'This is a shared fragment. Saving updates every page that uses it.',
     );
@@ -308,21 +520,23 @@ export const EmbeddedFromPageSaveEdits: Story = {
 
     await userEvent.type(surface, ' with a new link');
     await expect(status(canvas)).toHaveTextContent('Unsaved changes.');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
 
     await waitFor(() => expect(api.saves).toEqual(['# Shared footer with a new link']));
     await expect(api.requests).toEqual([
       { id: FRAGMENT.id, locale: 'en', etag: 'v1', data: { content: { mdx: '# Shared footer with a new link' } } },
     ]);
-    const saved = await canvas.findByRole('button', { name: 'Saved' });
-    await expect(saved).toBeDisabled();
+    await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+    const saved = saveButton(canvas);
+    await expect(saved).toHaveAttribute('aria-disabled', 'true');
     await expect(status(canvas)).toHaveTextContent('All changes saved.');
 
     // Saved is a dead end for Save: nothing was re-sent...
     await userEvent.click(saved);
     await expect(api.saves).toHaveLength(1);
     // The saved state describes publishing separately from the draft.
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Save edits' })).toBeDisabled(), { timeout: 4000 });
+    await waitFor(() => expect(saveBadge(canvas)).toBeEmptyDOMElement(), { timeout: 4000 });
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expect(status(canvas)).toHaveTextContent('All changes saved.');
   },
 };
@@ -335,12 +549,12 @@ export const BackWithNothingUnsavedReturnsToThePage: Story = {
     const { canvas } = await openEditor(canvasElement);
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
     await expect(await canvas.findByTestId('dest-page')).toBeVisible();
-    await expect(canvas.queryByRole('heading', { name: 'Discard changes?' })).toBeNull();
+    await expect(screen.queryByRole('dialog')).toBeNull();
     await expect(api.saves).toHaveLength(0);
   },
 };
 
-/** Back with unsaved edits asks first; Continue editing keeps the author and draft in place. */
+/** Back with unsaved edits asks first; Stay keeps the author and draft in place. */
 export const BackWithUnsavedEditsAsksFirst: Story = {
   beforeEach: () => installStoryApi(new FragmentContentAPI(), { hosted: true }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
@@ -349,12 +563,12 @@ export const BackWithUnsavedEditsAsksFirst: Story = {
     await userEvent.type(surface, ' edited');
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
 
-    await expect(await canvas.findByRole('heading', { name: 'Discard changes?' })).toBeVisible();
+    await expect(await screen.findByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
     await expect(canvas.queryByTestId('dest-page')).toBeNull();
     await expect(api.saves).toHaveLength(0);
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Continue editing' }));
-    await waitFor(() => expect(canvas.queryByRole('heading', { name: 'Discard changes?' })).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await expect(canvas.getByRole('textbox', { name: 'Fragment markdown' })).toHaveValue('# Shared footer edited');
   },
 };
@@ -377,6 +591,16 @@ function installLiveFrame(mdx: string) {
       setSiteRender({});
       restore();
     };
+  };
+}
+
+/** A live fragment whose site also offers one locale with no stored version. */
+function installMissingLocaleLiveFrame() {
+  return () => {
+    const restore = installStoryApi(new MissingLocaleContentAPI(), { hosted: true });
+    live = createFakeDocChannel({ mdx: FRAGMENT.localized.content.mdx });
+    configureUI({ ...getUIConfig(), docChannel: live.channel });
+    return restore;
   };
 }
 
@@ -408,7 +632,8 @@ export const LiveEditHasNoSaveAndLeavesWithoutAsking: Story = {
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
   play: async ({ canvasElement }) => {
     const { canvas, root } = await openLiveEditor(canvasElement);
-    await expect(canvas.queryByRole('button', { name: 'Save edits' })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
+    await expect(canvas.queryByTestId('fragment-editor-save')).toBeNull();
     await expect(canvas.getByTestId('shared-fragment-banner')).toHaveTextContent(
       'This is a shared fragment. Your changes reach every page that uses it.',
     );
@@ -422,6 +647,48 @@ export const LiveEditHasNoSaveAndLeavesWithoutAsking: Story = {
     await expect(await canvas.findByTestId('dest-page')).toBeVisible();
     await expect(canvas.queryByRole('dialog')).toBeNull();
     await expect(api.saves).toHaveLength(0);
+  },
+};
+
+/** A live frame whose first open fails: the screen names why and offers Try again, which opens the fragment. */
+function installFailingLiveFrame(error: Error) {
+  return () => {
+    const restore = installLiveFrame('Shared footer')();
+    const open = live.channel.open.bind(live.channel);
+    let failed = false;
+    live.channel.open = (req, signal) => {
+      if (failed) return open(req, signal);
+      failed = true;
+      return Promise.reject(error);
+    };
+    return restore;
+  };
+}
+
+/** The servers did not answer the open: the reason the host gives, and Try again first. */
+export const LiveOpenFailedOffersTryAgain: Story = {
+  beforeEach: installFailingLiveFrame(new Error("Can't reach the servers right now.")),
+  render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole('heading', { name: "This fragment didn't load" })).toBeVisible();
+    await expect(canvas.getByText("Can't reach the servers right now.")).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Back to fragments' })).toBeVisible();
+    await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
+    await openLiveEditor(canvasElement);
+    await expect(canvas.queryByRole('heading', { name: "This fragment didn't load" })).toBeNull();
+  },
+};
+
+/** A read that never reached the server reads as plain copy, never the browser's "Failed to fetch". */
+export const LiveOpenNetworkFailureReadsPlainly: Story = {
+  beforeEach: installFailingLiveFrame(new TypeError('Failed to fetch')),
+  render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole('heading', { name: "This fragment didn't load" })).toBeVisible();
+    await expect(canvasElement).not.toHaveTextContent(/Failed to fetch/);
+    await expect(canvas.getByText("The server didn't answer. Check your connection, then try again.")).toBeVisible();
   },
 };
 
@@ -451,8 +718,8 @@ export const LiveHeldEditAsksBeforeLeaving: Story = {
     await expect(await canvas.findByRole('alert')).toHaveTextContent("Not saved: Fragments can't use <Unknown>");
     await expect(liveBody()).toBe(sent);
     await userEvent.click(canvas.getByRole('button', { name: 'Back to page' }));
-    await expect(await canvas.findByRole('dialog', { name: 'Changes not synced yet' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Stay' }));
+    await expect(await screen.findByRole('dialog', { name: 'Changes not synced yet' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await expect(canvas.queryByTestId('dest-page')).toBeNull();
   },
 };
@@ -483,7 +750,7 @@ export const BackThenDiscardLeavesWithoutSaving: Story = {
     const { canvas, surface } = await openEditor(canvasElement);
     await userEvent.type(surface, ' edited');
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Discard changes' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
     await expect(await canvas.findByTestId('dest-page')).toBeVisible();
     await expect(api.saves).toHaveLength(0);
   },
@@ -497,9 +764,170 @@ export const BackThenSaveAndGoBackSavesThenLeaves: Story = {
     const { canvas, surface } = await openEditor(canvasElement);
     await userEvent.type(surface, ' edited');
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Save and go back' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save and go back' }));
     await expect(await canvas.findByTestId('dest-page')).toBeVisible();
     await expect(api.saves).toEqual(['# Shared footer edited']);
+  },
+};
+
+/** A live fragment in a frame whose embedding shell's toolbar carries its header, with the draft tools. */
+function installEmbeddedLiveFragment() {
+  return () => {
+    const restore = installLiveFrame('# Shared footer')();
+    configureUI({ ...getUIConfig(), embeddedChrome: true, draftTools: DRAFT_TOOLS, siteId: FRAGMENT.site });
+    return () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
+      restore();
+    };
+  };
+}
+
+/** A fragment saved explicitly, in a frame whose embedding shell's toolbar carries its header. */
+function installEmbeddedSavedFragment(next: FragmentContentAPI) {
+  return () => {
+    const restore = installStoryApi(next, { hosted: true });
+    configureUI({ ...getUIConfig(), embeddedChrome: true });
+    return restore;
+  };
+}
+
+/** The header the shell's toolbar shows for the live fragment, opened from the fragments list. */
+const EMBEDDED_LIVE_CHROME = {
+  page: { title: 'Shared footer', path: 'fragments/shared-footer', back: 'Back to fragments', settings: false },
+  save: null,
+  preview: { pending: false, pressed: false },
+  locale: { current: 'en', available: ['en'] },
+  peers: [],
+  drafts: true,
+};
+
+/**
+ * Embedded, the fragment draws no header of its own: the shell's toolbar shows its name (its title, as the fragments
+ * list shows it, never its file name), path, way back, language, preview toggle and draft actions, and the formatting
+ * row is always shown. ← leaves for the fragments list.
+ */
+export const EmbeddedFragmentReportsItsHeader: Story = {
+  beforeEach: installEmbeddedLiveFragment(),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { canvas } = await openLiveEditor(canvasElement);
+    await waitFor(() => expect(openEditorChrome()).toEqual(EMBEDDED_LIVE_CHROME));
+    await expect(canvas.queryByRole('heading', { name: /^Edit:/ })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: /live preview/ })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: /^(Show|Hide) formatting tools$/ })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: 'More actions' })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: 'Page draft' })).toBeNull();
+    await expect(canvasElement.querySelector('.mdxeditor-toolbar-wrap')).toBeVisible();
+    // Recent versions names it as the toolbar does.
+    requestEditorChrome({ action: 'versions' });
+    await expect(await screen.findByRole('dialog', { name: 'Recent versions of Shared footer' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    requestEditorChrome({ action: 'exit' });
+    await expect(await canvas.findByTestId('dest-fragments')).toBeVisible();
+    await waitFor(() => expect(openEditorChrome().page).toBeNull());
+  },
+};
+
+/** Opened from a page, the toolbar's ← is Back to page and returns there. */
+export const EmbeddedFragmentFromAPageGoesBackThere: Story = {
+  beforeEach: installEmbeddedLiveFragment(),
+  render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
+  play: async ({ canvasElement }) => {
+    const { canvas } = await openLiveEditor(canvasElement);
+    await waitFor(() =>
+      expect(openEditorChrome().page).toEqual({ ...EMBEDDED_LIVE_CHROME.page, back: 'Back to page' }),
+    );
+    requestEditorChrome({ action: 'exit' });
+    await expect(await canvas.findByTestId('dest-page')).toBeVisible();
+  },
+};
+
+/**
+ * A language with no version yet has no name of its own: the toolbar keeps the fragment's title and file name from its
+ * other version, never the id in the address, and offers no preview of a fragment not written yet.
+ */
+export const EmbeddedFragmentNamesAnUnstoredTranslation: Story = {
+  beforeEach: () => {
+    const restore = installMissingLocaleLiveFrame()();
+    api.entries.set(`${FRAGMENT.id}/en`, { ...FRAGMENT, localized: { ...FRAGMENT.localized, name: 'footer' } });
+    configureUI({ ...getUIConfig(), embeddedChrome: true });
+    return restore;
+  },
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    await openLiveEditor(canvasElement);
+    await waitFor(() => expect(openEditorChrome().page?.title).toBe('Shared footer'));
+    requestEditorChrome({ action: 'locale', locale: 'de' });
+    await expect(await within(canvasElement).findByText('No de version of this fragment yet.')).toBeVisible();
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('de'));
+    await expect(openEditorChrome().page).toEqual({
+      title: 'Shared footer',
+      path: 'fragments/footer',
+      back: 'Back to fragments',
+      settings: false,
+    });
+    await expect(openEditorChrome().preview).toBeNull();
+  },
+};
+
+/** The toolbar's Preview toggles the fragment's preview pane, and says it is open. */
+export const EmbeddedFragmentPreviewTogglesThePane: Story = {
+  beforeEach: installEmbeddedLiveFragment(),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { canvas } = await openLiveEditor(canvasElement);
+    await waitFor(() => expect(openEditorChrome().preview).toEqual({ pending: false, pressed: false }));
+    await expect(canvas.queryByTitle('Fragment preview')).toBeNull();
+    requestEditorChrome({ action: 'preview' });
+    await expect(await canvas.findByTitle('Fragment preview')).toBeInTheDocument();
+    await waitFor(() => expect(openEditorChrome().preview).toEqual({ pending: false, pressed: true }));
+    requestEditorChrome({ action: 'preview' });
+    await waitFor(() => expect(canvas.queryByTitle('Fragment preview')).toBeNull());
+    await expect(openEditorChrome().preview).toEqual({ pending: false, pressed: false });
+  },
+};
+
+/** Picking another language in the toolbar with unsaved edits asks first; Stay keeps the language and the edits. */
+export const EmbeddedSavedFragmentLocaleAsksFirst: Story = {
+  beforeEach: installEmbeddedSavedFragment(new TranslatedFailingContentAPI()),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { canvas, surface } = await openEditor(canvasElement);
+    await waitFor(() => expect(openEditorChrome().locale).toEqual({ current: 'en', available: ['en', 'nl'] }));
+    await expect(canvas.queryByRole('heading', { name: /^Edit:/ })).toBeNull();
+    await expect(canvas.queryByTestId('fragment-editor-status')).toBeNull();
+    await userEvent.type(surface, ' edited');
+    await waitFor(() => expect(openEditorChrome().save).toEqual({ state: 'idle', dirty: true }));
+    requestEditorChrome({ action: 'locale', locale: 'nl' });
+    await expect(await screen.findByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /^Save changes/ })).toBeNull());
+    await expect(openEditorChrome().locale?.current).toBe('en');
+    await expect(surface).toHaveValue('# Shared footer edited');
+    await expect(api.saves).toEqual([]);
+  },
+};
+
+/** The toolbar's Save saves the fragment; the frame has no Save of its own. */
+export const EmbeddedSavedFragmentSaveRequestSaves: Story = {
+  beforeEach: installEmbeddedSavedFragment(new FragmentContentAPI()),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { canvas, surface } = await openEditor(canvasElement);
+    await waitFor(() =>
+      expect(openEditorChrome().page).toEqual({
+        title: 'Shared footer',
+        path: 'fragments/shared-footer',
+        back: 'Back to fragments',
+        settings: false,
+      }),
+    );
+    await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
+    await userEvent.type(surface, ' edited');
+    requestEditorChrome({ action: 'save' });
+    await waitFor(() => expect(api.saves).toEqual(['# Shared footer edited']));
+    await waitFor(() => expect(openEditorChrome().save?.dirty).toBe(false));
   },
 };
 
@@ -516,18 +944,19 @@ export const EmbeddedFromTheFragmentsList: Story = {
   },
 };
 
-/** Standalone Save edits persists the fragment without mentioning a separate Publish step. */
+/** Standalone Save persists the fragment without mentioning a separate Publish step. */
 export const StandaloneSaveEditsHasNoPublishStep: Story = {
   beforeEach: () => installStoryApi(new FragmentContentAPI(), { hosted: false }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
   play: async ({ canvasElement }) => {
     const { canvas, surface } = await openEditor(canvasElement);
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeDisabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await userEvent.type(surface, ' edited');
     await expect(status(canvas)).toHaveTextContent('Unsaved changes.');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
     await waitFor(() => expect(api.saves).toEqual(['# Shared footer edited']));
-    await expect(await canvas.findByRole('button', { name: 'Saved' })).toBeDisabled();
+    await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expect(status(canvas)).toHaveTextContent('All changes saved.');
     await expect(canvas.getByTestId('shared-fragment-banner')).toHaveTextContent(
       'This is a shared fragment. Saving updates every page that uses it.',
@@ -536,19 +965,20 @@ export const StandaloneSaveEditsHasNoPublishStep: Story = {
   },
 };
 
-/** A save the backend rejects keeps the edits, says so, and Retry save sends the same text again. */
+/** A save the backend rejects keeps the edits, says Not saved, and Save sends the same text again. */
 export const SaveFailureOffersRetry: Story = {
   beforeEach: () => installStoryApi(new FailingContentAPI(), { hosted: true }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
   play: async ({ canvasElement }) => {
     const { canvas, surface } = await openEditor(canvasElement);
     await userEvent.type(surface, ' edited');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
 
     await waitFor(() => expect(status(canvas)).toHaveTextContent('Save failed. Your changes are still here.'));
     await userEvent.click(within(canvasElement.ownerDocument.body).getByRole('button', { name: 'Dismiss' }));
-    const retry = canvas.getByRole('button', { name: 'Retry save' });
-    await expect(retry).toBeEnabled();
+    await expect(saveBadge(canvas)).toHaveTextContent('Not saved');
+    const retry = saveButton(canvas);
+    await expect(retry).toHaveAttribute('aria-disabled', 'false');
     await expect(canvas.getByRole('textbox', { name: 'Fragment markdown', hidden: true })).toHaveValue(
       '# Shared footer edited',
     );
@@ -564,11 +994,12 @@ export const StaleSaveIsAConflict: Story = {
   play: async ({ canvasElement }) => {
     const { canvas, surface } = await openEditor(canvasElement);
     await userEvent.type(surface, ' edited');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
 
-    await expect(await canvas.findByRole('dialog', { name: 'Conflict Detected' })).toBeVisible();
+    await expect(await screen.findByRole('dialog', { name: 'This page changed while you were editing' })).toBeVisible();
     await expect(status(canvas)).toHaveTextContent('Someone else changed this fragment. Your changes are not saved.');
-    await expect(canvas.getByRole('button', { name: 'Conflict', hidden: true })).toBeEnabled();
+    await expect(saveBadge(canvas, true)).toHaveTextContent('Conflict');
+    await expect(saveButton(canvas, true)).toHaveAttribute('aria-disabled', 'false');
   },
 };
 
@@ -580,17 +1011,17 @@ export const LocaleSwitchAfterFailedSave: Story = {
     const { canvas, surface } = await openEditor(canvasElement);
     const document = within(canvasElement.ownerDocument.body);
     await userEvent.type(surface, ' edited');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
     await userEvent.click(await document.findByRole('button', { name: 'Dismiss' }));
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
     await userEvent.click(await document.findByRole('option', { name: 'nl' }));
-    await userEvent.click(await document.findByRole('button', { name: 'Discard Changes' }));
+    await userEvent.click(await document.findByRole('button', { name: 'Discard changes' }));
     const translatedSurface = await canvas.findByRole('textbox', { name: 'Fragment markdown' });
     await waitFor(() => expect(translatedSurface).toHaveValue('# Voettekst'));
     await expect(status(canvas)).toHaveTextContent('No unsaved changes.');
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeDisabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await userEvent.type(translatedSurface, ' bijgewerkt');
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeEnabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'false');
     await expect(status(canvas)).toHaveTextContent('Unsaved changes.');
   },
 };
@@ -602,13 +1033,13 @@ export const EditAfterRevertingFailedSave: Story = {
   play: async ({ canvasElement }) => {
     const { canvas, surface } = await openEditor(canvasElement);
     await userEvent.type(surface, ' failed');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
     await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole('button', { name: 'Dismiss' }));
     await userEvent.clear(surface);
     await userEvent.type(surface, '# Shared footer');
     await expect(status(canvas)).toHaveTextContent('No unsaved changes.');
     await userEvent.type(surface, ' new edit');
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeEnabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'false');
     await expect(status(canvas)).toHaveTextContent('Unsaved changes.');
   },
 };
@@ -621,15 +1052,16 @@ export const LocaleWaitsForPendingSave: Story = {
     const { canvas, surface } = await openEditor(canvasElement);
     if (!(api instanceof DelayedContentAPI)) throw new Error('The story needs its delayed API.');
     await userEvent.type(surface, ' saved');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
     try {
       await expect(status(canvas)).toHaveTextContent('Saving');
       await expect(canvas.getByRole('combobox', { name: 'Locale' })).toBeDisabled();
-      await expect(canvas.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+      await expect(saveBadge(canvas)).toHaveTextContent('Saving…');
+      await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     } finally {
       api.finish();
     }
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Saved' })).toBeVisible());
+    await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
     await expect(canvas.getByRole('combobox', { name: 'Locale' })).toBeEnabled();
   },
 };
@@ -646,18 +1078,21 @@ export const LocaleDiscardWaitsForHostSave: Story = {
     await userEvent.type(surface, ' saved');
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
     await userEvent.click(await document.findByRole('option', { name: 'nl' }));
-    const discard = await document.findByRole('button', { name: 'Discard Changes' });
+    const discard = await document.findByRole('button', { name: 'Discard changes' });
     const flush = flushOpenEditor();
     try {
       await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
       await expect(discard).toBeDisabled();
-      await expect(document.getByRole('button', { name: 'Save & Continue' })).toBeDisabled();
+      await expect(document.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
     } finally {
       delayed.finish();
       await flush;
     }
-    await waitFor(() => expect(document.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull());
+    await waitFor(() => expect(document.queryByRole('dialog')).toBeNull());
+    // Not hidden: a modal left open would hide it from the accessibility tree.
     await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('nl'));
+    // Once the switch settled too: no prompt came back with the new locale.
+    await expect(document.queryByRole('dialog')).toBeNull();
     await expect(api.saves).toEqual(['# Shared footer saved']);
     await expect(api.requests).toEqual([
       { id: FRAGMENT.id, locale: 'en', etag: 'v1', data: { content: { mdx: '# Shared footer saved' } } },
@@ -692,7 +1127,7 @@ export const LateSaveBelongsToItsFragment: Story = {
     }
     await expect(await saving).toEqual({ ok: false, message: 'Could not save editor changes.' });
     await waitFor(() => expect(status(canvas)).toHaveTextContent('No unsaved changes.'));
-    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeDisabled();
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expect(api.requests).toEqual([
       { id: FRAGMENT.id, locale: 'en', etag: 'v1', data: { content: { mdx: '# Shared footer pending' } } },
     ]);
@@ -700,7 +1135,7 @@ export const LateSaveBelongsToItsFragment: Story = {
   },
 };
 
-/** Continue editing revokes the navigation intent even while its draft save is in flight. */
+/** Stay revokes the navigation intent even while its draft save is in flight. */
 export const ContinueEditingDuringNavigationSave: Story = {
   beforeEach: () => installStoryApi(new DelayedContentAPI(), { hosted: true }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
@@ -710,13 +1145,13 @@ export const ContinueEditingDuringNavigationSave: Story = {
     const delayed = api;
     await userEvent.type(surface, ' saved');
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Save and go back' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save and go back' }));
     await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
-    await userEvent.click(canvas.getByRole('button', { name: 'Continue editing' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
     delayed.finish();
     await waitFor(() => expect(status(canvas)).toHaveTextContent('All changes saved.'));
     await expect(canvas.queryByTestId('dest-page')).toBeNull();
-    await expect(canvas.queryByRole('heading', { name: 'Discard changes?' })).toBeNull();
+    await expect(screen.queryByRole('dialog')).toBeNull();
     await expect(api.saves).toEqual(['# Shared footer saved']);
     await expect(api.requests).toEqual([
       { id: FRAGMENT.id, locale: 'en', etag: 'v1', data: { content: { mdx: '# Shared footer saved' } } },
@@ -733,22 +1168,23 @@ async function cancelLocaleSave(canvasElement: HTMLElement, hostSave: boolean) {
   await userEvent.type(surface, ' saved');
   await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
   await document.findByRole('option', { name: 'nl' });
+  await waitFor(() => expect(document.getByRole('option', { name: 'en' })).toHaveFocus());
   await userEvent.keyboard('{ArrowDown}{Enter}');
-  await document.findByRole('heading', { name: 'Unsaved Changes' });
+  await document.findByRole('heading', { name: 'Save changes to shared-footer?' });
   let flush: ReturnType<typeof flushOpenEditor> | undefined;
   if (hostSave) {
     flush = flushOpenEditor();
   } else {
-    await userEvent.click(document.getByRole('button', { name: 'Save & Continue' }));
+    await userEvent.click(document.getByRole('button', { name: 'Save and leave' }));
   }
   await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
-  await expect(document.getByRole('button', { name: 'Cancel' })).toBeEnabled();
-  await userEvent.click(document.getByRole('button', { name: 'Cancel' }));
+  await expect(document.getByRole('button', { name: 'Stay' })).toBeEnabled();
+  await userEvent.click(document.getByRole('button', { name: 'Stay' }));
   delayed.finish();
   await flush;
   await waitFor(() => expect(status(canvas)).toHaveTextContent('All changes saved.'));
-  await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
-  await expect(document.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+  await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
+  await expect(document.queryByRole('dialog')).toBeNull();
   await expect(api.saves).toEqual(['# Shared footer saved']);
   await expect(api.requests).toEqual([
     { id: FRAGMENT.id, locale: 'en', etag: 'v1', data: { content: { mdx: '# Shared footer saved' } } },
@@ -777,7 +1213,7 @@ export const NavigationWaitsForHostSave: Story = {
     const delayed = api;
     await userEvent.type(surface, ' saved');
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
-    await canvas.findByRole('heading', { name: 'Discard changes?' });
+    await screen.findByRole('heading', { name: 'Save changes to shared-footer?' });
     const flush = flushOpenEditor();
     await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
     delayed.finish();
@@ -800,14 +1236,15 @@ export const TranslatedSaveUsesItsIdentity: Story = {
     const delayed = api;
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
     await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole('option', { name: 'nl' }));
-    await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('nl'));
+    await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('nl'));
     const surface = await canvas.findByRole('textbox', { name: 'Fragment markdown' });
     await waitFor(() => expect(surface).toHaveValue('# Voettekst'));
     await userEvent.type(surface, ' bijgewerkt');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+    await userEvent.click(saveButton(canvas));
     await waitFor(() => expect(api.requests).toHaveLength(1));
     delayed.finish();
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Saved' })).toBeDisabled());
+    await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expect(api.requests).toEqual([
       { id: FRAGMENT.id, locale: 'nl', etag: 'nl-v1', data: { content: { mdx: '# Voettekst bijgewerkt' } } },
     ]);
@@ -857,14 +1294,14 @@ export const DelayedLocaleLoadPreservesNewPrompt: Story = {
       await waitFor(() => expect(delayed.localeRequested).toBe(true));
       await userEvent.type(surface, ' edited while Dutch loads');
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
-      await userEvent.click(await body.findByRole('option', { name: 'de' }));
-      await expect(await canvas.findByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
+      await clickWhenInteractive(() => body.getByRole('option', { name: 'de' }));
+      await expect(await screen.findByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
       delayed.localeReply.resolve();
       await waitFor(() => expect(delayed.localeReplyCompleted).toBe(true));
       await expect(surface).toHaveValue('# Shared footer edited while Dutch loads');
-      await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
-      await expect(canvas.getByRole('heading', { name: 'Unsaved Changes' })).toBeVisible();
-      await expect(canvas.getByRole('button', { name: 'Save & Continue' })).toBeEnabled();
+      await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
+      await expect(screen.getByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
+      await expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled');
       await expect(api.requests).toHaveLength(0);
     } finally {
       delayed.localeReply.resolve();
@@ -884,7 +1321,7 @@ export const LocaleDiscardPreventsHostWrite: Story = {
       await userEvent.type(surface, ' discarded draft');
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
       await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole('option', { name: 'nl' }));
-      await userEvent.click(await canvas.findByRole('button', { name: 'Discard Changes' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
       await waitFor(() => expect(delayed.localeRequested).toBe(true));
       const pending = flushOpenEditor();
       if (delayed.release) delayed.finish();
@@ -894,7 +1331,9 @@ export const LocaleDiscardPreventsHostWrite: Story = {
       await expect(api.requests).toHaveLength(0);
       await expect((await api.getLocalized(FRAGMENT.id, 'en'))?.localized.content).toEqual({ mdx: '# Shared footer' });
       delayed.localeReply.resolve();
-      await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('nl'));
+      await waitFor(() =>
+        expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('nl'),
+      );
       await expect(canvas.getByRole('textbox', { name: 'Fragment markdown' })).toHaveValue('# Voettekst');
     } finally {
       delayed.localeReply.resolve();
@@ -932,16 +1371,16 @@ export const HostDirtyRestoredAfterRevokedLocale: Story = {
       await userEvent.type(surface, ' visible draft');
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
       await userEvent.click(await body.findByRole('option', { name: 'nl' }));
-      await userEvent.click(await canvas.findByRole('button', { name: 'Discard Changes' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
       await waitFor(() => expect(delayed.localeRequested).toBe(true));
       await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees no unsaved edits');
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
-      await userEvent.click(await body.findByRole('option', { name: 'de' }));
-      await userEvent.click(await canvas.findByRole('button', { name: 'Cancel' }));
+      await clickWhenInteractive(() => body.getByRole('option', { name: 'de' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Stay' }));
       await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees unsaved edits');
       delayed.localeReply.resolve();
       await waitFor(() => expect(delayed.localeReplyCompleted).toBe(true));
-      await expect(canvas.getByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
+      await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
       await expect(surface).toHaveValue('# Shared footer visible draft');
       await expect(api.requests).toHaveLength(0);
       await expect((await api.getLocalized(FRAGMENT.id, 'en'))?.localized.content).toEqual({ mdx: '# Shared footer' });
@@ -969,9 +1408,9 @@ export const CleanLocaleReadError: Story = {
     const { canvas } = await openEditor(canvasElement);
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
     await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole('option', { name: 'nl' }));
-    await expect(await canvas.findByRole('heading', { name: 'Locale Switch Failed' })).toBeVisible();
-    await expect(canvas.getByText('Failed to switch locale. Please try again.')).toBeVisible();
-    await expect(canvas.queryByRole('heading', { name: 'Save Failed' })).not.toBeInTheDocument();
+    await expect(await screen.findByRole('heading', { name: 'Locale Switch Failed' })).toBeVisible();
+    await expect(screen.getByText('Failed to switch locale. Please try again.')).toBeVisible();
+    await expect(screen.queryByRole('heading', { name: 'Save Failed' })).not.toBeInTheDocument();
     await expect(api.requests).toHaveLength(0);
   },
 };
@@ -989,9 +1428,9 @@ export const DirtyLocaleReadError: Story = {
     await userEvent.type(surface, ' recoverable draft');
     await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
     await userEvent.click(await within(canvasElement.ownerDocument.body).findByRole('option', { name: 'nl' }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Discard Changes' }));
-    await expect(await canvas.findByRole('heading', { name: 'Locale Switch Failed' })).toBeVisible();
-    await expect(canvas.getByText('Failed to switch locale. Your changes are still here.')).toBeVisible();
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    await expect(await screen.findByRole('heading', { name: 'Locale Switch Failed' })).toBeVisible();
+    await expect(screen.getByText('Failed to switch locale. Your changes are still here.')).toBeVisible();
     await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees unsaved edits');
     await expect(api.requests).toHaveLength(0);
   },
@@ -1043,29 +1482,34 @@ function explicitSaveRace(outcome: 'conflict' | 'error' | 'success', errorFirst 
         await userEvent.type(surface, ' explicitly saved draft');
         await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
         await userEvent.click(await body.findByRole('option', { name: 'nl' }));
-        await userEvent.click(await canvas.findByRole('button', { name: 'Discard Changes' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
         await waitFor(() => expect(delayed.localeRequested).toBe(true));
         await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees no unsaved edits');
         if (keyboard) await userEvent.keyboard('{Control>}s{/Control}');
-        else await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+        else await userEvent.click(saveButton(canvas));
         await waitFor(() => expect(delayed.writeRequested).toBe(true));
         if (errorFirst) {
           delayed.writeReply.resolve();
-          await expect(await canvas.findByRole('heading', { name: 'Save Failed' })).toBeVisible();
+          await expect(await screen.findByRole('heading', { name: 'Save Failed' })).toBeVisible();
         }
         delayed.localeReply.resolve();
         await waitFor(() => expect(delayed.localeReplyCompleted).toBe(true));
-        await expect(await canvas.findByRole('combobox', { name: 'Locale' })).toHaveTextContent('en');
+        await expect(await canvas.findByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
         await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees unsaved edits');
         if (!errorFirst) {
           await expect(status(canvas)).toHaveTextContent('Saving…');
           delayed.writeReply.resolve();
         }
         if (outcome === 'conflict')
-          await expect(await canvas.findByRole('dialog', { name: 'Conflict Detected' })).toBeVisible();
+          await expect(
+            await screen.findByRole('dialog', { name: 'This page changed while you were editing' }),
+          ).toBeVisible();
         else if (outcome === 'error')
-          await expect(await canvas.findByRole('heading', { name: 'Save Failed' })).toBeVisible();
-        else await waitFor(() => expect(canvas.getByRole('button', { name: 'Saved' })).toBeDisabled());
+          await expect(await screen.findByRole('heading', { name: 'Save Failed' })).toBeVisible();
+        else {
+          await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+          await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
+        }
         if (keyboard) await expect(surface).toHaveTextContent('explicitly saved draft');
         else await expect(surface).toHaveValue('# Shared footer explicitly saved draft');
         await expect((await delayed.getLocalized(FRAGMENT.id, 'en'))?.localized.content).toEqual({
@@ -1122,7 +1566,8 @@ export const DiffComparesWithTheSavedText: Story = {
     await expectDiff('# Shared footer', 1);
     await userEvent.keyboard('{Control>}s{/Control}');
     await waitFor(() => expect(api.saves).toEqual(['# Shared footer edited']));
-    await waitFor(() => expect(canvas.getByRole('button', { name: 'Saved' })).toBeDisabled());
+    await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+    await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
     await expectDiff('# Shared footer edited', 0);
   },
 };
@@ -1252,7 +1697,7 @@ export const ReopenAfterPendingSave: Story = {
       const original = await waitFor(editable);
       await userEvent.clear(original);
       await userEvent.type(original, 'Saved before reopening');
-      await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+      await userEvent.click(saveButton(canvas));
       await waitFor(() => expect(delayed.requests).toHaveLength(1));
       await userEvent.click(canvas.getByRole('button', { name: 'Reopen fragment' }));
       await expect(canvas.getByText('Finishing previous save…')).toBeVisible();
@@ -1266,17 +1711,63 @@ export const ReopenAfterPendingSave: Story = {
       const stored = await delayed.getLocalized(FRAGMENT.id, 'en');
       await expect(stored?.localized.content).toEqual({ mdx: delayed.saves[0] });
       await userEvent.type(reopened, ' and edited again');
-      await userEvent.click(canvas.getByRole('button', { name: 'Save edits' }));
+      await userEvent.click(saveButton(canvas));
       await waitFor(() => expect(delayed.requests).toHaveLength(2));
       await expect(delayed.requests[1]?.etag).toBe(stored?.localized.etag);
       delayed.finish();
-      await waitFor(() => expect(canvas.getByRole('button', { name: 'Saved' })).toBeDisabled());
+      await waitFor(() => expect(saveBadge(canvas)).toHaveTextContent('Saved'));
+      await expect(saveButton(canvas)).toHaveAttribute('aria-disabled', 'true');
       await expect(editable()).toHaveTextContent('and edited again');
       await expect((await delayed.getLocalized(FRAGMENT.id, 'en'))?.localized.content).toEqual({
         mdx: delayed.saves[1],
       });
       await expect(canvas.queryByTestId('dest-page')).toBeNull();
     } finally {
+      while (delayed.release) delayed.finish();
+    }
+  },
+};
+
+/** The page's setTimeout as the browser types it (the test types also declare Bun's, which returns a Timer). */
+interface BrowserTimers {
+  setTimeout: (handler: TimerHandler, timeout?: number) => number;
+}
+
+/**
+ * The previous save never answers within the wait: the screen says so and offers Try again. No editor is coming until
+ * then, so an embedding shell's toolbar lets the fragment's places go; Try again holds them again while it waits.
+ */
+export const SaveWaitFailureLetsTheToolbarPlacesGo: Story = {
+  beforeEach: () => installStoryApi(new DelayedContentAPI(), { hosted: false }),
+  render: () => <ReopeningFragmentHost />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    if (!(api instanceof DelayedContentAPI)) throw new Error('Missing delayed write fixture.');
+    const delayed = api;
+    const timers: BrowserTimers = window;
+    const original = timers.setTimeout;
+    // The wait's 30 s deadline passes at once; every other timer keeps its delay.
+    const deadline = spyOn(timers, 'setTimeout').mockImplementation((handler, ms) =>
+      original(handler, ms === 30_000 ? 0 : ms),
+    );
+    try {
+      const surface = await waitFor(() => {
+        const found = canvasElement.querySelector<HTMLElement>('[contenteditable="true"]');
+        if (!found) throw new Error('Waiting for the MDX surface.');
+        return found;
+      });
+      await userEvent.type(surface, ' changed');
+      await userEvent.click(saveButton(canvas));
+      await waitFor(() => expect(delayed.requests).toHaveLength(1));
+      await userEvent.click(canvas.getByRole('button', { name: 'Reopen fragment' }));
+      await expect(await canvas.findByRole('alert')).toHaveTextContent('The previous save has not finished.');
+      // Reported from the failure screen's effect, which can run after the alert is found.
+      await waitFor(() => expect(openEditorChrome().noPage).toBe(true));
+      deadline.mockRestore();
+      await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(openEditorChrome().noPage).toBeUndefined());
+    } finally {
+      deadline.mockRestore();
       while (delayed.release) delayed.finish();
     }
   },
@@ -1297,3 +1788,408 @@ export const ReopenWholeCmsAppDuringSave: Story = {
   },
   render: () => <ReopeningFragmentHost wholeApp />,
 };
+
+/** A fragment whose preview is taller than the screen. */
+const TALL_FRAGMENT: LocalizedEntry = {
+  ...FRAGMENT,
+  localized: {
+    ...FRAGMENT.localized,
+    content: { mdx: Array.from({ length: 40 }, (_, n) => `Footer line ${n + 1}.`).join('\n\n') },
+  },
+};
+
+/** On a phone the live preview sits under the editor at full width, and however tall it is, the editor keeps half the row. */
+export const PhonePreviewSitsUnderTheEditor: Story = {
+  parameters: {
+    viewport: { options: { phone390: { name: 'Phone 390', styles: { width: '390px', height: '844px' } } } },
+  },
+  globals: { viewport: { value: 'phone390', isRotated: false } },
+  beforeEach: () => {
+    const tall = new FragmentContentAPI();
+    tall.entries.set(`${FRAGMENT.id}/en`, TALL_FRAGMENT);
+    const restore = installStoryApi(tall, { hosted: false });
+    return () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
+      restore();
+    };
+  },
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(document.documentElement.clientWidth).toBe(390));
+    const { canvas, surface } = await openEditor(canvasElement);
+    // A phone's header folds its actions behind More actions.
+    await userEvent.click(canvas.getByRole('button', { name: 'More actions' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Show live preview' }));
+    const frame = await canvas.findByTitle('Fragment preview', {}, { timeout: 10_000 });
+    const editor = surface.closest('.conloca-mdx-editor-surround');
+    const row = editor?.parentElement;
+    const preview = [...(row?.children ?? [])].find((child) => child.contains(frame));
+    if (!editor || !row || !preview) throw new Error('The editor row has no editor or preview.');
+    await waitFor(() => expect(preview.scrollHeight).toBeGreaterThan(preview.clientHeight));
+    await expect(editor.getBoundingClientRect().height).toBeGreaterThanOrEqual(row.getBoundingClientRect().height / 2);
+    await expect(preview.getBoundingClientRect().width).toBe(row.getBoundingClientRect().width);
+    await expect(preview.getBoundingClientRect().top).toBeGreaterThanOrEqual(editor.getBoundingClientRect().bottom);
+  },
+};
+
+/**
+ * A wide route keeps desktop formatting visible when preview halves only the editor surface; in that narrow surface the
+ * toolbar is one row that scrolls sideways, so every control stays reachable by pointer and clear of the text.
+ */
+function widePreviewKeepsFormattingToolbar(width: 768 | 1000 | 1280): Story {
+  const value = `wide${width}`;
+  return {
+    parameters: {
+      viewport: { options: { [value]: { name: `Wide ${width}`, styles: { width: `${width}px`, height: '700px' } } } },
+    },
+    globals: { viewport: { value, isRotated: false } },
+    beforeEach: () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
+      const restore = installStoryApi(new FragmentContentAPI(), { hosted: false });
+      return () => {
+        localStorage.removeItem('conloca.mdxeditor.previewOpen');
+        restore();
+      };
+    },
+    render: () => <FragmentEditorRoute entry={FROM_LIST} production />,
+    play: async ({ canvasElement }) => {
+      await waitFor(() => expect(document.documentElement.clientWidth).toBe(width));
+      const canvas = within(canvasElement);
+      const editable = await canvas.findByRole('textbox', { name: 'editable markdown' }, { timeout: 10_000 });
+      const toolbar = canvas.getByRole('toolbar');
+      await userEvent.click(canvas.getByRole('button', { name: 'Show live preview' }));
+      await canvas.findByTitle('Fragment preview', {}, { timeout: 10_000 });
+      const editor = editable.closest<HTMLElement>('.conloca-mdx-editor-surround');
+      if (!editor) throw new Error('The wide preview has no editor surface.');
+      await waitFor(() => expect(editor.getBoundingClientRect().width).toBeLessThanOrEqual(width / 2));
+      await expect(toolbar).toBeVisible();
+      await expect(canvas.queryByRole('button', { name: 'Show formatting tools' })).not.toBeInTheDocument();
+      await expectToolbarReachable(toolbar, editable);
+    },
+  };
+}
+
+export const WidePreviewKeepsFormattingToolbar = widePreviewKeepsFormattingToolbar(1000);
+export const TabletPreviewKeepsFormattingReachable = widePreviewKeepsFormattingToolbar(768);
+export const DesktopPreviewKeepsFormattingReachable = widePreviewKeepsFormattingToolbar(1280);
+
+/** A fragment whose name is longer than any header row. */
+const LONG_NAME =
+  'pricing-page-footer-with-the-legal-links-the-newsletter-signup-the-social-icons-the-cookie-notice-and-the-contact-details-for-every-region-we-sell-in';
+
+/** The embedding application's draft tools: a live header then carries the page draft menu too. */
+const DRAFT_TOOLS = {
+  listConflicts: async () => [],
+  resolveConflict: async () => ({ ok: true }),
+  discardPage: async () => ({ ok: true }),
+  listVersions: async () => [],
+  restoreVersion: async () => ({ ok: true, kept: [] }),
+  listPageNotes: async () => [],
+} satisfies DraftToolsHost;
+
+const HEADER_VIEWPORTS = {
+  viewport: {
+    options: {
+      phone390: { name: 'Phone 390', styles: { width: '390px', height: '844px' } },
+      tablet768: { name: 'Tablet 768', styles: { width: '768px', height: '1024px' } },
+      laptop1024: { name: 'Laptop 1024', styles: { width: '1024px', height: '768px' } },
+      desktop1280: { name: 'Desktop 1280', styles: { width: '1280px', height: '800px' } },
+    },
+  },
+};
+type HeaderViewport = keyof typeof HEADER_VIEWPORTS.viewport.options;
+
+/** A live fragment with a long name and the page draft menu, its preview open or closed. */
+function installLongLiveFragment(preview: 'open' | 'closed') {
+  return () => {
+    if (preview === 'open') localStorage.setItem('conloca.mdxeditor.previewOpen', '1');
+    const next = new FragmentContentAPI();
+    next.entries.set(`${FRAGMENT.id}/en`, { ...FRAGMENT, localized: { ...FRAGMENT.localized, name: LONG_NAME } });
+    const restore = installStoryApi(next, { hosted: true });
+    live = createFakeDocChannel({ mdx: FRAGMENT.localized.content.mdx });
+    configureUI({ ...getUIConfig(), docChannel: live.channel, draftTools: DRAFT_TOOLS, siteId: FRAGMENT.site });
+    return () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
+      restore();
+    };
+  };
+}
+
+const viewportWidth = (size: HeaderViewport) =>
+  Number.parseInt(HEADER_VIEWPORTS.viewport.options[size].styles.width, 10);
+
+/**
+ * At any width, preview open or closed, the header is one row: the title ends in an ellipsis and every control on the
+ * row shares its line, so the header is as tall as its tallest control and the row's padding.
+ */
+function liveHeaderStaysOneRow(size: HeaderViewport, preview: 'open' | 'closed'): Story {
+  return {
+    parameters: HEADER_VIEWPORTS,
+    globals: { viewport: { value: size, isRotated: false } },
+    beforeEach: installLongLiveFragment(preview),
+    render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
+    play: async ({ canvasElement }) => {
+      await waitFor(() => expect(document.documentElement.clientWidth).toBe(viewportWidth(size)));
+      await openLiveEditor(canvasElement);
+      await document.fonts.ready;
+      const heading = within(canvasElement).getByRole('heading', { name: /^Edit:/, level: 1 });
+      const header = heading.closest('header');
+      if (!header) throw new Error('The title is not in a header.');
+      const controls = [...header.querySelectorAll<HTMLElement>('button, a, [role="combobox"]')].filter((control) =>
+        control.checkVisibility(),
+      );
+      await expect(controls.length).toBeGreaterThan(1);
+      const middles = controls.map((control) => {
+        const rect = control.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      });
+      await expect(Math.max(...middles) - Math.min(...middles), 'every control on one line').toBeLessThanOrEqual(2);
+      const tallest = Math.max(...controls.map((control) => control.getBoundingClientRect().height));
+      // The row's 8px padding above and below its tallest control.
+      await expect(Math.abs(header.getBoundingClientRect().height - (tallest + 16))).toBeLessThanOrEqual(2);
+      await expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+      await expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+    },
+  };
+}
+
+export const HeaderOneRowAt390 = liveHeaderStaysOneRow('phone390', 'closed');
+export const HeaderOneRowAt390WithPreview = liveHeaderStaysOneRow('phone390', 'open');
+export const HeaderOneRowAt768 = liveHeaderStaysOneRow('tablet768', 'closed');
+export const HeaderOneRowAt768WithPreview = liveHeaderStaysOneRow('tablet768', 'open');
+export const HeaderOneRowAt1024 = liveHeaderStaysOneRow('laptop1024', 'closed');
+export const HeaderOneRowAt1024WithPreview = liveHeaderStaysOneRow('laptop1024', 'open');
+export const HeaderOneRowAt1280 = liveHeaderStaysOneRow('desktop1280', 'closed');
+export const HeaderOneRowAt1280WithPreview = liveHeaderStaysOneRow('desktop1280', 'open');
+
+/**
+ * Beside an open preview the empty "select a component" panel goes, so the text keeps the half the preview leaves it;
+ * with the preview closed a desktop keeps the panel.
+ */
+function previewLeavesTheTextItsHalf(size: 'laptop1024' | 'desktop1280', preview: 'open' | 'closed'): Story {
+  return {
+    parameters: HEADER_VIEWPORTS,
+    globals: { viewport: { value: size, isRotated: false } },
+    beforeEach: installLongLiveFragment(preview),
+    render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
+    play: async ({ canvasElement }) => {
+      const width = viewportWidth(size);
+      await waitFor(() => expect(document.documentElement.clientWidth).toBe(width));
+      const { root } = await openLiveEditor(canvasElement);
+      const hint = within(canvasElement).getByText('Select a component to edit its props.');
+      const editor = root.closest<HTMLElement>('.conloca-mdx-editor-surround');
+      if (!editor) throw new Error('The editor has no surface.');
+      if (preview === 'open') {
+        await expect(hint).not.toBeVisible();
+        await expect(Math.abs(editor.getBoundingClientRect().width - width / 2)).toBeLessThanOrEqual(2);
+      } else {
+        await expect(hint).toBeVisible();
+        await expect(editor.getBoundingClientRect().width).toBe(width - 320);
+      }
+    },
+  };
+}
+
+export const PreviewLeavesTheTextItsHalfAt1024 = previewLeavesTheTextItsHalf('laptop1024', 'open');
+export const PreviewLeavesTheTextItsHalfAt1280 = previewLeavesTheTextItsHalf('desktop1280', 'open');
+export const DesktopWithoutPreviewKeepsThePropsPanel = previewLeavesTheTextItsHalf('desktop1280', 'closed');
+
+/** Holds the fragment read until the story lets it through. */
+class HeldReadContentAPI extends FragmentContentAPI {
+  readonly read = Promise.withResolvers<void>();
+
+  override async getLocalized(id: string, locale: string) {
+    await this.read.promise;
+    return super.getLocalized(id, locale);
+  }
+}
+let heldRead = new HeldReadContentAPI();
+
+const LOADING_VIEWPORTS = {
+  viewport: {
+    options: {
+      phone390: { name: 'Phone 390', styles: { width: '390px', height: '844px' } },
+      tablet768: { name: 'Tablet 768', styles: { width: '768px', height: '1024px' } },
+      desktop1280: { name: 'Desktop 1280', styles: { width: '1280px', height: '800px' } },
+    },
+  },
+};
+
+/** How the row holding `pane` lays it out beside its siblings. */
+function rowDirection(pane: Element) {
+  if (!pane.parentElement) throw new Error('The pane is not in a row.');
+  return getComputedStyle(pane.parentElement).flexDirection;
+}
+
+function expectFragmentBoundary(actual: number, expected: number) {
+  return expect(Math.abs(actual - expected)).toBeLessThanOrEqual(2);
+}
+
+/**
+ * While the fragment is read, the editor shows its own layout with no loading copy, then the fragment replaces it;
+ * the skeleton's header row is as tall as the loaded header with its status line, at any text size, so the body does
+ * not move. `embedded`: the shell's toolbar carries the header, so the skeleton draws none and draws the formatting
+ * row where the real editor's lands. `textOnly`: the site offers a block component to pages, but the fragment's
+ * vocabulary names none; Insert still offers its picture, table, divider and code, so the formatting row and its
+ * placeholder both draw it.
+ */
+const loadingShowsTheEditorSkeleton = (
+  size: keyof typeof LOADING_VIEWPORTS.viewport.options,
+  text: 100 | 200 = 100,
+  preview: 'closed' | 'open' = 'closed',
+  embedded = false,
+  textOnly = false,
+): Story => ({
+  parameters: LOADING_VIEWPORTS,
+  globals: { viewport: { value: size, isRotated: false } },
+  beforeEach: () => {
+    const resetText = text === 200 ? largeText() : undefined;
+    if (preview === 'open') localStorage.setItem('conloca.mdxeditor.previewOpen', '1');
+    heldRead = new HeldReadContentAPI();
+    const previousApi = getContentAPIClient();
+    const previousUi = getUIConfig();
+    setContentAPIClient(heldRead);
+    if (embedded) configureUI({ ...previousUi, embeddedChrome: true });
+    if (textOnly) {
+      setMdxComponents([{ name: 'Callout', kind: 'flow', hasChildren: true, props: [] }]);
+      setSiteRender({ vocabulary: defineFragmentComponents({ components: {} }) });
+    }
+    return () => {
+      if (textOnly) {
+        setMdxComponents([]);
+        setSiteRender({});
+      }
+      heldRead.read.resolve();
+      setContentAPIClient(previousApi);
+      configureUI(previousUi);
+      resetText?.();
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
+    };
+  },
+  render: () => <FragmentEditorRoute entry={FROM_LIST} production={embedded} />,
+  play: async ({ canvasElement }) => {
+    await waitFor(() =>
+      expect(document.documentElement.clientWidth).toBe(
+        Number.parseInt(LOADING_VIEWPORTS.viewport.options[size].styles.width, 10),
+      ),
+    );
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText('Loading fragment')).toHaveAttribute('role', 'status');
+    await expect(canvasElement.querySelector('[aria-busy="true"] [data-slot="skeleton"]')).toBeVisible();
+    await expect(canvas.queryByText('Loading fragment…')).not.toBeInTheDocument();
+    // Nothing is reported until the read says what the fragment is: never named by the id in the address.
+    await expect(openEditorChrome().page).toBeNull();
+    await expect(openEditorChrome().noPage).toBeUndefined();
+    const skeletonHeader = canvas.queryByTestId('editor-skeleton-header')?.getBoundingClientRect().height ?? 0;
+    await expect(skeletonHeader === 0).toBe(embedded);
+    const skeletonTools = canvas.queryByTestId('editor-skeleton-tools')?.getBoundingClientRect();
+    await expect(skeletonTools !== undefined).toBe(embedded);
+    if (textOnly) {
+      const ghost = canvas.getByTestId('editor-skeleton-tools').querySelector('[aria-label="Insert"]');
+      await expect(ghost).not.toBeNull();
+    }
+    const skeletonEditorElement = canvas.getByTestId('editor-skeleton-editor');
+    const skeletonPropertiesElement = canvas.getByTestId('editor-skeleton-properties');
+    const skeletonEditor = skeletonEditorElement.getBoundingClientRect();
+    const skeletonProperties = skeletonPropertiesElement.getBoundingClientRect();
+    const skeletonDirection = rowDirection(skeletonEditorElement);
+    const skeletonPreview = canvas.queryByTestId('editor-skeleton-preview')?.getBoundingClientRect();
+    await expect(skeletonPreview !== undefined).toBe(preview === 'open');
+    heldRead.read.resolve();
+    const surface = embedded ? (await openLiveEditor(canvasElement)).root : (await openEditor(canvasElement)).surface;
+    if (embedded) await waitFor(() => expect(openEditorChrome().page?.title).toBe('Shared footer'));
+    else await expect(openEditorChrome().page).toBeNull();
+    // The skeleton is gone; an open preview may still be busy with its own render.
+    await expect(canvas.queryByText('Loading fragment')).not.toBeInTheDocument();
+    await expectFragmentBoundary(
+      canvasElement.querySelector('header')?.getBoundingClientRect().height ?? 0,
+      skeletonHeader,
+    );
+    const editor = surface.closest<HTMLElement>('.conloca-mdx-editor-surround');
+    const properties = canvasElement.querySelector<HTMLElement>('.conloca-jsx-props-panel');
+    if (!editor || !properties) throw new Error('The loaded fragment has no editor or properties pane.');
+    const editorRect = editor.getBoundingClientRect();
+    const propertiesRect = properties.getBoundingClientRect();
+    await expectFragmentBoundary(editorRect.left, skeletonEditor.left);
+    await expectFragmentBoundary(editorRect.right, skeletonEditor.right);
+    await expectFragmentBoundary(editorRect.top, skeletonEditor.top);
+    await expectFragmentBoundary(editorRect.bottom, skeletonEditor.bottom);
+    if (skeletonProperties.width === 0) {
+      await expectFragmentBoundary(propertiesRect.width, 0);
+    } else {
+      await expectFragmentBoundary(propertiesRect.left, skeletonProperties.left);
+      await expectFragmentBoundary(propertiesRect.right, skeletonProperties.right);
+      await expectFragmentBoundary(propertiesRect.top, skeletonProperties.top);
+      await expectFragmentBoundary(propertiesRect.bottom, skeletonProperties.bottom);
+    }
+    await expect(rowDirection(editor)).toBe(skeletonDirection);
+    if (textOnly) await expect(canvas.getByRole('button', { name: 'Insert' })).toBeVisible();
+    if (skeletonTools) {
+      const toolbar = canvasElement.querySelector('.mdxeditor-toolbar-wrap')?.getBoundingClientRect();
+      if (!toolbar) throw new Error('The loaded fragment has no formatting row.');
+      await expectFragmentBoundary(toolbar.left, skeletonTools.left);
+      await expectFragmentBoundary(toolbar.right, skeletonTools.right);
+      await expectFragmentBoundary(toolbar.top, skeletonTools.top);
+      await expectFragmentBoundary(toolbar.bottom, skeletonTools.bottom);
+    }
+    if (skeletonPreview) {
+      const frame = await canvas.findByTitle('Fragment preview', {}, { timeout: 10_000 });
+      const pane = frame.closest<HTMLElement>('.conloca-mdx-editor-surround ~ *');
+      if (!pane) throw new Error('The loaded fragment has no preview pane.');
+      // Measured once the preview has drawn the fragment, the height its frame grows to.
+      await waitFor(() => expect(frame.getBoundingClientRect().height).toBeGreaterThan(0), { timeout: 10_000 });
+      const previewRect = pane.getBoundingClientRect();
+      await expectFragmentBoundary(editor.getBoundingClientRect().bottom, skeletonEditor.bottom);
+      await expectFragmentBoundary(previewRect.left, skeletonPreview.left);
+      await expectFragmentBoundary(previewRect.right, skeletonPreview.right);
+      await expectFragmentBoundary(previewRect.top, skeletonPreview.top);
+      await expectFragmentBoundary(previewRect.bottom, skeletonPreview.bottom);
+    }
+  },
+});
+export const LoadingShowsTheEditorSkeleton: Story = loadingShowsTheEditorSkeleton('desktop1280');
+export const MatchesTheLoadedHeaderOnAPhone: Story = loadingShowsTheEditorSkeleton('phone390');
+export const MatchesTheLoadedHeaderAtLargeText: Story = loadingShowsTheEditorSkeleton('phone390', 200);
+export const PreviewOpenKeepsItsPane: Story = loadingShowsTheEditorSkeleton('desktop1280', 100, 'open');
+export const PreviewOpenKeepsItsPaneOnAPhone: Story = loadingShowsTheEditorSkeleton('phone390', 100, 'open');
+export const MatchesTheLoadedLayoutOnATablet: Story = loadingShowsTheEditorSkeleton('tablet768');
+export const PreviewOpenKeepsItsPaneOnATablet: Story = loadingShowsTheEditorSkeleton('tablet768', 100, 'open');
+/** Embedded, the fragment has no header row: the skeleton draws the formatting row where the loaded one lands. */
+export const EmbeddedMatchesTheLoadedToolsRow: Story = loadingShowsTheEditorSkeleton(
+  'desktop1280',
+  100,
+  'closed',
+  true,
+);
+export const EmbeddedMatchesTheLoadedToolsRowOnAPhone: Story = loadingShowsTheEditorSkeleton(
+  'phone390',
+  100,
+  'closed',
+  true,
+);
+export const EmbeddedMatchesTheLoadedToolsRowOnATablet: Story = loadingShowsTheEditorSkeleton(
+  'tablet768',
+  100,
+  'closed',
+  true,
+);
+export const EmbeddedMatchesTheLoadedToolsRowAtLargeText: Story = loadingShowsTheEditorSkeleton(
+  'phone390',
+  200,
+  'closed',
+  true,
+);
+export const EmbeddedPreviewOpenMatchesTheLoadedToolsRow: Story = loadingShowsTheEditorSkeleton(
+  'desktop1280',
+  100,
+  'open',
+  true,
+);
+/** A fragment whose vocabulary names no block component: Insert is still there, loaded and in its placeholder. */
+export const EmbeddedTextOnlyVocabularyMatchesTheLoadedToolsRow: Story = loadingShowsTheEditorSkeleton(
+  'desktop1280',
+  100,
+  'closed',
+  true,
+  true,
+);

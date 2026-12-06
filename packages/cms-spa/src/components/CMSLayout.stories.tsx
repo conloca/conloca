@@ -106,6 +106,19 @@ export const EmbeddedHostKeepsBottomReachable: Story = {
   },
 };
 
+export const SidebarLogoMatchesTheWebsiteHeader: Story = {
+  render: () => React.createElement(EmbeddedLayoutHarness),
+  play: async ({ canvasElement }) => {
+    const [mark, wordmark] = canvasElement.querySelectorAll<SVGSVGElement>('aside [aria-label="Conloca"] svg');
+    if (!mark || !wordmark) throw new Error('the sidebar logo did not render');
+
+    // conloca.com's header draws the 28px-tall logo, whose wordmark is 19.2 of its 32 units tall.
+    await expect(mark.getBoundingClientRect().height).toBe(28);
+    await expect(wordmark.getBoundingClientRect().height).toBeCloseTo(16.8, 0);
+    await expect(wordmark.getBoundingClientRect().width).toBeCloseTo(80.6, 0);
+  },
+};
+
 export const HostStylesStayInsideEditorSurface: Story = {
   render: () => React.createElement(ScopedHostStylesHarness),
   play: ({ canvasElement }) => {

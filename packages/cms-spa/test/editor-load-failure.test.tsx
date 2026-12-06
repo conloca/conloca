@@ -12,12 +12,14 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { APIClientError, type ContentEntry, ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { FragmentEditor } from '../src/components/editor/FragmentEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
+import { configureUI } from '../src/ui-config.js';
+import { createFakeDocChannel } from './fake-doc-channel.js';
 import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 beforeEach(() => {
@@ -77,10 +79,10 @@ describe('FragmentEditor load failure', () => {
       </QueryClientProvider>,
     );
 
-    const failure = await screen.findByText(/Failed to load fragment/);
+    const failure = await screen.findByRole('heading', { name: "This fragment didn't load" });
     expect(failure).toBeTruthy();
 
-    fireEvent.click(screen.getByText('Back to Fragments'));
+    fireEvent.click(screen.getByText('Back to fragments'));
     expect(await screen.findByTestId('dest-fragments')).toBeTruthy();
   });
 });
@@ -89,10 +91,10 @@ describe('PageEditorWrapper load failure', () => {
   test('shows the failure screen with a way back when the page does not exist', async () => {
     renderInRouter(<PageEditorWrapper puckConfig={{ components: {} }} />, ['/pages/vx-does-not-exist'], '/pages/:id');
 
-    const failure = await screen.findByText(/Failed to load page/);
+    const failure = await screen.findByRole('heading', { name: "This page didn't load" });
     expect(failure).toBeTruthy();
 
-    fireEvent.click(screen.getByText('Back to Pages'));
+    fireEvent.click(screen.getByText('Back to pages'));
     expect(await screen.findByTestId('dest-pages-list')).toBeTruthy();
   });
 
@@ -121,7 +123,52 @@ describe('PageEditorWrapper load failure', () => {
 
     renderInRouter(<PageEditorWrapper puckConfig={{ components: {} }} />, [`/pages/${created.id!}`], '/pages/:id');
 
-    expect(await screen.findByText(/Failed to load page: The content listing is unavailable/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: "This page didn't load" })).toBeTruthy();
+    expect(screen.getByText('The content listing is unavailable')).toBeTruthy();
+  });
+});
+
+describe.each(['puck', 'mdx'] as const)('a live %s page whose open fails', (type) => {
+  afterEach(() => configureUI({ docChannel: undefined }));
+
+  // The servers did not answer: the screen names why and Try again opens the page again, as on a fragment.
+  test('names why the page did not open and offers Try again, which opens it again', async () => {
+    const content =
+      type === 'puck' ? { puckData: { content: [], root: { props: {} }, zones: {} } } : { mdx: 'Hello\n' };
+    const created = await testApi.createContent({
+      kind: 'page',
+      site: 'default',
+      collection: 'pages',
+      type,
+      meta: { title: 'About' },
+      locales: { en: { pathname: '/about', meta: { title: 'About' }, content } },
+    });
+    const id = created.id ?? '';
+    const fake = createFakeDocChannel(content);
+    configureUI({ docChannel: fake.channel });
+    const reason = "Can't reach the servers right now.";
+    const open = spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error(reason)));
+    const router = createMemoryRouter(
+      [
+        { path: '/pages/:id', element: <PageEditorWrapper puckConfig={{ components: {} }} /> },
+        { path: '/pages', element: <div data-testid="dest-pages-list" /> },
+      ],
+      { initialEntries: [`/pages/${id}`] },
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <RouterProvider router={router} />
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('heading', { name: "This page didn't load" })).toBeTruthy();
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull());
+    expect(open.mock.calls.filter(([req]) => req.id === id)).toHaveLength(2);
   });
 });
 
@@ -211,29 +258,31 @@ describe('PageEditorWrapper entry deadline', () => {
     test(`offers Back and a working Try again when the read never answers (${cached ? 'cached' : 'uncached'} page)`, async () => {
       await openPage({ cached, replies: ['never', 'answer'] });
       expect(reads).toBe(1);
-      expect(screen.getByText('Loading...')).toBeTruthy();
+      expect(screen.getByText('Loading page')).toBeTruthy();
 
       await act(async () => jest.advanceTimersByTime(30_001));
-      expect(screen.getByText('Failed to load page: The page took too long to load.')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Back to Pages' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: "This page didn't load" })).toBeTruthy();
+      expect(screen.getByText('The page took too long to load.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Back to pages' })).toBeTruthy();
 
       jest.useRealTimers();
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(await screen.findByTestId('mock-puck-editor')).toBeTruthy();
       expect(reads).toBe(2);
-      expect(screen.queryByText(/Failed to load page/)).toBeNull();
+      expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull();
     });
   }
 
   test('time spent on a failure screen does not count against the next read', async () => {
     await openPage({ cached: false, replies: ['network-error', 'held'] });
-    expect(screen.getByText('Failed to load page: The network is down')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: "This page didn't load" })).toBeTruthy();
+    expect(screen.getByText('The network is down')).toBeTruthy();
     await act(async () => jest.advanceTimersByTime(30_001));
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await settle();
     expect(reads).toBe(2);
-    expect(screen.getByText('Loading...')).toBeTruthy();
+    expect(screen.getByText('Loading page')).toBeTruthy();
     expect(screen.queryByText(/took too long/)).toBeNull();
 
     jest.useRealTimers();

@@ -42,10 +42,12 @@ export const ListAnnouncesCount: Story = {
     const hero = canvas.getByRole('group', { name: 'Hero title on Hero, from GitHub' });
     const seo = canvas.getByRole('group', { name: 'SEO title, from GitHub' });
     await expect(seo).toHaveAttribute('aria-busy', 'true');
-    await expect(within(seo).getByRole('button', { name: 'Keep mine' })).toBeDisabled();
+    await expect(within(seo).getByRole('radio', { name: 'Yours' })).toHaveAttribute('data-disabled');
+    await expect(within(seo).getByRole('button', { name: 'Save choice' })).toHaveAttribute('aria-disabled', 'true');
     await expect(hero).not.toHaveAttribute('aria-busy');
 
-    await userEvent.click(within(hero).getByRole('button', { name: "Use Ben's" }));
+    await userEvent.click(within(hero).getByRole('radio', { name: 'Ben' }));
+    await userEvent.click(within(hero).getByRole('button', { name: 'Save choice' }));
     await expect(args.onPick).toHaveBeenCalledWith('content[id=hero-1].props.title', 'theirs');
   },
 };

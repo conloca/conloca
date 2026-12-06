@@ -13,12 +13,37 @@ describe('HintForm switch fields', () => {
   for (const value of ['false', '0', 1, [], {}]) {
     test(`does not display ${JSON.stringify(value)} as enabled`, () => {
       render(<HintForm hints={hints} values={{ featured: value }} onChange={() => {}} />);
-      expect((screen.getByRole('checkbox', { name: 'Featured' }) as HTMLInputElement).checked).toBe(false);
+      expect(screen.getByRole('switch', { name: 'Featured' }).getAttribute('aria-checked')).toBe('false');
     });
   }
 
   test('displays the literal boolean true as enabled', () => {
     render(<HintForm hints={hints} values={{ featured: true }} onChange={() => {}} />);
-    expect((screen.getByRole('checkbox', { name: 'Featured' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole('switch', { name: 'Featured' }).getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+describe('a disabled HintForm', () => {
+  test('shows its switch and variant radios as disabled', () => {
+    render(
+      <HintForm
+        disabled
+        hints={{
+          ...hints,
+          size: {
+            control: 'variant',
+            label: 'Size',
+            variants: [
+              { id: 'small', label: 'Small', value: 's' },
+              { id: 'large', label: 'Large', value: 'l' },
+            ],
+          },
+        }}
+        values={{}}
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByRole('switch', { name: 'Featured' }).getAttribute('aria-disabled')).toBe('true');
+    for (const radio of screen.getAllByRole('radio')) expect(radio.getAttribute('aria-disabled')).toBe('true');
   });
 });

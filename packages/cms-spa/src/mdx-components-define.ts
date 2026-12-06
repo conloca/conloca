@@ -64,19 +64,19 @@ export type MdxComponentField = MdxComponentProp extends infer P
   : never;
 
 export interface MdxComponentInsertHint {
-  /** Human-readable label shown in the slash menu and the toolbar dropdown. */
+  /** Human-readable label shown in the Insert and `/` menus. */
   label: string;
-  /** Optional one-line description shown under the label in the slash menu. */
+  /** Optional one-line description shown under the label in the Insert and `/` menus. */
   description?: string;
-  /** Optional Lucide icon name (rendered by the existing icon registry). */
+  /** Optional icon name. Neither the Insert nor the `/` menu shows it. */
   icon?: string;
   /** Aliases that match in slash-menu search ('callout' would match Aside). */
   keywords?: ReadonlyArray<string>;
   /**
-   * Optional grouping label for the toolbar dropdown. Descriptors with the
-   * same `category` render under a shared section header; descriptors that
-   * omit it land in the default ungrouped bucket. Slash-menu rendering
-   * currently ignores this — typeahead works better as a flat list.
+   * Optional group in the Insert menu. After the editor's built-ins come
+   * the descriptors that omit it, then one group per `category` under its
+   * header, in the order the categories first appear. The `/` menu ignores
+   * it: typeahead works better as a flat list.
    */
   category?: string;
 }
@@ -90,7 +90,10 @@ export interface MdxJsxComponentDescriptor {
   name: string;
   /** Block-level (`flow`) or inline (`text`). */
   kind: 'flow' | 'text';
-  /** Insert-time UI hints. Omit to hide from the slash menu and toolbar. */
+  /**
+   * Insert-time UI hints. Without them the Insert and `/` menus still list
+   * the component, by its name; Insert puts it in a "Components" group.
+   */
   insert?: MdxComponentInsertHint;
   /** Props the in-place editor surfaces in its form. */
   props?: ReadonlyArray<MdxComponentProp>;

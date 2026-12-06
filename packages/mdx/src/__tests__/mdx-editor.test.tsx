@@ -1,7 +1,27 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { GenericJsxEditor, type JsxComponentDescriptor } from '@mdxeditor/editor';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MDXEditor } from '../index.js';
+import {
+  $getRoot,
+  $isElementNode,
+  COPY_COMMAND,
+  getNearestEditorFromDOMNode,
+  type LexicalEditor,
+  PASTE_COMMAND,
+} from 'lexical';
+import { BaseMDXEditor, MDXEditor } from '../index.js';
+
+/** The toolbar's own insert buttons, by their labels. */
+const TOOLBAR_INSERT_LABELS = ['Insert image', 'Insert Table', 'Insert thematic break', 'Insert Code Block'];
+
+/** Lexical's clipboard type for its own nodes; it pastes them only into an editor of the same name. */
+const LEXICAL_CLIPBOARD = 'application/x-lexical-editor';
+
+function editorOf(element: Element): LexicalEditor {
+  const editor = getNearestEditorFromDOMNode(element);
+  if (!editor) throw new Error('no Lexical editor on element');
+  return editor;
+}
 
 describe('MDXEditor', () => {
   afterEach(() => {
@@ -62,6 +82,35 @@ describe('MDXEditor', () => {
       expect(editor?.getAttribute('contenteditable')).toBe('false');
     });
 
+    test('shares its clipboard name with component bodies, so rich content pastes between them', async () => {
+      // The body is empty, so a pasted heading takes its line instead of joining the text on it.
+      const { container } = render(<MDXEditor value={'# Title\n\n<Aside>\n\n</Aside>'} onChange={() => {}} />);
+      const [main, body] = await waitFor(() => {
+        const editables = Array.from(container.querySelectorAll('[contenteditable="true"]'));
+        expect(editables).toHaveLength(2);
+        return editables.map(editorOf);
+      });
+      if (!main || !body) throw new Error('no main editor and component body');
+      main.update(
+        () => {
+          const title = $getRoot().getFirstChild();
+          if (!$isElementNode(title)) throw new Error('the first block is not an element');
+          title.select(0, title.getChildrenSize());
+        },
+        { discrete: true },
+      );
+      const copied = new DataTransfer();
+      main.dispatchCommand(COPY_COMMAND, new ClipboardEvent('copy', { clipboardData: copied }));
+      await waitFor(() => expect(copied.getData(LEXICAL_CLIPBOARD)).not.toBe(''));
+      // Lexical's own copy and the plain text, without the HTML: under another name only the text lands, as a paragraph.
+      const pasted = new DataTransfer();
+      pasted.setData(LEXICAL_CLIPBOARD, copied.getData(LEXICAL_CLIPBOARD));
+      pasted.setData('text/plain', copied.getData('text/plain'));
+      body.update(() => $getRoot().selectEnd(), { discrete: true });
+      body.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData: pasted }));
+      await waitFor(() => expect(body.getRootElement()?.querySelector('h1')?.textContent).toBe('Title'));
+    });
+
     test('calls onSave when provided', async () => {
       let savedValue = '';
       const onSave = (value: string) => {
@@ -97,26 +146,15 @@ describe('MDXEditor', () => {
 
     test('includes essential markdown plugins', async () => {
       const { container } = render(<MDXEditor value="# Test" onChange={() => {}} />);
+      await waitFor(() => expect(container.querySelector('[role="toolbar"]')).not.toBeNull());
+      for (const label of ['Bold', 'Italic', 'Create link', ...TOOLBAR_INSERT_LABELS])
+        expect(container.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    });
 
-      // Check for toolbar buttons that indicate plugin presence
-      const toolbar = await waitFor(() => {
-        const toolbarElement = container.querySelector('[role="toolbar"]');
-        expect(toolbarElement).toBeDefined();
-        return toolbarElement;
-      });
-
-      expect(toolbar).toBeDefined();
-
-      // Check for specific toolbar buttons by aria-label
-      const boldButton = container.querySelector('[aria-label="Bold"]');
-      const italicButton = container.querySelector('[aria-label="Italic"]');
-      const insertCodeButton = container.querySelector('[aria-label="Insert Code Block"]');
-      const linkButton = container.querySelector('[aria-label="Link"]');
-
-      expect(boldButton).toBeDefined();
-      expect(italicButton).toBeDefined();
-      expect(insertCodeButton).toBeDefined();
-      expect(linkButton).toBeDefined();
+    test('insertButtons={false} leaves the four insert buttons out', async () => {
+      const { container } = render(<BaseMDXEditor value="# Test" onChange={() => {}} insertButtons={false} />);
+      await waitFor(() => expect(container.querySelector('[aria-label="Bold"]')).not.toBeNull());
+      for (const label of TOOLBAR_INSERT_LABELS) expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull();
     });
 
     test('supports MDX JSX components', async () => {

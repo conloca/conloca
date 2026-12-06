@@ -8,7 +8,7 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!.github/actions/**"]
+    "includes": ["**", "!.github/actions/**", "!packages/ui/icons/**"]
   },
   "formatter": {
     "enabled": true,
@@ -93,6 +93,16 @@
         "rules": {
           "suspicious": {
             "noImportCycles": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/ui/src/icons/**"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            "noSvgWithoutTitle": "off"
           }
         }
       }

@@ -32,7 +32,7 @@ type Story = StoryObj<typeof meta>;
 /** A clash on the title loads the other value into the field, says so, and keeps the dialog open for another Save. */
 export const ClashReloadsField: Story = {
   play: async ({ args, canvasElement }) => {
-    const canvas = within(canvasElement);
+    const canvas = within(canvasElement.ownerDocument.body);
     const title = canvas.getByRole('textbox', { name: /^Title/ });
     await userEvent.clear(title);
     await userEvent.type(title, 'Plans');

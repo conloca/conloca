@@ -1,3 +1,4 @@
+import { Badge } from '@conloca/ui';
 import { cn } from '../utils/cn.js';
 import type { MediaIssue } from './types.js';
 
@@ -34,11 +35,8 @@ function formatOversizedDetail(sizeBytes: number, limitBytes: number): string {
  *
  * Colour vocabulary:
  *
- * - `blocked` → red (matches the destructive / fail palette —
- *   "this cannot ship").
- * - `oversized` → amber (matches the "work in flight / take
- *   action" idiom shared with `AssetScopePill`'s branch variant —
- *   "not blocked, but over the host's size limit").
+ * - `blocked` → danger ("this cannot ship").
+ * - `oversized` → warning (not blocked, but over the host's size limit).
  *
  * `sm` paints a compact one-word badge for the AssetCard corner
  * (sits below the scope pill so the two stack cleanly). `md` paints
@@ -48,13 +46,7 @@ function formatOversizedDetail(sizeBytes: number, limitBytes: number): string {
 export function MediaIssueBadge({ issue, size = 'sm', className }: MediaIssueBadgeProps) {
   if (!issue) return null;
 
-  const isBlocked = issue.kind === 'blocked';
-  const shortLabel = isBlocked ? 'Blocked' : 'Oversized';
-  const sizeClasses = size === 'sm' ? 'text-[10px] px-1.5 py-0.5 leading-tight' : 'text-xs px-2 py-1';
-
-  const variantClasses = isBlocked
-    ? 'bg-red-11 dark:bg-red-02 text-red-04 dark:text-red-08 border-red-08 dark:border-red-03'
-    : 'bg-amber-11 dark:bg-amber-02 text-amber-04 dark:text-amber-08 border-amber-08 dark:border-amber-03';
+  const shortLabel = issue.kind === 'blocked' ? 'Blocked' : 'Oversized';
 
   // `md` paints the full reason / size delta so the sidebar
   // surface reads as a self-contained explanation, not just a
@@ -68,19 +60,15 @@ export function MediaIssueBadge({ issue, size = 'sm', className }: MediaIssueBad
       : null;
 
   return (
-    <span
+    <Badge
       role="status"
       aria-label={`Media issue: ${shortLabel}${detail ? ` — ${detail}` : ''}`}
-      className={cn(
-        'inline-flex items-center font-medium rounded border',
-        size === 'sm' ? 'uppercase tracking-wide' : 'gap-2',
-        sizeClasses,
-        variantClasses,
-        className,
-      )}
+      tone={issue.kind === 'blocked' ? 'danger' : 'warning'}
+      // The sidebar's detail is a sentence; it wraps instead of running out of the badge.
+      className={cn(detail && 'h-auto whitespace-normal py-[2px]', className)}
     >
-      <span className={size === 'md' ? 'uppercase tracking-wide font-semibold' : undefined}>{shortLabel}</span>
-      {detail ? <span className="font-normal normal-case tracking-normal">{detail}</span> : null}
-    </span>
+      <span className={detail ? 'font-semibold' : undefined}>{shortLabel}</span>
+      {detail ? <span className="font-normal">{detail}</span> : null}
+    </Badge>
   );
 }

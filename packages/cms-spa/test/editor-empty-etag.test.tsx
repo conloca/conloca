@@ -7,7 +7,7 @@
  * a large doc is served with `etag: ''`. This pins that the MDX page editor
  * opens on the arrived payload, not on a truthy etag: a first-load effect
  * gated on `loadedContent?.localized?.etag` being TRUTHY would never open,
- * and the editor would sit on "Loading page…" while every content API call
+ * and the editor would sit on its loading skeleton while every content API call
  * returned 200 with the markdown present.
  *
  * Puck pages open fine because PageEditorWrapper gates on the resolved data,
@@ -28,7 +28,7 @@ import { FragmentEditor } from '../src/components/editor/FragmentEditor.js';
 import { MdxPageEditor } from '../src/components/editor/MdxPageEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
-import { setupTestAPI, testApi } from './test-utils.js';
+import { pressOption, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
 
@@ -164,7 +164,7 @@ describe('MdxPageEditor with a deferred etag (etag: "")', () => {
     expect(await screen.findByText('Edit: /getting-started')).toBeTruthy();
     expect(screen.getByTestId('mdx-page-settings')).toBeTruthy();
     // …and the loading splash is gone, not merely overlapped.
-    expect(screen.queryByText('Loading page…')).toBeNull();
+    expect(screen.queryByText('Loading page')).toBeNull();
     // The markdown was actually seeded into the editor, not left empty.
     expect(await screen.findByText(DOC_BODY)).toBeTruthy();
   });
@@ -200,10 +200,10 @@ describe('MdxPageEditor with a deferred etag (etag: "")', () => {
     serveEmptyEtags();
     renderInDataRouter(<MdxPageEditor />, '/pages/:id', '/pages/vx-does-not-exist');
 
-    expect(await screen.findByText(/Failed to load page/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: "This page didn't load" })).toBeTruthy();
     expect(screen.queryByTestId('mdx-page-settings')).toBeNull();
 
-    fireEvent.click(screen.getByText('Back to Pages'));
+    fireEvent.click(screen.getByText('Back to pages'));
     expect(await screen.findByTestId('dest-pages-list')).toBeTruthy();
   });
 
@@ -212,19 +212,19 @@ describe('MdxPageEditor with a deferred etag (etag: "")', () => {
     // locale-switch path: an untranslated locale ALSO settles the query at
     // null, but `switchLocale` deliberately clears the buffer so the user can
     // write the translation in place. Failure screen there would be a dead
-    // end with only "Back to Pages".
+    // end with only "Back to pages".
     const created = await createMdxPage('/getting-started');
     serveEmptyEtags();
 
     renderInDataRouter(<MdxPageEditor />, '/pages/:id', `/pages/${created.id!}`);
     await screen.findByText('Edit: /getting-started');
 
-    fireEvent.keyDown(screen.getByLabelText('Locale'), { key: 'Enter' });
-    fireEvent.click(await screen.findByTestId('locale-option-nl'));
+    fireEvent.keyDown(screen.getByLabelText('Locale'), { key: 'ArrowDown' });
+    pressOption(await screen.findByTestId('locale-option-nl'));
 
     // Still the editor, never the failure screen.
     expect(await screen.findByTestId('mdx-page-settings')).toBeTruthy();
-    expect(screen.queryByText(/Failed to load page/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull();
   });
 });
 
@@ -271,7 +271,7 @@ describe('An envelope whose content has not arrived', () => {
     renderInDataRouter(<MdxPageEditor />, '/pages/:id', `/pages/${created.id!}`);
     await settleContentlessRead();
 
-    expect(screen.queryByText('Loading page…')).toBeTruthy();
+    expect(screen.getByText('Loading page')).toBeTruthy();
     expect(screen.queryByTestId('mdx-page-settings')).toBeNull();
     expect(document.querySelector('[contenteditable="true"]')).toBeNull();
   });

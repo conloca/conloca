@@ -1,8 +1,14 @@
+import { Alert01Icon } from '@conloca/ui';
 import { useMemo, useState } from 'react';
 import { type AssetEntry, useAssetFolders } from '../../hooks/index.js';
+import { Button, Skeleton, SkeletonGroup } from '../ui/index.js';
 import { AssetCard } from './AssetCard.js';
 import type { FileTypeFilter, SortOption } from './MediaToolbar.js';
 import { MediaToolbar } from './MediaToolbar.js';
+
+// Medium thumbnails, at least 140px, sharing out the whole width. auto-fill keeps the tracks the same however many
+// tiles fill them, so the loading tiles and the loaded thumbnails share one set of columns.
+const ASSET_GRID = 'grid gap-4 grid-cols-[repeat(auto-fill,minmax(140px,1fr))]';
 
 interface MediaLibraryProps {
   /** Initial folder path */
@@ -13,7 +19,7 @@ interface MediaLibraryProps {
   mode?: 'page' | 'picker';
   /** Base path for asset URLs */
   assetsBasePath?: string;
-  /** Set of selected asset filenames (multi-select) */
+  /** Selected asset filenames; given only in select mode, where tiles become toggle buttons. */
   selectedAssets?: Set<string>;
   /** Called when asset is single-clicked (receives full asset for view mode detail) */
   onAssetClick?: (asset: AssetEntry) => void;
@@ -21,8 +27,6 @@ interface MediaLibraryProps {
   onAssetDoubleClick?: (asset: AssetEntry) => void;
   /** For picker mode: called when user selects an asset */
   onSelect?: (asset: AssetEntry) => void;
-  /** For picker mode: currently selected asset */
-  selectedAsset?: AssetEntry | null;
   /** External search value (when toolbar is external) */
   search?: string;
   /** External file type filter (when toolbar is external) */
@@ -40,7 +44,6 @@ export function MediaLibrary({
   onAssetClick,
   onAssetDoubleClick,
   onSelect,
-  selectedAsset,
   search: externalSearch,
   fileType: externalFileType,
   sort: externalSort,
@@ -56,7 +59,10 @@ export function MediaLibrary({
   const sort = externalSort ?? internalSort;
 
   // Queries
-  const { data, isLoading } = useAssetFolders(initialFolder);
+  const { data, isLoading, error, isPaused, refetch } = useAssetFolders(initialFolder);
+  // Offline before the first answer the listing waits paused, neither loading nor failed: it is no empty folder. A
+  // failed refresh keeps the media already shown.
+  const failure = data ? null : (error?.message ?? (isPaused ? 'You are offline. Reconnect to load the media.' : null));
 
   const assets = data?.assets ?? [];
 
@@ -152,25 +158,44 @@ export function MediaLibrary({
         />
       )}
 
-      {/* Loading state */}
-      {isLoading ? (
-        <div className="text-center py-12 text-grey-04 dark:text-grey-07">Loading assets...</div>
+      {failure ? (
+        <div className="flex min-h-[400px] items-center justify-center">
+          <div className="max-w-md text-center">
+            <Alert01Icon className="mx-auto mb-4 h-12 w-12 text-red-04 dark:text-red-08" />
+            <h2 className="mb-2 text-xl font-semibold text-grey-01 dark:text-grey-12">Failed to load media</h2>
+            <p className="mb-4 text-grey-04 dark:text-grey-07">{failure}</p>
+            <Button onClick={() => refetch()}>Try again</Button>
+          </div>
+        </div>
+      ) : isLoading ? (
+        <SkeletonGroup label="Loading media" className={ASSET_GRID}>
+          {/* Each placeholder mirrors an AssetTile column (square, gap-1, 16px name line), so later rows land in place too. */}
+          {[...Array(12).keys()].map((tile) => (
+            <div key={tile} className="flex flex-col gap-1">
+              <Skeleton shape="tile" className="rounded-[12px]" />
+              <Skeleton />
+            </div>
+          ))}
+        </SkeletonGroup>
       ) : (
         <>
-          {/* Asset grid - medium thumbnails (120-150px) */}
           {sortedAssets.length === 0 ? (
             <div className="text-center py-12 text-grey-04 dark:text-grey-07">
-              {assets.length === 0
-                ? 'No assets yet. Click Upload to add your first image.'
-                : 'No assets match your filter.'}
+              {assets.length > 0
+                ? 'No assets match your filter.'
+                : data?.folders.length
+                  ? 'No files directly in this folder. Open one of its subfolders.'
+                  : initialFolder === '/'
+                    ? 'No assets yet. Click Upload to add your first image.'
+                    : 'This folder is empty.'}
             </div>
           ) : (
-            <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 150px))' }}>
+            <div className={ASSET_GRID}>
               {sortedAssets.map((asset) => (
                 <AssetCard
                   key={asset.filename}
                   asset={asset}
-                  isSelected={selectedAssets?.has(asset.filename) ?? selectedAsset?.filename === asset.filename}
+                  isSelected={selectedAssets?.has(asset.filename)}
                   onClick={() => handleAssetClick(asset)}
                   onDoubleClick={() => handleAssetDoubleClick(asset)}
                   assetsBasePath={assetsBasePath}

@@ -38,15 +38,15 @@ const convertButton = (): HTMLElement | null =>
   screen.queryByRole('button', { name: 'Make an existing page editable' });
 const copyButton = () => screen.getByRole('button', { name: 'Copy prompt' });
 const clickConvert = () => fireEvent.click(screen.getByRole('button', { name: 'Make an existing page editable' }));
-const prompt = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Prompt' }).value;
+const prompt = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Prompt' }).value;
 
-describe('No Conloca pages yet', () => {
+describe('No pages yet', () => {
   it('explains the empty site and offers both actions, without reading as an error', () => {
     configureUI({ hosted: true, pageConversion: FACTS, readOnly: undefined });
     renderNoPagesYet();
-    expect(screen.getByRole('heading', { name: 'No Conloca pages yet' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'No pages yet' })).toBeTruthy();
     expect(convertButton()).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Create Page' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New page' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -56,10 +56,10 @@ describe('No Conloca pages yet', () => {
     clickConvert();
     expect(screen.getAllByRole<HTMLInputElement>('checkbox').map((box) => box.checked)).toEqual([false, false]);
     expect(screen.queryByText(/rm -rf/)).toBeNull();
-    expect(copyButton().hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Copy prompt' })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: '/pricing' }));
     fireEvent.click(copyButton());
-    await screen.findByText('Copied. Paste it into your coding agent.');
+    await screen.findByRole('button', { name: 'Copied' });
     expect(written).toHaveLength(1);
     expect(written[0]).toContain('"routes": [\n    "/pricing"\n  ]');
   });
@@ -70,9 +70,8 @@ describe('No Conloca pages yet', () => {
     clickConvert();
     expect(screen.getByText(NOT_LISTED)).toBeTruthy();
     expect(screen.queryAllByRole('checkbox')).toEqual([]);
-    expect(copyButton().hasAttribute('disabled')).toBe(false);
     fireEvent.click(copyButton());
-    await screen.findByText('Copied. Paste it into your coding agent.');
+    await screen.findByRole('button', { name: 'Copied' });
     expect(written[0]).toContain('`npx @conloca/cli@0.2.4 routes`');
   });
 
@@ -92,7 +91,7 @@ describe('No Conloca pages yet', () => {
     clickConvert();
     fireEvent.click(screen.getByRole('checkbox', { name: '/' }));
     fireEvent.click(copyButton());
-    await screen.findByText('Copying failed. Select the prompt above and copy it yourself.');
+    await screen.findByText('Copy failed. The text is selected.');
     expect(screen.queryByText(/^Copied/)).toBeNull();
     expect(prompt()).toContain('"/"');
   });
@@ -109,7 +108,7 @@ describe('No Conloca pages yet', () => {
     configureUI({ hosted: true, readOnly: undefined });
     renderNoPagesYet();
     expect(convertButton()).toBeNull();
-    expect(screen.getByRole('button', { name: 'Create Page' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New page' })).toBeTruthy();
   });
 
   it('reads the route list from the dev server in the local editor', async () => {

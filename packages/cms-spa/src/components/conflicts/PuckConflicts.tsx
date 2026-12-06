@@ -14,6 +14,16 @@ export const DraftPageContext = createContext<{ page: PageRef; docKey?: string }
 
 const usePuck = createUsePuck();
 
+/** Review opened the page's own fields; an editor whose right panel follows the selection keeps it open for them. */
+let pageFieldsRequested = false;
+
+/** Whether Review asked for the page's own fields since the last call; the request is used up. */
+export function takePageFieldsRequest(): boolean {
+  const requested = pageFieldsRequested;
+  pageFieldsRequested = false;
+  return requested;
+}
+
 /**
  * The top-level block whose panel settles an anchor: a block field's or a block position's block. Everything Puck has
  * no block panel for (page fields, legacy zones, block order, the whole page, meta, removed blocks) is `null`: the
@@ -35,9 +45,14 @@ export function PuckNoticeStrip() {
   const select = (anchor: string) => {
     const id = anchorBlockId(anchor, data.content);
     const index = data.content.findIndex((block) => block.props.id === id);
+    // The page's own fields are the right panel with nothing selected: show it.
+    if (index < 0) pageFieldsRequested = true;
     dispatch({
       type: 'setUi',
-      ui: { itemSelector: index < 0 ? null : { index, zone: PUCK_ROOT_DROP_ZONE } },
+      ui:
+        index < 0
+          ? { itemSelector: null, rightSideBarVisible: true }
+          : { itemSelector: { index, zone: PUCK_ROOT_DROP_ZONE } },
     });
   };
   return (

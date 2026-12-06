@@ -1,9 +1,9 @@
-import { Folder, X } from 'lucide-react';
+import { FolderIcon, Skeleton, SkeletonGroup, Tree, TreeItem } from '@conloca/ui';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { type FolderTreeNode, useFolderTree } from '../../hooks/index.js';
-import { cn } from '../../utils/cn.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
-import { Button, IconButton } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Banner, Button } from '../ui/index.js';
 
 interface MoveFolderDialogProps {
   isOpen: boolean;
@@ -24,44 +24,51 @@ interface FolderOptionProps {
   depth: number;
   selectedFolder: string | null;
   currentFolder: string;
+  collapsed: ReadonlySet<string>;
+  onToggle: (path: string) => void;
   onSelect: (path: string) => void;
 }
 
-function FolderOption({ node, depth, selectedFolder, currentFolder, onSelect }: FolderOptionProps) {
+function FolderOption({
+  node,
+  depth,
+  selectedFolder,
+  currentFolder,
+  collapsed,
+  onToggle,
+  onSelect,
+}: FolderOptionProps) {
   const isSelected = node.path === selectedFolder;
   const isDisabled = node.path === currentFolder;
+  const open = !collapsed.has(node.path);
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => !isDisabled && onSelect(node.path)}
+      <TreeItem
+        depth={depth}
+        icon={FolderIcon}
+        label={node.name}
+        expanded={node.children.length > 0 ? open : undefined}
+        onToggle={() => onToggle(node.path)}
+        selected={isSelected}
         disabled={isDisabled}
-        className={cn(
-          'w-full flex items-center gap-2 py-2 px-3 rounded-md text-sm transition-colors text-left text-grey-01 dark:text-grey-12',
-          {
-            'bg-azure-11 dark:bg-azure-02 text-azure-01 dark:text-azure-11 ring-1 ring-azure-04': isSelected,
-            'hover:bg-hover': !isSelected && !isDisabled,
-            'opacity-50 cursor-not-allowed': isDisabled,
-          },
-        )}
-        style={{ paddingLeft: `${depth * 16 + 12}px` }}
-      >
-        <Folder className="w-4 h-4 flex-shrink-0" />
-        <span className="truncate flex-1">{node.name}</span>
-        {isDisabled && <span className="text-xs text-grey-05 dark:text-grey-06">(current)</span>}
-      </button>
+        onSelect={() => onSelect(node.path)}
+        count={isDisabled ? '(current)' : undefined}
+      />
 
-      {node.children.map((child) => (
-        <FolderOption
-          key={child.path}
-          node={child}
-          depth={depth + 1}
-          selectedFolder={selectedFolder}
-          currentFolder={currentFolder}
-          onSelect={onSelect}
-        />
-      ))}
+      {open &&
+        node.children.map((child) => (
+          <FolderOption
+            key={child.path}
+            node={child}
+            depth={depth + 1}
+            selectedFolder={selectedFolder}
+            currentFolder={currentFolder}
+            collapsed={collapsed}
+            onToggle={onToggle}
+            onSelect={onSelect}
+          />
+        ))}
     </>
   );
 }
@@ -78,6 +85,14 @@ export function MoveFolderDialog({
 }: MoveFolderDialogProps) {
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  // Folders start open; the reader closes the ones they don't need.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (path: string) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
   // Bumped on open, close and every change of folder: a refusal that arrives
   // after one of those answers a move the dialog no longer shows, so it is dropped.
   const view = useRef(0);
@@ -86,6 +101,7 @@ export function MoveFolderDialog({
     view.current++;
     if (isOpen) {
       setSelectedFolder(null);
+      setCollapsed(new Set());
       setMoveError(null);
     }
   }, [isOpen]);
@@ -115,98 +131,72 @@ export function MoveFolderDialog({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onCancel();
-    }
-  };
-
-  if (!isOpen) return null;
-
   const canMove = selectedFolder !== null && selectedFolder !== currentFolder && !confirmDisabled;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-      role="dialog"
-      onKeyDown={handleKeyDown}
-    >
-      <div className="bg-overlay rounded-lg w-full max-w-md shadow-xl" data-testid="move-folder-dialog">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-line">
-          <h2 className="text-lg font-semibold text-grey-01 dark:text-grey-12">
-            Move {assetCount} asset{assetCount !== 1 ? 's' : ''}
-          </h2>
-          <IconButton icon={X} ariaLabel="Cancel" onClick={onCancel} variant="ghost" />
-        </div>
-
-        {children ? <div className="px-6 pt-4">{children}</div> : null}
-        {/* Folder list */}
-        <div className="p-4 max-h-80 overflow-y-auto">
-          {isLoading ? (
-            <div className="text-sm text-grey-05 dark:text-grey-06 text-center py-4">Loading folders...</div>
-          ) : (
-            <div className="space-y-0.5">
-              {/* Root folder option */}
-              <button
-                type="button"
-                onClick={() => currentFolder !== '/' && selectFolder('/')}
-                disabled={currentFolder === '/'}
-                className={cn(
-                  'w-full flex items-center gap-2 py-2 px-3 rounded-md text-sm transition-colors text-left text-grey-01 dark:text-grey-12',
-                  {
-                    'bg-azure-11 dark:bg-azure-02 text-azure-01 dark:text-azure-11 ring-1 ring-azure-04':
-                      selectedFolder === '/',
-                    'hover:bg-hover': selectedFolder !== '/' && currentFolder !== '/',
-                    'opacity-50 cursor-not-allowed': currentFolder === '/',
-                  },
-                )}
-              >
-                <Folder className="w-4 h-4 flex-shrink-0" />
-                <span className="truncate flex-1">Root</span>
-                {currentFolder === '/' && <span className="text-xs text-grey-05 dark:text-grey-06">(current)</span>}
-              </button>
-
-              {/* Folder tree */}
-              {tree.map((node) => (
-                <FolderOption
-                  key={node.path}
-                  node={node}
+    // Closing while a move is out is allowed; its late refusal is not shown on the next open.
+    <Dialog.Root open={isOpen} onOpenChange={(open) => open || onCancel()}>
+      <Dialog.Content size="sm" data-testid="move-folder-dialog">
+        <Dialog.Header title={`Move ${assetCount} asset${assetCount !== 1 ? 's' : ''}`} closeLabel="Cancel" />
+        <Dialog.Body className="flex flex-col gap-4">
+          {children}
+          {/* Folder list: the dialog body scrolls it. */}
+          <div>
+            {isLoading ? (
+              <SkeletonGroup label="Loading folders" className="flex flex-col gap-3 px-3 py-2">
+                {[0, 1, 2].map((line) => (
+                  <Skeleton key={line} />
+                ))}
+              </SkeletonGroup>
+            ) : (
+              <Tree aria-label="Folders">
+                <TreeItem
                   depth={1}
-                  selectedFolder={selectedFolder}
-                  currentFolder={currentFolder}
-                  onSelect={selectFolder}
+                  icon={FolderIcon}
+                  label="Root"
+                  expanded={tree.length > 0 ? !collapsed.has('/') : undefined}
+                  onToggle={() => toggle('/')}
+                  selected={selectedFolder === '/'}
+                  disabled={currentFolder === '/'}
+                  onSelect={() => selectFolder('/')}
+                  count={currentFolder === '/' ? '(current)' : undefined}
                 />
-              ))}
+                {!collapsed.has('/') &&
+                  tree.map((node) => (
+                    <FolderOption
+                      key={node.path}
+                      node={node}
+                      depth={2}
+                      selectedFolder={selectedFolder}
+                      currentFolder={currentFolder}
+                      collapsed={collapsed}
+                      onToggle={toggle}
+                      onSelect={selectFolder}
+                    />
+                  ))}
+              </Tree>
+            )}
+            {!isLoading && tree.length === 0 && (
+              <div className="text-sm text-muted text-center py-4">No folders available. Create a folder first.</div>
+            )}
+          </div>
 
-              {tree.length === 0 && (
-                <div className="text-sm text-grey-05 dark:text-grey-06 text-center py-4">
-                  No folders available. Create a folder first.
-                </div>
-              )}
-            </div>
+          {moveError && (
+            <Banner variant="danger" layout="inline" className="max-h-32 overflow-y-auto wrap-break-word">
+              {moveError}
+            </Banner>
           )}
-        </div>
+        </Dialog.Body>
 
-        {moveError && (
-          <p
-            role="alert"
-            className="max-h-32 overflow-y-auto px-6 pb-4 text-sm wrap-break-word text-red-04 dark:text-red-08"
-          >
-            {moveError}
-          </p>
-        )}
-
-        {/* Footer */}
-        <div className="flex justify-end gap-3 px-6 py-4 border-t border-line">
-          <Button variant="outline" onClick={onCancel} disabled={isMoving}>
+        <Dialog.Footer>
+          <Button variant="ghost" onClick={onCancel} disabled={isMoving}>
             Cancel
           </Button>
           <Button variant="primary" onClick={handleMove} disabled={!canMove || isMoving}>
             {isMoving ? 'Moving...' : 'Move'}
           </Button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

@@ -1,26 +1,43 @@
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Plus } from 'lucide-react';
-import { useMemo } from 'react';
+import {
+  IconButton,
+  MenuContent,
+  MenuGroup,
+  MenuItem,
+  MenuLabel,
+  MenuRoot,
+  MenuSeparator,
+  MenuTrigger,
+  Plus01Icon,
+} from '@conloca/ui';
+import { readOnly$, useCellValue } from '@mdxeditor/editor';
+import { Fragment, useRef } from 'react';
 import type { MdxComponentDescriptor } from '../../../mdx-components.js';
-import { useOfferedMdxComponents } from '../offered-mdx-components.js';
-import { dispatchInsert, useInsertPublishers } from './insert-payload.js';
+import {
+  BUILT_IN_INSERTS,
+  dispatchInsert,
+  useInsertPublishers,
+  useRunBuiltIn,
+  useSiteInserts,
+} from './insert-payload.js';
+import { canInsert, insertKindOf, useInsertTarget } from './insert-placement.js';
 
 interface DescriptorGroup {
-  /** Section header label. Empty string for the ungrouped bucket. */
+  /** Group header label. Empty string for the ungrouped bucket. */
   category: string;
   descriptors: MdxComponentDescriptor[];
 }
 
 /**
- * Group descriptors by `insert.category`. Descriptors with no category land
- * in the leading ungrouped bucket so the dropdown still feels flat when no
- * host opts into grouping. Insertion order within a group is preserved so
+ * Group descriptors by `insert.category`. Descriptors with an `insert` but no category land
+ * in the leading ungrouped bucket so the menu still feels flat when no
+ * host opts into grouping; ones with no `insert` at all (as discovered) go
+ * under "Components" or "Patterns". Insertion order within a group is preserved so
  * hosts can hand-curate the visible ordering instead of inheriting alphabetical.
  */
-function groupByCategory(descriptors: MdxComponentDescriptor[]): DescriptorGroup[] {
+function groupByCategory(descriptors: readonly MdxComponentDescriptor[]): DescriptorGroup[] {
   const groups = new Map<string, MdxComponentDescriptor[]>();
   for (const d of descriptors) {
-    const category = d.insert?.category ?? '';
+    const category = d.insert ? (d.insert.category ?? '') : d.kind === 'snippet' ? 'Patterns' : 'Components';
     const bucket = groups.get(category);
     if (bucket) {
       bucket.push(d);
@@ -40,106 +57,84 @@ function groupByCategory(descriptors: MdxComponentDescriptor[]): DescriptorGroup
   return result;
 }
 
+const ROW = 'h-auto min-h-8 flex-col items-start justify-center gap-0 py-1.5';
+
 /**
- * Toolbar dropdown that inserts registered MDX components and snippets.
- * Mirrors the slash menu but lists only block-level entries:
- *
- * - JSX descriptors with `kind: 'flow'` (inline `kind: 'text'` components
- *   like `<Icon>` are only reachable via the slash menu, since toolbar
- *   inserts are always block-level).
- * - Snippet descriptors (always block-level; snippets are raw MDX, not
- *   inline atoms).
- *
- * Entries are grouped by `insert.category` so a host that registers both
- * components and snippets sees them sectioned (e.g. "Components" / "Patterns").
+ * The toolbar's one add menu, always shown: the editor's picture, table, divider line and code block on top, then the
+ * site's components and snippets grouped by `insert.category`, less the `outline` components while the caret is inside
+ * one. A row that cannot go where the caret is (a block in a table cell or a one-line body, anything when read-only) is
+ * disabled.
  */
 export function InsertMdxComponentButton() {
-  const allComponents = useOfferedMdxComponents();
-  const publishers = useInsertPublishers();
-
-  const groups = useMemo<DescriptorGroup[]>(() => {
-    const visible = allComponents
-      .filter((d) => {
-        // Inline JSX (kind: 'text') is hidden from the toolbar because a
-        // block-level toolbar click would force the cursor out of its
-        // paragraph context. The slash menu handles inline insertion.
-        if (d.kind === 'text') return false;
-        // Block-level (flow + snippet) descriptors are insertable by
-        // default. Hosts opt out by setting `insert: undefined` after
-        // discovery — but the auto-discover pipeline doesn't bother
-        // populating `insert` (sensible — every flow component should
-        // be insertable). Synthesizing a default below keeps the
-        // dropdown populated without server-side glue.
-        return true;
-      })
-      .map((d) =>
-        d.insert
-          ? d
-          : {
-              ...d,
-              insert: { label: d.name, category: d.kind === 'flow' ? 'Components' : 'Patterns' },
-            },
-      );
-    return groupByCategory(visible.slice());
-  }, [allComponents]);
-
-  const total = groups.reduce((n, g) => n + g.descriptors.length, 0);
-  if (total === 0) return null;
-
-  const onSelect = (descriptor: MdxComponentDescriptor) => {
-    dispatchInsert(descriptor, publishers);
+  const target = useInsertTarget();
+  const readOnly = useCellValue(readOnly$);
+  const publishers = useInsertPublishers(target);
+  const runBuiltIn = useRunBuiltIn(target);
+  const groups = groupByCategory(useSiteInserts(target));
+  // A row chosen puts focus where its insert goes (the text, or the picture picker, which takes it once it opens).
+  const chosen = useRef(false);
+  // Run as the popup goes. With nothing chosen (Escape), focus left on the gone menu goes back to the text, not to this
+  // button; read-only, the text cannot take it, and it comes back here. Focus moved on stays: the menu being modal, only
+  // a key press or code moves it, into the text or another field.
+  const finalFocus = () => {
+    const wasChosen = chosen.current;
+    chosen.current = false;
+    const active = document.activeElement;
+    const lost = !active || active === document.body || !!active.closest('[data-editor-dropdown]');
+    if (wasChosen || !lost) return false;
+    return (!readOnly && target?.editor.getRootElement()) || true;
   };
 
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button
-          type="button"
-          aria-label="Insert component"
-          title="Insert component"
-          className="inline-flex items-center justify-center h-7 w-7 rounded hover:bg-hover"
-        >
-          <Plus size={16} aria-hidden />
-        </button>
-      </DropdownMenu.Trigger>
-      {/* Color classes use the cms-admin semantic palette (`bg-panel`,
-          `bg-hover`, `text-muted`, `border-line`) rather than bare Tailwind
-          color utilities. Radix portals this content into `document.body`
-          where the host site's CSS — including their own `.bg-white`,
-          `.text-grey-*` utilities from Tailwind — also lives. Bare utilities
-          would lose the cascade fight; the semantic names map to CSS vars
-          the host's Tailwind never generates, so collision is impossible
-          by construction. Layout utilities stay bare: they don't collide. */}
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          sideOffset={4}
-          align="start"
-          className="scrollbar-visible z-50 min-w-[14rem] max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-auto rounded-md border border-line bg-panel shadow-md py-1 text-sm text-foreground"
-        >
-          {groups.map((group, groupIndex) => (
-            <div key={group.category || '__ungrouped__'}>
-              {group.category ? (
-                <DropdownMenu.Label className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-muted">
-                  {group.category}
-                </DropdownMenu.Label>
-              ) : null}
-              {group.descriptors.map((descriptor) => (
-                <DropdownMenu.Item
-                  key={descriptor.name}
-                  onSelect={() => onSelect(descriptor)}
-                  className="block px-3 py-1.5 cursor-default outline-none data-[highlighted]:bg-selected"
-                >
-                  <div className="font-medium">{descriptor.insert?.label ?? descriptor.name}</div>
-                  {descriptor.insert?.description ? (
-                    <div className="text-xs text-muted">{descriptor.insert.description}</div>
-                  ) : null}
-                </DropdownMenu.Item>
-              ))}
-              {groupIndex < groups.length - 1 ? <DropdownMenu.Separator className="my-1 h-px bg-hover" /> : null}
-            </div>
+    <MenuRoot>
+      {/* A toolbar item: focus coming back here after an insert is not leaving a component body (see `bodySyncPlugin`). */}
+      <MenuTrigger render={<IconButton data-toolbar-item icon={Plus01Icon} label="Insert" size="sm" />} />
+      {/* Editor UI, so moving into it is not leaving the text. */}
+      <MenuContent
+        data-editor-dropdown="true"
+        finalFocus={finalFocus}
+        className="scrollbar-visible min-w-[14rem] max-h-[min(18rem,var(--available-height))] overflow-auto"
+      >
+        <MenuGroup>
+          {BUILT_IN_INSERTS.map(({ key, label, kind }) => (
+            <MenuItem
+              key={key}
+              disabled={!canInsert(kind, target, readOnly)}
+              onClick={() => {
+                chosen.current = true;
+                runBuiltIn(key);
+              }}
+              className={ROW}
+            >
+              <span className="font-medium">{label}</span>
+            </MenuItem>
           ))}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+        </MenuGroup>
+        {groups.map((group) => (
+          <Fragment key={group.category || '__ungrouped__'}>
+            <MenuSeparator />
+            <MenuGroup>
+              {group.category ? <MenuLabel>{group.category}</MenuLabel> : null}
+              {group.descriptors.map((descriptor) => (
+                <MenuItem
+                  key={descriptor.name}
+                  disabled={!canInsert(insertKindOf(descriptor), target, readOnly)}
+                  onClick={() => {
+                    chosen.current = true;
+                    dispatchInsert(descriptor, publishers);
+                  }}
+                  className={ROW}
+                >
+                  <span className="font-medium">{descriptor.insert?.label ?? descriptor.name}</span>
+                  {descriptor.insert?.description ? (
+                    <span className="text-xs text-muted">{descriptor.insert.description}</span>
+                  ) : null}
+                </MenuItem>
+              ))}
+            </MenuGroup>
+          </Fragment>
+        ))}
+      </MenuContent>
+    </MenuRoot>
   );
 }

@@ -6,7 +6,7 @@ import {
   type UpdateResult,
 } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { ConflictDialog } from '../src/components/dialogs/ConflictDialog.js';
@@ -251,10 +251,10 @@ describe('Conflict Resolution', () => {
       fireEvent.keyDown(document, { key: 's', metaKey: true });
 
       // Wait for conflict dialog to appear
-      expect(await screen.findByRole('heading', { name: /conflict detected/i })).toBeDefined();
+      expect(await screen.findByRole('heading', { name: /this page changed while you were editing/i })).toBeDefined();
 
       // Check that we can see the modal dialog
-      expect(screen.getByText(/the content has been modified by another user/i)).toBeDefined();
+      expect(screen.getByText(/your save was not applied because a newer version was saved/i)).toBeDefined();
     });
   });
 
@@ -315,7 +315,8 @@ describe('Conflict Resolution', () => {
 
       // The save succeeded — for a document older than the one on screen.
       const saveButton = await screen.findByRole('button', { name: /^save$/i });
-      await waitFor(() => expect(screen.queryByText('Saved')).toBeNull());
+      // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+      await waitFor(() => expect(screen.queryByText('Saved') === null).toBe(true));
       expect(saveButton.hasAttribute('disabled')).toBe(false);
     });
   });
@@ -341,15 +342,21 @@ describe('Conflict Resolution', () => {
       const onCancel = mock(() => {});
 
       render(
-        <ConflictDialog conflict={mockConflict} onReload={onReload} onForceSave={onForceSave} onCancel={onCancel} />,
+        <ConflictDialog
+          conflict={mockConflict}
+          onReload={onReload}
+          onForceSave={onForceSave}
+          onCancel={onCancel}
+          onDownload={mock(() => {})}
+        />,
       );
 
       // Should show dialog title
-      expect(screen.getByRole('heading', { name: /conflict detected/i })).toBeDefined();
+      expect(screen.getByRole('heading', { name: /this page changed while you were editing/i })).toBeDefined();
 
       // Should show three action buttons
-      expect(screen.getByRole('button', { name: /reload and lose changes/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /force save/i })).toBeDefined();
+      expect(screen.getByRole('button', { name: /discard mine and reload/i })).toBeDefined();
+      expect(screen.getByRole('button', { name: /overwrite theirs/i })).toBeDefined();
       expect(screen.getByRole('button', { name: /cancel/i })).toBeDefined();
 
       // Should indicate both meta and content changed
@@ -368,21 +375,27 @@ describe('Conflict Resolution', () => {
       const onCancel = mock(() => {});
 
       render(
-        <ConflictDialog conflict={mockConflict} onReload={onReload} onForceSave={onForceSave} onCancel={onCancel} />,
+        <ConflictDialog
+          conflict={mockConflict}
+          onReload={onReload}
+          onForceSave={onForceSave}
+          onCancel={onCancel}
+          onDownload={mock(() => {})}
+        />,
       );
 
       // Click reload button
-      const reloadButton = screen.getByRole('button', { name: /reload and lose changes/i });
+      const reloadButton = screen.getByRole('button', { name: /discard mine and reload/i });
       fireEvent.click(reloadButton);
 
       // Should show confirmation
-      expect(await screen.findByText(/are you sure.*lose all unsaved changes/i)).toBeDefined();
+      expect(await screen.findByText(/discard your unsaved changes.*cannot be recovered/i)).toBeDefined();
 
       // Confirm reload
-      const confirmButton = screen.getByRole('button', { name: /yes, reload/i });
+      const confirmButton = screen.getByRole('button', { name: /yes, discard mine/i });
       fireEvent.click(confirmButton);
 
-      expect(onReload).toHaveBeenCalled();
+      await waitFor(() => expect(onReload).toHaveBeenCalled());
     });
 
     it('should handle force save with new etag', async () => {
@@ -397,11 +410,17 @@ describe('Conflict Resolution', () => {
       const onCancel = mock(() => {});
 
       render(
-        <ConflictDialog conflict={mockConflict} onReload={onReload} onForceSave={onForceSave} onCancel={onCancel} />,
+        <ConflictDialog
+          conflict={mockConflict}
+          onReload={onReload}
+          onForceSave={onForceSave}
+          onCancel={onCancel}
+          onDownload={mock(() => {})}
+        />,
       );
 
       // Click force save
-      const forceSaveButton = screen.getByRole('button', { name: /force save/i });
+      const forceSaveButton = screen.getByRole('button', { name: /overwrite theirs/i });
       fireEvent.click(forceSaveButton);
 
       // Should pass the new etag
@@ -435,6 +454,7 @@ describe('Conflict Resolution', () => {
           onReload={mock(() => {})}
           onForceSave={mock(() => {})}
           onCancel={mock(() => {})}
+          onDownload={mock(() => {})}
         />,
       );
 
@@ -463,6 +483,7 @@ describe('Conflict Resolution', () => {
           onReload={mock(() => {})}
           onForceSave={mock(() => {})}
           onCancel={mock(() => {})}
+          onDownload={mock(() => {})}
         />,
       );
 
@@ -614,15 +635,15 @@ describe('Conflict Resolution', () => {
       fireEvent.keyDown(document, { key: 's', metaKey: true });
 
       // Wait for conflict dialog to appear
-      expect(await screen.findByRole('heading', { name: /conflict detected/i })).toBeDefined();
+      expect(await screen.findByRole('heading', { name: /this page changed while you were editing/i })).toBeDefined();
 
       // Set up removal watcher BEFORE clicking force save
       const dialogRemoval = waitForElementToBeRemoved(() =>
-        screen.queryByRole('heading', { name: /conflict detected/i }),
+        screen.queryByRole('heading', { name: /this page changed while you were editing/i }),
       );
 
       // Click force save button
-      const forceSaveButton = screen.getByRole('button', { name: /force save/i });
+      const forceSaveButton = screen.getByRole('button', { name: /overwrite theirs/i });
       fireEvent.click(forceSaveButton);
 
       // Should call onSave again with the fresh etag from refetch
@@ -633,6 +654,53 @@ describe('Conflict Resolution', () => {
 
       // Conflict dialog should disappear after successful force save
       await dialogRemoval;
+    });
+
+    it('shows why a failed overwrite failed inside the conflict dialog', async () => {
+      await testApi.createContent({
+        kind: 'page',
+        site: 'default',
+        collection: 'pages',
+        type: 'puck',
+        meta: { title: 'Refused Page' },
+        locales: {
+          en: {
+            meta: { title: 'Refused Page' },
+            pathname: '/refused',
+            content: { puckData: { content: [], root: { props: {} }, zones: {} } },
+          },
+        },
+      });
+      const [created] = Array.from(testApi.listAllContent());
+      const initialContent = created && (await testApi.getLocalized(created.id, 'en'));
+      if (!initialContent) throw new Error('Content not found');
+      const onSave = mock(
+        async (_data: unknown, forceEtag?: string): Promise<UpdateResult> =>
+          forceEtag
+            ? { success: false, reason: 'write_error', error: new Error('The store is read-only') }
+            : { success: false, reason: 'stale_write', currentEtag: 'etag-theirs' },
+      );
+
+      renderWithDataRouter(
+        <PageEditor
+          entry={initialContent}
+          config={mockConfig}
+          availableLocales={['en']}
+          onSave={onSave}
+          onBack={() => {}}
+          onOpenMetadata={() => {}}
+        />,
+        queryClient,
+      );
+      expect(await screen.findByText('Refused Page')).toBeDefined();
+      fireEvent.keyDown(document, { key: 's', metaKey: true });
+      const dialog = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+
+      expect((await within(dialog).findByRole('alert')).textContent).toContain(
+        'Your version was not saved: The store is read-only.',
+      );
+      expect(onSave).toHaveBeenLastCalledWith(expect.anything(), 'etag-theirs');
     });
   });
 });

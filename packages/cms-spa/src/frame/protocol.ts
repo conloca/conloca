@@ -8,6 +8,7 @@ import { type PageConversionFacts, readPageConversionFacts } from '../convert-pa
 import type { StaleEditorQueries } from '../editor-queries.js';
 import type { DocOpenResult, LiveMessage, LiveStatus, PresencePeer } from '../live/messages.js';
 import type { ThemePreference } from '../theme.js';
+import type { SaveState } from '../types.js';
 import type { EditorWriteRefusal, PreviewCapability } from '../ui-config.js';
 
 export {
@@ -63,6 +64,8 @@ export interface Init {
   docChannel?: true;
   /** The parent serves the draft tools (`conflicts.*`, `pages.discard`, `snapshots.*`); absent, the page has none. */
   draftTools?: boolean;
+  /** The parent shows the page editor's header actions in its own toolbar (`chrome.*` events); absent, the page keeps its header. */
+  hostChrome?: true;
 }
 
 export interface Ready {
@@ -138,9 +141,34 @@ export type PreviewOpenResult =
 /** The answer to `site.open`; a refused path rejects with `RpcError` `bad_arguments`. */
 export type SiteOpenResult = { ok: true } | { ok: false; reason: 'popup-blocked' };
 
+/** The open page editor's header as the parent's toolbar shows it (`hostChrome`). */
+export interface ChromeState {
+  /**
+   * `null` while no page editor is open. `path` is the page's address or file (the name's tooltip), `back` names ←,
+   * `settings` says whether the page has page settings (a fragment has none).
+   */
+  page: { title: string; path: string; back: string; settings: boolean } | null;
+  /** `null` when the page has no Save: it is saved as it is edited. */
+  save: { state: SaveState; dirty: boolean } | null;
+  /**
+   * `path`: Preview opens the page at this path on the site the shell is bound to, which the shell opens itself in the
+   * click; percent-encoded so it passes `isFramePath` (`''` while the page has none, which a path that fails it also
+   * reads as); `pressed`: Preview is a toggle (a side pane) in this state.
+   */
+  preview: { disabledReason?: string; pending: boolean; path?: string; pressed?: boolean } | null;
+  locale: { current: string; available: string[] } | null;
+  peers: { name: string; image?: string }[];
+  /** The page offers its draft actions: discard its changes, recent versions. */
+  drafts: boolean;
+  /** With `page: null`: the route settled with no page editor (it did not load). Absent while one may still report. */
+  noPage?: true;
+}
+
 /** Each event name and its payload. */
 export interface FrameEventPayloads {
   'editor.dirty': { dirty: boolean };
+  /** Whether an editable inside the child document owns focus. */
+  'editor.focus': { editable: boolean };
   'shortcut.save': null;
   'editor.stale': null;
   'load.failed': {
@@ -153,6 +181,8 @@ export interface FrameEventPayloads {
   'readOnly.changed': { readOnly: EditorWriteRefusal | null };
   'previewCapability.changed': { previewCapability: PreviewCapability };
   'theme.changed': { theme: ThemePreference };
+  /** The phone keyboard covers the parent's viewport while a field in the page is edited. */
+  'viewport.keyboard': { open: boolean };
   'pageConversion.changed': { pageConversion: PageConversionFacts | null };
   'queries.stale': { queries: StaleEditorQueries };
   /** An update to an open doc, sent by either side. */
@@ -165,6 +195,15 @@ export interface FrameEventPayloads {
   'live.status': LiveStatus;
   /** The page holds work the parent lacks for `docKey` (a refused or failed write, invalid values), shown with `message`. */
   'doc.held': { docKey: string; held: boolean; message: string | null };
+  /** The page's header changed; sent only with `hostChrome`. */
+  'chrome.state': ChromeState;
+  /** The parent's toolbar asks the open page editor for what its header buttons did. */
+  'chrome.preview': Record<string, never>;
+  'chrome.locale': { locale: string };
+  'chrome.pageSettings': Record<string, never>;
+  'chrome.exit': Record<string, never>;
+  'chrome.save': Record<string, never>;
+  'chrome.drafts': { action: 'discard' | 'versions' };
 }
 
 /** Content methods the page may call; the parent refuses every other client method. */
@@ -364,6 +403,7 @@ function readInitOptions(data: ControlMessageFields, init: Init): Init | undefin
   if (pageConversion) init.pageConversion = pageConversion;
   if ('docChannel' in data && data.docChannel === true) init.docChannel = true;
   if ('draftTools' in data && data.draftTools === true) init.draftTools = true;
+  if ('hostChrome' in data && data.hostChrome === true) init.hostChrome = true;
   if (!('locales' in data) || data.locales === undefined) return init;
   const locales = readLocales(data.locales);
   return locales ? { ...init, locales } : undefined;

@@ -1,9 +1,8 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { EarlierVersion, PageRef, RestoreVersionOutcome } from '../../draft-tools.js';
 import { getUIConfig } from '../../ui-config.js';
-import { Button, IconButton } from '../ui/index.js';
+import * as Dialog from '../dialog.js';
+import { Button, List, ListRow, Skeleton, SkeletonGroup } from '../ui/index.js';
 import { restoredMessage, versionDay, versionReasonLabel } from './version-copy.js';
 
 interface RecentVersionsDialogProps {
@@ -102,53 +101,53 @@ export function RecentVersionsDialog({ page, label, open, onOpenChange }: Recent
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" />
-        <Dialog.Content
-          className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 bg-overlay rounded-lg shadow-lg p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto text-sm"
-          aria-describedby={undefined}
-        >
-          <div className="flex items-center justify-between mb-4">
-            <Dialog.Title className="text-lg font-semibold">Recent versions of {label}</Dialog.Title>
-            <Dialog.Close asChild>
-              <IconButton icon={X} ariaLabel="Close" variant="ghost" />
-            </Dialog.Close>
-          </div>
-          {versions === 'loading' && <p className="text-grey-04 dark:text-grey-07">Loading…</p>}
+      <Dialog.Content size="md">
+        <Dialog.Header title={`Recent versions of ${label}`} />
+        <Dialog.Body className="pb-6 text-sm leading-5">
+          {versions === 'loading' && (
+            <SkeletonGroup label="Loading versions" className="flex flex-col gap-2">
+              {[0, 1, 2].map((line) => (
+                <Skeleton key={line} />
+              ))}
+            </SkeletonGroup>
+          )}
           {versions === 'failed' && <p role="alert">Recent versions couldn't be loaded. Close and try again.</p>}
           {Array.isArray(versions) && versions.length === 0 && (
-            <p className="text-grey-04 dark:text-grey-07">No saved versions in the last 30 days.</p>
+            <p className="text-muted">No saved versions in the last 30 days.</p>
           )}
           {Array.isArray(versions) && versions.length > 0 && (
-            <ul className="space-y-3" onKeyDown={onListKeyDown}>
+            <List aria-label="Versions" onKeyDown={onListKeyDown}>
               {versions.map((version) => (
-                <li key={version.snapshotId} className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-medium">
-                      {[versionReasonLabel(version.reason), version.authors.join(', '), versionDay(version.at)]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                    <p className="text-grey-04 dark:text-grey-07">
-                      {version.restorable ? `Restorable until ${versionDay(version.expiresAt)}` : 'Kept for reference'}
-                    </p>
-                  </div>
-                  {version.restorable && (
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void restore(version)}>
-                      Restore
-                    </Button>
-                  )}
-                </li>
+                <ListRow
+                  key={version.snapshotId}
+                  title={[versionReasonLabel(version.reason), version.authors.join(', '), versionDay(version.at)]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  meta={version.restorable ? `Restorable until ${versionDay(version.expiresAt)}` : 'Kept for reference'}
+                  trailing={
+                    version.restorable && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        focusableWhenDisabled={busy}
+                        onClick={() => void restore(version)}
+                      >
+                        Restore
+                      </Button>
+                    )
+                  }
+                />
               ))}
-            </ul>
+            </List>
           )}
           {note && (
             <p role={note.kind} className="mt-4">
               {note.text}
             </p>
           )}
-        </Dialog.Content>
-      </Dialog.Portal>
+        </Dialog.Body>
+      </Dialog.Content>
     </Dialog.Root>
   );
 }

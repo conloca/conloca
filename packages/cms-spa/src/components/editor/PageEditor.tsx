@@ -1,11 +1,13 @@
 import type { DataContext, LocalizedEntry, UpdateResult } from '@conloca/content-api-client';
+import { Monitor01Icon, Phone01Icon, Phone02Icon } from '@conloca/ui';
 import { type Config, createUsePuck, type Permissions } from '@puckeditor/core';
-import { Monitor, Smartphone, Tablet } from 'lucide-react';
+import cn from 'clsx';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
 import { useCanvasSaveShortcut } from '../../frame/save-shortcut.js';
 import { useCanvasTheme } from '../../hooks/useCanvasTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
+import { downloadText } from '../../lib/download-text.js';
 import type { FrameLiveDoc } from '../../live/doc-channel.js';
 import {
   createPuckBinding,
@@ -17,13 +19,14 @@ import {
   trackFieldResolves,
   useCanvasUndoKeys,
 } from '../../live/puck-binding.js';
-import { useLiveStatus } from '../../live/use-live.js';
+import { useLiveStatus, usePresencePeers } from '../../live/use-live.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
 import { wrapSiteCSS } from '../../site-css-layer.js';
 import { useSiteStyles } from '../../site-styles.js';
 import type { SaveState } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
-import { DraftPageContext, PuckNoticeStrip } from '../conflicts/PuckConflicts.js';
+import { peoplePresent } from '../conflicts/PeerAvatars.js';
+import { DraftPageContext, PuckNoticeStrip, takePageFieldsRequest } from '../conflicts/PuckConflicts.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
@@ -32,13 +35,18 @@ import { toast } from '../toast.js';
 import { DrawerItemOverride, PUCK_ROOT_DROP_ZONE } from './DrawerItemOverride.js';
 import { withDraftMediaRendering } from './draft-media-config.js';
 import { CanvasPageContext, EditorFrameBoundary } from './EditorFrame.js';
+import { PUCK_LAYOUT_GEOMETRY_CLASS } from './editor-layout.js';
 import { PageEditorHeaderActions } from './PageEditorHeaderActions.js';
+import { PuckUndoRedo } from './PuckUndoRedo.js';
 import { PuckWithUntouchedMetadata } from './PuckWithUntouchedMetadata.js';
 import {
   FieldsWithPageSettingsHint,
   PageSettingTargetsProvider,
   usePageSettingTargets,
 } from './page-setting-targets.js';
+import { PuckActionBar } from './puck-action-bar.js';
+import { withConlocaLabelIcons } from './puck-label-icons.js';
+import { useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { usePagePreview } from './usePagePreview.js';
 
 interface PageEditorProps {
@@ -64,9 +72,9 @@ const SAVE_REFUSAL_MESSAGES = new Map<string, string>([
 ]);
 
 const viewports = [
-  { width: 375, height: 'auto' as const, label: 'Mobile', icon: <Smartphone size={16} /> },
-  { width: 768, height: 'auto' as const, label: 'Tablet', icon: <Tablet size={16} /> },
-  { width: 1280, height: 'auto' as const, label: 'Desktop', icon: <Monitor size={16} /> },
+  { width: 375, height: 'auto' as const, label: 'Mobile', icon: <Phone01Icon size={16} /> },
+  { width: 768, height: 'auto' as const, label: 'Tablet', icon: <Phone02Icon size={16} /> },
+  { width: 1280, height: 'auto' as const, label: 'Desktop', icon: <Monitor01Icon size={16} /> },
 ];
 
 /**
@@ -117,22 +125,54 @@ const drawerItemOverride = ({ children, name }: { children: React.ReactNode; nam
 );
 
 /**
- * Inside <Puck>, beside its UI: the live binding's bridge (inert without a binding), and, with draft tools, the notices
- * above it. Without draft tools the layout stays exactly as it was.
+ * With `embeddedChrome` Puck's right panel follows the selection: shown while a block is selected, hidden otherwise so
+ * the canvas gets its width, unless Review just opened the page's own fields there.
  */
-const livePuck = ({ children }: { children: React.ReactNode }) =>
-  getUIConfig().draftTools ? (
-    <div className="flex h-full flex-col">
+function RightPanelFollowsSelection() {
+  const selected = usePuck((state) => state.appState.ui.itemSelector !== null);
+  const dispatch = usePuck((state) => state.dispatch);
+  React.useEffect(() => {
+    // Taken on every change, so a request is never left over for a later deselect.
+    const pageFields = takePageFieldsRequest();
+    dispatch({ type: 'setUi', ui: { rightSideBarVisible: selected || pageFields } });
+  }, [dispatch, selected]);
+  return null;
+}
+
+/**
+ * Inside <Puck>, beside its UI: the live binding's bridge (inert without a binding), the right panel's selection rule
+ * and the canvas's Undo and Redo with `embeddedChrome`, and, with draft tools, the notices above it. Without draft
+ * tools the layout stays exactly as it was.
+ */
+const livePuck = ({ children }: { children: React.ReactNode }) => {
+  const { draftTools, embeddedChrome } = getUIConfig();
+  const bridges = (
+    <>
       <PuckLiveBridge />
+      {embeddedChrome && (
+        <>
+          <RightPanelFollowsSelection />
+          <PuckUndoRedo />
+        </>
+      )}
+    </>
+  );
+  return draftTools ? (
+    <div className="flex h-full flex-col">
+      {bridges}
       <PuckNoticeStrip />
       <div className="min-h-0 flex-1">{children}</div>
     </div>
   ) : (
     <>
-      <PuckLiveBridge />
+      {bridges}
       {children}
     </>
   );
+};
+
+/** With `embeddedChrome` the shell's toolbar shows the header's actions, so Puck renders no header. */
+const NO_HEADER = () => <></>;
 
 /** A held replica takes no more edits: Puck shows it read-only. */
 const NO_EDITS: Partial<Permissions> = { drag: false, duplicate: false, delete: false, edit: false, insert: false };
@@ -185,9 +225,48 @@ const CAN_INSERT_SELECTOR = `html[${CAN_INSERT_ATTRIBUTE}]`;
  * ways the hint names do nothing when no block may be inserted.
  */
 const EMPTY_DROP_AREA_CSS = [
-  '[data-puck-dropzone]:empty { --puck-slot-color-bg: transparent; --puck-slot-color-border: var(--puck-color-grey-07); }',
+  '[data-puck-dropzone]:empty { --puck-slot-color-bg: transparent; --puck-slot-color-border: var(--puck-color-grey-06); }',
   `${CAN_INSERT_SELECTOR} [data-puck-entry][data-puck-preview-mode="edit"] [data-puck-dropzone="${PUCK_ROOT_DROP_ZONE}"]:empty::before { ${EMPTY_PAGE_HINT_DECLARATIONS} }`,
 ].join('\n');
+
+/**
+ * The selected block's outline gets a halo of the opposite tone, so one of the two reaches 3:1 on whatever the
+ * block paints behind it (WCAG 1.4.11). Puck insets the 2px outline, so the outer halo never touches the block's fill;
+ * on the dark canvas, where the light outline falls to 2:1 on a mid-tone fill, a second band inside it does.
+ */
+const SELECTION_HALO =
+  '[class*="_DraggableComponent--isSelected_"] > [class*="_DraggableComponent-overlayWrapper_"] > [class*="_DraggableComponent-overlay_"]';
+
+/**
+ * Puck's colours for the canvas iframe, which gets no host styles (`CANVAS_IFRAME`): the `--puck-color-*` overrides
+ * of `main.css` (its "Puck re-skinned" `:root` and `.dark` blocks), resolved to literals because the iframe has neither
+ * `--color-grey-*` nor `--conloca-ds-*`. Keyed to the iframe's own `.dark`, the canvas theme. Never fonts or
+ * `--color-*`: those would reach the site's page. `CanvasPuckColoursMatchTheEditor` fails if these drift.
+ */
+const PUCK_CANVAS_TOKENS_CSS = `:root {
+  --puck-color-grey-01: #1c1917; --puck-color-grey-02: #292524; --puck-color-grey-03: #44403c;
+  --puck-color-grey-04: #57534e; --puck-color-grey-05: #78716c; --puck-color-grey-06: #928c87;
+  --puck-color-grey-07: #bab6b2; --puck-color-grey-08: #d6d3d1; --puck-color-grey-09: #e7e5e4;
+  --puck-color-grey-10: #eeedec; --puck-color-grey-11: #f5f5f4; --puck-color-grey-12: #fafaf9;
+  --puck-color-white: #fff; --puck-color-black: #0c0a09;
+  --puck-color-azure-01: #0c0a09; --puck-color-azure-02: #0c0a09; --puck-color-azure-03: #44403c;
+  --puck-color-azure-04: #292524; --puck-color-azure-05: #292524; --puck-color-azure-06: #78716c;
+  --puck-color-azure-07: #a8a29e; --puck-color-azure-08: #44403c; --puck-color-azure-09: #d8f999;
+  --puck-color-azure-10: #ecfcca; --puck-color-azure-11: #f7fee7; --puck-color-azure-12: #f7fee7;
+}
+:root.dark {
+  --puck-color-grey-01: #fafaf9; --puck-color-grey-02: #eeedec; --puck-color-grey-03: #e7e5e4;
+  --puck-color-grey-04: #d6d3d1; --puck-color-grey-05: #bab6b2; --puck-color-grey-06: #928c87;
+  --puck-color-grey-07: #78716c; --puck-color-grey-08: #57534e; --puck-color-grey-09: #44403c;
+  --puck-color-grey-10: #292524; --puck-color-grey-11: #221f1d; --puck-color-grey-12: #1c1917;
+  --puck-color-white: #1c1917; --puck-color-black: #fafaf9;
+  --puck-color-azure-01: #d6d3d1; --puck-color-azure-02: #d6d3d1; --puck-color-azure-03: #e7e5e4;
+  --puck-color-azure-04: #f5f5f4; --puck-color-azure-05: #e7e5e4; --puck-color-azure-06: #a8a29e;
+  --puck-color-azure-07: #78716c; --puck-color-azure-08: #e7e5e4; --puck-color-azure-09: #40472d;
+  --puck-color-azure-10: #303523; --puck-color-azure-11: #1c2013; --puck-color-azure-12: #1c2013;
+}
+${SELECTION_HALO} { box-shadow: 0 0 0 2px #fff; }
+:root.dark ${SELECTION_HALO} { box-shadow: 0 0 0 2px #0c0a09, inset 0 0 0 4px #0c0a09; }`;
 
 const usePuck = createUsePuck();
 
@@ -224,7 +303,7 @@ const canvasSurfaceKey = () => `conloca-canvas-surface:${getUIConfig().siteBaseU
  *    and these tags. Nothing else touches them, so they are appended on
  *    every `siteStyles` or canvas theme change and removed on cleanup.
  *
- * 3. Injects `EMPTY_DROP_AREA_CSS` once per iframe document.
+ * 3. Injects Puck's colours (`PUCK_CANVAS_TOKENS_CSS`) and `EMPTY_DROP_AREA_CSS` once per iframe document.
  *
  * 4. Makes the parts blocks mark with pageSettingAttributes clickable in edit
  *    mode: Puck overlay portals with a pointer cursor; a click opens Page
@@ -306,7 +385,7 @@ export function IframeBridge({ children, document: iframeDoc }: { children: Reac
     if (!iframeDoc?.head) return undefined;
     const tag = iframeDoc.createElement('style');
     tag.setAttribute('data-conloca-empty-drop-area', '');
-    tag.textContent = EMPTY_DROP_AREA_CSS;
+    tag.textContent = `${PUCK_CANVAS_TOKENS_CSS}\n${EMPTY_DROP_AREA_CSS}`;
     iframeDoc.head.appendChild(tag);
     return () => tag.remove();
   }, [iframeDoc]);
@@ -370,7 +449,7 @@ export function PageEditor({
   }, [entry.id, entry.localized.locale, live]);
   // Live, each field change's resolveData tells the binding which props the user changed (see trackFieldResolves).
   const renderConfig = useMemo(
-    () => trackFieldResolves(withDraftMediaRendering(config), () => bindingRef.current),
+    () => trackFieldResolves(withDraftMediaRendering(withConlocaLabelIcons(config)), () => bindingRef.current),
     [config],
   );
   const [data, setData] = useState(entry.localized.content.puckData);
@@ -409,6 +488,8 @@ export function PageEditor({
   // unaffected.
   type PersistStatus = 'saved' | 'conflict' | 'error';
   const activeSaveRef = useRef<Promise<PersistStatus> | null>(null);
+  // Why the latest save failed, for the conflict dialog to show when its overwrite is the save that failed.
+  const saveFailureRef = useRef<string | null>(null);
 
   const handleSave = useCallback(
     (forceEtag?: string): Promise<PersistStatus> => {
@@ -423,6 +504,7 @@ export function PageEditor({
 
       setSaveState('saving');
       const savePromise = Promise.resolve().then(async (): Promise<PersistStatus> => {
+        saveFailureRef.current = null;
         try {
           // Snapshot the payload we send. Later keystrokes must not be marked saved when this response lands.
           const sent = dataRef.current;
@@ -452,10 +534,12 @@ export function PageEditor({
           const refusal = result.reason === undefined ? undefined : SAVE_REFUSAL_MESSAGES.get(result.reason);
           // Refused for the page's size or the server's memory: the edits stay unsaved here, to fix or send again.
           if (refusal !== undefined) toast.error(refusal);
+          saveFailureRef.current = refusal ?? result.error?.message ?? `the server refused it (${result.reason})`;
           setSaveState('error');
           return 'error';
         } catch (error: unknown) {
           console.error('[PageEditor] Save failed:', error);
+          saveFailureRef.current = error instanceof Error ? error.message : 'the save did not reach the server';
           setSaveState('error');
           return 'error';
         }
@@ -529,6 +613,38 @@ export function PageEditor({
     open: handlePreview,
   } = usePagePreview(entry.localized.pathname);
 
+  // With `embeddedChrome` the shell's toolbar shows this header, Save included.
+  const embeddedChrome = getUIConfig().embeddedChrome === true;
+  const showsSave = binding === null && getUIConfig().hideEditorSave !== true;
+  const peers = usePresencePeers(binding?.live.docKey ?? '');
+  const people = useMemo(() => (binding ? peoplePresent(peers, binding.live.user.id) : []), [peers, binding]);
+  const title = entry.localized.meta.title || 'Untitled Page';
+  const draftActions = useDraftChromeActions(draftPage?.page ?? null, title);
+  // The toolbar's buttons do what the header's did: Exit still leaves through the unsaved-changes guard, and Discard
+  // through the draft tools, whose host confirms it.
+  useHostChrome(
+    {
+      // A page with no address yet has nothing to show in the name's tooltip.
+      page: { title, path: entry.localized.pathname ?? '', back: 'Back to pages', settings: true },
+      save: showsSave ? { state: saveState, dirty: isDirty } : null,
+      preview: { ...(previewBlockedReason ? { disabledReason: previewBlockedReason } : {}), pending: previewPending },
+      locale: { current: entry.localized.locale, available: availableLocales },
+      peers: people.map((peer) => ({ name: peer.user.name })),
+      drafts: draftPage !== null,
+    },
+    {
+      preview: handlePreview,
+      locale: (locale) => {
+        if (availableLocales.includes(locale)) onLocaleChange?.(locale);
+      },
+      pageSettings: () => onOpenMetadata(),
+      exit: onBack,
+      ...(showsSave ? { save: () => void handleSave() } : {}),
+      versions: draftActions.versions,
+      discard: draftActions.discard,
+    },
+  );
+
   // Store headerActions props in a ref so the overrides object can remain referentially stable.
   // Puck's internals use the overrides reference as a useMemo dependency for field component selection.
   // If overrides changes, ALL field components unmount/remount, causing input focus loss.
@@ -598,10 +714,12 @@ export function PageEditor({
         );
       },
       drawerItem: drawerItemOverride,
+      actionBar: PuckActionBar,
       fields: FieldsWithPageSettingsHint,
       iframe: IframeWithInsertMarker,
       puck: livePuck,
       componentOverlay: PeerOutline,
+      ...(getUIConfig().embeddedChrome ? { header: NO_HEADER } : {}),
     }),
     [],
   );
@@ -624,11 +742,16 @@ export function PageEditor({
   }, [handleSave]);
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-grey-11 dark:bg-grey-03">
+    <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-page">
       {binding && <PuckHeldNotice binding={binding} />}
       {/* Keep a usable canvas on very short screens; this region scrolls instead of crushing Puck's iframe. */}
       {/* The surface behind the canvas follows the scheme the site's page is drawn in on the canvas, never the admin theme: see `[data-canvas-surface]` in main.css. */}
-      <div className="flex-1 min-h-[400px] overflow-hidden" data-canvas-surface={canvasSurface}>
+      {/* `data-embedded-chrome`: no Puck header, so main.css keeps no room for its sidebar toggles. */}
+      <div
+        className={cn(PUCK_LAYOUT_GEOMETRY_CLASS, 'flex-1 min-h-[400px] overflow-hidden')}
+        data-canvas-surface={canvasSurface}
+        data-embedded-chrome={embeddedChrome ? '' : undefined}
+      >
         <CanvasSurfaceContext.Provider value={setCanvasSurface}>
           <CanvasPageContext.Provider value={canvasPage}>
             <DraftPageContext.Provider value={draftPage}>
@@ -657,6 +780,7 @@ export function PageEditor({
           inside useUnsavedChangesGuard. */}
       {blocker.state === 'blocked' && !conflict && (
         <UnsavedChangesDialog
+          pageName={title}
           live={binding !== null}
           pending={saveState === 'saving'}
           onSave={async () => {
@@ -702,16 +826,21 @@ export function PageEditor({
             onReload?.();
           }}
           onForceSave={async (etag) => {
-            setConflict(null);
-            // Force save with the current etag from the conflict
-            await handleSave(etag);
+            const status = await handleSave(etag);
+            if (status === 'error' && saveFailureRef.current) {
+              throw new Error(`Your version was not saved: ${saveFailureRef.current}.`);
+            }
+            return status;
           }}
+          onDownload={() => downloadText(`${entry.id}.json`, JSON.stringify(dataRef.current, null, 2))}
+          config={config}
           onCancel={() => {
             setConflict(null);
             setSaveState('idle');
           }}
         />
       )}
+      {draftActions.dialog}
     </div>
   );
 }

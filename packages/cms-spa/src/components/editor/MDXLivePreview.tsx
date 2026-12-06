@@ -1,3 +1,4 @@
+import { InlineCode, Skeleton, SkeletonGroup } from '@conloca/ui';
 import React, { useEffect, useState } from 'react';
 import { useSiteRender } from '../../site-render.js';
 import { getUIConfig } from '../../ui-config.js';
@@ -120,8 +121,8 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
       <div className="m-4 p-3 rounded-md border border-yellow-08 bg-yellow-11 dark:bg-yellow-02 dark:border-yellow-03 text-sm text-yellow-02 dark:text-yellow-09">
         <p className="font-semibold mb-1">Preview unavailable</p>
         <p className="text-xs">
-          The preview can&apos;t compile <code>import</code> / <code>export</code> statements. Remove them so this
-          fragment stays previewable.
+          The preview can&apos;t compile <InlineCode>import</InlineCode> / <InlineCode>export</InlineCode> statements.
+          Remove them so this fragment stays previewable.
         </p>
       </div>
     );
@@ -138,10 +139,9 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
 
   if (rendered.status === 'pending' || !rendered.Component) {
     return (
-      <div className="p-6 text-sm text-grey-05 dark:text-grey-07 flex items-center gap-2">
-        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-azure-04" />
-        <span>Rendering preview…</span>
-      </div>
+      <SkeletonGroup label="Loading content" className="p-6">
+        <Skeleton shape="block" />
+      </SkeletonGroup>
     );
   }
 

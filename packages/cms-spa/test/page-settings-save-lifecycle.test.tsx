@@ -67,7 +67,8 @@ describe('page settings save belongs to the form that submitted it', () => {
     fireEvent.change(titleField(), { target: { value: 'First draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
     await openSettings();
     fireEvent.change(titleField(), { target: { value: 'New unsaved draft' } });
     await act(async () => {

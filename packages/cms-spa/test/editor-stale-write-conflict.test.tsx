@@ -25,7 +25,7 @@ import { MdxPageEditor } from '../src/components/editor/MdxPageEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
-import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, clearAPIErrors, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
 
@@ -82,7 +82,7 @@ describe('Puck stale writes through the astro-cms content router', () => {
     fireEvent.click(await screen.findByTestId('mock-puck-change'));
     fireEvent.keyDown(document, { key: 's', metaKey: true });
 
-    expect(await screen.findByRole('heading', { name: /conflict detected/i })).toBeDefined();
+    expect(await screen.findByRole('heading', { name: /this page changed while you were editing/i })).toBeDefined();
   });
 });
 
@@ -165,16 +165,17 @@ describe('MDX stale writes through the astro-cms content router', () => {
     if (!remote.success || !remote.etag) throw new Error('Concurrent write failed');
 
     fireEvent.keyDown(document, { key: 's', metaKey: true });
-    const dialog = await screen.findByRole('dialog', { name: 'Conflict Detected' });
+    const dialog = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
     expect(writes).toEqual([
       { etag: initial.localized.etag, status: 412, body: JSON.stringify({ content: { mdx: DRAFT_MDX } }) },
     ]);
     expect(screen.getByText(DRAFT_MDX.trimEnd())).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Edit: /contended-mdx' })).toBeTruthy();
+    // Still the editor behind the dialog, which as a modal hides it from the accessibility tree.
+    expect(screen.getByRole('heading', { name: 'Edit: /contended-mdx', hidden: true })).toBeTruthy();
     expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe('The concurrent server edit.\n');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Force Save' }));
-    await screen.findByRole('button', { name: '✓ Saved' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await screen.findByText('Saved', { selector: '[role="status"][aria-label="Save status"] [data-slot="badge"]' });
     expect(writes).toEqual([
       { etag: initial.localized.etag, status: 412, body: JSON.stringify({ content: { mdx: DRAFT_MDX } }) },
       { etag: remote.etag, status: 200, body: JSON.stringify({ content: { mdx: DRAFT_MDX } }) },
@@ -182,7 +183,7 @@ describe('MDX stale writes through the astro-cms content router', () => {
     const forced = await testApi.getLocalized(id, 'en');
     if (!forced) throw new Error('Force-saved MDX was not readable');
     expect(forced.localized.content?.mdx).toBe(DRAFT_MDX);
-    expect(screen.queryByRole('dialog', { name: 'Conflict Detected' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
 
     await replaceMdxParagraph(NEXT_DRAFT_MDX);
     fireEvent.keyDown(document, { key: 's', metaKey: true });
@@ -195,6 +196,83 @@ describe('MDX stale writes through the astro-cms content router', () => {
     expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe(NEXT_DRAFT_MDX);
   });
 
+  test('a failed overwrite keeps the conflict dialog open with the failure and the draft intact', async () => {
+    const writes = recordLocalizedWrites();
+    const id = await openMdxPage();
+    await replaceMdxParagraph(DRAFT_MDX);
+    const initial = await testApi.getLocalized(id, 'en');
+    if (!initial) throw new Error('MDX content did not arrive');
+    const remote = await testApi.updateLocalized({
+      id,
+      locale: 'en',
+      etag: initial.localized.etag,
+      data: { content: { mdx: 'The concurrent server edit.\n' } },
+    });
+    if (!remote.success) throw new Error('Concurrent write failed');
+
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    const dialog = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    mockAPIError(API_ROUTES.CONTENT_BY_ID(id), 500, 'WRITE_ERROR', 'The store is temporarily unavailable');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+
+    expect((await within(dialog).findByRole('alert')).textContent).toContain(
+      'Your version was not saved: Failed to save page (The store is temporarily unavailable).',
+    );
+    // The conflict dialog carries the failure; no Save Failed modal covers it.
+    expect(screen.queryByRole('heading', { name: 'Save Failed' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'This page changed while you were editing' })).toBe(dialog);
+    expect(screen.getByText(DRAFT_MDX.trimEnd())).toBeTruthy();
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe('The concurrent server edit.\n');
+
+    // Backing out after the failure must not leave the server's etag behind: the next plain save is refused again.
+    clearAPIErrors();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    expect(writes.at(-1)).toEqual({
+      etag: initial.localized.etag,
+      status: 412,
+      body: JSON.stringify({ content: { mdx: DRAFT_MDX } }),
+    });
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe('The concurrent server edit.\n');
+  });
+
+  test('an overwrite refused by a newer change says nothing was overwritten', async () => {
+    const writes = recordLocalizedWrites();
+    const id = await openMdxPage();
+    await replaceMdxParagraph(DRAFT_MDX);
+    const initial = await testApi.getLocalized(id, 'en');
+    if (!initial) throw new Error('MDX content did not arrive');
+    const first = await testApi.updateLocalized({
+      id,
+      locale: 'en',
+      etag: initial.localized.etag,
+      data: { content: { mdx: 'The first concurrent edit.\n' } },
+    });
+    if (!first.success || !first.etag) throw new Error('Concurrent write failed');
+
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    const dialog = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    const second = await testApi.updateLocalized({
+      id,
+      locale: 'en',
+      etag: first.etag,
+      data: { content: { mdx: 'The second concurrent edit.\n' } },
+    });
+    if (!second.success || !second.etag) throw new Error('Second concurrent write failed');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+
+    await within(dialog).findByText('Someone saved again before your overwrite landed; nothing was overwritten.');
+    expect(writes.map((write) => [write.etag, write.status])).toEqual([
+      [initial.localized.etag, 412],
+      [first.etag, 412],
+    ]);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe('The second concurrent edit.\n');
+    expect(within(dialog).getByRole('button', { name: 'Overwrite theirs' }).getAttribute('aria-disabled')).toBeNull();
+  });
+
   test('an ordinary failed write keeps the unsaved draft and the server content without a conflict dialog', async () => {
     const id = await openMdxPage();
     await replaceMdxParagraph(DRAFT_MDX);
@@ -202,8 +280,12 @@ describe('MDX stale writes through the astro-cms content router', () => {
 
     fireEvent.keyDown(document, { key: 's', metaKey: true });
     await screen.findByRole('heading', { name: 'Save Failed' });
-    expect(screen.getByRole('button', { name: 'Retry save' })).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: 'Conflict Detected' })).toBeNull();
+    // Under the error dialog, which hides the page from assistive tech.
+    expect(
+      screen.getByText('Not saved', { selector: '[role="status"][aria-label="Save status"] [data-slot="badge"]' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save', hidden: true }).getAttribute('aria-disabled')).toBe('false');
+    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
     expect(screen.getByText(DRAFT_MDX.trimEnd())).toBeTruthy();
     expect((await testApi.getLocalized(id, 'en'))?.localized.content?.mdx).toBe(LOADED_MDX);
   });

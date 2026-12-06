@@ -63,13 +63,9 @@ describe('an editor the site mounts under its own route', () => {
     ]);
     renderEditor('<Callout>Note</Callout>');
 
-    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Insert component' }), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: 'mouse',
-    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Insert' }));
     const items = (await screen.findAllByRole('menuitem')).map((item) => item.textContent);
-    expect(items).toEqual(['Callout', 'LinkOut', 'Steps']);
+    expect(items).toEqual(['Picture', 'Table', 'Divider line', 'Code block', 'Callout', 'LinkOut', 'Steps']);
     await waitFor(() => expect(requested).toContain('/admin/api/render'));
   });
 });

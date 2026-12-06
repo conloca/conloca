@@ -13,8 +13,8 @@ import { CMSMDXEditor } from './CMSMDXEditor.js';
 import { JsxPropsPanel } from './JsxPropsPanel.js';
 
 /**
- * Authors put components inside a component's body: the `/` menu and the toolbar's Insert component both land at the
- * caret in the focused nested editor. A body that cannot be loaded is contained to its block.
+ * Authors put components inside a component's body: the `/` menu and the toolbar's Insert both land at the caret in
+ * the focused nested editor. A body that cannot be loaded is contained to its block.
  */
 
 const Section = ({ children }: { children?: ReactNode }) => <section className="site-section">{children}</section>;
@@ -35,7 +35,7 @@ const descriptors: MdxComponents = [
   ...snippets,
   { name: 'Section', kind: 'flow', hasChildren: true, defaults: { children: '## Section title\n\nSection text.\n' } },
   { name: 'Badge', kind: 'flow', hasChildren: false },
-  { name: 'Eyebrow', kind: 'flow', hasChildren: true },
+  { name: 'Eyebrow', kind: 'flow', hasChildren: true, blockType: true },
 ];
 
 const queryClient = new QueryClient();
@@ -139,7 +139,7 @@ export const ToolbarInsideComponentBody: Story = {
       },
       { discrete: true },
     );
-    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Insert component' }));
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Insert' }));
     await userEvent.click(await within(document.body).findByRole('menuitem', { name: /Eyebrow/ }));
     await waitFor(() =>
       expect(markdown()).toMatch(/^<Section>\s*<Eyebrow \/>\s*## Section title\s*Section text\.\s*<\/Section>/),
@@ -193,7 +193,7 @@ interface InsertLoop {
 
 /**
  * The stage's journey with real clicks and keys: the caret is placed in a component's body, then the toolbar's Insert
- * component must land in that body, never at the root and never nowhere. Twice, the second after the first insert split
+ * must land in that body, never at the root and never nowhere. Twice, the second after the first insert split
  * the body. One story per placement: all of them in one story outran CI's 15s story budget.
  */
 function toolbarInsertLoop(
@@ -222,7 +222,7 @@ function toolbarInsertLoop(
       for (const round of [1, 2]) {
         const before = eyebrowCounts(outer, canvasElement);
         await place({ real, outerText, rootText, innerBody });
-        await real.click(within(canvasElement).getByRole('button', { name: 'Insert component' }));
+        await real.click(within(canvasElement).getByRole('button', { name: 'Insert' }));
         await real.click(await within(document.body).findByRole('menuitem', { name: /Eyebrow/ }));
         await waitFor(() =>
           expect({ round, ...eyebrowCounts(outer, canvasElement) }).toEqual({
@@ -295,7 +295,8 @@ export const SlashMenuNearViewportBottom: Story = {
       return el;
     });
     const options = within(menu).getAllByRole('option');
-    await expect(options.length).toBe(snippets.length + 3);
+    // The four built-ins, the snippets and the three components.
+    await expect(options.length).toBe(4 + snippets.length + 3);
     // All of it is on screen, so reaching its last entry scrolls nothing outside the menu.
     const rect = menu.getBoundingClientRect();
     await expect({ top: rect.top >= 0, bottom: rect.bottom <= view.innerHeight }).toEqual({ top: true, bottom: true });
@@ -303,5 +304,37 @@ export const SlashMenuNearViewportBottom: Story = {
     await real.click(within(menu).getByRole('option', { name: /Eyebrow/ }));
     await waitFor(() => expect(markdown()).toMatch(/<Eyebrow>\s*Near the bottom\s*<Eyebrow \/>\s*<\/Eyebrow>\s*$/));
     await expect(scroller.scrollTop).toBe(scrollTop);
+  },
+};
+
+/**
+ * An author cuts a table, a code block and a one-line component from the main text and pastes them into a component's
+ * empty body: all three arrive whole inside the body, and none stays behind.
+ */
+export const CutFromMainTextPasteIntoBody: Story = {
+  args: {
+    value:
+      'Lead line\n\n| Fruit | Count |\n| --- | --- |\n| Apples | 3 |\n\n```ts\nconst moved = true;\n```\n\n<Eyebrow>\n  One line label\n</Eyebrow>\n\n<Section>\n\n</Section>\n',
+  },
+  play: async ({ canvasElement }) => {
+    const { userEvent: real } = await import('vitest/browser');
+    await real.click(await editableIn(canvasElement, '[contenteditable="true"] > p'));
+    // From the end of the lead line each Shift+ArrowRight takes in the next block: the table, the code, the component.
+    await real.keyboard('{End}{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}{/Shift}');
+    await real.cut();
+    await waitFor(() => expect(markdown()).not.toContain('Apples'));
+    await real.click(await editableIn(canvasElement, 'section.site-section [contenteditable="true"]'));
+    await real.paste();
+    // The table, the code block with its fence and language, and the component as a component, not only their text.
+    const moved = ['| Apples', '```ts', 'const moved = true;', '<Eyebrow>', 'One line label'];
+    await waitFor(() => {
+      const [before = '', inside = '', after = ''] = markdown().split(/<Section>|<\/Section>/);
+      const found = (text: string) => moved.filter((m) => text.includes(m));
+      return expect({ before: found(before), inside: found(inside), after: found(after) }).toEqual({
+        before: [],
+        inside: moved,
+        after: [],
+      });
+    });
   },
 };

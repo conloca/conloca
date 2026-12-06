@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { type ComponentProps, createRef, type ReactNode } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { clickWhenInteractive } from '../../../.storybook/popup.js';
 import '../../main.css';
 import { isJsxDescriptor, type MdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSiteRender } from '../../site-render.js';
@@ -90,7 +91,7 @@ const blockType = (canvasElement: HTMLElement) => within(canvasElement).getByRol
 
 async function chooseBlockType(canvasElement: HTMLElement, name: string): Promise<void> {
   await userEvent.click(blockType(canvasElement));
-  await userEvent.click(await within(document.body).findByRole('option', { name }));
+  await clickWhenInteractive(() => within(document.body).getByRole('option', { name }));
 }
 
 export const ParagraphToComponentAndBack: Story = {
@@ -223,7 +224,7 @@ export const SectionAnchorAvoidsHeadingSlug: Story = {
   },
 };
 
-/** Typing in a section's body reaches the document while the caret is still there, so Save edits arms at once. */
+/** Typing in a section's body reaches the document while the caret is still there, so Save arms at once. */
 export const TypingInSectionReachesTheDocument: Story = {
   args: { value: '<Section>\n\nText\n\n</Section>\n' },
   play: async ({ canvasElement }) => {

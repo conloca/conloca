@@ -118,7 +118,9 @@ async function openBulkMove(names = ['photo.png']) {
   for (const name of names) fireEvent.click(await screen.findByTitle(name));
   fireEvent.click(screen.getByRole('button', { name: 'Move' }));
   // Move waits until the dialog knows which pages use the images.
-  await waitFor(() => expect(screen.queryByText('Checking which pages use this image…') === null).toBe(true));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0));
+  expect(within(dialog).getByRole('tree', { name: 'Folders' })).toBeTruthy();
 }
 
 /** Open photo.png's details and its Move dialog. */
@@ -176,7 +178,8 @@ describe('Move the server refuses', () => {
     moveTo('archive');
     await moveDialog().findByRole('alert');
 
-    fireEvent.click(moveDialog().getByText('Cancel'));
+    // The header's close icon shows "Cancel" in its tooltip; the footer button is the one whose own text says it.
+    fireEvent.click(moveDialog().getByText('Cancel', { selector: 'button' }));
     fireEvent.click(screen.getByRole('button', { name: 'Move' }));
 
     expect(moveDialog().queryByRole('alert')).toBeNull();

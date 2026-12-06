@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { type ReactNode, Suspense, use, useState } from 'react';
+import { createMemoryRouter, RouterProvider, useBlocker } from 'react-router-dom';
 import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import type { Page } from '../../types.js';
@@ -16,26 +17,54 @@ const page: Page = {
   locales: ['en'],
 };
 
+/** The editor route suspends on a promise the story never settles, so only the pending row shows the tap. */
+const editorNeverLoads = new Promise<never>(() => {});
+function SuspendedEditor(): never {
+  return use(editorNeverLoads);
+}
+
+function BlockingList({ block, children }: { block: boolean; children: ReactNode }) {
+  const blocker = useBlocker(block);
+  return (
+    <>
+      <p data-testid="blocker-state">{blocker.state}</p>
+      <table>
+        <tbody>{children}</tbody>
+      </table>
+    </>
+  );
+}
+
+/** Location keys the story's router committed, so a story can count navigations. */
+const committedLocations = new Set<string>();
+
+/** A data router, as in the app, so `useBlocker` works; `editor: 'suspends'` holds the destination route. */
+function PageRowRoutes({ row, editor, block }: { row: ReactNode; editor?: 'suspends'; block: boolean }) {
+  const [router] = useState(() => {
+    committedLocations.clear();
+    const memoryRouter = createMemoryRouter(
+      [
+        { path: '/pages', element: <BlockingList block={block}>{row}</BlockingList> },
+        { path: '/pages/:id', element: editor === 'suspends' ? <SuspendedEditor /> : <h1>Page editor</h1> },
+      ],
+      { initialEntries: ['/pages'] },
+    );
+    memoryRouter.subscribe((state) => committedLocations.add(state.location.key));
+    return memoryRouter;
+  });
+  return (
+    <Suspense fallback={<p>Route fallback</p>}>
+      <RouterProvider router={router} />
+    </Suspense>
+  );
+}
+
 const meta = {
   component: PageRow,
   args: { page, selectedLocale: 'en', isMultiLocale: false, onPreview: fn(), onDelete: fn() },
   decorators: [
-    (Story) => (
-      <MemoryRouter initialEntries={['/pages']}>
-        <Routes>
-          <Route
-            path="/pages"
-            element={
-              <table>
-                <tbody>
-                  <Story />
-                </tbody>
-              </table>
-            }
-          />
-          <Route path="/pages/:id" element={<h1>Page editor</h1>} />
-        </Routes>
-      </MemoryRouter>
+    (Story, { parameters }) => (
+      <PageRowRoutes row={<Story />} editor={parameters.editor} block={parameters.block === true} />
     ),
   ],
 } satisfies Meta<typeof PageRow>;
@@ -49,6 +78,89 @@ export const OpensEditor: Story = {
     await expect(canvas.getByLabelText('MDX page')).toBeVisible();
     await userEvent.click(canvas.getByRole('button', { name: 'Home' }));
     await expect(canvas.getByRole('heading', { name: 'Page editor' })).toBeVisible();
+  },
+};
+
+export const PageRowShowsOpeningWhileTheEditorLoads: Story = {
+  parameters: { editor: 'suspends' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole('button', { name: 'Home' }));
+    await waitFor(() => expect(canvas.getByRole('row')).toHaveAttribute('aria-busy', 'true'));
+    await expect(canvas.getByRole('button', { name: 'Home' })).toBeVisible();
+    await expect(canvas.queryByText('Route fallback')).not.toBeInTheDocument();
+  },
+};
+
+export const PageRowOpensOnceOnRepeatedTaps: Story = {
+  parameters: { editor: 'suspends' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const title = canvas.getByRole('button', { name: 'Home' });
+    await userEvent.click(title);
+    await waitFor(() => expect(canvas.getByRole('row')).toHaveAttribute('aria-busy', 'true'));
+    await userEvent.click(title);
+    title.focus();
+    await userEvent.keyboard('{Enter}{Enter}');
+    await expect(committedLocations.size).toBe(1);
+  },
+};
+
+/** A tap never widens or wraps the title or moves the MDX badge. */
+export const PageRowKeepsItsLayoutWhileOpening: Story = {
+  parameters: { editor: 'suspends' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const title = canvas.getByRole('button', { name: 'Home' });
+    const badge = canvas.getByText('MDX');
+    const before = { title: title.getBoundingClientRect().toJSON(), badge: badge.getBoundingClientRect().toJSON() };
+    await userEvent.click(title);
+    await waitFor(() => expect(canvas.getByRole('row')).toHaveAttribute('aria-busy', 'true'));
+    await expect(title.getBoundingClientRect().toJSON()).toEqual(before.title);
+    await expect(badge.getBoundingClientRect().toJSON()).toEqual(before.badge);
+  },
+};
+
+/** The page icon gives way only when the delayed spinner shows, so a quick open never blinks the icon out. */
+export const PageRowKeepsItsIconUntilTheSpinnerShows: Story = {
+  parameters: { editor: 'suspends' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole('button', { name: 'Home' }));
+    await waitFor(() => expect(canvas.getByRole('row')).toHaveAttribute('aria-busy', 'true'));
+    await expect(getComputedStyle(canvas.getByLabelText('MDX page')).opacity).toBe('1');
+  },
+};
+
+/** An idle title is exactly as wide as its text, so no spinner space narrows titles on a phone. */
+export const PageRowTitleKeepsItsIdleWidth: Story = {
+  play: async ({ canvasElement }) => {
+    const title = within(canvasElement).getByRole('button', { name: 'Home' });
+    const text = document.createRange();
+    text.selectNode(title.childNodes[0]);
+    await expect(title.getBoundingClientRect().width).toBeCloseTo(text.getBoundingClientRect().width, 1);
+  },
+};
+
+export const PageRowClearsBusyWhenTheNavigationIsBlocked: Story = {
+  parameters: { editor: 'suspends', block: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole('button', { name: 'Home' }));
+    await waitFor(() => expect(canvas.getByTestId('blocker-state')).toHaveTextContent('blocked'));
+    await waitFor(() => expect(canvas.getByRole('row')).not.toHaveAttribute('aria-busy'));
+    await expect(canvas.getByRole('button', { name: 'Home' })).toBeVisible();
+  },
+};
+
+/** Keyboard focus on the title draws the row-wide inset ring, not an outline around the title. */
+export const TitleKeepsItsRowRing: Story = {
+  play: async ({ canvasElement }) => {
+    const title = within(canvasElement).getByRole('button', { name: 'Home' });
+    await userEvent.tab();
+    await expect(title).toHaveFocus();
+    await expect(getComputedStyle(title).outlineStyle).toBe('none');
+    await expect(getComputedStyle(title, '::after').boxShadow).not.toBe('none');
   },
 };
 
@@ -99,10 +211,13 @@ export const CopyFeedbackExpiresAndRepeats: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const copy = canvas.getByRole('button', { name: 'Copy path for Home' });
+    const idleIcon = copy.innerHTML;
     await userEvent.click(copy);
     await expect(await canvas.findByRole('status')).toHaveTextContent('Copied page path.');
+    await expect(copy.innerHTML).not.toBe(idleIcon);
     await waitFor(() => expect(canvas.getByRole('status')).toBeEmptyDOMElement(), { timeout: 3000 });
-    await expect(copy).toHaveAttribute('title', 'Copy path');
+    // Back to the copy icon.
+    await expect(copy.innerHTML).toBe(idleIcon);
     await userEvent.click(copy);
     await expect(await canvas.findByRole('status')).toHaveTextContent('Copied page path.');
     await expect(canvas.getByRole('button', { name: /^Home$/ })).toBeVisible();
@@ -117,9 +232,13 @@ export const CopyFailureVisible: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const copy = canvas.getByRole('button', { name: 'Copy path for Home' });
+    const idleIcon = copy.innerHTML;
     await userEvent.click(copy);
     await expect(canvas.getByRole('status')).toHaveTextContent('Could not copy the path. Try again.');
-    await expect(within(copy).getByLabelText('Copy failed')).toBeVisible();
+    // The failure icon, in the danger colour.
+    await expect(copy.innerHTML).not.toBe(idleIcon);
+    await expect(copy).toHaveClass('text-danger');
+    await expect(copy.querySelector('svg')).toBeVisible();
     await expect(copy).toHaveAccessibleName('Copy path for Home');
     await expect(canvas.getByRole('button', { name: 'Home' })).toBeVisible();
   },
@@ -176,7 +295,8 @@ export const CopyStatusMounted: Story = {
     const status = canvas.getByRole('status');
     await expect(status).toBeEmptyDOMElement();
     await expect(status).toHaveAttribute('aria-live', 'polite');
-    await expect(status.parentElement).toBe(copy.parentElement);
+    // The button sits in its tooltip wrapper; the status is that wrapper's sibling.
+    await expect(status.parentElement).toBe(copy.parentElement?.parentElement);
     await expect(copy).not.toContainElement(status);
   },
 };

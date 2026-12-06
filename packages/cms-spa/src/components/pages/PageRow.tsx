@@ -1,53 +1,94 @@
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import {
+  Alert01Icon,
+  Badge,
+  Check01Icon,
+  Clock01Icon,
+  Copy01Icon,
+  DotsHorizontalIcon,
+  EyeIcon,
+  File01Icon,
+  FileCodeIcon,
+  IconButton,
+  MenuContent,
+  MenuItem,
+  MenuRoot,
+  MenuTrigger,
+  Spinner,
+  TableCell,
+  TableRow,
+} from '@conloca/ui';
 import cn from 'clsx';
-import { Check, CircleAlert, Clock, Copy, Eye, FileCode, FileText, MoreHorizontal } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState, useTransition } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Page } from '../../types.js';
 import { pageStatusLabel } from '../../ui-config.js';
 import { formatDate } from '../../utils/format-date.js';
-import { Button } from '../ui/index.js';
+import type { PageOpenHint } from '../editor/EditorBodySkeleton.js';
 
-const STATUS_LABEL = { draft: 'Draft', scheduled: 'Scheduled', published: 'Published' };
+/*
+ * The table's columns follow its own width (a container query on its wrapper), not the screen's: beside the editor's
+ * side column a laptop screen leaves a phone's or a tablet's room. From 36rem Status and Modified get columns; from
+ * 56rem Path and Locales do. Below that, a row shows the path and locales under its title and, below 36rem, the status
+ * under its actions. The loading table lays out its placeholders with the same classes.
+ */
+/** Status and Modified. */
+export const PAGE_MID_COLUMN_CLASS = 'hidden @min-[36rem]:table-cell';
+/** Path and Locales. */
+export const PAGE_WIDE_COLUMN_CLASS = 'hidden @min-[56rem]:table-cell';
+/** The path and locales under the title, while the table has no Path and Locales columns. */
+export const PAGE_PATH_UNDER_TITLE_CLASS = '@min-[56rem]:hidden';
+/** A row's action buttons. */
+export const PAGE_ACTIONS_CLASS =
+  'flex flex-wrap items-center justify-end gap-2 @min-[36rem]:flex-nowrap @min-[36rem]:justify-start';
+/** A narrow row's status, under its actions. */
+export const PAGE_PHONE_STATUS_CLASS = 'mt-1 flex justify-end @min-[36rem]:hidden';
 
-const STATUS_PILL = {
-  draft: 'bg-grey-11 text-grey-02 dark:bg-grey-03 dark:text-grey-09',
-  scheduled: 'bg-yellow-11 text-yellow-02 dark:bg-yellow-02 dark:text-yellow-09',
-  published: 'bg-green-11 text-green-02 dark:bg-green-02 dark:text-green-09',
-};
+/** The built-in status names, shown where the site configures none. */
+export const STATUS_LABEL = { draft: 'Draft', scheduled: 'Scheduled', published: 'Published' };
+
+const STATUS_TONE = { draft: 'neutral', scheduled: 'warning', published: 'success' } as const;
+
+/** The pending page icon fades as the delayed spinner fades in over it. */
+const iconGivesWay =
+  'opacity-0 transition-opacity duration-(--conloca-ds-duration-fast) delay-(--conloca-ds-spinner-delay)';
+
+/** `text` with a line-break chance after each slash, so a name such as `@scope/package` wraps there, not mid-word. */
+function breakAfterSlashes(text: string): ReactNode[] {
+  let start = 0;
+  return text.split(/(?<=\/)/).map((part) => {
+    // Where the part starts in the text: a key that stays with it.
+    const key = start;
+    start += part.length;
+    return (
+      <Fragment key={key}>
+        {part}
+        {part.endsWith('/') && <wbr />}
+      </Fragment>
+    );
+  });
+}
 
 /** Deletes the whole page after the parent validates its versions and confirms the operation. */
 function PageDeleteMenu({ page, onDelete }: Pick<PageRowProps, 'page' | 'onDelete'>) {
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={cn('px-2')}
-          aria-label={`More actions for ${page.title}`}
-          data-testid={`page-actions-${page.id}`}
-        >
-          <MoreHorizontal className={cn('h-4 w-4')} aria-hidden />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={4}
-          className={cn(
-            'z-50 min-w-40 max-h-72 overflow-auto rounded-md border border-line bg-panel py-1 text-sm text-foreground shadow-md',
-          )}
-        >
-          <DropdownMenu.Item
-            onSelect={() => onDelete(page.id)}
-            className={cn('cursor-default px-3 py-1.5 outline-none data-[highlighted]:bg-selected')}
-          >
-            Delete
-          </DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            icon={DotsHorizontalIcon}
+            label={`More actions for ${page.title}`}
+            size="sm"
+            tooltipAlign="end"
+            data-testid={`page-actions-${page.id}`}
+          />
+        }
+      />
+      <MenuContent align="end">
+        <MenuItem danger onClick={() => onDelete(page.id)}>
+          Delete
+        </MenuItem>
+      </MenuContent>
+    </MenuRoot>
   );
 }
 
@@ -80,22 +121,16 @@ function CopyPathButton({ path, title }: { path: string; title: string }) {
     copyState === 'copied' ? 'Copied page path.' : copyState === 'failed' ? 'Could not copy the path. Try again.' : '';
   return (
     <>
-      <button
-        type="button"
+      <IconButton
+        icon={copyState === 'copied' ? Check01Icon : copyState === 'failed' ? Alert01Icon : Copy01Icon}
+        label={`Copy path for ${title}`}
+        size="sm"
+        // The actions sit at the table's right edge; a centred tooltip would widen its scroll box.
+        tooltipAlign="end"
         onClick={copyPath}
         aria-disabled={copyState === 'pending'}
-        className="p-1 hover:bg-hover rounded-md transition-colors"
-        title={message || 'Copy path'}
-        aria-label={`Copy path for ${title}`}
-      >
-        {copyState === 'copied' ? (
-          <Check className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-        ) : copyState === 'failed' ? (
-          <CircleAlert aria-label="Copy failed" className="h-4 w-4 text-red-04 dark:text-red-08" />
-        ) : (
-          <Copy className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-        )}
-      </button>
+        className={copyState === 'failed' ? 'text-danger' : undefined}
+      />
       <span role="status" aria-live="polite" className="sr-only">
         {message}
       </span>
@@ -123,107 +158,122 @@ interface PageRowProps {
  */
 export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }: PageRowProps) {
   const navigate = useNavigate();
+  // A transition paints the pressed, busy row at once and keeps the list until the editor route can render.
+  const [isPending, startTransition] = useTransition();
   const openEditor = (locale: string) => {
-    void navigate(`/pages/${page.id}?locale=${encodeURIComponent(locale)}`);
+    // One tap opens the editor; repeats while it loads would stack duplicate history entries.
+    if (isPending) return;
+    // The editor draws the page's own header while it loads.
+    const hint: PageOpenHint = { type: page.type, pathname: page.path };
+    startTransition(() =>
+      navigate(`/pages/${page.id}?locale=${encodeURIComponent(locale)}`, { state: { page: hint } }),
+    );
   };
-  const statusLabel = pageStatusLabel(page.status, STATUS_LABEL[page.status]);
+  const status = (
+    <Badge tone={STATUS_TONE[page.status]} className="max-w-full whitespace-normal">
+      {pageStatusLabel(page.status, STATUS_LABEL[page.status])}
+    </Badge>
+  );
 
   return (
-    <tr className="relative [transform:translate(0)] border-b border-grey-10 dark:border-grey-03 hover:bg-grey-11 dark:hover:bg-grey-04/40 transition-colors">
-      <td className="p-4">
+    <TableRow
+      aria-busy={isPending || undefined}
+      className={cn(
+        'relative [transform:translate(0)] transition-colors duration-[var(--conloca-ds-duration-fast)]',
+        isPending && 'bg-pressed',
+      )}
+    >
+      <TableCell>
         <div className="flex items-center gap-2 min-w-0">
-          {page.type === 'mdx' ? (
-            <FileCode className="h-4 w-4 shrink-0 text-azure-04 dark:text-azure-06" aria-label="MDX page" />
-          ) : (
-            <FileText className="h-4 w-4 shrink-0 text-grey-04 dark:text-grey-07" aria-label="Puck page" />
-          )}
-          <button
-            type="button"
-            onClick={() => openEditor(page.locales[0])}
-            className="min-w-0 break-words font-medium text-left text-grey-01 dark:text-grey-12 hover:text-azure-04 dark:hover:text-azure-06 hover:underline transition-colors after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-azure-04"
-            data-testid={`page-title-${page.id}`}
-          >
-            {page.title}
-          </button>
-          {page.type === 'mdx' && (
-            <span
-              className="shrink-0 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider bg-azure-11 text-azure-02 dark:bg-azure-02/40 dark:text-azure-09 rounded"
-              aria-hidden
+          {/* While the editor opens, the spinner covers the page-type icon, so the title neither moves nor loses width.
+              The icon fades on the spinner's delay, so a quick open never blinks it out with nothing in its place. */}
+          <span className="relative h-4 w-4 shrink-0 text-muted">
+            {page.type === 'mdx' ? (
+              <FileCodeIcon className={cn('h-4 w-4', isPending && iconGivesWay)} aria-label="MDX page" />
+            ) : (
+              <File01Icon className={cn('h-4 w-4', isPending && iconGivesWay)} aria-label="Puck page" />
+            )}
+            {isPending && <Spinner decorative className="absolute inset-0" />}
+          </span>
+          {/* The MDX badge wraps under a title that fills the line, so a long word such as "documentation" keeps the
+              title's whole width instead of breaking mid-word. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <button
+              type="button"
+              onClick={() => openEditor(page.locales[0])}
+              className="min-w-0 break-words font-medium text-left text-link transition-colors after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
+              data-testid={`page-title-${page.id}`}
             >
-              MDX
-            </span>
-          )}
+              {breakAfterSlashes(page.title)}
+            </button>
+            {page.type === 'mdx' && (
+              <span
+                className="shrink-0 px-1.5 py-0.5 text-[0.625rem] font-medium uppercase tracking-wider bg-tint text-foreground rounded"
+                aria-hidden
+              >
+                MDX
+              </span>
+            )}
+          </div>
         </div>
         {notes.length > 0 ? (
           <ul className={cn('mt-1 flex flex-wrap gap-1')} data-testid={`page-notes-${page.id}`}>
             {notes.map((note) => (
-              <li
-                key={note}
-                className={cn('px-1.5 py-0.5 text-[11px] rounded bg-subtle text-grey-03 dark:text-grey-09')}
-              >
-                {note}
+              <li key={note}>
+                <Badge>{note}</Badge>
               </li>
             ))}
           </ul>
         ) : null}
-        <div className="md:hidden mt-1 flex items-center gap-2 min-w-0">
-          <span className="font-mono text-xs text-grey-04 dark:text-grey-07 truncate">{page.path}</span>
-          <span
-            className={cn(
-              'inline-flex h-5 px-2 items-center rounded-full text-[11px] font-medium whitespace-nowrap shrink-0',
-              STATUS_PILL[page.status],
-            )}
-          >
-            {statusLabel}
-          </span>
+        <div className={cn(PAGE_PATH_UNDER_TITLE_CLASS, 'mt-1 font-mono text-xs text-muted [overflow-wrap:anywhere]')}>
+          {page.path}
         </div>
-      </td>
-      <td className="hidden lg:table-cell p-4">
-        <span className="text-grey-04 dark:text-grey-07 font-mono text-xs">{page.path}</span>
-      </td>
-      <td className="hidden md:table-cell p-4">
-        <span
-          className={cn(
-            'inline-flex h-5 px-2 items-center rounded-full text-[11px] font-medium whitespace-nowrap',
-            STATUS_PILL[page.status],
-          )}
-        >
-          {statusLabel}
-        </span>
-      </td>
-      <td className="hidden md:table-cell p-4 text-grey-04 dark:text-grey-07">
-        <div className="flex items-center gap-2">
-          <Clock className="h-4 w-4" />
+        {isMultiLocale && <LocaleChips locales={page.locales} className={cn(PAGE_PATH_UNDER_TITLE_CLASS, 'mt-1')} />}
+      </TableCell>
+      <TableCell className={PAGE_WIDE_COLUMN_CLASS}>
+        <span className="text-muted font-mono text-xs [overflow-wrap:anywhere]">{page.path}</span>
+      </TableCell>
+      <TableCell className={PAGE_MID_COLUMN_CLASS}>{status}</TableCell>
+      <TableCell className={cn(PAGE_MID_COLUMN_CLASS, 'text-muted')}>
+        <div className="flex items-center gap-2 [overflow-wrap:anywhere]">
+          <Clock01Icon className="h-4 w-4 shrink-0" />
           {formatDate(page.modified)}
         </div>
-      </td>
+      </TableCell>
       {isMultiLocale && (
-        <td className="hidden md:table-cell p-4">
-          <div className="flex gap-1">
-            {page.locales.map((locale) => (
-              <span key={locale} className="px-2 py-1 text-xs bg-subtle rounded-md" data-testid="locale-indicator">
-                {locale}
-              </span>
-            ))}
-          </div>
-        </td>
+        <TableCell className={PAGE_WIDE_COLUMN_CLASS}>
+          <LocaleChips locales={page.locales} testId="locale-indicator" />
+        </TableCell>
       )}
-      <td className="p-4">
-        <div className="relative z-10 flex flex-nowrap gap-2 items-center pointer-events-none [&_button]:pointer-events-auto">
-          <button
-            type="button"
+      <TableCell>
+        <div className={cn(PAGE_ACTIONS_CLASS, 'relative z-10 pointer-events-none [&_button]:pointer-events-auto')}>
+          <IconButton
+            icon={EyeIcon}
+            label={`Preview ${page.title}`}
+            size="sm"
+            tooltipAlign="end"
             onClick={() => onPreview(page.path)}
-            className="p-1 hover:bg-hover rounded-md transition-colors"
-            title="Preview"
-            aria-label={`Preview ${page.title}`}
             data-testid={`preview-${page.id}`}
-          >
-            <Eye className="h-4 w-4 text-grey-04 dark:text-grey-07" />
-          </button>
+          />
           <CopyPathButton key={page.path} path={page.path} title={page.title} />
           <PageDeleteMenu page={page} onDelete={onDelete} />
         </div>
-      </td>
-    </tr>
+        {/* On a phone the status sits under the actions, so the path keeps the title's whole width. */}
+        <div className={PAGE_PHONE_STATUS_CLASS}>{status}</div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+/** A page's locales as chips; only the Locales column's carry the test id, so a row counts each locale once. */
+function LocaleChips({ locales, className, testId }: { locales: string[]; className?: string; testId?: string }) {
+  return (
+    <div className={cn('flex flex-wrap gap-1', className)}>
+      {locales.map((locale) => (
+        <span key={locale} className="px-2 py-1 text-xs bg-subtle rounded-md" data-testid={testId}>
+          {locale}
+        </span>
+      ))}
+    </div>
   );
 }

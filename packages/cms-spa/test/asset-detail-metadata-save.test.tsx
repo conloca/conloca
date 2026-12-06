@@ -442,6 +442,12 @@ describe('AssetDetailSidebar asset addressing', () => {
 });
 
 /**
+ * Whether the detail panel shows. A plain boolean inside a poll: a failing
+ * not.toBeInTheDocument() makes bun's expect pretty-print the element, which blocks for seconds.
+ */
+const panelOpen = () => screen.queryByLabelText('Alt Text') !== null;
+
+/**
  * The media page remembers which asset its detail panel shows, by folder and
  * filename, and hands the panel that asset's record from the folder listing.
  * A panel holding a copy made when it opened keeps an asset that has moved or
@@ -476,7 +482,7 @@ describe('MediaPage detail panel', () => {
 
     await waitFor(() => expect(moves).toHaveLength(1));
     expect(moves[0]).toEqual({ filenames: ['hero.png'], sourceFolder: '/', targetFolder: '/uploads' });
-    await waitFor(() => expect(screen.queryByLabelText('Alt Text')).not.toBeInTheDocument());
+    await waitFor(() => expect(panelOpen()).toBe(false));
 
     // A new picture taking the name in the old folder is not the one the person
     // had open, and must not open a panel by itself.
@@ -493,6 +499,6 @@ describe('MediaPage detail panel', () => {
     stored.clear();
     await queryClient.invalidateQueries();
 
-    await waitFor(() => expect(screen.queryByLabelText('Alt Text')).not.toBeInTheDocument());
+    await waitFor(() => expect(panelOpen()).toBe(false));
   });
 });

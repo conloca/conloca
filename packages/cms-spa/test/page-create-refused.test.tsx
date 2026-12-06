@@ -2,7 +2,7 @@
 /**
  * A page create the server refuses after the dialog said the path was free.
  *
- * The dialog closes as soon as Create is clicked, before the server answers.
+ * The dialog stays open until the server answers, and says there why it refused.
  * The path can still be refused then: another tab or teammate took it between
  * the check and the click, or an existing page redirects from it. A remote
  * content-API route resolves that refusal as `{ success: false, reason }`
@@ -12,7 +12,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { type ContentAPIClient, getContentAPIClient } from '@conloca/content-api-client';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { PageList } from '../src/components/pages/PageList.js';
 import { renderWithProviders, testApi } from './test-utils.js';
 
@@ -39,7 +39,10 @@ function refuseCreates(refusal: CreateResult) {
 
 /** Create a page titled `title`; `afterCheck` runs once the dialog found its path free, before Create is clicked. */
 async function createPageTitled(title: string, afterCheck?: () => Promise<unknown>) {
-  fireEvent.click(await screen.findByTestId('new-page-button'));
+  // The header's New page shows while the list loads; an empty list swaps in its own once it lands.
+  // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+  await waitFor(() => expect(document.querySelector('[aria-busy="true"]') === null).toBe(true));
+  fireEvent.click(screen.getByTestId('new-page-button'));
   fireEvent.change(await screen.findByTestId('page-title-input'), { target: { value: title } });
   // Create waits for the path check; a plain boolean keeps each poll cheap.
   await waitFor(() => {
@@ -47,6 +50,11 @@ async function createPageTitled(title: string, afterCheck?: () => Promise<unknow
   });
   await afterCheck?.();
   fireEvent.click(screen.getByTestId('create-page-submit'));
+}
+
+/** The reason the create dialog shows, still open after the refusal. */
+function createDialogAlert() {
+  return within(screen.getByTestId('create-page-dialog')).findByRole('alert');
 }
 
 describe('a page create the server refuses', () => {
@@ -61,7 +69,9 @@ describe('a page create the server refuses', () => {
 
     await createPageTitled('Team');
 
-    expect(await screen.findByText('That pathname is already in use. Please choose a different one.')).toBeDefined();
+    expect((await createDialogAlert()).textContent).toBe(
+      'That pathname is already in use. Please choose a different one.',
+    );
     expect(screen.queryByText('Failed to create page. Please try again.')).toBeNull();
   });
 
@@ -75,9 +85,9 @@ describe('a page create the server refuses', () => {
 
     await createPageTitled('Team');
 
-    expect(
-      await screen.findByText('That pathname redirects to another page. Please choose a different one.'),
-    ).toBeDefined();
+    expect((await createDialogAlert()).textContent).toBe(
+      'That pathname redirects to another page. Please choose a different one.',
+    );
   });
 });
 
@@ -103,7 +113,7 @@ describe('a page create the content-API router refuses', () => {
       }),
     );
 
-    expect(await screen.findByText('Pathname /team already exists')).toBeDefined();
+    expect((await createDialogAlert()).textContent).toBe('Pathname /team already exists');
     expect(screen.queryByText('Failed to create page. Please try again.')).toBeNull();
   });
 });

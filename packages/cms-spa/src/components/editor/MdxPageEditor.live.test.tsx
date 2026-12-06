@@ -27,7 +27,7 @@ import {
   type FakeDocChannel,
   type FakeDocChannelOptions,
 } from '../../../test/fake-doc-channel.js';
-import { setupTestAPI, testApi } from '../../../test/test-utils.js';
+import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
 import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
@@ -234,7 +234,7 @@ describe('MdxPageEditor bound to a shared doc', () => {
   // An open that fails (a locale switch reopens) shows the failed screen; work the old doc owes must still ask.
   it("asks before the failed screen's Back button leaves unsynced work", async () => {
     const { router } = await mount('Hello\n', { refuseOpen: new Error('offline') });
-    const back = await screen.findByRole('button', { name: 'Back to Pages' });
+    const back = await screen.findByRole('button', { name: 'Back to pages' });
     act(() => {
       fake.channel.receive('live.status', unsynced);
     });
@@ -518,7 +518,7 @@ describe('MdxPageEditor bound to a shared doc', () => {
 
 async function chooseLocale(locale: string): Promise<void> {
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
-  fireEvent.click(await screen.findByTestId(`locale-option-${locale}`));
+  pressOption(await screen.findByTestId(`locale-option-${locale}`));
 }
 
 function markUnsynced(persisted = false): void {
@@ -534,20 +534,40 @@ function markUnsynced(persisted = false): void {
 }
 
 describe('MdxPageEditor locale navigation', () => {
+  it('reopens the switched-to locale on Try again, not the one the editor opened in', async () => {
+    const { id } = await openLive('Hello\n', undefined, { existingLocales: ['nl'] });
+    const open = spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error('No answer')));
+    await chooseLocale('nl');
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(document.querySelector('[contenteditable]')).not.toBeNull());
+    expect(open.mock.calls.map(([req]) => req)).toEqual([
+      { kind: 'mdx', id, locale: 'nl' },
+      { kind: 'mdx', id, locale: 'nl' },
+    ]);
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl');
+  });
+
+  it("says the server didn't answer, never the browser's words, when the page's open never reached it", async () => {
+    await mount('Hello\n', { refuseOpen: new TypeError('Failed to fetch') });
+    expect(await screen.findByRole('heading', { name: "This page didn't load" })).toBeTruthy();
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+    expect(screen.getByText("The server didn't answer. Check your connection, then try again.")).toBeTruthy();
+  });
+
   it('keeps a saved-mode draft on Cancel and saves it before opening an existing unconfigured translation', async () => {
     const { editor, root, id } = await openPage('English text\n', { live: false, existingLocales: ['ka'] });
     typeAtEnd(editor, ' draft');
     await waitFor(() => expect(root.textContent).toBe('English text draft'));
     await chooseLocale('ka');
-    await screen.findByRole('heading', { name: 'Unsaved Changes' });
+    await screen.findByRole('heading', { name: 'Save changes to Old?' });
     fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(root.isConnected).toBe(true);
     expect(root.textContent).toBe('English text draft');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
 
     await chooseLocale('ka');
-    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
       mdx: expect.stringMatching(/^English text draft\n?$/),
@@ -573,21 +593,23 @@ describe('MdxPageEditor locale navigation', () => {
         await waitFor(() => expect(root.textContent).toBe('English text draft'));
         if (destination === 'locale') await chooseLocale('ka');
         else fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
         await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-        expect(screen.getByRole('button', { name: 'Save & Continue' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
         fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
 
         await chooseLocale('nl');
-        await screen.findByRole('heading', { name: 'Unsaved Changes' });
+        await screen.findByRole('heading', { name: 'Save changes to Old?' });
         await act(async () => reply.resolve());
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Save & Continue' })).toBeEnabled());
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled'),
+        );
         await act(nextFrame);
         expect(router.state.location.pathname).toBe(`/pages/${id}`);
-        expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+        expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
         expect(root.textContent).toBe('English text draft');
-        expect(screen.getByRole('heading', { name: 'Unsaved Changes' })).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+        expect(screen.getByRole('heading', { name: 'Save changes to Old?' })).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl'));
         expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
           mdx: expect.stringMatching(/^English text draft\n?$/),
@@ -610,20 +632,20 @@ describe('MdxPageEditor locale navigation', () => {
       typeAtEnd(editor, ' draft');
       await waitFor(() => expect(root.textContent).toBe('English text draft'));
       await chooseLocale('ka');
-      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
       await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
       fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
       await chooseLocale('nl');
-      await screen.findByRole('heading', { name: 'Unsaved Changes' });
+      await screen.findByRole('heading', { name: 'Save changes to Old?' });
 
       await act(async () => reply.resolve());
-      const conflict = await screen.findByRole('dialog', { name: 'Conflict Detected' });
-      expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      const conflict = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+      expect(screen.getAllByRole('dialog')).toEqual([conflict]);
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
       fireEvent.click(within(conflict).getByRole('button', { name: 'Cancel' }));
-      await screen.findByRole('heading', { name: 'Unsaved Changes' });
+      await screen.findByRole('heading', { name: 'Save changes to Old?' });
       expect(root.textContent).toBe('English text draft');
-      fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
       await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('nl'));
       expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
     } finally {
@@ -673,7 +695,7 @@ describe('MdxPageEditor locale navigation', () => {
       await act(async () => firstSave.resolve());
       await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
       fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
       await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
       fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
       await act(async () => {
@@ -683,8 +705,9 @@ describe('MdxPageEditor locale navigation', () => {
       });
 
       expect(router.state.location.pathname).toBe(`/pages/${id}`);
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
-      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' })).toBeEnabled());
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
+      // A plain property: a failing toBeEnabled() makes bun's expect pretty-print the element, which blocks for seconds.
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' })).toHaveProperty('disabled', false));
       expect(root.getAttribute('contenteditable')).toBe('true');
       expect(root.textContent).toBe('English text');
       expect((await originalRead(id, 'en'))?.localized.content).toEqual({
@@ -719,13 +742,13 @@ describe('MdxPageEditor locale navigation', () => {
       typeAtEnd(editor, ' draft');
       await waitFor(() => expect(root.textContent).toBe('English text draft'));
       await chooseLocale('ka');
-      fireEvent.click(await screen.findByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
       await waitFor(() =>
         expect(read.mock.calls.some(([contentId, locale]) => contentId === id && locale === 'ka')).toBe(true),
       );
       await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text'));
       expect(document.querySelector('[contenteditable]')?.getAttribute('contenteditable')).toBe('false');
-      expect(screen.getByRole('button', { name: /^Save$/ })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^Save$/ }).getAttribute('aria-disabled')).toBe('true');
       expect(isOpenEditorDirty()).toBe(false);
       const unload = new Event('beforeunload', { cancelable: true });
       window.dispatchEvent(unload);
@@ -734,7 +757,7 @@ describe('MdxPageEditor locale navigation', () => {
       if (nextAction === 'back') {
         fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
         await waitFor(() => expect(router.state.location.pathname).toBe('/pages'));
-        expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
+        expect(screen.queryByRole('dialog')).toBeNull();
       }
       await act(async () => reply.resolve());
       if (nextAction === 'wait') {
@@ -762,9 +785,9 @@ describe('MdxPageEditor locale navigation', () => {
       typeAtEnd(editor, ' draft');
       await waitFor(() => expect(root.textContent).toBe('English text draft'));
       await chooseLocale('ka');
-      fireEvent.click(await screen.findByRole('button', { name: 'Discard Changes' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
       expect((await screen.findByRole('alert')).textContent).toStartWith('Could not load ka: ');
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
       expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text');
     } finally {
       read.mockRestore();
@@ -792,9 +815,9 @@ describe('MdxPageEditor locale navigation', () => {
       await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
 
       await act(async () => reply.resolve());
-      expect(screen.queryByRole('dialog', { name: 'Conflict Detected' })).toBeNull();
-      expect(screen.queryByRole('heading', { name: 'Unsaved Changes' })).toBeNull();
-      expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka');
+      expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Save changes to Old?' })).toBeNull();
+      expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('ka');
     } finally {
       reply.resolve();
       update.mockRestore();
@@ -821,12 +844,16 @@ describe('MdxPageEditor locale navigation', () => {
       await chooseLocale('ka');
       await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
       await chooseLocale('en');
-      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en'));
+      await waitFor(() =>
+        expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en'),
+      );
 
       await act(async () => reply.resolve());
       // The save's baseline and etag belong to the text it saved, not to the re-read one on screen: marked as the
       // baseline, the re-read text would count as unsaved and its next save would overwrite the draft.
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true'),
+      );
       expect(document.querySelector('[contenteditable]')?.textContent).toBe('English text');
     } finally {
       reply.resolve();
@@ -842,7 +869,7 @@ describe('MdxPageEditor locale navigation', () => {
     await chooseLocale('ka');
     await screen.findByRole('heading', { name: 'Changes not synced yet' });
     expect(root.isConnected).toBe(true);
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
     expect(root.textContent).toBe('English text draft');
     expect(screen.queryByRole('heading', { name: 'Changes not synced yet' })).toBeNull();
@@ -866,7 +893,7 @@ describe('MdxPageEditor locale navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sync and continue' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Cannot sync while offline.');
     expect(root.isConnected).toBe(true);
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
 
     canSync = true;
     fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
@@ -886,7 +913,7 @@ describe('MdxPageEditor locale navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
     await act(async () => reply.resolve({ ok: true }));
     expect(root.isConnected).toBe(true);
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toBe('en');
     expect(screen.queryByRole('heading', { name: 'Changes not synced yet' })).toBeNull();
   });
 

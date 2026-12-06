@@ -23,7 +23,7 @@ import { dropHeldDataValues, hasHeldDataValues } from '../src/live/data-binding.
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannelOptions } from './fake-doc-channel.js';
 import { requiredBio } from './fixtures/typia/host-schemas.js';
-import { renderAppWithDataRouter, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { pressOption, renderAppWithDataRouter, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 
 beforeEach(() => {
   setupTestAPI('/__cms/api', {
@@ -60,7 +60,7 @@ async function createAuthor() {
 function renderEditor(
   id: string,
   schema: HostSchema | null = requiredBio,
-  create: () => Promise<{ id?: string; etag?: string } | null> = async () => ({}),
+  create: () => Promise<{ id?: string; etag?: string }> = async () => ({}),
   options: FakeDocChannelOptions = {},
   tools?: DraftToolsHost,
 ) {
@@ -189,12 +189,13 @@ describe('the data editor on a shared doc', () => {
     expect(isOpenEditorDirty()).toBe(true);
     expect(screen.getByRole('button', { name: 'Save' })).toBeDefined();
     await act(() => router.navigate('/elsewhere'));
-    await screen.findByText('Unsaved Changes');
+    await screen.findByText('Save changes?');
     expect(router.state.location.pathname).toBe('/');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByText('Unsaved Changes')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+    await waitFor(() => expect(screen.queryByText('Save changes?') === null).toBe(true));
     await act(async () => fake.releaseOpens());
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' }) === null).toBe(true));
     expect(isOpenEditorDirty()).toBe(false);
     expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Bob');
     const [{ docKey }] = fake.updates();
@@ -207,9 +208,9 @@ describe('the data editor on a shared doc', () => {
     renderEditor(id, requiredBio, undefined, {}, draftTools(discardPage));
     await screen.findByLabelText(/^Name/);
     fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    fireEvent.click(await screen.findByTestId('locale-option-de'));
+    pressOption(await screen.findByTestId('locale-option-de'));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('de'));
-    fireEvent.keyDown(await screen.findByRole('button', { name: 'Page draft' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Page draft' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Discard changes' }));
     await waitFor(() => expect(discardPage).toHaveBeenCalledWith({ site: 'web', id, locale: 'de' }));
   });
@@ -219,16 +220,16 @@ describe('the data editor on a shared doc', () => {
     const { fake, opens } = renderEditor(id);
     fireEvent.change(await screen.findByLabelText(/^Email/), { target: { value: 'not-an-email' } });
     fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    fireEvent.click(await screen.findByTestId('locale-option-de'));
+    pressOption(await screen.findByTestId('locale-option-de'));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('email');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByLabelText<HTMLInputElement>(/^Email/).value).toBe('not-an-email');
-    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('en');
+    expect(screen.getByRole('combobox', { name: 'Locale', hidden: true }).textContent).toContain('en');
     expect(opens).toEqual([`${id}:en`]);
     fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    fireEvent.click(await screen.findByTestId('locale-option-de'));
+    pressOption(await screen.findByTestId('locale-option-de'));
     fireEvent.click(await screen.findByRole('button', { name: 'Drop them and switch' }));
     await screen.findByLabelText(/^Email/);
     expect(opens).toEqual([`${id}:en`, `${id}:de`]);
@@ -358,9 +359,18 @@ describe('the data editor under the app routes', () => {
     });
     await openFromList(id);
     expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
-    fireEvent.keyDown(await screen.findByRole('button', { name: 'Page draft' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Page draft' }));
     fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Discard changes' }), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('menuitem') === null).toBe(true));
+    expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
+  });
+
+  test('Escape in the locale list closes the list, not the edit dialog', async () => {
+    const id = await createAuthor();
+    await openFromList(id);
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
+    fireEvent.keyDown(await screen.findByRole('listbox'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox') === null).toBe(true));
     expect(screen.getByTestId('edit-data-dialog')).toBeDefined();
   });
 });

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, userEvent, within } from 'storybook/test';
 import '../../main.css';
-import { Select } from './Select.js';
+import { Select } from '@conloca/ui';
 
 /**
  * The form select: a native `<select>` (so the combobox role, label association and keyboard
@@ -46,7 +46,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** The select paints a chevron, sits as a combobox named by its label, and shows the current option. */
-async function expectsDropdownAffordance(canvasElement: HTMLElement, chevronStroke: string) {
+async function expectsDropdownAffordance(canvasElement: HTMLElement, chevronFill: string) {
   const select = within(canvasElement).getByRole('combobox', { name: 'Template' });
   await expect(select).toHaveDisplayValue('Blank');
   const style = getComputedStyle(select);
@@ -56,14 +56,14 @@ async function expectsDropdownAffordance(canvasElement: HTMLElement, chevronStro
   await expect(style.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
   await expect(style.backgroundPositionX).not.toBe('0%');
   await expect(Number.parseFloat(style.paddingRight)).toBeGreaterThanOrEqual(36);
-  await expect(decodeURIComponent(style.backgroundImage)).toContain(`stroke='${chevronStroke}'`);
+  await expect(decodeURIComponent(style.backgroundImage)).toContain(`fill='${chevronFill}'`);
   return select;
 }
 
 /** Closed, light theme: the chevron is the grey of the light theme, not the invisible default. */
 export const Closed: Story = {
   play: async ({ canvasElement }) => {
-    await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    await expectsDropdownAffordance(canvasElement, '#57534e');
   },
 };
 
@@ -75,7 +75,7 @@ export const ClosedDark: Story = {
     </div>
   ),
   play: async ({ canvasElement }) => {
-    await expectsDropdownAffordance(canvasElement, '#c3c3c3');
+    await expectsDropdownAffordance(canvasElement, '#bab6b2');
   },
 };
 
@@ -97,44 +97,41 @@ function allRules(rules: CSSRuleList): CSSRule[] {
 }
 
 /**
- * Hovering rings the select in the accent colour. The synthetic pointer of `userEvent.hover` never
- * switches the browser's `:hover` state on, so the story checks that the select carries the hover
- * utilities and that the stylesheet really defines a hover rule that draws the ring; at rest the
- * select has no ring. An earlier story file in the runner's page can leave the real pointer over
- * the select, so it is parked in the corner first, which needs the browser test runner.
+ * Hovering darkens the select's edge, and no ring is drawn any more. The synthetic pointer of
+ * `userEvent.hover` never switches the browser's `:hover` state on, so the story checks that the
+ * stylesheet defines the select's hover rule for the edge colour. An earlier story file in the
+ * runner's page can leave the real pointer over the select, so it is parked in the corner first,
+ * which needs the browser test runner.
  */
-export const HoverRing: Story = {
+export const HoverEdge: Story = {
   tags: ['!dev', '!autodocs'],
   play: async ({ canvasElement }) => {
-    const select = await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    const select = await expectsDropdownAffordance(canvasElement, '#57534e');
     const { userEvent: real } = await import('vitest/browser');
     await real.unhover(select, { position: { x: 0, y: 0 } });
     await expect(select.matches(':hover')).toBe(false);
     await expect(getComputedStyle(select).boxShadow).toBe('none');
-    await expect(select).toHaveClass('enabled:hover:not-focus:ring-1', 'enabled:hover:not-focus:ring-azure-04');
-    // Rules are matched by the select's own utility classes, so another component's hover ring cannot
-    // satisfy the check. The rule of `enabled:` makes a disabled select ring-free.
-    const rules = Array.from(document.styleSheets)
+    const utility = [...select.classList].find((name) => name.endsWith(':outline-hover-edge'));
+    // Matched by the select's own utility class, so another component's hover rule cannot satisfy the check.
+    const rule = Array.from(document.styleSheets)
       .flatMap((sheet) => allRules(sheet.cssRules))
-      .filter((rule) => rule instanceof CSSStyleRule)
-      .filter((rule) => realHover.test(rule.cssText));
-    const ruleOf = (utility: string) =>
-      rules.find((rule) => rule.cssText.includes(`.${utility.replaceAll(':', '\\:')}`));
-    const width = ruleOf('enabled:hover:not-focus:ring-1');
-    const color = ruleOf('enabled:hover:not-focus:ring-azure-04');
-    await expect(width?.cssText).toContain('--tw-ring-shadow');
-    await expect(color?.cssText).toContain('--tw-ring-color');
-    await expect(width?.cssText).toContain(':enabled');
+      .filter((candidate) => candidate instanceof CSSStyleRule)
+      .filter((candidate) => realHover.test(candidate.cssText))
+      .find((candidate) => utility !== undefined && candidate.cssText.includes(`.${utility.replaceAll(':', '\\:')}`));
+    await expect(rule?.cssText).toContain('outline-color');
+    await expect(rule?.cssText).toContain(':enabled');
   },
 };
 
-/** Tab reaches the select and it takes the focus ring. */
+/** Tab reaches the select and it draws the focus role as a 2px outline, with no ring. */
 export const KeyboardFocus: Story = {
   play: async ({ canvasElement }) => {
-    const select = await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    const select = await expectsDropdownAffordance(canvasElement, '#57534e');
     await userEvent.tab();
     await expect(select).toHaveFocus();
-    await expect(getComputedStyle(select).boxShadow).not.toBe('none');
+    await expect(getComputedStyle(select).boxShadow).toBe('none');
+    await expect(getComputedStyle(select).outlineWidth).toBe('2px');
+    await expect(getComputedStyle(select).outlineStyle).toBe('solid');
   },
 };
 
@@ -142,7 +139,7 @@ export const KeyboardFocus: Story = {
 export const OpensWithOptionsAndChangesValue: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const select = await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    const select = await expectsDropdownAffordance(canvasElement, '#57534e');
     const options = canvas.getAllByRole('option').map((option) => option.textContent);
     await expect(options).toEqual(['Blank', 'Blog Post', 'Landing page']);
     await userEvent.selectOptions(select, 'Blog Post');
@@ -158,7 +155,7 @@ export const OpensWithOptionsAndChangesValue: Story = {
 export const NativeMenuOpensAndSelectsByKeyboard: Story = {
   tags: ['!dev', '!autodocs'],
   play: async ({ canvasElement }) => {
-    const select = await expectsDropdownAffordance(canvasElement, '#5a5a5a');
+    const select = await expectsDropdownAffordance(canvasElement, '#57534e');
     const { userEvent: browserUserEvent } = await import('vitest/browser');
     await expect(select.matches(':open')).toBe(false);
     try {

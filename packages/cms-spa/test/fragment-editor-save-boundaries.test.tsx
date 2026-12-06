@@ -96,8 +96,8 @@ test('a successful Save writes only the fragment: no commit and no push', async 
   const git = watchGitWrites();
   try {
     fireEvent.change(surface, { target: { value: '# Saved without git' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-    await screen.findByRole('button', { name: 'Saved' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved', { selector: '[aria-label="Save status"] [data-slot="badge"]' });
     await settle();
     expect(git.push).not.toHaveBeenCalled();
     expect(git.commit).not.toHaveBeenCalled();
@@ -115,7 +115,7 @@ test('a successful Save and go back navigates without a commit or a push', async
   try {
     fireEvent.change(surface, { target: { value: '# Saved on the way back' } });
     fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
-    await screen.findByRole('heading', { name: 'Discard changes?' });
+    await screen.findByRole('heading', { name: 'Save changes to save-boundary?' });
     fireEvent.click(screen.getByRole('button', { name: 'Save and go back' }));
     await screen.findByText('Fragments');
     await settle();
@@ -142,19 +142,20 @@ for (const failure of ['error', 'conflict'] as const) {
     try {
       fireEvent.change(surface, { target: { value: '# Draft that must survive' } });
       fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
-      await screen.findByRole('heading', { name: 'Discard changes?' });
+      await screen.findByRole('heading', { name: 'Save changes to save-boundary?' });
       fireEvent.click(screen.getByRole('button', { name: 'Save and go back' }));
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
       if (failure === 'error') await screen.findByRole('heading', { name: 'Save Failed' });
-      else await screen.findByRole('dialog', { name: 'Conflict Detected' });
+      else await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
       // Give a wrongly continuing navigation the chance to land before asserting that it did not.
       await settle();
 
       expect(router.state.location.pathname).toBe(`/fragments/${id}`);
       expect(screen.queryByText('Fragments')).toBeNull();
       // A conflict hands the decision to its own dialog; a plain failure leaves the Back prompt open.
-      if (failure === 'error') expect(screen.getByRole('heading', { name: 'Discard changes?' })).toBeTruthy();
-      else expect(screen.getByRole('dialog', { name: 'Conflict Detected' })).toBeTruthy();
+      if (failure === 'error')
+        expect(screen.getByRole('heading', { name: 'Save changes to save-boundary?', hidden: true })).toBeTruthy();
+      else expect(screen.getByRole('dialog', { name: 'This page changed while you were editing' })).toBeTruthy();
       expect(screen.getByLabelText('Fragment markdown')).toBe(surface);
       expect(surface.value).toBe('# Draft that must survive');
       expect(isOpenEditorDirty()).toBe(true);
@@ -166,18 +167,19 @@ for (const failure of ['error', 'conflict'] as const) {
   });
 }
 
-test('the Save button names its purpose and points at the status line that explains its state', async () => {
+test('the Save button points at the status line that explains its state and stays focusable while disabled', async () => {
   const { surface } = await openFragment();
-  const save = screen.getByRole('button', { name: 'Save edits' });
+  const save = screen.getByRole('button', { name: 'Save' });
   const status = screen.getByTestId('fragment-editor-status');
-  expect(save.getAttribute('title')).toBe('Save your changes to this fragment.');
+  expect(save.getAttribute('data-testid')).toBe('fragment-editor-save');
   expect(status.id).not.toBe('');
   expect(save.getAttribute('aria-describedby')).toBe(status.id);
-  expect(save.hasAttribute('disabled')).toBe(true);
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  expect(save.getAttribute('tabindex')).toBe('0');
   expect(status.textContent).toBe('No unsaved changes.');
 
   fireEvent.change(surface, { target: { value: '# Edited' } });
-  expect(save.hasAttribute('disabled')).toBe(false);
+  expect(save.getAttribute('aria-disabled')).toBe('false');
   expect(save.getAttribute('aria-describedby')).toBe(status.id);
   expect(document.getElementById(save.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Unsaved changes.');
 });

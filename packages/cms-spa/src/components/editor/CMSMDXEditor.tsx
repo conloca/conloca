@@ -7,7 +7,7 @@ import { BaseMDXEditor, type BaseMDXEditorProps } from '@conloca/mdx';
 // `.conloca-prose` for (0,2,0) against MDXEditor's (0,1,0).
 import '@conloca/mdx/style.css';
 import type { JsxComponentDescriptor, MDXEditorMethods, RealmPlugin } from '@mdxeditor/editor';
-import { forwardRef, useCallback, useMemo, useRef } from 'react';
+import { forwardRef, useCallback, useMemo } from 'react';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
 import { useProbedHostStyles } from '../../host-style-probe.js';
@@ -35,6 +35,7 @@ import { ImagePickerDialog } from './ImagePickerDialog.js';
 import { InsertMdxComponentButton } from './insert-menu/InsertMdxComponentButton.js';
 import { mdxComponentsPlugin } from './insert-menu/mdx-components-plugin.js';
 import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
+import { nestedCaretPlugin } from './nested-caret-plugin.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
 
@@ -46,11 +47,10 @@ export interface CMSMDXEditorProps
     | 'blockTypeSelect'
     | 'disableImageSettingsButton'
     | 'extraToolbarItems'
-    | 'imageButtonRef'
     | 'imageDialog'
     | 'imageUploadHandler'
+    | 'insertButtons'
     | 'jsxComponentDescriptors'
-    | 'onImageShortcut'
   > {
   /**
    * Route URL whose styles should be applied in the editor (eg `/getting-started/`).
@@ -68,7 +68,6 @@ export interface CMSMDXEditorProps
 
 export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
   ({ previewRouteUrl, fragment = false, ...props }, ref) => {
-    const insertImageRef = useRef<HTMLButtonElement>(null);
     const uploadAsset = useUploadAsset();
     const { vocabulary } = useSiteRender();
     const registered = useMdxComponents();
@@ -224,13 +223,14 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     const extraPlugins = useMemo<RealmPlugin[]>(
       () => [
         jsxLayoutPlugin(),
-        mdxComponentsPlugin(),
+        mdxComponentsPlugin({ fragment }),
         softBreakPlugin(),
         bodySyncPlugin(),
+        nestedCaretPlugin(),
         hostWrapperPlugin({ wrapper: hostWrappers.content, codeBlockWrapper: hostWrappers.codeBlock }),
         ...(props.extraPlugins ?? []),
       ],
-      [hostWrappers, props.extraPlugins],
+      [fragment, hostWrappers, props.extraPlugins],
     );
     const jsxComponentDescriptors = useMemo<JsxComponentDescriptor[]>(
       // Filter to JSX flavors before translating — snippets live in the same
@@ -276,7 +276,8 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
           {...props}
           imageDialog={ImagePickerDialog}
           disableImageSettingsButton={true}
-          imageButtonRef={insertImageRef}
+          // Insert offers the picture, table, divider line and code block.
+          insertButtons={false}
           imageUploadHandler={imageUploadHandler}
           // The site does not serve branch drafts: draft images show their loaded bytes, draft addresses a placeholder until then.
           imagePreviewHandler={draftImagePreview}
@@ -284,14 +285,6 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
           extraPlugins={extraPlugins}
           extraToolbarItems={<InsertMdxComponentButton />}
           blockTypeSelect={blockTypeSelect}
-          onImageShortcut={() => {
-            if (insertImageRef.current) {
-              insertImageRef.current.click();
-              return;
-            }
-
-            console.warn('[CMSMDXEditor] InsertImage ref not attached - toolbar may not be rendered');
-          }}
         />
       </FragmentModeContext.Provider>
     );

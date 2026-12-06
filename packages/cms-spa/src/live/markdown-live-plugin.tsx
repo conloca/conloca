@@ -53,6 +53,8 @@ import {
 import { useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import * as Y from 'yjs';
+import { FrameNotices } from '../components/notices/FrameNoticeRow.js';
+import type { FrameNotice } from '../components/notices/frame-notices.js';
 import { notifyEditorDirtyChanged } from '../editor-flush.js';
 import { commitDrafts, getSelectedBlock, markLiveEditing, setSelectedBlock } from '../selected-block.js';
 import { getMdastAtPath, slotIdToPath } from '../utils/mdast-tree.js';
@@ -416,86 +418,74 @@ export function markdownLivePlugin(input: {
     // A hold that comes after another notice locked the editor leaves `notice$` as it is, so it is watched on its own.
     const heldNotice = useSyncExternalStore(held?.subscribe ?? noSubscribe, held?.notice ?? notHeld);
     const shown = notice ?? unsent;
-    return (
-      <>
-        {shown !== null && (
-          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>{shown}</span>
-            {held && notice !== null && heldNotice !== null && (
-              <button
-                type="button"
-                className="px-3 py-1 border border-line rounded"
-                onClick={() => void navigator.clipboard.writeText(held.content())}
-              >
-                Copy changes
-              </button>
-            )}
-          </div>
-        )}
-        {/* One notice at a time: a held edit's comes first. */}
-        {unsent === null && fix !== null && (
-          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>{fix}</span>
-          </div>
-        )}
-        {unsent === null && stale !== null && (
-          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>{STALE_FIX}</span>
-            <button
-              type="button"
-              className="px-3 py-1 border border-line rounded"
-              onClick={() => void navigator.clipboard.writeText(stale).then(() => setStale(null))}
-            >
-              Copy text
-            </button>
-            <button type="button" className="px-3 py-1 border border-line rounded" onClick={() => setStale(null)}>
-              Dismiss
-            </button>
-          </div>
-        )}
-        {unplaced !== null && (
-          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span>
-              The component you were typing in went, so this text was added at the end of the page: {unplaced}
-            </span>
-            <button
-              type="button"
-              className="px-3 py-1 border border-line rounded"
-              onClick={() => void navigator.clipboard.writeText(unplaced).then(() => setUnplaced(null))}
-            >
-              Copy text
-            </button>
-            <button type="button" className="px-3 py-1 border border-line rounded" onClick={() => setUnplaced(null)}>
-              Dismiss
-            </button>
-          </div>
-        )}
-        {removed !== null && (
-          <div role="alert" className="flex items-center gap-3 px-4 py-2 bg-yellow-11 text-yellow-02 text-sm">
-            <span className="whitespace-pre-line">
-              Not saved: a teammate removed what you were typing in. Your text: {removed}
-            </span>
-            <button
-              type="button"
-              className="px-3 py-1 border border-line rounded"
-              onClick={() => {
-                const copied = [...heldTexts];
-                void navigator.clipboard.writeText(removed).then(() => {
-                  // A line held or changed while the copy was under way is not in it, so it stays.
-                  for (const [key, value] of copied) if (heldTexts.get(key) === value) heldTexts.delete(key);
-                  setRemoved(heldTexts.size > 0 ? [...heldTexts.values()].join('\n') : null);
-                });
-              }}
-            >
-              Copy text
-            </button>
-            <button type="button" className="px-3 py-1 border border-line rounded" onClick={() => setRemoved(null)}>
-              Dismiss
-            </button>
-          </div>
-        )}
-      </>
-    );
+    // Every notice that says typed text is not written is pinned; the rest can fold behind "n more".
+    const notices: FrameNotice[] = [];
+    if (shown !== null) {
+      notices.push({
+        id: 'markdown-held',
+        kind: notice !== null ? 'held' : 'unsaved',
+        tone: 'warning',
+        alert: true,
+        text: shown,
+        ...(held && notice !== null && heldNotice !== null
+          ? { action: { label: 'Copy changes', run: () => void navigator.clipboard.writeText(held.content()) } }
+          : {}),
+      });
+    }
+    // One notice at a time: a held edit's comes first.
+    if (unsent === null && fix !== null) {
+      notices.push({ id: 'markdown-fix', kind: 'live', tone: 'warning', alert: true, text: fix });
+    }
+    if (unsent === null && stale !== null) {
+      notices.push({
+        id: 'markdown-stale',
+        kind: 'unsaved',
+        tone: 'warning',
+        alert: true,
+        text: STALE_FIX,
+        action: {
+          label: 'Copy text',
+          run: () => void navigator.clipboard.writeText(stale).then(() => setStale(null)),
+        },
+        dismiss: () => setStale(null),
+      });
+    }
+    if (unplaced !== null) {
+      notices.push({
+        id: 'markdown-unplaced',
+        kind: 'live',
+        tone: 'warning',
+        alert: true,
+        text: `The component you were typing in went, so this text was added at the end of the page: ${unplaced}`,
+        action: {
+          label: 'Copy text',
+          run: () => void navigator.clipboard.writeText(unplaced).then(() => setUnplaced(null)),
+        },
+        dismiss: () => setUnplaced(null),
+      });
+    }
+    if (removed !== null) {
+      notices.push({
+        id: 'markdown-removed',
+        kind: 'unsaved',
+        tone: 'warning',
+        alert: true,
+        text: `Not saved: a teammate removed what you were typing in. Your text: ${removed}`,
+        action: {
+          label: 'Copy text',
+          run: () => {
+            const copied = [...heldTexts];
+            void navigator.clipboard.writeText(removed).then(() => {
+              // A line held or changed while the copy was under way is not in it, so it stays.
+              for (const [key, value] of copied) if (heldTexts.get(key) === value) heldTexts.delete(key);
+              setRemoved(heldTexts.size > 0 ? [...heldTexts.values()].join('\n') : null);
+            });
+          },
+        },
+        dismiss: () => setRemoved(null),
+      });
+    }
+    return <FrameNotices notices={notices} />;
   }
 
   return realmPlugin({
@@ -733,6 +723,7 @@ export function markdownLivePlugin(input: {
             key: HELD_PANEL,
             onPropChange: (name, next) =>
               hold(`${component} ${name}`, typeof next === 'string' ? next : JSON.stringify(next ?? null)),
+            onFieldLeft: undefined,
             onRemove: () => setSelectedBlock(null),
           });
         };

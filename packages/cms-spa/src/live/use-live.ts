@@ -228,7 +228,7 @@ export function applyDocEdits(live: FrameLiveDoc | undefined, edits: DocEdit[]):
   }
 }
 
-/** One value at an anchor (Restore yours, picker choices); `undefined` removes the key. */
+/** One value at an anchor (an overwrite's Restore, picker choices); `undefined` removes the key. */
 export function useDocEdit(
   docKey: string,
 ): (anchor: string, value: DocEditValue, expected?: { value: DocEditValue }) => DocEditResult {

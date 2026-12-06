@@ -14,7 +14,7 @@ import { MDXEditField } from '../src/components/fields/MDXEditField.js';
 import { flushOpenEditor } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { configureUI } from '../src/ui-config.js';
-import { API_ROUTES, mockAPIError, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, mockAPIError, pressOption, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 
 beforeEach(() => {
   setupTestAPI();
@@ -286,7 +286,7 @@ describe('CreateFragmentDialog', () => {
     fireEvent.change(screen.getByTestId('fragment-title-input'), { target: { value: '照片' } });
     fireEvent.click(submit);
 
-    expect(submit.disabled).toBe(true);
+    expect(submit.getAttribute('aria-disabled')).toBe('true');
     expect(submit.textContent).toBe('Creating...');
     fireEvent.click(submit);
     answerListing();
@@ -345,7 +345,7 @@ describe('MDXEditField', () => {
 });
 
 describe('FragmentEditor — from-page mode', () => {
-  test('renders shared-content banner with Back and Save edits when ?from=page', async () => {
+  test('renders shared-content banner with Back and Save when ?from=page', async () => {
     // Seed a fragment so FragmentEditor's load gate passes
     const created = await testApi.createContent({
       kind: 'fragment',
@@ -391,7 +391,7 @@ describe('FragmentEditor — from-page mode', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Back to page' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save edits' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Done|Cancel)$/ })).toBeNull();
   });
 
@@ -468,8 +468,8 @@ describe('FragmentEditor — identity and locale state', () => {
     expect(editor.value).not.toContain('Fragment A');
 
     fireEvent.change(editor, { target: { value: '# Fragment B\n\nroute edit' } });
-    const save = screen.getByRole('button', { name: 'Save edits' });
-    await waitFor(() => expect(save).not.toBeDisabled());
+    const save = screen.getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(save);
 
     await waitFor(async () => {
@@ -509,7 +509,7 @@ describe('FragmentEditor — identity and locale state', () => {
     expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('nl');
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Locale' }));
-    fireEvent.click(await screen.findByTestId('locale-option-fr'));
+    pressOption(await screen.findByTestId('locale-option-fr'));
 
     await screen.findByDisplayValue('# Contenu français');
     expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toContain('fr');
@@ -529,8 +529,8 @@ describe('FragmentEditor — identity and locale state', () => {
     const { queryClient } = renderFragmentEditor(`/fragments/${fragment.id!}`);
     const editor = (await screen.findByDisplayValue('# Stable Fragment')) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: '# Stable Fragment\n\nunsaved typing' } });
-    const save = screen.getByRole('button', { name: 'Save edits' });
-    await waitFor(() => expect(save).not.toBeDisabled());
+    const save = screen.getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
 
     act(() => {
       queryClient.setQueryData(['content', fragment.id!, 'en'], {
@@ -542,7 +542,7 @@ describe('FragmentEditor — identity and locale state', () => {
       });
     });
 
-    expect(save).not.toBeDisabled();
+    expect(save).toHaveAttribute('aria-disabled', 'false');
     fireEvent.click(save);
     await waitFor(async () => {
       const stored = await testApi.getLocalized(fragment.id!, 'en');
@@ -573,39 +573,39 @@ describe('ContentFragmentSelectorField — inline create', () => {
       expect(currentValue).not.toBe('');
     });
     await waitFor(() => {
-      expect(screen.queryByTestId('create-fragment-dialog')).toBeNull();
+      // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
+      expect(screen.queryByTestId('create-fragment-dialog') === null).toBe(true);
     });
   });
 });
 
-describe('ContentFragmentSelectorField — readable options in dark mode', () => {
+describe('ContentFragmentSelectorField — picker', () => {
   const options = [
     { value: 'hero', label: 'Hero', description: 'Top of the page' },
     { value: 'footer', label: 'Footer', description: 'Bottom of the page' },
   ];
 
-  function openPicker() {
+  test('the selected option carries the check and is aria-selected; the other shows its description', async () => {
     renderWithProviders(<ContentFragmentSelectorField value="hero" onChange={() => {}} options={options} />, {}, false);
-    fireEvent.click(screen.getByRole('button', { name: 'Reusable Content Fragment' }));
-  }
+    const input = screen.getByRole('combobox', { name: 'Reusable Content Fragment' });
+    expect(input).toHaveValue('Hero');
+    fireEvent.mouseDown(input);
 
-  test('the selected option switches to a dark blue background and keeps it on hover', () => {
-    openPicker();
-
-    const selected = screen.getByRole('option', { selected: true });
-    expect(selected.className).toContain('bg-azure-10');
-    expect(selected.className).toContain('dark:bg-azure-02');
-    expect(selected.className).not.toContain('hover:bg-hover');
+    const selected = await screen.findByRole('option', { selected: true });
+    expect(selected.textContent).toContain('Hero');
+    expect(selected.querySelector('svg')).not.toBeNull();
+    expect(screen.getByRole('option', { selected: false }).textContent).toContain('Bottom of the page');
   });
 
-  test('grey text brightens on the dark hover background', () => {
-    openPicker();
-
-    const unselected = screen.getByRole('option', { selected: false });
-    expect(unselected.className).toContain('hover:bg-hover');
-    expect(unselected.className).toContain('dark:hover:text-grey-09');
-    expect(screen.getByText('Bottom of the page').className).toContain('dark:group-hover:text-grey-09');
-    expect(screen.getByRole('button', { name: 'Clear selection' }).className).toContain('dark:hover:text-grey-09');
+  test('Clear selection empties the field', () => {
+    let current = 'hero';
+    renderWithProviders(
+      <ContentFragmentSelectorField value="hero" onChange={(next) => (current = next)} options={options} />,
+      {},
+      false,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(current).toBe('');
   });
 });
 
@@ -749,7 +749,7 @@ describe('PageEditor (Puck) — unsaved-changes guard', () => {
     renderPageSaveRace(onSave);
     fireEvent.click(await screen.findByTestId('mock-puck-change'));
     const saveButton = screen.getByRole('button', { name: /^save$/i });
-    await waitFor(() => expect(saveButton).not.toBeDisabled());
+    await waitFor(() => expect(saveButton).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(saveButton);
   }
 

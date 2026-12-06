@@ -4,7 +4,7 @@ import { MediaIssueBadge } from '../../media/MediaIssueBadge.js';
 import { useAssetScope } from '../../media/use-asset-scope.js';
 import { useAssetServeSrc } from '../../media/use-asset-serve-src.js';
 import { useMediaIssue } from '../../media/use-media-issue.js';
-import { cn } from '../../utils/cn.js';
+import { AssetTile } from '../ui/index.js';
 
 interface AssetCardProps {
   asset: AssetEntry;
@@ -35,53 +35,20 @@ export function AssetCard({
   const issue = useMediaIssue(asset.filename, asset.folder);
   const src = useAssetServeSrc(assetsBasePath, asset);
 
-  const handleClick = () => {
-    onClick?.();
-  };
-
-  const handleDoubleClick = () => {
-    onDoubleClick?.();
-  };
-
   return (
-    <button
-      onClick={handleClick}
-      onDoubleClick={handleDoubleClick}
-      type="button"
-      className={cn(
-        'group relative rounded-md overflow-hidden cursor-pointer transition-colors',
-        'bg-white dark:bg-grey-02 hover:border-azure-04',
-        isSelected ? 'border-2 border-azure-04' : 'border border-grey-09 dark:border-grey-03',
-      )}
+    <AssetTile
+      src={src}
+      alt={asset.alt || asset.originalName}
+      name={asset.filename}
+      selected={isSelected}
+      onSelect={onClick}
+      onOpen={onDoubleClick}
+      checkboxLabel={`Select ${asset.filename}`}
     >
-      {/* Thumbnail */}
-      <div className="relative aspect-square bg-grey-11 dark:bg-grey-03 flex items-center justify-center overflow-hidden">
-        {src ? (
-          <img
-            src={src}
-            alt={asset.alt || asset.originalName}
-            className="w-full h-full object-contain"
-            loading="lazy"
-          />
-        ) : null}
-        {/* Scope pill — renders only when a host bridge supplied a
-            non-null scope. Top-left corner so it sits above the
-            asset's own visual focus point without clipping the
-            filename caption below. */}
-        {scope ? <AssetScopePill scope={scope} size="sm" className="absolute top-1.5 left-1.5" /> : null}
-        {/* Issue badge — top-right corner so it doesn't collide
-            with the scope pill. Red blocked / amber oversized so
-            scanning a library at a glance separates "scope" (left)
-            from "health" (right). Hidden when null. */}
-        {issue ? <MediaIssueBadge issue={issue} size="sm" className="absolute top-1.5 right-1.5" /> : null}
-      </div>
-
-      {/* Info - filename only */}
-      <div className="px-2 py-1.5">
-        <p className="text-xs text-grey-01 dark:text-grey-12 truncate" title={asset.filename}>
-          {asset.filename}
-        </p>
-      </div>
-    </button>
+      {/* Scope left ("where it lives"), health right, so the two never collide. Each renders only when a host
+          bridge supplied a value. */}
+      {scope ? <AssetScopePill scope={scope} className="absolute top-1.5 left-1.5" /> : null}
+      {issue ? <MediaIssueBadge issue={issue} size="sm" className="absolute top-1.5 right-1.5" /> : null}
+    </AssetTile>
   );
 }

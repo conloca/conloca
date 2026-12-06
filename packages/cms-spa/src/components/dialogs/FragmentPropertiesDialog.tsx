@@ -2,15 +2,20 @@ import type { FragmentEditable } from '@conloca/content-api-client';
 import { useEffect, useMemo, useState } from 'react';
 import { fragmentEditableFields } from '../../content-form-fields.js';
 import { ApplyClashError, withTheirs } from '../../utils/apply-clash.js';
+import * as Dialog from '../dialog.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Button } from '../ui/index.js';
+import { type DialogFailure, DialogFailureBanner } from './DialogFailure.js';
 
 interface FragmentPropertiesDialogProps {
   isOpen: boolean;
   fragmentTitle: string;
   currentMeta: FragmentEditable;
-  /** Rejects with an {@link ApplyClashError} when the same fields changed meanwhile; the dialog loads theirs. */
-  onSave: (meta: FragmentEditable) => void | Promise<void>;
+  /**
+   * Resolves with the failure when nothing was saved, which the dialog shows. Rejects with an
+   * {@link ApplyClashError} when the same fields changed meanwhile; the dialog loads theirs.
+   */
+  onSave: (meta: FragmentEditable) => Promise<DialogFailure | undefined>;
   onCancel: () => void;
   isSaving?: boolean;
 }
@@ -35,7 +40,7 @@ export function FragmentPropertiesDialog({
   );
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>(initialValues);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<DialogFailure | null>(null);
 
   // Reset form when dialog opens with new data
   useEffect(() => {
@@ -59,47 +64,28 @@ export function FragmentPropertiesDialog({
 
     setSaveError(null);
     try {
-      await onSave(meta);
+      setSaveError((await onSave(meta)) ?? null);
     } catch (error) {
       // A clash loads the other value of each clashing field, so the next Save starts from it.
       if (error instanceof ApplyClashError) {
         setFormValues((values) => withTheirs(values, error.fields));
       }
-      setSaveError(error instanceof Error ? error.message : 'Saving failed. Try again.');
+      setSaveError({ message: error instanceof Error ? error.message : 'Saving failed. Try again.' });
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onCancel();
-    }
-  };
-
-  if (!isOpen) return null;
-
-  const canSave = ((formValues.title as string) || '').trim().length > 0;
+  const canSave = typeof formValues.title === 'string' && formValues.title.trim().length > 0;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50"
-      role="dialog"
-      onKeyDown={handleKeyDown}
-    >
-      <div className="bg-overlay rounded-lg p-6 w-full max-w-md" data-testid="properties-dialog">
-        <h2 className="text-xl font-semibold text-grey-01 dark:text-grey-12 mb-4">Edit Fragment Properties</h2>
-
-        <div className="mb-4">
+    <Dialog.Root open={isOpen} onOpenChange={(open) => open || isSaving || onCancel()}>
+      <Dialog.Content size="sm" data-testid="properties-dialog">
+        <Dialog.Header title="Edit Fragment Properties" closeDisabled={isSaving} />
+        <Dialog.Body className="flex flex-col gap-4">
           <SchemaForm fields={fragmentEditableFields} values={formValues} onChange={setFormValues} />
-        </div>
-
-        {saveError && (
-          <p role="alert" className="mb-4 text-sm text-red-04 dark:text-red-08">
-            {saveError}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-3">
-          <Button variant="outline" onClick={onCancel} disabled={isSaving}>
+          {saveError && <DialogFailureBanner failure={saveError} />}
+        </Dialog.Body>
+        <Dialog.Footer>
+          <Button variant="ghost" onClick={onCancel} disabled={isSaving}>
             Cancel
           </Button>
           <Button
@@ -110,8 +96,8 @@ export function FragmentPropertiesDialog({
           >
             {isSaving ? 'Saving...' : 'Save'}
           </Button>
-        </div>
-      </div>
-    </div>
+        </Dialog.Footer>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }
