@@ -16,11 +16,23 @@ export function fragmentPropSpecs(descriptors: MdxComponents): Record<string, Re
   );
 }
 
-/** Why the site's renderer would refuse `mdx`, or undefined when it may be saved. */
+/** Each descriptor's `disallow`, by component name, as the save check reads it. */
+function fragmentDisallow(descriptors: MdxComponents): Record<string, readonly string[]> {
+  return Object.fromEntries(
+    descriptors.filter(isJsxDescriptor).flatMap((d) => (d.disallow ? [[d.name, d.disallow] as const] : [])),
+  );
+}
+
+/** Why the site's renderer would refuse `mdx`, or why the site's components keep it out, or undefined when it may be saved. */
 export function checkFragmentSave(
   mdx: string,
   vocabulary: FragmentVocabulary,
   descriptors: MdxComponents,
 ): FragmentMdxProblem | undefined {
-  return checkFragmentMdx(mdx, new Set(Object.keys(vocabulary.components)), fragmentPropSpecs(descriptors));
+  return checkFragmentMdx(
+    mdx,
+    new Set(Object.keys(vocabulary.components)),
+    fragmentPropSpecs(descriptors),
+    fragmentDisallow(descriptors),
+  );
 }

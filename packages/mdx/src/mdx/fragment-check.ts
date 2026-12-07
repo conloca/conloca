@@ -63,6 +63,25 @@ function nodes(root: Root): Node[] {
 
 const lineOf = (node: Node): number => node.position?.start.line ?? 1;
 
+/** The first element inside one whose `disallow` entry names it, with no other element between them. */
+function disallowedChild(
+  root: Root,
+  disallow: Readonly<Record<string, readonly string[]>>,
+): { name: string; parent: string; node: Node } | undefined {
+  const walk = (node: Node, parent: string | null): { name: string; parent: string; node: Node } | undefined => {
+    if (!('children' in node)) return undefined;
+    for (const child of node.children) {
+      const name = child.type === 'mdxJsxFlowElement' || child.type === 'mdxJsxTextElement' ? child.name : null;
+      if (name && parent && Object.keys(disallow).includes(parent) && disallow[parent]?.includes(name))
+        return { name, parent, node: child };
+      const found = walk(child, name ?? parent);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  return walk(root, null);
+}
+
 /** The path below `path` of the first string-valued `on*` key publish drops from `value`, or undefined. */
 function nestedHandlerPath(value: JsonValue, path: string): string | undefined {
   if (Array.isArray(value)) {
@@ -154,19 +173,22 @@ function checkFields(
 /**
  * Why the published renderer would refuse or change `mdx`, or undefined when it renders as written. Pure: it parses,
  * never evaluates. `propSpecs` checks only declared props of components it names. `componentNames` undefined (the
- * site's vocabulary is unknown) skips only the unknown-component check.
+ * site's vocabulary is unknown) skips only the unknown-component check. `disallow` names, per component, the components
+ * it may not hold directly, with no other component between them.
  */
 export function checkFragmentMdx(
   mdx: string,
   componentNames: ReadonlySet<string> | undefined,
   propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>>,
+  disallow: Readonly<Record<string, readonly string[]>> = {},
 ): FragmentMdxProblem | undefined {
-  let all: Node[];
+  let root: Root;
   try {
-    all = nodes(parseFragmentMdx(mdx));
+    root = parseFragmentMdx(mdx);
   } catch (error) {
     return { message: `The fragment could not be read: ${error instanceof Error ? error.message : String(error)}.` };
   }
+  const all = nodes(root);
 
   const esm = all.find((node) => node.type === 'mdxjsEsm');
   if (esm) {
@@ -253,6 +275,12 @@ export function checkFragmentMdx(
         : `${name} prop "${problem.path}" must be ${expectation(problem.spec)} (line ${line}).`;
       return { message, line };
     }
+  }
+
+  const misplaced = disallowedChild(root, disallow);
+  if (misplaced) {
+    const line = lineOf(misplaced.node);
+    return { message: `${misplaced.name} can't go directly inside ${misplaced.parent} (line ${line}).`, line };
   }
   return undefined;
 }

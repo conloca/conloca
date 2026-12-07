@@ -39,7 +39,8 @@ import {
   type RootNode,
 } from 'lexical';
 import type * as Mdast from 'mdast';
-import type { MdxJsxComponentDescriptor } from '../../mdx-components.js';
+import { type MdxJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
+import { keptOutOf } from './offered-mdx-components.js';
 
 const COMPONENT = 'jsx:';
 
@@ -73,6 +74,11 @@ export function hostOf(body: LexicalEditor | null, names: ReadonlySet<string>): 
     { editor: parent },
   );
   return key ? { name, key, parent, body } : null;
+}
+
+/** The component whose body `editor` is, by the `data-mdx-block` mark around it; null for the document's own editor. */
+function componentAround(editor: LexicalEditor | null): string | null {
+  return editor?.getRootElement()?.parentElement?.closest('[data-mdx-block]')?.getAttribute('data-mdx-block') ?? null;
 }
 
 /**
@@ -175,7 +181,8 @@ function $selectedBlocks(): LexicalNode[] {
 /**
  * The fragment editor's Block type dropdown: Paragraph, Quote and the headings, then the site's block-type components
  * (`blockType: true`). Choosing a component turns each selected line of text into that component holding the line;
- * with the caret in one, it shows the component, and choosing another type turns the component's lines into it.
+ * with the caret in one, it shows the component, and choosing another type turns the component's lines into it. A
+ * component the one around the line disallows is not offered, unless the line already is one.
  */
 export function FragmentBlockTypeSelect({ components }: { components: ReadonlyArray<MdxJsxComponentDescriptor> }) {
   const realm = useRealm();
@@ -186,6 +193,7 @@ export function FragmentBlockTypeSelect({ components }: { components: ReadonlyAr
   );
   const host = hostOf(active, new Set(components.map((d) => d.name)));
   const value = host ? `${COMPONENT}${host.name}` : currentBlockType;
+  const keptOut = keptOutOf(useMdxComponents(), componentAround(host ? host.parent : active));
 
   const convert = (next: string) => {
     if (next === value) return;
@@ -241,7 +249,10 @@ export function FragmentBlockTypeSelect({ components }: { components: ReadonlyAr
     ...headingLevels.map((level) => ({ label: `Heading ${level}`, value: `h${level}` })),
   ];
   if (components.length > 0) items.push('separator');
-  for (const d of components) items.push({ label: d.insert?.label ?? d.name, value: `${COMPONENT}${d.name}` });
+  for (const d of components) {
+    if (keptOut.includes(d.name) && d.name !== host?.name) continue;
+    items.push({ label: d.insert?.label ?? d.name, value: `${COMPONENT}${d.name}` });
+  }
 
   return (
     <Select value={value} onChange={convert} triggerTitle="Select block type" placeholder="Block type" items={items} />

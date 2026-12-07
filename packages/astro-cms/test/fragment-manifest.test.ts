@@ -59,7 +59,11 @@ describe('fragmentManifestOf', () => {
     const snippet = { name: 'Snip', kind: 'snippet', insert: { label: 'Snip' }, content: 'x' };
     const other = { name: 'Other', kind: 'flow' };
     expect(
-      fragmentManifestOf({ vocabulary, mdxComponents: [snippet, calloutDescriptor, other], discovered: [] }),
+      fragmentManifestOf({
+        vocabulary,
+        mdxComponents: [snippet, { ...calloutDescriptor, disallow: ['TextTable'] }, other],
+        discovered: [],
+      }),
     ).toEqual({
       manifest: {
         components: {
@@ -69,6 +73,7 @@ describe('fragmentManifestOf', () => {
             label: 'Callout',
             description: 'A note',
             children: true,
+            disallow: ['TextTable'],
             props: {
               tone: {
                 type: 'string',
@@ -115,6 +120,15 @@ describe('fragmentManifestOf', () => {
     const discovered = { name: 'TextTable', kind: 'flow', props: [{ name: 'items', type: 'string' }] };
     const { manifest } = fragmentManifestOf({ vocabulary, mdxComponents: [snippet], discovered: [discovered] });
     expect(manifest.components.TextTable).toEqual({});
+  });
+
+  test('leaves out a disallow that is not a list of names, with a warning', () => {
+    const host = { name: 'Callout', kind: 'flow', hasChildren: true, disallow: 'TextTable' };
+    const { manifest, warnings } = fragmentManifestOf({ vocabulary, mdxComponents: [host], discovered: [] });
+    expect(manifest.components.Callout).not.toHaveProperty('disallow');
+    expect(warnings).toEqual([
+      'fragment component Callout: disallow is not a list of component names, so agent writes do not check it',
+    ]);
   });
 
   test('leaves out a prop it cannot describe, with a warning', () => {

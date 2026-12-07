@@ -238,6 +238,33 @@ describe('checkFragmentMdx', () => {
   });
 });
 
+describe('checkFragmentMdx with components a component may not hold', () => {
+  const sections = new Set(['Section', 'Group', 'Eyebrow']);
+  const nesting = { Section: ['Eyebrow'] };
+  const nested = (mdx: string) => checkFragmentMdx(mdx, sections, {}, nesting);
+
+  test('an Eyebrow line directly inside a Section is refused with its line', () => {
+    expect(nested('<Section id="a" label="A">\n\n<Eyebrow>01 — A</Eyebrow>\n\nText\n\n</Section>\n')).toEqual({
+      message: "Eyebrow can't go directly inside Section (line 3).",
+      line: 3,
+    });
+  });
+
+  test('an Eyebrow block, or one in a list item, is directly inside too', () => {
+    expect(nested('<Section>\n<Eyebrow>\nA\n</Eyebrow>\n</Section>\n')?.line).toBe(2);
+    expect(nested('<Section>\n\n- <Eyebrow>A</Eyebrow>\n\n</Section>\n')?.line).toBe(3);
+  });
+
+  test('an Eyebrow outside a Section, or inside another component in it, passes', () => {
+    expect(nested('<Eyebrow>A</Eyebrow>\n\n<Section>\n\nText\n\n</Section>\n')).toBeUndefined();
+    expect(nested('<Section>\n\n<Group>\n\n<Eyebrow>A</Eyebrow>\n\n</Group>\n\n</Section>\n')).toBeUndefined();
+  });
+
+  test('without the rules nothing is refused for where it sits', () => {
+    expect(checkFragmentMdx('<Section>\n\n<Eyebrow>A</Eyebrow>\n\n</Section>\n', sections, {})).toBeUndefined();
+  });
+});
+
 type FragmentElement = Extract<RootContent, { type: 'mdxJsxFlowElement' | 'mdxJsxTextElement' }>;
 
 function firstElement(nodes: readonly RootContent[]): FragmentElement | undefined {

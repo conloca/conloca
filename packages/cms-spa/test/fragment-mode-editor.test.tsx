@@ -706,6 +706,16 @@ describe('fragment mode', () => {
     },
   );
 
+  test('the save check refuses a component placed directly inside one whose descriptor disallows it', () => {
+    const keepsEyebrowOut = siteDescriptors.map((d) => (d.name === 'Section' ? { ...d, disallow: ['Eyebrow'] } : d));
+    const mdx = '<Section id="s" label="S">\n\n<Eyebrow>A</Eyebrow>\n\n</Section>\n';
+    expect(checkFragmentSave(mdx, siteVocabulary, keepsEyebrowOut)).toEqual({
+      message: "Eyebrow can't go directly inside Section (line 3).",
+      line: 3,
+    });
+    expect(checkFragmentSave(mdx, siteVocabulary, siteDescriptors)).toBeUndefined();
+  });
+
   test('a component body that cannot be loaded is contained to its block and the editor keeps working', async () => {
     let insertBroken: (() => void) | undefined;
     const brokenInsert = realmPlugin({
@@ -902,6 +912,20 @@ describe('where an insert lands', () => {
       blocks: false,
       inOutline: true,
     });
+  });
+
+  test('insertTargetOf names the component an insert lands directly inside', async () => {
+    const { container } = renderEditor(
+      'Lead\n\n<Section id="s" label="S">\n\n<Kicker>t</Kicker>\n\nx\n\n| a | b |\n| - | - |\n| c | d |\n\n</Section>',
+    );
+    const site = { fragment: true, blockTypes: new Set(['Kicker']), outline: new Set(['Section']) };
+    const inside = async (selector?: string) => insertTargetOf(await editorIn(container, selector), site)?.inside;
+    expect(await inside()).toEqual({ block: null, inline: null });
+    expect(await inside('section.site-section')).toEqual({ block: 'Section', inline: 'Section' });
+    // A block goes beside a text style's line, in the Section around it; a text component goes inside the line.
+    expect(await inside('[data-mdx-block="Kicker"]')).toEqual({ block: 'Section', inline: 'Kicker' });
+    // A table cell is no component's body: what goes in it is in the Section around the table.
+    expect(await inside('section.site-section td')).toEqual({ block: 'Section', inline: 'Section' });
   });
 
   test.each([
@@ -1209,6 +1233,12 @@ const slashMenu = (selector?: string) =>
 /** The `/` menu's entries, as the test double lists them. */
 const slashOptions = (selector?: string) => slashMenu(selector)?.textContent ?? '';
 
+/** The `/` menu of the Section's own body, not of a Group inside it. */
+const sectionSlash = () =>
+  [...document.querySelectorAll('section.site-section [data-testid="slash-options"]')].find(
+    (menu) => !menu.closest('.site-group'),
+  )?.textContent ?? '';
+
 /** The `/` menu's entries one by one, as the test double lists them. */
 const slashKeys = (selector?: string) => [...(slashMenu(selector)?.children ?? [])].map((li) => li.textContent);
 
@@ -1324,6 +1354,28 @@ describe('the Insert menu', () => {
     // The `/` menu of the body the caret is in.
     expect(slashOptions('.site-group')).toContain('Group');
     expect(slashOptions('.site-group')).not.toContain('Section');
+  });
+
+  test('a component the Section disallows is not offered directly inside it, but is inside a Group in it', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors.map((d) => (d.name === 'Section' ? { ...d, disallow: ['Eyebrow'] } : d)));
+    const { container } = renderEditor(
+      'Lead\n\n<Section id="s" label="S">\n\nx\n\n<Group>\n\ny\n\n</Group>\n\n</Section>',
+    );
+    place(await editorIn(container), () => $getRoot().selectStart());
+    expect(await openInsertMenu()).toContain('Eyebrow');
+    expect(slashOptions()).toContain('Eyebrow');
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Picture' }), { key: 'Escape' });
+    place(await editorIn(container, 'section.site-section'), () => $getRoot().selectStart());
+    const inSection = await openInsertMenu();
+    expect(inSection).toContain('Group');
+    expect(inSection).not.toContain('Eyebrow');
+    expect(sectionSlash()).toContain('Group');
+    expect(sectionSlash()).not.toContain('Eyebrow');
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Picture' }), { key: 'Escape' });
+    place(await editorIn(container, 'section.site-section .site-group'), () => $getRoot().selectEnd());
+    expect(await openInsertMenu()).toContain('Eyebrow');
+    expect(slashOptions('.site-group')).toContain('Eyebrow');
   });
 
   test('Divider lands inside the Section body, and one undo takes it back', async () => {

@@ -185,6 +185,26 @@ export const ContainersStayOutOfBlockType: Story = {
   },
 };
 
+export const DisallowedStaysOutOfBlockTypeInside: Story = {
+  args: { value: '<Section id="s" label="S">\n\nInside\n\n</Section>\n\nOutside\n' },
+  beforeEach: () => {
+    setMdxComponents(descriptors.map((d) => (d.name === 'Section' ? { ...d, disallow: ['Eyebrow'] } : d)));
+  },
+  play: async ({ canvasElement }) => {
+    const options = async (line: string) => {
+      await userEvent.click(await within(canvasElement).findByText(line));
+      await userEvent.click(blockType(canvasElement));
+      const shown = (await within(document.body).findAllByRole('option')).map((o) => o.textContent);
+      await userEvent.keyboard('{Escape}');
+      return shown;
+    };
+    const inside = await options('Inside');
+    await expect(inside).toContain('Quiet title');
+    await expect(inside).not.toContain('Eyebrow');
+    await expect(await options('Outside')).toContain('Eyebrow');
+  },
+};
+
 async function setContentsLabel(canvasElement: HTMLElement, text: string): Promise<void> {
   await userEvent.click(await find(canvasElement, 'section.site-section [contenteditable="true"]'));
   const panel = await find(canvasElement, '.conloca-jsx-props-panel');

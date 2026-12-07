@@ -94,6 +94,17 @@ describe('defineMdxComponents', () => {
     );
     expect(() => defineMdxComponents([minimal({ name: 'Icon', kind: 'text', blockType: true })])).toThrow(/blockType/);
   });
+
+  test('a component that keeps others out of it holds children', () => {
+    expect(() =>
+      defineMdxComponents([minimal({ name: 'Section', hasChildren: true, disallow: ['Eyebrow'] })]),
+    ).not.toThrow();
+    expect(() => defineMdxComponents([minimal({ name: 'Rule', disallow: ['Eyebrow'] })])).toThrow(/disallow/);
+    // Untyped host config can write a bare name, which would read as the list of its letters.
+    const bare = minimal({ name: 'Section', hasChildren: true });
+    Reflect.set(bare, 'disallow', 'Eyebrow');
+    expect(() => defineMdxComponents([bare])).toThrow(/not a list of names/);
+  });
 });
 
 const attributesOf = (values: Record<string, string>) =>
@@ -178,6 +189,7 @@ describe('mergeDiscoveredMdxComponents', () => {
       hasChildren: true,
       insert: { label: 'Section', description: 'A titled part of the page' },
       props: [{ name: 'id', type: 'string', label: 'Anchor', hidden: true }],
+      disallow: ['Eyebrow'],
     });
     const eyebrow = minimal({ name: 'Eyebrow', hasChildren: true, blockType: true, insert: { label: 'Eyebrow' } });
     const discovered = [

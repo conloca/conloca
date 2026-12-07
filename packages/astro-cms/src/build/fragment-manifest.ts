@@ -32,6 +32,8 @@ const isNamedDescriptor = (value: unknown): value is MdxComponentDescriptor =>
   isRecord(value) && typeof value.name === 'string';
 
 const optionalString = (value: unknown) => (typeof value === 'string' ? value : undefined);
+const optionalStrings = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string') ? [...value] : undefined;
 
 /** A descriptor prop or field as a manifest prop; `undefined` when its shape is not one the manifest describes. */
 function manifestProp(value: unknown): FragmentManifestProp | undefined {
@@ -112,6 +114,13 @@ export function fragmentManifestOf(input: {
       const description = optionalString(descriptor.insert?.description);
       if (description !== undefined) entry.description = description;
       if (descriptor.hasChildren === true) entry.children = true;
+      const disallow = optionalStrings(descriptor.disallow);
+      if (disallow !== undefined) entry.disallow = disallow;
+      else if (descriptor.disallow !== undefined) {
+        warnings.push(
+          `fragment component ${name}: disallow is not a list of component names, so agent writes do not check it`,
+        );
+      }
       const props: Record<string, FragmentManifestProp> = {};
       for (const prop of Array.isArray(descriptor.props) ? descriptor.props : []) {
         if (!isRecord(prop) || typeof prop.name !== 'string') continue;

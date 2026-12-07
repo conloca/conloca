@@ -25,6 +25,8 @@ export interface FragmentManifestComponent {
   description?: string;
   /** The descriptor's `hasChildren`. */
   children?: true;
+  /** The descriptor's `disallow`: components that may not go directly inside this one. */
+  disallow?: string[];
   /** Absent when no descriptor describes the component: then only its name is known. */
   props?: Record<string, FragmentManifestProp>;
   /** The `withHydration` strategy; absent for a static component. */

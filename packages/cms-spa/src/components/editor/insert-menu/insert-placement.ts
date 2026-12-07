@@ -58,13 +58,15 @@ export type InsertKind = 'block' | 'inline';
 /**
  * Where an insert goes. `line` is the one-line text-style component (`blockType`) the caret is in: a block goes beside
  * its line, in the editor around it. `blocks` is false where only a line of text fits: a table cell or a one-line body.
- * `inOutline` is true inside a component that is a contents entry, at any depth.
+ * `inOutline` is true inside a component that is a contents entry, at any depth. `inside` names the component an
+ * insert of each kind lands directly in, null for the document itself.
  */
 export interface InsertTarget {
   editor: LexicalEditor;
   line: Host | null;
   blocks: boolean;
   inOutline: boolean;
+  inside: Record<InsertKind, string | null>;
 }
 
 /** What `insertTargetOf` needs to know of the site: fragment mode, its text styles and its contents entries. */
@@ -123,12 +125,18 @@ export function insertTargetOf(editor: LexicalEditor | null, site: InsertSite): 
     inOutline = !!name && site.outline.has(name);
   }
   const component = componentOf(editor);
+  const cell = ['td', 'th'].includes(editor.getRootElement()?.parentNode?.nodeName.toLowerCase() ?? '');
+  // A table cell is an editor of its own, not a component's body: what goes in it sits in the component around the table.
+  const around = cell ? parentOf(editor) : editor;
+  const name = (around && componentOf(around))?.name ?? null;
   const oneLine = !!component && (!site.fragment || component.type === 'mdxJsxTextElement');
   // A text style written over several lines holds blocks like any component body: inserts go inside it.
   const line = oneLine ? hostOf(editor, site.blockTypes) : null;
-  if (line) return { editor, line, blocks: true, inOutline };
-  const cell = ['td', 'th'].includes(editor.getRootElement()?.parentNode?.nodeName.toLowerCase() ?? '');
-  return { editor, line: null, blocks: !cell && !oneLine, inOutline };
+  if (line) {
+    const beside = componentOf(line.parent)?.name ?? null;
+    return { editor, line, blocks: true, inOutline, inside: { block: beside, inline: name } };
+  }
+  return { editor, line: null, blocks: !cell && !oneLine, inOutline, inside: { block: name, inline: name } };
 }
 
 /**

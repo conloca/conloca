@@ -158,7 +158,13 @@ describe('dispatchInsert', () => {
 });
 
 /** Where the author is: an editor taking blocks, or only a line of text. */
-const target = (blocks: boolean): InsertTarget => ({ editor: createEditor(), line: null, blocks, inOutline: false });
+const target = (blocks: boolean): InsertTarget => ({
+  editor: createEditor(),
+  line: null,
+  blocks,
+  inOutline: false,
+  inside: { block: null, inline: null },
+});
 
 describe('canInsert', () => {
   test('a block cannot go where only a line of text fits; inline content can', () => {

@@ -22,9 +22,10 @@ import {
   type MdxComponentDescriptor,
   type MdxComponentProp,
   type MdxJsxComponentDescriptor,
+  useMdxComponents,
 } from '../../../mdx-components.js';
 import { useSiteRender } from '../../../site-render.js';
-import { useInsertableMdxComponents } from '../offered-mdx-components.js';
+import { keptOutOf, useInsertableMdxComponents } from '../offered-mdx-components.js';
 import { type InsertKind, type InsertTarget, insertKindOf, placeForInsert } from './insert-placement.js';
 
 type InsertJsxAttrValue = string | { type: 'expression'; value: string };
@@ -179,15 +180,23 @@ export function useRunBuiltIn(target: InsertTarget | null): (key: BuiltInKey) =>
   return (key) => runBuiltIn(realm, target, key);
 }
 
-/** The site's components and snippets the menus offer where `target` is: a contents entry is left out inside one, at any depth. */
+/**
+ * The site's components and snippets the menus offer where `target` is: a contents entry is left out inside one, at any
+ * depth, and a component is left out directly inside one whose descriptor disallows it.
+ */
 export function useSiteInserts(target: InsertTarget | null): readonly MdxComponentDescriptor[] {
   const offered = useInsertableMdxComponents();
+  const known = useMdxComponents();
   const { vocabulary } = useSiteRender();
   const inOutline = !!target?.inOutline;
-  return useMemo(
-    () => (inOutline ? offered.filter((d) => !vocabulary.outline?.[d.name]) : offered),
-    [offered, vocabulary, inOutline],
-  );
+  const block = target?.inside.block ?? null;
+  const inline = target?.inside.inline ?? null;
+  return useMemo(() => {
+    const keptOut = { block: keptOutOf(known, block), inline: keptOutOf(known, inline) };
+    return offered.filter(
+      (d) => !(inOutline && vocabulary.outline?.[d.name]) && !keptOut[insertKindOf(d)].includes(d.name),
+    );
+  }, [offered, known, vocabulary, inOutline, block, inline]);
 }
 
 /**

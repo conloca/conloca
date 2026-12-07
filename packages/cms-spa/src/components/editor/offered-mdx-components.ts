@@ -25,6 +25,11 @@ export function offeredMdxComponents(
   return [...kept, ...synthesized];
 }
 
+/** The components `name`'s descriptor keeps from going directly inside it; none without one. */
+export function keptOutOf(descriptors: MdxComponents, name: string | null): readonly string[] {
+  return descriptors.filter(isJsxDescriptor).find((d) => d.name === name)?.disallow ?? [];
+}
+
 /**
  * The components an editor offers to insert: those it knows, less, on a page, the vocabulary's components that have
  * no `import`. Only fragments render those, so a page could not.

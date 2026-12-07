@@ -393,6 +393,12 @@ In the fragment editor:
   Quote and the headings, and shows it while the caret is inside one. Choosing it turns the selected lines into the
   component, each holding its line; choosing Paragraph, Quote or a heading turns the component's lines back. Every
   component, block type or not, stays in the Insert and `/` menus.
+- **Components kept out.** A descriptor with `disallow: ['Eyebrow']` (it needs `hasChildren: true`) keeps those
+  components from going directly inside it, with no other component between. Insert, `/` and the Block type dropdown
+  leave them out there, the save check refuses a fragment that has one, and the component manifest lists the rule as
+  `disallow`, so agent writes are refused the same way. Inside another component in its body they are offered as usual.
+  The menus judge a snippet or a component's default body by its own name only: one that holds a disallowed component is
+  still offered, and the save check refuses it.
 - **Insert and `/`.** Insert, the toolbar's `+` button, lists the editor's Picture, Table, Divider line and Code block
   first, then the site's components and snippets: those whose `insert` has no `category`, then one group per category (a
   component with no `insert` at all counts as "Components", a snippet as "Patterns"), in the order the categories first
@@ -408,11 +414,12 @@ In the fragment editor:
   working when the text changes. Pair it with `hidden: true` on the anchor prop so authors only write the contents text.
 - **The save check.** The editor refuses to save a fragment the renderer would refuse or change: a parse failure,
   `import`/`export` lines, `{…}` expressions, a component the vocabulary lacks, a prop value that is not valid JSON, a
-  `{...spread}` or code in an attribute, or a declared prop of the wrong type. The message names the component or line;
-  for a component the vocabulary lacks, it also lists the vocabulary. The text stays in the editor, unsaved. An editor
-  that syncs as you type holds such an edit unsent, shows `Not saved:` with the message, and asks before leaving; it
-  syncs once fixed or undone. A body that already failed the check when it arrived is not held, so it can still be
-  fixed. A component prop value that is not valid JSON is never published.
+  `{...spread}` or code in an attribute, a declared prop of the wrong type, or a component directly inside one whose
+  `disallow` names it. The message names the component or line; for a component the vocabulary lacks, it also lists the
+  vocabulary. The text stays in the editor, unsaved. An editor that syncs as you type holds such an edit unsent, shows
+  `Not saved:` with the message, and asks before leaving; it syncs once fixed or undone. A body that already failed the
+  check when it arrived is not held, so it can still be fixed. A component prop value that is not valid JSON is never
+  published.
 - **The live preview** renders the fragment in the editor frame of the first routing entry, in declaration order, that
   declares an `editorFrame`, with `fragmentPreviewRoute` as its `pathname`. With no framed route there is no frame. To
   use another frame, reorder the routes or point `fragmentPreviewRoute` at a path the frame recognizes.

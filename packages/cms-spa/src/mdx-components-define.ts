@@ -105,6 +105,11 @@ export interface MdxJsxComponentDescriptor {
    * Paragraph turns it back. Needs `kind: 'flow'` and `hasChildren: true`.
    */
   blockType?: boolean;
+  /**
+   * Components that may not go directly inside this one, with no other component between: the editor's menus leave
+   * them out there and a fragment holding one is refused on save. Needs `hasChildren: true`.
+   */
+  disallow?: ReadonlyArray<string>;
   /** Default attributes used at insert time. */
   defaults?: {
     attributes?: Record<string, JsonValue>;
@@ -168,7 +173,7 @@ export function isSnippetDescriptor(d: MdxComponentDescriptor): d is MdxSnippetD
  * source of truth (the MDX files and component folders themselves), while a
  * hand-written list can lag. Discovery cannot see the host's editor settings,
  * though: the host's `insert` (labels, descriptions), `props` (labels, help,
- * `hidden`) and `blockType` stay on the merged entry. The exception is a name
+ * `hidden`), `blockType` and `disallow` stay on the merged entry. The exception is a name
  * in `hostWins`, the site's fragment vocabulary components: there the host's
  * declared types are the contract, so the host entry is kept and the
  * discovered one dropped. ONE rule for every caller: the editors and the
@@ -195,12 +200,13 @@ export function mergeDiscoveredMdxComponents(
       merged.push(descriptor);
       continue;
     }
-    const { insert, props, blockType } = authored;
+    const { insert, props, blockType, disallow } = authored;
     merged.push({
       ...descriptor,
       ...(insert && { insert }),
       ...(props && { props }),
       ...(blockType !== undefined && { blockType }),
+      ...(disallow && { disallow }),
     });
   }
   return merged;
@@ -253,6 +259,19 @@ export function defineMdxComponents(components: MdxComponents): MdxComponents {
       throw new Error(
         `defineMdxComponents: descriptor '${descriptor.name}' has blockType: true — a block type holds a line of text, ` +
           "so it needs kind: 'flow' and hasChildren: true.",
+      );
+    }
+    // `defineMdxComponents` also takes descriptors from plain JavaScript, where the type is not checked.
+    const disallow: unknown = isJsxDescriptor(descriptor) ? descriptor.disallow : undefined;
+    if (disallow !== undefined && !(Array.isArray(disallow) && disallow.every((name) => typeof name === 'string'))) {
+      throw new Error(
+        `defineMdxComponents: descriptor '${descriptor.name}' has a disallow that is not a list of names.`,
+      );
+    }
+    if (isJsxDescriptor(descriptor) && descriptor.disallow && !descriptor.hasChildren) {
+      throw new Error(
+        `defineMdxComponents: descriptor '${descriptor.name}' has disallow but no children to keep anything out of — ` +
+          'set hasChildren: true.',
       );
     }
     if (isSnippetDescriptor(descriptor) && descriptor.content.length === 0) {
