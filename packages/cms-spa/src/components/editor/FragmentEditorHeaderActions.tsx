@@ -40,7 +40,7 @@ export function FragmentSaveStatus({ saveState, isDirty }: Pick<FragmentStatusFa
   return <SaveStatusSlot saveState={visibleSaveState(saveState, isDirty)} />;
 }
 
-/** The page editors' Save, fed the fragment's own reading of its save state. */
+/** The page editors' Save, labelled Save edits and fed the fragment's own reading of its save state. */
 export function FragmentEditorHeaderActions({
   saveState,
   isDirty,
@@ -55,6 +55,7 @@ export function FragmentEditorHeaderActions({
       onSave={onSave}
       describedBy={FRAGMENT_STATUS_ID}
       testId="fragment-editor-save"
+      label="Save edits"
     />
   );
 }

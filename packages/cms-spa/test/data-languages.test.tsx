@@ -236,11 +236,11 @@ describe('changing the language in the panel', () => {
     fireEvent.change(within(panel).getByLabelText(/^Email/), { target: { value: 'nope' } });
 
     await choose(panel, 'ka');
-    fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
 
     expect(await within(panel).findByText('Not saved: fix Email')).toBeDefined();
     // The refusal shows at once; the question closes with the router's reset, a render that can land a moment later.
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save and leave' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save & Continue' })).toBeNull());
     expect(params(router).get('locale')).toBeNull();
     expect(within(panel).getByLabelText<HTMLInputElement>(/^Email/).value).toBe('nope');
   });

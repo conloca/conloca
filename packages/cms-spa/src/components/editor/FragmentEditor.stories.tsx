@@ -505,7 +505,7 @@ export const KeyboardKeepsFragmentRoom390LargeText = fragmentKeepsKeyboardRoom(3
 const status = (canvas: { getByTestId(id: string): HTMLElement }) => canvas.getByTestId('fragment-editor-status');
 type Canvas = { getByRole(role: 'button' | 'status', options: { name: string; hidden: boolean }): HTMLElement };
 /** The header's Save, which always says Save; `hidden` reads it under an open dialog. */
-const saveButton = (canvas: Canvas, hidden = false) => canvas.getByRole('button', { name: 'Save', hidden });
+const saveButton = (canvas: Canvas, hidden = false) => canvas.getByRole('button', { name: 'Save edits', hidden });
 /** The header's save badge, which carries the save state. */
 const saveBadge = (canvas: Canvas, hidden = false) => canvas.getByRole('status', { name: 'Save status', hidden });
 
@@ -562,7 +562,7 @@ export const BackWithNothingUnsavedReturnsToThePage: Story = {
   },
 };
 
-/** Back with unsaved edits asks first; Stay keeps the author and draft in place. */
+/** Back with unsaved edits asks first; Continue editing keeps the author and draft in place. */
 export const BackWithUnsavedEditsAsksFirst: Story = {
   beforeEach: () => installStoryApi(new FragmentContentAPI(), { hosted: true }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
@@ -575,7 +575,7 @@ export const BackWithUnsavedEditsAsksFirst: Story = {
     await expect(canvas.queryByTestId('dest-page')).toBeNull();
     await expect(api.saves).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Continue editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await expect(canvas.getByRole('textbox', { name: 'Fragment markdown' })).toHaveValue('# Shared footer edited');
   },
@@ -640,7 +640,7 @@ export const LiveEditHasNoSaveAndLeavesWithoutAsking: Story = {
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
   play: async ({ canvasElement }) => {
     const { canvas, root } = await openLiveEditor(canvasElement);
-    await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: 'Save edits' })).toBeNull();
     await expect(canvas.queryByTestId('fragment-editor-save')).toBeNull();
     await expect(canvas.getByTestId('shared-fragment-banner')).toHaveTextContent(
       'This is a shared fragment. Your changes reach every page that uses it.',
@@ -896,7 +896,7 @@ export const EmbeddedFragmentPreviewTogglesThePane: Story = {
   },
 };
 
-/** Picking another language in the toolbar with unsaved edits asks first; Stay keeps the language and the edits. */
+/** Picking another language in the toolbar with unsaved edits asks first; Cancel keeps the language and the edits. */
 export const EmbeddedSavedFragmentLocaleAsksFirst: Story = {
   beforeEach: installEmbeddedSavedFragment(new TranslatedFailingContentAPI()),
   render: () => <FragmentEditorRoute entry={FROM_LIST} />,
@@ -909,7 +909,7 @@ export const EmbeddedSavedFragmentLocaleAsksFirst: Story = {
     await waitFor(() => expect(openEditorChrome().save).toEqual({ state: 'idle', dirty: true }));
     requestEditorChrome({ action: 'locale', locale: 'nl' });
     await expect(await screen.findByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: /^Save changes/ })).toBeNull());
     await expect(openEditorChrome().locale?.current).toBe('en');
     await expect(surface).toHaveValue('# Shared footer edited');
@@ -931,7 +931,7 @@ export const EmbeddedSavedFragmentSaveRequestSaves: Story = {
         settings: false,
       }),
     );
-    await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
+    await expect(canvas.queryByRole('button', { name: 'Save edits' })).toBeNull();
     await userEvent.type(surface, ' edited');
     requestEditorChrome({ action: 'save' });
     await waitFor(() => expect(api.saves).toEqual(['# Shared footer edited']));
@@ -1091,7 +1091,7 @@ export const LocaleDiscardWaitsForHostSave: Story = {
     try {
       await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
       await expect(discard).toBeDisabled();
-      await expect(document.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
+      await expect(document.getByRole('button', { name: 'Save & Continue' })).toHaveAttribute('aria-disabled', 'true');
     } finally {
       delayed.finish();
       await flush;
@@ -1143,7 +1143,7 @@ export const LateSaveBelongsToItsFragment: Story = {
   },
 };
 
-/** Stay revokes the navigation intent even while its draft save is in flight. */
+/** Continue editing revokes the navigation intent even while its draft save is in flight. */
 export const ContinueEditingDuringNavigationSave: Story = {
   beforeEach: () => installStoryApi(new DelayedContentAPI(), { hosted: true }),
   render: () => <FragmentEditorRoute entry={FROM_PAGE} />,
@@ -1155,7 +1155,7 @@ export const ContinueEditingDuringNavigationSave: Story = {
     await userEvent.click(canvas.getByRole('button', { name: /^Back to/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Save and go back' }));
     await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Continue editing' }));
     delayed.finish();
     await waitFor(() => expect(status(canvas)).toHaveTextContent('All changes saved.'));
     await expect(canvas.queryByTestId('dest-page')).toBeNull();
@@ -1183,11 +1183,11 @@ async function cancelLocaleSave(canvasElement: HTMLElement, hostSave: boolean) {
   if (hostSave) {
     flush = flushOpenEditor();
   } else {
-    await userEvent.click(document.getByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(document.getByRole('button', { name: 'Save & Continue' }));
   }
   await waitFor(() => expect(status(canvas)).toHaveTextContent('Saving'));
-  await expect(document.getByRole('button', { name: 'Stay' })).toBeEnabled();
-  await userEvent.click(document.getByRole('button', { name: 'Stay' }));
+  await expect(document.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  await userEvent.click(document.getByRole('button', { name: 'Cancel' }));
   delayed.finish();
   await flush;
   await waitFor(() => expect(status(canvas)).toHaveTextContent('All changes saved.'));
@@ -1310,7 +1310,7 @@ export const DelayedLocaleLoadPreservesNewPrompt: Story = {
       await expect(surface).toHaveValue('# Shared footer edited while Dutch loads');
       await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
       await expect(screen.getByRole('heading', { name: 'Save changes to shared-footer?' })).toBeVisible();
-      await expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled');
+      await expect(screen.getByRole('button', { name: 'Save & Continue' })).not.toHaveAttribute('aria-disabled');
       await expect(api.requests).toHaveLength(0);
     } finally {
       delayed.localeReply.resolve();
@@ -1386,7 +1386,7 @@ export const HostDirtyRestoredAfterRevokedLocale: Story = {
       await localeListClosed();
       await userEvent.click(canvas.getByRole('combobox', { name: 'Locale' }));
       await clickWhenInteractive(() => body.getByRole('option', { name: 'de' }));
-      await userEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
       await expect(canvas.getByTestId('host-dirty')).toHaveTextContent('Host sees unsaved edits');
       delayed.localeReply.resolve();
       await waitFor(() => expect(delayed.localeReplyCompleted).toBe(true));

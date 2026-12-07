@@ -29,7 +29,7 @@ export const SaveAndContinue: Story = {
   play: async ({ args }) => {
     const canvas = within(document.body);
     await expect(canvas.getByRole('heading', { name: 'Save changes?' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Save & Continue' }));
     await expect(args.onSave).toHaveBeenCalledTimes(1);
     await expect(args.onDiscard).not.toHaveBeenCalled();
   },
@@ -44,7 +44,7 @@ export const DiscardChanges: Story = {
 };
 
 /**
- * Named by the page it would leave: Discard changes on the left, Stay (with the focus) and Save and leave on the right;
+ * Named by the page it would leave: Discard changes on the left, Cancel (with the focus) and Save & Continue on the right;
  * the only buttons besides the close icon.
  */
 export const SaveChangesNamesThePage: Story = {
@@ -57,8 +57,8 @@ export const SaveChangesNamesThePage: Story = {
       within(dialog)
         .getAllByRole('button')
         .map((button) => button.textContent),
-    ).toEqual(['', 'Discard changes', 'Stay', 'Save and leave']);
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Stay' })).toHaveFocus());
+    ).toEqual(['', 'Discard changes', 'Cancel', 'Save & Continue']);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus());
     const discard = within(dialog).getByRole('button', { name: 'Discard changes' });
     await expect(discard).toHaveClass('mr-auto', 'text-danger');
     // Hovered, it still reads at 4.5:1 on its hover fill, in both themes. A script can't put the pointer's :hover on
@@ -86,11 +86,11 @@ export const SaveChangesNamesThePage: Story = {
   },
 };
 
-/** Both the Stay button and the close icon keep the author where they are. */
+/** Both the Cancel button and the close icon keep the author where they are. */
 export const StayOnThePage: Story = {
   play: async ({ args }) => {
     const canvas = within(document.body);
-    await userEvent.click(canvas.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
     await userEvent.click(canvas.getByRole('button', { name: 'Close dialog' }));
     await expect(args.onCancel).toHaveBeenCalledTimes(2);
     await expect(args.onSave).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ export const BackNavigation: Story = {
   play: async ({ args }) => {
     const canvas = within(document.body);
     await expect(canvas.getByRole('heading', { name: 'Save changes?' })).toBeVisible();
-    await expect(canvas.getByRole('button', { name: 'Stay' })).toBeEnabled();
+    await expect(canvas.getByRole('button', { name: 'Continue editing' })).toBeEnabled();
     await expect(canvas.getByRole('button', { name: 'Discard changes' })).toBeEnabled();
     await userEvent.click(canvas.getByRole('button', { name: 'Save and go back' }));
     await expect(args.onSave).toHaveBeenCalledTimes(1);
@@ -115,13 +115,13 @@ export const PendingSave: Story = {
   play: async ({ args }) => {
     const canvas = within(document.body);
     await expectBusyIgnoresPresses(
-      canvas.getByRole('button', { name: 'Save and leave' }),
+      canvas.getByRole('button', { name: 'Save & Continue' }),
       () => args.onSave.mock.calls.length,
     );
     const discard = canvas.getByRole('button', { name: 'Discard changes' });
     await expect(discard).toBeDisabled();
     await userEvent.click(discard);
-    await userEvent.click(canvas.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }));
     await userEvent.click(canvas.getByRole('button', { name: 'Close dialog' }));
     await expect(args.onCancel).toHaveBeenCalledTimes(2);
     await expect(args.onSave).not.toHaveBeenCalled();
@@ -139,7 +139,7 @@ export const PendingBackNavigation: Story = {
       () => args.onSave.mock.calls.length,
     );
     await expect(canvas.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
-    await userEvent.click(canvas.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue editing' }));
     await expect(args.onCancel).toHaveBeenCalledTimes(1);
     await expect(args.onSave).not.toHaveBeenCalled();
     await expect(args.onDiscard).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ export const SaveEditorInsideALiveFrame: Story = {
   play: async ({ args }) => {
     const canvas = within(document.body);
     await expect(canvas.getByRole('heading', { name: 'Save changes?' })).toBeVisible();
-    await userEvent.click(canvas.getByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Save & Continue' }));
     await expect(args.onSave).toHaveBeenCalledTimes(1);
   },
 };
@@ -246,7 +246,7 @@ export const OpenedWithoutTriggerStaysAModal: Story = {
     await expect(dialog).toHaveAttribute('aria-modal', 'true');
     await expect(dialog).toHaveTextContent('You have unsaved changes.');
     await expect(dialog).not.toHaveTextContent('What would you like to do?');
-    await waitFor(() => expect(body.getByRole('button', { name: 'Stay' })).toHaveFocus());
+    await waitFor(() => expect(body.getByRole('button', { name: 'Cancel' })).toHaveFocus());
     for (let tab = 0; tab < 5; tab += 1) {
       // oxlint-disable-next-line no-await-in-loop -- each Tab moves on from where the last one left focus.
       await userEvent.tab();
@@ -284,7 +284,7 @@ export const RefusedSaveErrorStacksOnTop: Story = {
   play: async () => {
     const body = within(document.body);
     const prompt = await body.findByRole('dialog', { name: 'Save changes?' });
-    const save = body.getByRole('button', { name: 'Save and leave' });
+    const save = body.getByRole('button', { name: 'Save & Continue' });
     await userEvent.click(save);
     const error = await body.findByRole('dialog', { name: 'Save Failed' });
     await expect(error.closest('[aria-hidden="true"], [inert]')).toBeNull();
@@ -305,7 +305,7 @@ const buttonsReachable = (value: SmallViewport): Story => ({
   args: { pageName: 'Pricing' },
   play: async () => {
     const dialog = await within(document.body).findByRole('dialog', { name: 'Save changes to Pricing?' });
-    await expectButtonsReachable(dialog, ['Discard changes', 'Stay', 'Save and leave']);
+    await expectButtonsReachable(dialog, ['Discard changes', 'Cancel', 'Save & Continue']);
   },
 });
 

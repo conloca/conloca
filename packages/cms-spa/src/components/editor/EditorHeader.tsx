@@ -79,7 +79,8 @@ export function SaveStatusSlot({ saveState }: { saveState: SaveState }) {
 }
 
 /**
- * Save says only Save; the state is the badge's. A failed or conflicting save stays clickable with no new edits.
+ * Save says only Save (or the caller's `label`); the state is the badge's. A failed or conflicting save stays clickable
+ * with no new edits.
  * Disabled, it stays in the tab order (`aria-disabled`), so keyboard focus shows the tooltip saying why and a screen
  * reader reads the same reason as its description; `describedBy` names an element of the editor's own that says it
  * instead.
@@ -91,6 +92,7 @@ export function SaveButton({
   disabled = false,
   describedBy,
   testId,
+  label = 'Save',
 }: {
   saveState: SaveState;
   isDirty: boolean;
@@ -98,6 +100,7 @@ export function SaveButton({
   disabled?: boolean;
   describedBy?: string;
   testId?: string;
+  label?: string;
 }) {
   const reasonId = useId();
   const clean = !isDirty && saveState !== 'error' && saveState !== 'conflict';
@@ -113,7 +116,7 @@ export function SaveButton({
         aria-describedby={describedBy ?? (reason ? reasonId : undefined)}
         data-testid={testId}
       >
-        Save
+        {label}
       </Button>
       {reason && !describedBy && (
         <span id={reasonId} className="sr-only">

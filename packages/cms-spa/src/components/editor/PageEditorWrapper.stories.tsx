@@ -562,7 +562,7 @@ export const OnlyExistingPuckLocalesAreSelectable: Story = {
     await expect(within(document.body).queryByRole('option', { name: 'nl' })).not.toBeInTheDocument();
     await pickLocaleOption('fr');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My English draft');
     await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
@@ -593,7 +593,7 @@ export const ChoosingLocaleProtectsUnsavedEdits: Story = {
     await userEvent.type(title, 'My unsaved English title');
     await chooseEditorLocale(canvasElement, 'fr');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My unsaved English title');
     await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
@@ -613,7 +613,7 @@ export const ChoosingLocaleProtectsUnsavedEdits: Story = {
     await userEvent.type(savedTitle, 'My saved English title');
     await chooseEditorLocale(canvasElement, 'nl');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save & Continue' }));
     await waitFor(() => expect(api.saves).toBe(1));
     await expect(api.savedLocales).toEqual(['en']);
     await expect(savedTitle).toHaveValue('My saved English title');
@@ -648,18 +648,18 @@ export const CanceledSaveKeepsTheLatestLocaleChoice: Story = {
     await userEvent.clear(title);
     await userEvent.type(title, 'My English draft');
     await chooseEditorLocale(canvasElement, 'fr');
-    await userEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
     await waitFor(() => expect(api.saves).toBe(1));
-    await expect(screen.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
+    await expect(screen.getByRole('button', { name: 'Save & Continue' })).toHaveAttribute('aria-disabled', 'true');
     await expect(screen.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await chooseEditorLocale(canvasElement, 'nl');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
     api.release();
     await waitFor(() => expect(api.page.localized.content.puckData.root.props.title).toBe('My English draft'));
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled'),
+      expect(screen.getByRole('button', { name: 'Save & Continue' })).not.toHaveAttribute('aria-disabled'),
     );
     await expect(localeSelectorRouter.state.location.search).toBe('?locale=en');
     await expect(canvas.getByRole('combobox', { name: 'Locale', hidden: true })).toHaveTextContent('en');
@@ -1306,7 +1306,7 @@ export const PendingMdxLocaleReadBlocksComponentEdits: Story = {
     await userEvent.type(title, 'Saved component title');
     await userEvent.tab();
     await chooseEditorLocale(canvasElement, 'fr');
-    await userEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
     await pendingMdxLocaleApi.localeReadStarted.promise;
     await waitFor(() => expect(canvas.getByRole('combobox', { name: 'Locale' })).toBeDisabled());
 
@@ -1412,7 +1412,7 @@ export const FallbackLocaleCanSwitchToANewTranslation: Story = {
     await chooseEditorLocale(canvasElement, 'en');
     await expect(await screen.findByRole('heading', { name: 'Save changes to French page?' })).toBeVisible();
     await expect(fallbackLocaleRouter.state.location.search).toBe('?locale=fr&panel=settings');
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My French draft');
     await chooseEditorLocale(canvasElement, 'en');
@@ -1463,7 +1463,7 @@ export const ChangingLocaleProtectsUnsavedEdits: Story = {
     await localeNavigationRouter.navigate('/pages/vx-page?locale=fr');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
     await expect(localeNavigationRouter.state.location.search).toBe('?locale=en&panel=settings');
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My unsaved English title');
@@ -1785,7 +1785,7 @@ export const KeepsDirtyEditorAfterABackgroundManifestFailure: Story = {
     await expect(title).toHaveValue('Draft survives a failed refresh');
     await chooseEditorLocale(canvasElement, 'fr');
     await expect(await screen.findByRole('heading', { name: 'Save changes to Page?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await expect(title).toHaveValue('Draft survives a failed refresh');
     await expect(manifestRecoveryRouter.state.location.search).toBe('?locale=en');
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));

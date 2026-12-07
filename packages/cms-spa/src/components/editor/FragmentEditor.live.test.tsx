@@ -603,9 +603,9 @@ describe('FragmentEditor bound to a shared doc', () => {
 });
 
 describe('FragmentEditor without a doc channel', () => {
-  it('saves with Save', async () => {
+  it('saves with Save edits', async () => {
     await mount('Hello\n', { channel: false });
-    expect(await screen.findByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Save edits' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Page draft' })).toBeNull();
   });
 });

@@ -567,7 +567,7 @@ describe('MdxPageEditor locale navigation', () => {
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: 'English text\n' });
 
     await chooseLocale('ka');
-    fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('ka'));
     expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({
       mdx: expect.stringMatching(/^English text draft\n?$/),
@@ -593,16 +593,16 @@ describe('MdxPageEditor locale navigation', () => {
         await waitFor(() => expect(root.textContent).toBe('English text draft'));
         if (destination === 'locale') await chooseLocale('ka');
         else fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
         await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-        expect(screen.getByRole('button', { name: 'Save and leave' })).toHaveAttribute('aria-disabled', 'true');
+        expect(screen.getByRole('button', { name: 'Save & Continue' })).toHaveAttribute('aria-disabled', 'true');
         fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
 
         await chooseLocale('nl');
         await screen.findByRole('heading', { name: 'Save changes to Old?' });
         await act(async () => reply.resolve());
         await waitFor(() =>
-          expect(screen.getByRole('button', { name: 'Save and leave' })).not.toHaveAttribute('aria-disabled'),
+          expect(screen.getByRole('button', { name: 'Save & Continue' })).not.toHaveAttribute('aria-disabled'),
         );
         await act(nextFrame);
         expect(router.state.location.pathname).toBe(`/pages/${id}`);
@@ -632,7 +632,7 @@ describe('MdxPageEditor locale navigation', () => {
       typeAtEnd(editor, ' draft');
       await waitFor(() => expect(root.textContent).toBe('English text draft'));
       await chooseLocale('ka');
-      fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
       await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
       fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
       await chooseLocale('nl');
@@ -695,7 +695,7 @@ describe('MdxPageEditor locale navigation', () => {
       await act(async () => firstSave.resolve());
       await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
       fireEvent.click(screen.getByRole('button', { name: 'Back to pages' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Save and leave' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Save & Continue' }));
       await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
       fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
       await act(async () => {

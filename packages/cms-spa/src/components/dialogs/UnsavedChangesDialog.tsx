@@ -129,10 +129,10 @@ function SaveChangesDialog({
             Discard changes
           </Button>
           <Button ref={keep} variant="secondary" size="sm" onClick={onCancel}>
-            Stay
+            {backNavigation ? 'Continue editing' : 'Cancel'}
           </Button>
           <Button variant="primary" size="sm" disabled={pending} focusableWhenDisabled={pending} onClick={onSave}>
-            {backNavigation ? 'Save and go back' : 'Save and leave'}
+            {backNavigation ? 'Save and go back' : 'Save & Continue'}
           </Button>
         </>
       }

@@ -96,7 +96,7 @@ test('a successful Save writes only the fragment: no commit and no push', async 
   const git = watchGitWrites();
   try {
     fireEvent.change(surface, { target: { value: '# Saved without git' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await screen.findByText('Saved', { selector: '[aria-label="Save status"] [data-slot="badge"]' });
     await settle();
     expect(git.push).not.toHaveBeenCalled();
@@ -169,7 +169,7 @@ for (const failure of ['error', 'conflict'] as const) {
 
 test('the Save button points at the status line that explains its state and stays focusable while disabled', async () => {
   const { surface } = await openFragment();
-  const save = screen.getByRole('button', { name: 'Save' });
+  const save = screen.getByRole('button', { name: 'Save edits' });
   const status = screen.getByTestId('fragment-editor-status');
   expect(save.getAttribute('data-testid')).toBe('fragment-editor-save');
   expect(status.id).not.toBe('');

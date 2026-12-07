@@ -391,7 +391,7 @@ describe('FragmentEditor — from-page mode', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Back to page' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save edits' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Done|Cancel)$/ })).toBeNull();
   });
 
@@ -468,7 +468,7 @@ describe('FragmentEditor — identity and locale state', () => {
     expect(editor.value).not.toContain('Fragment A');
 
     fireEvent.change(editor, { target: { value: '# Fragment B\n\nroute edit' } });
-    const save = screen.getByRole('button', { name: 'Save' });
+    const save = screen.getByRole('button', { name: 'Save edits' });
     await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
     fireEvent.click(save);
 
@@ -529,7 +529,7 @@ describe('FragmentEditor — identity and locale state', () => {
     const { queryClient } = renderFragmentEditor(`/fragments/${fragment.id!}`);
     const editor = (await screen.findByDisplayValue('# Stable Fragment')) as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: '# Stable Fragment\n\nunsaved typing' } });
-    const save = screen.getByRole('button', { name: 'Save' });
+    const save = screen.getByRole('button', { name: 'Save edits' });
     await waitFor(() => expect(save).toHaveAttribute('aria-disabled', 'false'));
 
     act(() => {

@@ -178,7 +178,7 @@ describe('the entry panel', () => {
     close();
 
     const ask = await screen.findByRole('dialog', { name: 'Save changes to Annie?' });
-    fireEvent.click(within(ask).getByRole('button', { name: 'Stay' }));
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save changes to Annie?' })).toBeNull());
     expect(nameField(panel).value).toBe('Annie');
     expect(router.state.location.search).toBe(`?entry=${id}`);
@@ -241,7 +241,7 @@ describe('the entry panel', () => {
     const ask = await screen.findByRole('dialog', { name: 'Save changes to Annie?' });
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
-    fireEvent.keyDown(within(ask).getByRole('button', { name: 'Stay' }), { key: 'Escape' });
+    fireEvent.keyDown(within(ask).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save changes to Annie?' }) === null).toBe(true));
     expect(screen.getByTestId('edit-data-dialog')).toBeTruthy();
@@ -258,7 +258,7 @@ describe('the entry panel', () => {
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
     const ask = await screen.findByRole('dialog', { name: 'Save changes to Annie?' });
-    fireEvent.click(within(ask).getByRole('button', { name: 'Save and leave' }));
+    fireEvent.click(within(ask).getByRole('button', { name: 'Save & Continue' }));
 
     expect(await within(panel).findByText('The disk is full')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save changes to Annie?' }) === null).toBe(true));

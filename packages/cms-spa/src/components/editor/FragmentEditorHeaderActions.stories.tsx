@@ -40,7 +40,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const saveButton = (canvasElement: HTMLElement) => within(canvasElement).getByRole('button', { name: 'Save' });
+const saveButton = (canvasElement: HTMLElement) => within(canvasElement).getByRole('button', { name: 'Save edits' });
 const statusLine = (canvasElement: HTMLElement) => within(canvasElement).getByTestId('fragment-editor-status');
 const badge = (canvasElement: HTMLElement) => within(canvasElement).getByRole('status', { name: 'Save status' });
 

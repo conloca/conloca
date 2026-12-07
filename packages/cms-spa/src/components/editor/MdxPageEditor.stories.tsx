@@ -917,14 +917,14 @@ async function editTheBody(canvasElement: HTMLElement) {
   await waitFor(() => expect(openEditorChrome().save).toEqual({ state: 'idle', dirty: true }));
 }
 
-/** The toolbar's language switch on a page with unsaved changes asks first, as the header's did; Stay keeps it. */
+/** The toolbar's language switch on a page with unsaved changes asks first, as the header's did; Cancel keeps it. */
 export const EmbeddedSavedMdxLocaleAsksFirst: Story = {
   beforeEach: installPage('light', false, true),
   play: async ({ canvasElement }) => {
     await editTheBody(canvasElement);
     requestEditorChrome({ action: 'locale', locale: 'de' });
     await expect(await screen.findByRole('heading', { name: 'Save changes to Writing guidelines?' })).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('heading', { name: /^Save changes/ })).toBeNull());
     await expect(openEditorChrome().locale?.current).toBe('en');
     await expect(saves).toEqual([]);

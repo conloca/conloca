@@ -193,7 +193,7 @@ describe('the data editor on a shared doc', () => {
     await act(() => router.navigate('/elsewhere'));
     await screen.findByText('Save changes?');
     expect(router.state.location.pathname).toBe('/');
-    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
     await waitFor(() => expect(screen.queryByText('Save changes?') === null).toBe(true));
     await act(async () => fake.releaseOpens());

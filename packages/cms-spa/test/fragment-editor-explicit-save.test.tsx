@@ -167,7 +167,7 @@ for (const order of [
       await waitFor(() => expect(reads.mock.calls.some(([, locale]) => locale === 'nl')).toBe(true));
       expect(isOpenEditorDirty()).toBe(false);
       const maskedEvents = events.length;
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
       await waitFor(() => expect(save.mock.calls).toHaveLength(1));
       if (order === 'error before locale') {
         await act(async () => {
@@ -269,7 +269,7 @@ test('a host flush joins the pending explicit save without a duplicate stale wri
   const pending = pauseWrites();
   try {
     fireEvent.change(surface, { target: { value: '# First draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
     let flushed = Promise.resolve({ ok: false });
     await act(async () => {
@@ -293,7 +293,7 @@ test('host flush drains newer edits with the returned ETag before reporting succ
   const pending = pauseWrites();
   try {
     fireEvent.change(surface, { target: { value: '# First draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
     fireEvent.change(surface, { target: { value: '# Second draft' } });
     let done = false;
@@ -331,7 +331,7 @@ test('a joined host flush preserves a real concurrent-write conflict', async () 
   const pending = pauseWrites();
   try {
     fireEvent.change(surface, { target: { value: '# My draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
     const first = pending.writes.mock.calls[0]?.[0];
     if (!first) throw new Error('Missing editor save request');
@@ -405,17 +405,17 @@ test('a clean save shortcut neither writes nor cancels an ordinary locale read',
 });
 
 for (const basename of ['/', '/__cms']) {
-  for (const action of ['Stay', 'Discard changes', 'Save and go back']) {
+  for (const action of ['Continue editing', 'Discard changes', 'Save and go back']) {
     test(`BrowserRouter retains the dirty Back contract for Unicode page ids (${basename}, ${action})`, async () => {
       const { id, surface, router } = await openFragment({ basename, browser: true, pageId: 'über-uns' });
       fireEvent.change(surface, { target: { value: '# Unicode return draft' } });
       fireEvent.click(screen.getByRole('button', { name: 'Back to page' }));
       await screen.findByRole('heading', { name: 'Save changes to save-race?' });
-      for (const label of ['Stay', 'Discard changes', 'Save and go back']) {
+      for (const label of ['Continue editing', 'Discard changes', 'Save and go back']) {
         expect(screen.getByRole('button', { name: label })).toBeTruthy();
       }
       fireEvent.click(screen.getByRole('button', { name: action }));
-      if (action === 'Stay') {
+      if (action === 'Continue editing') {
         // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
         await waitFor(() =>
           expect(screen.queryByRole('heading', { name: 'Save changes to save-race?' }) === null).toBe(true),
@@ -438,7 +438,7 @@ test('embedding alone does not promise a host Publish action, branch, or GitHub 
   fireEvent.change(surface, { target: { value: '# Embedded draft' } });
   const status = screen.getByTestId('fragment-editor-status');
   const banner = screen.getByTestId('shared-fragment-banner');
-  const save = screen.getByRole('button', { name: 'Save' });
+  const save = screen.getByRole('button', { name: 'Save edits' });
   expect(`${status.textContent ?? ''} ${banner.textContent} ${save.textContent}`).not.toMatch(/Publish|GitHub|branch/);
   fireEvent.click(save);
   await screen.findByText('Saved', { selector: '[aria-label="Save status"] [data-slot="badge"]' });
@@ -450,7 +450,7 @@ test('host flush waits for a visible clean reversion while an earlier save is pe
   const pending = pauseWrites();
   try {
     fireEvent.change(surface, { target: { value: '# Pending new draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
     fireEvent.change(surface, { target: { value: '# Footer' } });
     let done = false;
@@ -485,7 +485,7 @@ test('Back owns a clean reversion until the pending save settles and the author 
   const pending = pauseWrites();
   try {
     fireEvent.change(surface, { target: { value: '# Pending Back draft' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
     fireEvent.change(surface, { target: { value: '# Footer' } });
     fireEvent.click(screen.getByRole('button', { name: 'Back to fragments' }));
@@ -493,7 +493,7 @@ test('Back owns a clean reversion until the pending save settles and the author 
     await screen.findByRole('heading', { name: 'Save changes to save-race?' });
     expect(screen.getByRole('button', { name: 'Save and go back' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('button', { name: 'Discard changes' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Stay' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Continue editing' }).hasAttribute('disabled')).toBe(false);
     await act(async () => pending.release(0));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Save and go back' }).hasAttribute('aria-disabled')).toBe(false),
@@ -571,7 +571,7 @@ test('a real HTTP conflict keeps the selected-locale draft dirty and force-saves
     };
     const rejected = { ...expectedWrite, etag: dutch.localized.etag, status: 412 };
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
     await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
     expect(puts).toEqual([rejected]);
     expect(isOpenEditorDirty()).toBe(true);
