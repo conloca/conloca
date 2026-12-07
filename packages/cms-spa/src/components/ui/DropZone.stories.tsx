@@ -69,8 +69,8 @@ export const DragOverTextReadsInDark: Story = {
       new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }),
     );
     await waitFor(() => expect(zone).toHaveClass('bg-tint'));
-    // The tint fades in; measure the colour it settles on.
-    await Promise.all(zone.getAnimations().map((animation) => animation.finished));
+    // The tint fades in; measure the colour it settles on. Polled: a fade cut short rejects `finished`.
+    await waitFor(() => expect(zone.getAnimations()).toHaveLength(0));
     const fill = over(getComputedStyle(zone).backgroundColor, getComputedStyle(panel).backgroundColor);
     const text = within(zone).getByText(/Drag and drop/);
     await expect(contrast(getComputedStyle(text).color, fill)).toBeGreaterThanOrEqual(4.5);

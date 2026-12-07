@@ -57,8 +57,9 @@ export const SeparatorsAndCurrentReadInBothThemes: Story = {
     document.documentElement.classList.add('dark');
     await expect(document.documentElement).toHaveClass('dark');
     // Parents fade their colour; read once those transitions end. Two equal reads prove nothing: a busy
-    // browser can hold a transition at its start colour across reads.
-    await Promise.all(canvasElement.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    // browser can hold a transition at its start colour across reads. Poll instead of awaiting `finished`:
+    // the pointer, left wherever an earlier test put it, can hover a parent mid-fade, and a cut-short fade rejects.
+    await waitFor(() => expect(canvasElement.getAnimations({ subtree: true })).toHaveLength(0));
     await expect(colours()).not.toBe(light);
     await expect(readable()).toEqual(all);
   },

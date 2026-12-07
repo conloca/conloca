@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { contrast } from '../editor/wcag-contrast.js';
 import { DiffView } from './index.js';
@@ -64,9 +64,10 @@ export const ChangesReadWithoutColour: Story = {
         .join();
     const light = colours();
     document.documentElement.classList.add('dark');
-    // Read once any colour transition ends. Two equal reads prove nothing: a busy browser can hold a
-    // transition at its start colour across reads.
-    await Promise.all(canvasElement.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    // Read once every colour transition ends. Two equal reads prove nothing: a busy browser can hold a
+    // transition at its start colour across reads. Poll instead of awaiting `finished`: the pointer, left
+    // wherever an earlier test put it, can hover a file button mid-fade, and a cut-short fade rejects.
+    await waitFor(() => expect(canvasElement.getAnimations({ subtree: true })).toHaveLength(0));
     await expect(colours()).not.toBe(light);
     await expect(readable()).toBe(true);
     await userEvent.click(canvas.getByRole('button', { name: 'logo.png added' }));
