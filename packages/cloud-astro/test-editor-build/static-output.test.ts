@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { isEditorPageInfo } from '@conloca/content-api/editor-host';
@@ -6,6 +6,7 @@ import {
   BUILD_TIMEOUT,
   createFixtureSite,
   type FixtureSiteOptions,
+  removeFixtureSites,
   runAstroBuild,
   snapshotTree,
 } from './fixture-site.js';
@@ -53,6 +54,8 @@ async function buildAndSnapshot(name: string, options: FixtureSiteOptions): Prom
   expect(result.status, result.stderr).toBe(0);
   return snapshotTree(site, (path) => path === 'node_modules');
 }
+
+afterAll(removeFixtureSites, BUILD_TIMEOUT);
 
 describe('conlocaCloud() with no options and no key', () => {
   for (const { name, client, base, prerendered, options = {} } of CASES) {

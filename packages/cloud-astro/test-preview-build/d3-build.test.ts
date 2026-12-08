@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import {
   BUILD_TIMEOUT,
   createFixtureSite,
   type FixtureSiteOptions,
+  removeFixtureSites,
   runAstroBuild,
   runWrangler,
   snapshotTree,
@@ -80,6 +81,8 @@ beforeAll(async () => {
   const built = runAstroBuild(site);
   expect(built.status, built.stderr).toBe(0);
 }, BUILD_TIMEOUT);
+
+afterAll(removeFixtureSites, BUILD_TIMEOUT);
 
 describe('a D3 build', () => {
   it("leaves the site's endpoints and redirects static, and off the dispatcher's routes", async () => {

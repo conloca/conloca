@@ -1,8 +1,8 @@
-import { beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { snapshotTree } from '../test-editor-build/fixture-site.js';
+import { removeFixtureSites, snapshotTree } from '../test-editor-build/fixture-site.js';
 import {
   type Adapter,
   type BuiltFixture,
@@ -204,6 +204,8 @@ beforeAll(async () => {
     }),
   );
 }, SUITE_TIMEOUT);
+
+afterAll(removeFixtureSites, SUITE_TIMEOUT);
 
 describe(`${ADAPTER}: d8 fixture builds`, () => {
   for (const shape of SHAPES) {

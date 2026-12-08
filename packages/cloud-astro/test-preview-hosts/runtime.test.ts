@@ -6,6 +6,7 @@ import type { ContentManifest } from '@conloca/content-api';
 import { previewBranchSlug } from '@conloca/content-api/editor-host';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { Glob } from 'bun';
+import { removeFixtureSites } from '../test-editor-build/fixture-site.js';
 import {
   BRANCH_MEDIA,
   DRAFT_TEXT,
@@ -111,7 +112,8 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const running of hosts.values()) running.stop();
   await fake?.stop();
-});
+  await removeFixtureSites();
+}, SUITE_TIMEOUT);
 
 /** A code issued for the `static` host, as Conloca issues one for the site it shares. */
 const mint = (outcome: Parameters<FakeConloca['code']>[0]) => fake.code(outcome, host('static').origin);

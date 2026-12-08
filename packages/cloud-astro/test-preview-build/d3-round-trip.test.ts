@@ -6,7 +6,12 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { previewBranchSlug } from '@conloca/content-api/editor-host';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
-import { BUILD_TIMEOUT, createFixtureSite, runAstroBuild } from '../test-editor-build/fixture-site.js';
+import {
+  BUILD_TIMEOUT,
+  createFixtureSite,
+  removeFixtureSites,
+  runAstroBuild,
+} from '../test-editor-build/fixture-site.js';
 import {
   BRANCH_MEDIA,
   DRAFT_TEXT,
@@ -103,7 +108,8 @@ beforeAll(async () => {
 afterAll(async () => {
   devServer?.kill();
   await fake?.stop();
-});
+  await removeFixtureSites();
+}, BUILD_TIMEOUT);
 
 const navigate = (cookie?: string) => ({
   headers: { 'sec-fetch-mode': 'navigate', ...(cookie === undefined ? {} : { cookie }) },

@@ -1,4 +1,5 @@
-import { expect, it } from 'bun:test';
+import { afterAll, expect, it } from 'bun:test';
+import { BUILD_TIMEOUT, removeFixtureSites } from '../test-editor-build/fixture-site.js';
 import { type Adapter, buildFixture } from '../test-preview-hosts/fixtures.js';
 
 /**
@@ -7,6 +8,8 @@ import { type Adapter, buildFixture } from '../test-preview-hosts/fixtures.js';
  * runner (a vercel build there took 8.6 s plain and 28.6 s with d8 while the other lanes built; alone, d8 costs ~2.3x).
  */
 const ADAPTERS: Adapter[] = ['vercel', 'netlify', 'node', 'cloudflare'];
+
+afterAll(removeFixtureSites, BUILD_TIMEOUT);
 
 for (const adapter of ADAPTERS) {
   it(`${adapter}: builds a static site in under three times its no-preview build`, async () => {

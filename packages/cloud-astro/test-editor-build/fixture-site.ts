@@ -178,15 +178,19 @@ function astroConfig(options: FixtureSiteOptions): string {
   ].join('\n');
 }
 
+/** The sites this test process created, so a finished test file can remove them. */
+const sites = new Set<string>();
+
 /**
  * Writes a fresh site under this package's `tmp/` (gitignored), with no `node_modules` of its own: Astro and the
  * integrations resolve from the folders above, as in a workspace whose dependencies are hoisted. This package is linked
  * into `tmp/node_modules`, because the preview build injects its routes, and the dispatcher imports it, by package name.
  * Only its manifest, `dist` and `src` are linked: a link to the whole package would hold `tmp` itself, a cycle for any
- * walk that follows links.
+ * walk that follows links. A test file that creates sites removes them with {@link removeFixtureSites} when done.
  */
 export async function createFixtureSite(name: string, options: FixtureSiteOptions = {}): Promise<string> {
   const site = join(PACKAGE_ROOT, 'tmp', name);
+  sites.add(site);
   await rm(site, { recursive: true, force: true });
   const files = {
     ...baseFiles(),
@@ -212,6 +216,15 @@ export async function createFixtureSite(name: string, options: FixtureSiteOption
     ),
   );
   return site;
+}
+
+/**
+ * Removes every site this test process created, so finished runs do not pile up built sites in `tmp/`. Bun tells an
+ * `afterAll` hook nothing about failed tests, so the site of a failed test goes too.
+ */
+export async function removeFixtureSites(): Promise<void> {
+  await Promise.all([...sites].map((site) => rm(site, { recursive: true, force: true })));
+  sites.clear();
 }
 
 /** An environment holding no key and no deploy setting: only what a process needs, and the branch. */
