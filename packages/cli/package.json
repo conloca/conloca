@@ -82,7 +82,7 @@
         ],
         "inputs": [
           "{projectRoot}/**/*",
-          "^default"
+          "^production"
         ],
         "options": {
           "command": "bun run build.ts",
@@ -107,7 +107,8 @@
         ],
         "inputs": [
           "{projectRoot}/**/*",
-          "^default",
+          "^production",
+          "{workspaceRoot}/packages/content-api/test/helpers/**/*",
           "{workspaceRoot}/example/website-with-cms/package.json",
           "{workspaceRoot}/tooling/test-setup.ts",
           "{workspaceRoot}/tooling/git-local-env.ts",

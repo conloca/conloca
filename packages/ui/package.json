@@ -62,6 +62,21 @@
     "test": "nx run ui:test --outputStyle=stream"
   },
   "nx": {
+    "namedInputs": {
+      "production": [
+        "{projectRoot}/src/**/*",
+        "{projectRoot}/icons/**/*",
+        "{projectRoot}/codegen/build-fonts.ts",
+        "{projectRoot}/package.json",
+        "{projectRoot}/tsconfig.lib.json",
+        "{projectRoot}/tsconfig.json",
+        "typescriptGlobals",
+        "!{projectRoot}/**/__tests__/**",
+        "!{projectRoot}/**/*.test.*",
+        "!{projectRoot}/**/*.spec.*",
+        "!{projectRoot}/**/*.md"
+      ]
+    },
     "targets": {
       "build": {
         "//": "Restates the two inferred dependencies and adds the fonts the ./fonts.css export ships.",

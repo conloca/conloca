@@ -197,6 +197,22 @@
     "vitest": "^4.1.11"
   },
   "nx": {
+    "namedInputs": {
+      "production": [
+        "{projectRoot}/src/**/*",
+        "{projectRoot}/styles/**/*",
+        "{projectRoot}/build-spa.ts",
+        "{projectRoot}/tailwind-config.ts",
+        "{projectRoot}/package.json",
+        "{projectRoot}/tsconfig.lib.json",
+        "{projectRoot}/tsconfig.json",
+        "typescriptGlobals",
+        "!{projectRoot}/**/__tests__/**",
+        "!{projectRoot}/**/*.test.*",
+        "!{projectRoot}/**/*.spec.*",
+        "!{projectRoot}/**/*.md"
+      ]
+    },
     "targets": {
       "dev": {
         "executor": "nx:run-commands",

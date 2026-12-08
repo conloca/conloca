@@ -151,6 +151,21 @@
     "vite": "^8.2.2"
   },
   "nx": {
+    "namedInputs": {
+      "production": [
+        "{projectRoot}/src/**/*",
+        "{projectRoot}/node/**/*",
+        "{projectRoot}/copy-assets.ts",
+        "{projectRoot}/package.json",
+        "{projectRoot}/tsconfig.lib.json",
+        "{projectRoot}/tsconfig.json",
+        "typescriptGlobals",
+        "!{projectRoot}/**/__tests__/**",
+        "!{projectRoot}/**/*.test.*",
+        "!{projectRoot}/**/*.spec.*",
+        "!{projectRoot}/**/*.md"
+      ]
+    },
     "targets": {
       "bun-web": {
         "executor": "nx:run-commands",
@@ -218,7 +233,7 @@
         ],
         "inputs": [
           "default",
-          "^default",
+          "^production",
           "{workspaceRoot}/example/website-with-cms/src/**/*"
         ],
         "options": {

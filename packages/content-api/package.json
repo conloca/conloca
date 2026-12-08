@@ -184,7 +184,7 @@
         ],
         "inputs": [
           "default",
-          "^default",
+          "^production",
           "{workspaceRoot}/tooling/test-setup.ts",
           "{workspaceRoot}/tooling/git-local-env.ts",
           "{workspaceRoot}/tooling/git-env-isolation.ts"
@@ -201,7 +201,7 @@
         "cache": true,
         "inputs": [
           "default",
-          "^default"
+          "^production"
         ],
         "options": {
           "command": "for range in 1-25 26-50 51-75 76-100 101-125 126-150 151-175 176-200; do LOCAL_MERGE_TAKEOVER_SEEDS=200 LOCAL_MERGE_SEEDS=$range bun test --preload ./test-native-preload.ts test/local-merge.test.ts -t 'never loses' || exit 1; done",
@@ -219,7 +219,7 @@
         },
         "inputs": [
           "default",
-          "^default"
+          "^production"
         ],
         "outputs": []
       },

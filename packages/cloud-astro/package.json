@@ -177,7 +177,7 @@
         ],
         "inputs": [
           "{projectRoot}/**/*",
-          "^default"
+          "^production"
         ],
         "options": {
           "command": "bun test --timeout=0 ./src",

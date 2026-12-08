@@ -42,7 +42,7 @@
         ],
         "inputs": [
           "default",
-          "^default"
+          "^production"
         ],
         "options": {
           "command": "astro check",
@@ -75,7 +75,7 @@
         "cache": true,
         "inputs": [
           "default",
-          "^default"
+          "^production"
         ],
         "options": {
           "commands": [
