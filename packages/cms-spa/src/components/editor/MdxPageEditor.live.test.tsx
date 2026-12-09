@@ -189,6 +189,12 @@ describe('MdxPageEditor bound to a shared doc', () => {
     await waitFor(() => expect(body().toJSON()).toBe('Hello!\n'));
   });
 
+  it('marks page content shown once the loaded page is in the editor', async () => {
+    performance.clearMarks('cms:page-content-shown');
+    await openLive('Hello\n');
+    expect(performance.getEntriesByName('cms:page-content-shown').length).toBeGreaterThanOrEqual(1);
+  });
+
   it('asks before leaving while edits are not synced or kept on this device, and leaves anyway on request', async () => {
     const { editor, router } = await openLive('Hello\n');
     typeAtEnd(editor, '!');

@@ -7,7 +7,7 @@ import { BaseMDXEditor, type BaseMDXEditorProps } from '@conloca/mdx';
 // `.conloca-prose` for (0,2,0) against MDXEditor's (0,1,0).
 import '@conloca/mdx/style.css';
 import type { JsxComponentDescriptor, MDXEditorMethods, RealmPlugin } from '@mdxeditor/editor';
-import { forwardRef, useCallback, useMemo } from 'react';
+import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
 import { useProbedHostStyles } from '../../host-style-probe.js';
@@ -126,6 +126,16 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       discover: inFrame,
     });
     const { css: probedStyles, settled: probeSettled } = probe;
+    // Timing marks for scripted page-open runs: mounted with the loaded text, then first styled.
+    useEffect(() => {
+      performance.mark('cms:page-content-shown');
+    }, []);
+    const styledMarked = useRef(false);
+    useEffect(() => {
+      if (!probeSettled || styledMarked.current) return;
+      styledMarked.current = true;
+      performance.mark('cms:mdx-page-styled');
+    }, [probeSettled]);
     // The route's own CSS and wrappers: from the dev endpoints locally, from the
     // page the probe loaded in a frame.
     const routeStyles = inFrame ? probe.styles : fetchedStyles;

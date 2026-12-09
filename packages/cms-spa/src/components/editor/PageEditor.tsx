@@ -468,6 +468,10 @@ export function PageEditor({
   bindingRef.current = binding;
   // The binding's undo lets go of the replica's doc once this editor unmounts.
   React.useEffect(() => binding?.retain(), [binding]);
+  // Timing mark for scripted page-open runs: PageEditor mounts with the loaded page.
+  React.useEffect(() => {
+    performance.mark('cms:page-content-shown');
+  }, []);
   // Re-renders on a refusal (the status says so) and on a write that threw (the binding holds without one).
   useLiveStatus();
   const [, setWriteFailed] = useState(false);
