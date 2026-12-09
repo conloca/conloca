@@ -288,6 +288,7 @@
         }
       },
       "test-browser": {
+        "//": "The command names --maxWorkers=4, as maxWorkers in .storybook/vitest.config.ts does: with no count in the command, bounded-exec adds its own --maxWorkers of up to one per core less one, which overrides the config, and on a many-core CI runner the browser frames starve each other and time stories out. A count passed after -- still wins.",
         "executor": "@smoothbricks/nx-plugin:bounded-exec",
         "cache": true,
         "parallelism": false,
@@ -301,7 +302,7 @@
           "build-storybook"
         ],
         "options": {
-          "command": "smoo playwright ensure chromium && vitest run --config .storybook/vitest.config.ts",
+          "command": "smoo playwright ensure chromium && vitest run --maxWorkers=4 --config .storybook/vitest.config.ts",
           "cwd": "{projectRoot}",
           "timeoutMs": 300000,
           "killAfterMs": 10000
