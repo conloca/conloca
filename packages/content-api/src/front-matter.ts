@@ -9,8 +9,11 @@
  * names an Object.prototype member ('valueOf', 'toString', …) reads back the inherited member instead of a parse.
  */
 import yaml from 'js-yaml';
+import { BLOCK_RE } from './front-matter-head.js';
 import { ISO_TIMESTAMP_RE } from './mdx-frontmatter.js';
 import { type EntryLines, entryLines } from './yaml-lines.js';
+
+export { frontMatterHead } from './front-matter-head.js';
 
 const TIMESTAMP = 'tag:yaml.org,2002:timestamp';
 
@@ -67,18 +70,10 @@ export function frontMatterOver(base: string): typeof FRONT_MATTER {
   };
 }
 
-/** A file's leading front matter block: its line end, its YAML, then the blank lines that set the body apart. */
-const BLOCK_RE = /^---(\r?\n)([\s\S]*?)\r?\n---(?:\r?\n|$)((?:\r?\n)*)/;
-
 /** The YAML text of an MDX file's front matter, its lines ending as the file's do; empty when the file has none. */
 export function frontMatterText(file: string): string {
   const block = BLOCK_RE.exec(file);
   return block === null ? '' : `${block[2]}${block[1]}`;
-}
-
-/** An MDX file's front matter block as written, through the blank lines before its body; empty when it has none. */
-export function frontMatterHead(file: string): string {
-  return BLOCK_RE.exec(file)?.[0] ?? '';
 }
 
 /** The blank lines between an MDX file's front matter block and its body, as written; empty when it has none. */

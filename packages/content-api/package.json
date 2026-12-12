@@ -109,6 +109,11 @@
       "import": "./dist/content-file-id.js",
       "default": "./dist/content-file-id.js"
     },
+    "./front-matter-head": {
+      "types": "./dist/front-matter-head.d.ts",
+      "import": "./dist/front-matter-head.js",
+      "default": "./dist/front-matter-head.js"
+    },
     "./front-matter": {
       "types": "./dist/front-matter.d.ts",
       "import": "./dist/front-matter.js",

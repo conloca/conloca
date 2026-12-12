@@ -10,6 +10,13 @@
     "directory": "packages/cms-spa"
   },
   "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "./dist/ts/main.js",
+    "./dist/ts/dev-entry.js",
+    "./src/main.tsx",
+    "./src/dev-entry.tsx"
+  ],
   "main": "./dist/ts/index.js",
   "module": "./dist/ts/index.js",
   "types": "./dist/ts/index.d.ts",
