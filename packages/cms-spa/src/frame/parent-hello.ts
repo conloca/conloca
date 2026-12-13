@@ -72,6 +72,7 @@ export function awaitParentHello(
         protocol: EDITOR_HOST_PROTOCOL,
         repo: page.repo,
         siteId: page.siteId,
+        reinit: true,
       } satisfies Accepted);
       resolve(port);
     };

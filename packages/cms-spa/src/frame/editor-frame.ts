@@ -13,11 +13,14 @@ import type {
 import { EDITOR_CHROME_CHANGED_EVENT, openEditorChrome, requestEditorChrome } from '../editor-chrome.js';
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../editor-flush.js';
 import { invalidateEditorQueries } from '../editor-queries.js';
+import { dropHeldDataValues } from '../live/data-binding.js';
 import { createDocChannel, type FrameDocChannel } from '../live/doc-channel.js';
+import { dropHeldFragmentEdits } from '../live/held-fragment-edits.js';
 import type { AssetScope, MediaIssue } from '../media/types.js';
 import { applyTheme, resolveTheme, THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { setEditorReadOnly, setPageConversion, setPreviewCapability, type UIConfig } from '../ui-config.js';
 import { type FrameChannel, type FramePort, openFrameChannel, RpcError } from './channel.js';
+import { clearMediaCache } from './media-cache.js';
 import {
   EDITOR_FLUSH_METHOD,
   type FrameEventPayloads,
@@ -39,12 +42,23 @@ export interface EditorFrame {
   init: Init;
   /** The `UIConfig` part the page mounts with: content client, memory router, preview and media through the parent. */
   config: Partial<UIConfig>;
+  /** Receives the replacement port when the parent re-initializes this page. */
+  onReinit(listener: (port: MessagePort) => void): void;
+  /** Drops frame-wide held state and disconnects this session. */
+  close(): void;
   /** Tells the parent the editor is mounted. */
   ready(): void;
   /** Tells the parent this page is out of date and should be reloaded. */
   reportStale(): void;
   /** Tells the parent the page could not load; `message` is for logs, the parent shows its own text. */
   reportLoadFailed(stage: FrameEventPayloads['load.failed']['stage'], message: string): void;
+}
+
+/** Drops edits and cached media whose keys do not distinguish branches. */
+export function dropFrameHeldState(): void {
+  dropHeldDataValues();
+  dropHeldFragmentEdits();
+  clearMediaCache();
 }
 
 function isPreviewOpenResult(value: unknown): value is PreviewOpenResult {
@@ -349,13 +363,17 @@ export function connectEditorFrame(port: FramePort): Promise<EditorFrame> {
   // Executor form: the package's production lib predates Promise.withResolvers.
   return new Promise((resolve) => {
     let frame: EditorFrame | undefined;
+    let reinit: ((port: MessagePort) => void) | undefined;
     // Built with the parent's first init when it carries docs; until then doc events have no taker, as on an old page.
     let docChannel: FrameDocChannel | null = null;
     const channel = openFrameChannel(port, {
-      control(message) {
+      control(message, ports) {
+        if (message.kind === 'reinit' && ports.length === 1 && ports[0]) reinit?.(ports[0]);
         if (message.kind !== 'init' || frame) return;
         docChannel = message.docChannel ? createDocChannel(channel) : null;
-        frame = start(channel, message, routeListeners, docChannel);
+        frame = start(channel, message, routeListeners, docChannel, (listener) => {
+          reinit = listener;
+        });
         resolve(frame);
       },
       async call(method) {
@@ -381,6 +399,7 @@ function start(
   init: Init,
   routeListeners: Set<(path: string) => void>,
   docChannel: FrameDocChannel | null,
+  onReinit: EditorFrame['onReinit'],
 ): EditorFrame {
   const emit = <K extends keyof FrameEventPayloads>(name: K, payload: FrameEventPayloads[K]) =>
     channel.emit(name, payload);
@@ -389,27 +408,41 @@ function start(
   // Before the page renders, so its first paint is already in the parent's scheme.
   applyTheme(resolveTheme(init.theme));
   let dirty = false;
-  window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, () => {
-    const next = isOpenEditorDirty();
-    if (next === dirty) return;
-    dirty = next;
-    emit('editor.dirty', { dirty });
-  });
-  window.addEventListener('keydown', (event) => {
-    if (!isSaveCombo(event)) return;
-    event.preventDefault();
-    emit('shortcut.save', null);
-  });
-  installEditorFocusReporter(window, (editable) => emit('editor.focus', { editable }));
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  window.addEventListener(
+    EDITOR_DIRTY_CHANGED_EVENT,
+    () => {
+      const next = isOpenEditorDirty();
+      if (next === dirty) return;
+      dirty = next;
+      emit('editor.dirty', { dirty });
+    },
+    options,
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!isSaveCombo(event)) return;
+      event.preventDefault();
+      emit('shortcut.save', null);
+    },
+    options,
+  );
+  const stopFocus = installEditorFocusReporter(window, (editable) => emit('editor.focus', { editable }));
   if (init.hostChrome) {
     let sent = JSON.stringify(openEditorChrome());
-    window.addEventListener(EDITOR_CHROME_CHANGED_EVENT, () => {
-      const state = openEditorChrome();
-      const next = JSON.stringify(state);
-      if (next === sent) return;
-      sent = next;
-      emit('chrome.state', state);
-    });
+    window.addEventListener(
+      EDITOR_CHROME_CHANGED_EVENT,
+      () => {
+        const state = openEditorChrome();
+        const next = JSON.stringify(state);
+        if (next === sent) return;
+        sent = next;
+        emit('chrome.state', state);
+      },
+      options,
+    );
   }
 
   const config: Partial<UIConfig> = {
@@ -457,6 +490,14 @@ function start(
   return {
     init,
     config,
+    onReinit,
+    close() {
+      if (controller.signal.aborted) return;
+      dropFrameHeldState();
+      controller.abort();
+      stopFocus();
+      channel.close();
+    },
     ready: () => channel.post({ kind: 'ready' }),
     reportStale: () => emit('editor.stale', null),
     reportLoadFailed: (stage, message) => emit('load.failed', { stage, message }),

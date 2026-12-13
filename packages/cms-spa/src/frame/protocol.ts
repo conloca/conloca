@@ -41,6 +41,12 @@ export interface Accepted {
   protocol: number;
   repo: string | null;
   siteId: string;
+  reinit?: true;
+}
+
+/** The page listens for one hello per document. Re-init carries one new port on the accepted channel, never a second hello. */
+export interface Reinit {
+  kind: 'reinit';
 }
 
 export interface Nack {
@@ -90,7 +96,7 @@ export interface FrameEvent {
   payload: unknown;
 }
 
-export type ControlMessage = Accepted | Nack | Init | Ready;
+export type ControlMessage = Accepted | Nack | Init | Ready | Reinit;
 export type FrameMessage = ControlMessage | Call | Result | FrameEvent;
 
 /** Codes of the errors the channel itself raises. */
@@ -415,6 +421,8 @@ function readInitOptions(data: ControlMessageFields, init: Init): Init | undefin
 export function readControlMessage(data: unknown): ControlMessage | undefined {
   if (typeof data !== 'object' || data === null || !('kind' in data)) return undefined;
   switch (data.kind) {
+    case 'reinit':
+      return { kind: 'reinit' };
     case 'ready':
       return { kind: 'ready' };
     case 'init':
@@ -432,7 +440,9 @@ function readAccepted(data: ControlMessageFields): Accepted | undefined {
   if (!('protocol' in data) || typeof data.protocol !== 'number') return undefined;
   if (!('repo' in data) || !(data.repo === null || typeof data.repo === 'string')) return undefined;
   if (!('siteId' in data) || typeof data.siteId !== 'string') return undefined;
-  return { kind: 'accepted', protocol: data.protocol, repo: data.repo, siteId: data.siteId };
+  const accepted: Accepted = { kind: 'accepted', protocol: data.protocol, repo: data.repo, siteId: data.siteId };
+  if ('reinit' in data && data.reinit === true) accepted.reinit = true;
+  return accepted;
 }
 
 function readNack(data: ControlMessageFields): Nack | undefined {

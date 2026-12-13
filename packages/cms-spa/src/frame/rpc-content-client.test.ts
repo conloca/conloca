@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { ContentAPIClient } from '@conloca/content-api-client';
+import { fakePortPair } from '../../test/fake-ports.js';
 import { configureUI } from '../ui-config.js';
 import { CONTENT_METHOD_CLASSIFICATION, ContentWriteRefusedError, guardContentWrites } from '../write-access.js';
-import { RpcError } from './channel.js';
+import { openFrameChannel, RpcError } from './channel.js';
 import { clearMediaCache, mediaObjectUrl } from './media-cache.js';
 import { RpcContentClient } from './rpc-content-client.js';
 
@@ -67,6 +68,35 @@ describe('the content client inside an editor frame', () => {
       expect(guardContentWrites(client).createContent(input)).rejects.toBeInstanceOf(ContentWriteRefusedError),
     );
     expect(calls).toEqual([]);
+  });
+
+  test('an upload still reading bytes when its session closes never reaches the successor', async () => {
+    const [oldPort] = fakePortPair();
+    const old = openFrameChannel(oldPort, {});
+    const form = new FormData();
+    form.append('file', new File(['old'], 'old.png'));
+    const file = form.get('file');
+    if (!(file instanceof File)) throw new Error('expected an upload file');
+    const bytes = Promise.withResolvers<ArrayBuffer>();
+    const read = spyOn(file, 'arrayBuffer').mockReturnValue(bytes.promise);
+    const upload = new RpcContentClient(old).uploadAsset(form);
+    expect(read).toHaveBeenCalled();
+    old.close();
+
+    const [port, parentPort] = fakePortPair();
+    const successor = openFrameChannel(port, {});
+    const received: string[] = [];
+    const parent = openFrameChannel(parentPort, { call: async (method) => received.push(method) });
+    try {
+      bytes.resolve(new ArrayBuffer(3));
+      await expect(upload).rejects.toThrow('channel closed');
+      await successor.call('getContent');
+      expect(received).toEqual(['getContent']);
+      expect(oldPort.sent).toEqual([]);
+    } finally {
+      successor.close();
+      parent.close();
+    }
   });
 
   test('an upload crosses as name/value pairs with an in-memory copy of each File', async () => {

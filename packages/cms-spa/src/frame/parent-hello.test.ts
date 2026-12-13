@@ -70,7 +70,7 @@ describe('the editor page accepting its parent', () => {
     const { replies, port } = sendHello(win);
     expect(await accepted).toBe(port);
     await settle();
-    expect(replies).toEqual([{ kind: 'accepted', protocol: 1, repo: 'acme/site', siteId: 'default' }]);
+    expect(replies).toEqual([{ kind: 'accepted', protocol: 1, repo: 'acme/site', siteId: 'default', reinit: true }]);
   });
 
   test('only the first good hello is accepted', async () => {

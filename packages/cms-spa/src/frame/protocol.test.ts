@@ -34,6 +34,14 @@ const BASE_INIT: Init = {
   mediaEnabled: false,
 };
 
+test('reads a reinit and an accepted that declares re-init support', () => {
+  const accepted = { kind: 'accepted', protocol: 1, repo: 'a/b', siteId: 'web' } as const;
+  expect(readControlMessage({ kind: 'reinit' })).toEqual({ kind: 'reinit' });
+  expect(readControlMessage({ ...accepted, reinit: true })).toEqual({ ...accepted, reinit: true });
+  expect(readControlMessage({ ...accepted, reinit: 'yes' })).toEqual(accepted);
+  expect(readControlMessage(accepted)).toEqual(accepted);
+});
+
 describe('the doc channel', () => {
   test('reads an init with docChannel and still reads one without it', () => {
     expect(readControlMessage({ ...BASE_INIT, docChannel: true })).toMatchObject({ kind: 'init', docChannel: true });

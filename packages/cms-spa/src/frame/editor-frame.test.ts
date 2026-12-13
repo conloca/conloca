@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test';
 import { QueryClient } from '@tanstack/react-query';
+import { createFakeDocChannel } from '../../test/fake-doc-channel.js';
 import { type FakePort, fakePortPair } from '../../test/fake-ports.js';
 import type { PageConflict } from '../draft-tools.js';
 import { type EditorChromeRequest, onEditorChromeRequest, reportEditorChrome, reportNoPage } from '../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../editor-flush.js';
+import { createDataBinding, hasHeldDataValues } from '../live/data-binding.js';
+import { heldFragmentEdit, setHeldFragmentEdit } from '../live/held-fragment-edits.js';
 import type { LiveStatus } from '../live/messages.js';
 import type { MediaIssue } from '../media/types.js';
 import { THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { configureUI, getUIConfig } from '../ui-config.js';
 import { type FrameChannel, openFrameChannel, RpcError } from './channel.js';
 import { connectEditorFrame } from './editor-frame.js';
+import { clearMediaCache, loadedMedia, mediaLoadState } from './media-cache.js';
 import type { ChromeState, ControlMessage, Init, PreviewOpenResult, SiteOpenResult } from './protocol.js';
 import { RpcContentClient } from './rpc-content-client.js';
 
@@ -88,6 +92,90 @@ async function connected(init: Init = INIT) {
 }
 
 describe('connecting the editor to its parent frame', () => {
+  test('only a reinit with exactly one port reaches the listener', async () => {
+    const frame = await connected();
+    const { port1, port2 } = new MessageChannel();
+    const seen: MessagePort[] = [];
+    frame.onReinit((port) => seen.push(port));
+    try {
+      for (const ports of [[], [port1, port2], [port1]]) {
+        page.dispatchEvent(new MessageEvent('message', { data: { kind: 'reinit' }, ports }));
+      }
+      expect(seen).toEqual([port1]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  });
+
+  test('close drops held edits and media without erasing the next session on a repeated close', async () => {
+    const frame = await connected();
+    const { channel } = createFakeDocChannel({ data: { price: 1 } });
+    configureUI({ docChannel: channel, loadMedia: async () => new Blob(['png']) });
+    try {
+      const live = await channel.open({ kind: 'data', id: 'e', locale: 'en' });
+      createDataBinding(live, () => 'Invalid price', 'e').change({ price: 'invalid' });
+      setHeldFragmentEdit('e', 'k', 'n', 'old');
+      expect(hasHeldDataValues()).toBe(true);
+      expect(await loadedMedia('serve', 'a.png')).toBeDefined();
+      frame.close();
+      expect(hasHeldDataValues()).toBe(false);
+      expect(heldFragmentEdit('e')).toBeUndefined();
+      expect(mediaLoadState('serve', 'a.png')).toEqual({ status: 'loading' });
+      setHeldFragmentEdit('e', 'k', 'n', 'new');
+      frame.close();
+      expect(heldFragmentEdit('e')).toBe('new');
+    } finally {
+      setHeldFragmentEdit('e', 'k', null, null);
+      clearMediaCache();
+      configureUI({ docChannel: undefined, loadMedia: undefined });
+    }
+  });
+
+  test('close releases the save shortcut, dirty listener and parent calls', async () => {
+    const frame = await connected();
+    frame.close();
+    const unregister = registerEditorFlushHandler(async () => ({ ok: true }), { isDirty: () => true });
+    try {
+      notifyEditorDirtyChanged();
+      const key = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true });
+      window.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      page.peer?.postMessage({ kind: 'call', id: 1, method: 'editor.flush', args: [] });
+      await delivered();
+      expect(page.sent).toEqual([]);
+      expect(page.closed).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
+
+  test('the closed page sends nothing to the replacement port before init', async () => {
+    const frame = await connected();
+    const { port1, port2 } = new MessageChannel();
+    const received: unknown[] = [];
+    const barrier = Promise.withResolvers<void>();
+    port1.addEventListener('message', ({ data }) => {
+      if (data === 'barrier') barrier.resolve();
+      else received.push(data);
+    });
+    port1.start();
+    frame.onReinit((port) => {
+      frame.close();
+      void connectEditorFrame(port);
+    });
+    try {
+      page.dispatchEvent(new MessageEvent('message', { data: { kind: 'reinit' }, ports: [port2] }));
+      frame.ready();
+      port2.postMessage('barrier');
+      await barrier.promise;
+      expect(received).toEqual([]);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  });
+
   test('waits for init, then offers the config the page mounts with', async () => {
     const { config, init } = await connected();
 

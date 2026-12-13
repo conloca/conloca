@@ -47,7 +47,7 @@ export {
 // Refreshes the editor's caches after a host Save, here or in a framed editor page
 export { invalidateEditorQueries, registerEditorQueriesForwarder, type StaleEditorQueries } from './editor-queries.js';
 // The editor page's side of a parent frame
-export { connectEditorFrame, type EditorFrame } from './frame/editor-frame.js';
+export { connectEditorFrame, dropFrameHeldState, type EditorFrame } from './frame/editor-frame.js';
 export { awaitParentHello } from './frame/parent-hello.js';
 // Export types from hooks (AssetEntry, etc.)
 export type { AssetEntry, AssetUsage, FolderListing, FolderTreeNode } from './hooks/index.js';

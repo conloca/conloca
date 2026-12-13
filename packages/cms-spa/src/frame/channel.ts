@@ -147,7 +147,7 @@ export interface FrameChannelHandlers {
   /** Answers a call from the other side; without it every call answers `method_not_allowed`. */
   call?(method: string, args: unknown[]): Promise<unknown>;
   event?(name: string, payload: unknown): void;
-  control?(message: ControlMessage): void;
+  control?(message: ControlMessage, ports: readonly MessagePort[]): void;
   /** Receives every message whose shape the channel does not recognise. */
   malformed?(data: unknown): void;
   /** Receives the error of an `emit` or `post` the port could not send; without it the error goes to `console.error`. */
@@ -157,14 +157,15 @@ export interface FrameChannelHandlers {
 export interface FrameChannel {
   call(method: string, args?: unknown[]): Promise<unknown>;
   emit(name: string, payload?: unknown): void;
-  post(message: ControlMessage): void;
-  /** Stops listening and closes the port; every call still waiting for a result rejects with `Error('channel closed')`. */
+  post(message: ControlMessage, transfer?: MessagePort[]): void;
+  /** Closes the port; pending and future calls reject with `Error('channel closed')`. */
   close(): void;
 }
 
 /** Carries calls, results, events and control messages over one port between the editor frame and its parent. */
 export function openFrameChannel(port: FramePort, handlers: FrameChannelHandlers): FrameChannel {
   let nextId = 1;
+  let closed = false;
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
   async function answer(id: number, method: string, args: unknown[]): Promise<void> {
@@ -186,7 +187,7 @@ export function openFrameChannel(port: FramePort, handlers: FrameChannelHandlers
   }
 
   /** Handles `data` and returns whether it was a message the channel knows. */
-  function receive(data: unknown): boolean {
+  function receive(data: unknown, ports: readonly MessagePort[]): boolean {
     if (!isPlainObject(data) || !('kind' in data)) return false;
     const { kind } = data;
     const id = 'id' in data ? data.id : undefined;
@@ -210,21 +211,22 @@ export function openFrameChannel(port: FramePort, handlers: FrameChannelHandlers
       return true;
     }
     const control = readControlMessage(data);
-    if (control) handlers.control?.(control);
+    if (control) handlers.control?.(control, ports);
     return control !== undefined;
   }
 
   const listener = (event: MessageEvent) => {
     const { data } = event;
-    if (!receive(data)) handlers.malformed?.(data);
+    if (!receive(data, event.ports)) handlers.malformed?.(data);
   };
   port.addEventListener('message', listener);
   port.start();
 
   /** Sends a message nobody waits on, so a failure goes to `sendFailed` instead of the code that happened to send. */
-  function send(message: FrameEvent | ControlMessage): void {
+  function send(message: FrameEvent | ControlMessage, transfer?: MessagePort[]): void {
     try {
-      port.postMessage(message);
+      if (transfer) port.postMessage(message, transfer);
+      else port.postMessage(message);
     } catch (error) {
       if (handlers.sendFailed) handlers.sendFailed(error);
       else console.error('[conloca] frame message could not be sent', error);
@@ -233,6 +235,7 @@ export function openFrameChannel(port: FramePort, handlers: FrameChannelHandlers
 
   return {
     call(method, args = []) {
+      if (closed) return Promise.reject(new Error('channel closed'));
       const id = nextId++;
       const promise = new Promise<unknown>((resolve, reject) => pending.set(id, { resolve, reject }));
       try {
@@ -246,15 +249,14 @@ export function openFrameChannel(port: FramePort, handlers: FrameChannelHandlers
     emit(name, payload) {
       send({ kind: 'event', name, payload } satisfies FrameEvent);
     },
-    post(message) {
-      send(message);
-    },
+    post: send,
     close() {
+      if (closed) return;
+      closed = true;
       port.removeEventListener('message', listener);
       port.close();
-      const waiting = [...pending.values()];
+      for (const entry of pending.values()) entry.reject(new Error('channel closed'));
       pending.clear();
-      for (const entry of waiting) entry.reject(new Error('channel closed'));
     },
   };
 }

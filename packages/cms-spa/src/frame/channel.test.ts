@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { APIClientError, ErrorCodes, StaleWriteError } from '@conloca/content-api-client';
 import { FakePort, fakePortPair } from '../../test/fake-ports.js';
 import { ContentWriteRefusedError } from '../write-access.js';
@@ -36,6 +36,35 @@ function roundTrip(error: unknown): Error {
 }
 
 describe('a frame channel between two ports', () => {
+  test('a posted control message carries its ports to the other side', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const next = new MessageChannel();
+    const left = openFrameChannel(port1, {});
+    const received: [string, number][] = [];
+    const ready = Promise.withResolvers<void>();
+    const right = openFrameChannel(port2, {
+      control(message, ports) {
+        received.push([message.kind, ports.length]);
+        for (const port of ports) port.close();
+        if (message.kind === 'ready') ready.resolve();
+      },
+    });
+    try {
+      left.post({ kind: 'reinit' }, [next.port1]);
+      left.post({ kind: 'ready' });
+      await ready.promise;
+      expect(received).toEqual([
+        ['reinit', 1],
+        ['ready', 0],
+      ]);
+    } finally {
+      left.close();
+      right.close();
+      next.port1.close();
+      next.port2.close();
+    }
+  });
+
   test('a call reaches the other side and its value comes back', async () => {
     const [a, b] = fakePortPair();
     const page = openFrameChannel(a, {});
@@ -76,7 +105,7 @@ describe('a frame channel between two ports', () => {
     expect(event).toHaveBeenCalledTimes(1);
     expect(event).toHaveBeenCalledWith('editor.dirty', { dirty: true });
     expect(control).toHaveBeenCalledTimes(1);
-    expect(control).toHaveBeenCalledWith({ kind: 'ready' });
+    expect(control).toHaveBeenCalledWith({ kind: 'ready' }, []);
 
     a.dispatchEvent(new MessageEvent('message', { data: { kind: 'surprise' } }));
     a.dispatchEvent(new MessageEvent('message', { data: 'x' }));
@@ -97,6 +126,16 @@ describe('a frame channel between two ports', () => {
     a.dispatchEvent(new MessageEvent('message', { data: { kind: 'result', id: 99, ok: true, value: 1 } }));
     await settle();
     expect(malformed).not.toHaveBeenCalled();
+  });
+
+  test('a call after close rejects without posting to the retired port', async () => {
+    const [port] = fakePortPair();
+    const page = openFrameChannel(port, {});
+    page.close();
+    const post = spyOn(port, 'postMessage');
+    const call = page.call('getContent');
+    expect(post).not.toHaveBeenCalled();
+    await expect(call).rejects.toThrow('channel closed');
   });
 
   test('close rejects pending calls and stops delivery', async () => {
