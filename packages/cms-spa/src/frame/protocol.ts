@@ -10,6 +10,7 @@ import type { DocOpenResult, LiveMessage, LiveStatus, PresencePeer } from '../li
 import type { ThemePreference } from '../theme.js';
 import type { SaveState } from '../types.js';
 import type { EditorWriteRefusal, PreviewCapability } from '../ui-config.js';
+import type { HELLO_TYPE } from './parent-hello.js';
 
 export {
   EDITOR_HOST_PROTOCOL,
@@ -26,7 +27,7 @@ export interface ProtocolRange {
   max: number;
 }
 
-export const HELLO_TYPE = 'conloca:hello';
+export { acceptsParentOrigin, HELLO_TYPE } from './parent-hello.js';
 
 /** The parent's window message; it carries exactly one port. */
 export interface Hello {
@@ -332,7 +333,6 @@ export const FRAME_METHOD_MAX_ARGS = {
 } as const satisfies Readonly<Record<FrameMethod, number>>;
 
 const FRAME_PATH_RE = /^\/[A-Za-z0-9/_.:%-]{0,512}(\?[A-Za-z0-9_.:%=&-]{0,512})?$/;
-const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** Whether `path` is an editor route (`pathname + search`) the page may report or the parent may send. */
 export function isFramePath(path: string): boolean {
@@ -442,24 +442,3 @@ function readNack(data: ControlMessageFields): Nack | undefined {
 }
 
 /* oxlint-enable anti-slop/no-unknown-parameters */
-
-/**
- * Whether the page accepts a hello from `origin`: `https://<label>.<root>` without a port, `<label>` one DNS label
- * that is not reserved. Under a `.localhost` root, `http:` and any port are allowed too.
- */
-export function acceptsParentOrigin(origin: string, root: string, isReserved: (label: string) => boolean): boolean {
-  let url: URL;
-  try {
-    url = new URL(origin);
-  } catch {
-    return false;
-  }
-  const local = root.endsWith('.localhost');
-  if (url.origin !== origin) return false;
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) return false;
-  if (url.port !== '' && !local) return false;
-  const suffix = `.${root}`;
-  if (!url.hostname.endsWith(suffix)) return false;
-  const label = url.hostname.slice(0, -suffix.length);
-  return DNS_LABEL_RE.test(label) && !isReserved(label);
-}

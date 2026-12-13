@@ -110,12 +110,12 @@ it('handles a chunk rejected after an abandoned render and shows the error on th
   cleanup();
 
   const failure = new Error('Media download failed');
-  const unhandled = mock((_reason: unknown) => {});
+  const unhandled = mock(() => {});
   process.on('unhandledRejection', unhandled);
   try {
     chunk.reject(failure);
     await nextTurn();
-    expect(unhandled.mock.calls.map(([reason]) => reason)).not.toContain(failure);
+    expect(unhandled).not.toHaveBeenCalled();
   } finally {
     process.off('unhandledRejection', unhandled);
   }

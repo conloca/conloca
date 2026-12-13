@@ -1,11 +1,29 @@
-import {
-  type Accepted,
-  EDITOR_HOST_PROTOCOL,
-  type EditorHostPageData,
-  HELLO_TYPE,
-  type Hello,
-  type Nack,
-} from './protocol.js';
+import { EDITOR_HOST_PROTOCOL, type EditorHostPageData } from '@conloca/content-api/editor-host';
+import type { Accepted, Hello, Nack } from './protocol.js';
+
+export const HELLO_TYPE = 'conloca:hello';
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Whether the page accepts a hello from `origin`: `https://<label>.<root>` without a port, `<label>` one DNS label
+ * that is not reserved. Under a `.localhost` root, `http:` and any port are allowed too.
+ */
+export function acceptsParentOrigin(origin: string, root: string, isReserved: (label: string) => boolean): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  const local = root.endsWith('.localhost');
+  if (url.origin !== origin) return false;
+  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) return false;
+  if (url.port !== '' && !local) return false;
+  const suffix = `.${root}`;
+  if (!url.hostname.endsWith(suffix)) return false;
+  const label = url.hostname.slice(0, -suffix.length);
+  return DNS_LABEL_RE.test(label) && !isReserved(label);
+}
 
 export type HelloWindow = Pick<Window, 'parent' | 'top' | 'addEventListener' | 'removeEventListener'>;
 

@@ -65,6 +65,7 @@ const NODE_ENTRIES = {
     './page-setting-attributes',
     './theme',
     './frame-protocol',
+    './frame-hello',
     './frame-channel',
   ],
   cli: [],

@@ -92,6 +92,11 @@
       "import": "./dist/ts/frame/protocol.js",
       "default": "./dist/ts/frame/protocol.js"
     },
+    "./frame-hello": {
+      "types": "./dist/ts/frame/parent-hello.d.ts",
+      "import": "./dist/ts/frame/parent-hello.js",
+      "default": "./dist/ts/frame/parent-hello.js"
+    },
     "./frame-channel": {
       "types": "./dist/ts/frame/channel.d.ts",
       "import": "./dist/ts/frame/channel.js",
