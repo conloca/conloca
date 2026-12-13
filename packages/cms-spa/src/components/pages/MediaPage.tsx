@@ -67,6 +67,24 @@ export function MediaPageContent({ currentFolder, setCurrentFolder, folderListin
   const listing = folderListing.data;
   const selectedAsset = listing?.assets.find((asset) => assetPath(asset.folder, asset.filename) === detailPath);
 
+  // Reconcile against the full folder, not the filtered grid, before a bulk action can use the new listing.
+  const assets = listing?.assets;
+  const [previousAssets, setPreviousAssets] = useState(assets);
+  if (assets !== previousAssets) {
+    setPreviousAssets(assets);
+    if (assets && selectedAssets.size) {
+      const remaining = new Set<string>();
+      for (const { filename } of assets) {
+        if (selectedAssets.has(filename)) remaining.add(filename);
+      }
+      if (remaining.size !== selectedAssets.size) setSelectedAssets(remaining);
+      if (!remaining.size) {
+        setShowMoveDialog(false);
+        setShowDeleteConfirm(false);
+      }
+    }
+  }
+
   // A picture gone from the listing closes its details for good, so a new picture that takes its
   // name does not open them by itself
   useEffect(() => {
@@ -139,11 +157,7 @@ export function MediaPageContent({ currentFolder, setCurrentFolder, folderListin
     if (!result.success) {
       if (result.moved) {
         // The assets that did move have left this folder; keep the rest selected for a retry.
-        const { data } = await folderListing.refetch();
-        if (data) {
-          const remaining = new Set(data.assets.map((asset) => asset.filename));
-          setSelectedAssets((prev) => new Set([...prev].filter((filename) => remaining.has(filename))));
-        }
+        await folderListing.refetch();
       }
       const partly = result.moved
         ? `Moved ${result.moved} of ${filenames.length} assets; the rest could not be moved.`

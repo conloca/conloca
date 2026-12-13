@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 
-/** The editor caches a host Save can change: stored docs and page lists, or image scopes and issues. */
+/** Groups of editor queries that a host can ask the editor to refresh. */
 export type StaleEditorQueries = 'content' | 'media';
 
 type StaleForwarder = (stale: StaleEditorQueries) => void;
@@ -39,6 +39,8 @@ export function invalidateEditorQueries(stale: StaleEditorQueries): void {
   const client = window.__QUERY_CLIENT__;
   if (!client) return;
   if (stale === 'media') {
+    void client.invalidateQueries({ queryKey: ['asset-folders'] });
+    void client.invalidateQueries({ queryKey: ['folder-tree'] });
     void client.invalidateQueries({ queryKey: ['asset-scope'] });
     void client.invalidateQueries({ queryKey: ['media-issue'] });
     return;

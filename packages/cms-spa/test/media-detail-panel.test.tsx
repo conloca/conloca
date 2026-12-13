@@ -1,14 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { ImagePicker } from '../src/components/media/ImagePicker.js';
 import { MediaPage } from '../src/components/pages/MediaPage.js';
+import { invalidateEditorQueries } from '../src/editor-queries.js';
+import { configureUI, getUIConfig } from '../src/ui-config.js';
 
 /**
  * The details panel the media library opens for a clicked picture. It edits what is saved for that
@@ -103,6 +106,68 @@ describe('the details panel of the media library', () => {
     page.unmount();
     render(<ImagePicker isOpen onSelect={() => {}} onClose={() => {}} />, { wrapper });
     expect((await screen.findByRole('button', { name: 'beach.png' })).hasAttribute('aria-pressed')).toBe(false);
+  });
+
+  test('refreshing media queries removes missing files and folders from the mounted media page', async () => {
+    await mkdir(join(assetsPath, 'discarded'));
+    const previous = getUIConfig();
+    configureUI({
+      contentClient: client,
+      memoryRouter: { initialPath: '/media', onNavigate() {}, subscribe: () => () => {} },
+    });
+    const page = render(<CmsSpaApp />);
+    try {
+      await screen.findByTitle('beach.png');
+      await screen.findByLabelText('Folder: discarded');
+      await Promise.all([rm(join(assetsPath, 'beach.png')), rm(join(assetsPath, 'discarded'), { recursive: true })]);
+      act(() => invalidateEditorQueries('media'));
+      await waitFor(() => {
+        expect(screen.queryByTitle('beach.png')).toBeNull();
+        expect(screen.queryByLabelText('Folder: discarded')).toBeNull();
+      });
+    } finally {
+      page.unmount();
+      configureUI(previous);
+    }
+  });
+
+  test.each(['Move', 'Delete', 'none'] as const)('folder refresh prunes the bulk selection: %s', async (operation) => {
+    await writeFile(join(assetsPath, 'draft.png'), new Uint8Array([0x89, 0x50]));
+    await mkdir(join(assetsPath, 'archive'));
+    queryClient = new QueryClient();
+    render(<MediaPage />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(await screen.findByTitle('draft.png'));
+    if (operation !== 'none') fireEvent.click(screen.getByTitle('beach.png'));
+    fireEvent.click(screen.getByRole('button', { name: operation === 'Move' ? 'Move' : 'Delete' }));
+    const dialog = within(await screen.findByRole('dialog'));
+
+    await rm(join(assetsPath, 'draft.png'));
+    await refreshListings();
+    if (operation === 'none') {
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.queryByText('1 selected')).toBeNull();
+      return;
+    }
+    await screen.findByText('1 selected');
+    if (operation === 'Move') {
+      const move = spyOn(client, 'moveAssets');
+      fireEvent.click(dialog.getByText('archive'));
+      const confirm = dialog.getByRole('button', { name: 'Move' });
+      await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(confirm);
+      await waitFor(() => expect(move).toHaveBeenCalledWith(['beach.png'], '/', '/archive'));
+    } else {
+      const remove = spyOn(client, 'deleteAsset');
+      const confirm = dialog.getByRole('button', { name: 'Confirm Delete' });
+      await waitFor(() => expect(confirm.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(confirm);
+      await screen.findByText(/1 deleted/);
+      expect(remove.mock.calls).toEqual([['beach.png']]);
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   test('saves alt text changed back to what it was', async () => {
