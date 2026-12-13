@@ -69,6 +69,11 @@
       "import": "./dist/render.js",
       "default": "./dist/render.js"
     },
+    "./vocabulary": {
+      "types": "./dist/vocabulary.d.ts",
+      "import": "./dist/vocabulary.js",
+      "default": "./dist/vocabulary.js"
+    },
     "./style.css": "./src/editor-styles.css"
   },
   "files": [

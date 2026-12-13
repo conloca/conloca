@@ -1,6 +1,7 @@
 import type { MDXHeading } from '@conloca/content-api';
-import GithubSlugger, { slug } from 'github-slugger';
+import GithubSlugger from 'github-slugger';
 import { componentPropValue } from './component-props.js';
+import { idFor } from './outline-id.js';
 import type { FragmentOutlineProps } from './vocabulary.js';
 
 /**
@@ -105,27 +106,6 @@ function setIdOf(heading: HeadingNode, id: string): void {
   const attributes = Array.isArray(heading.node.attributes) ? heading.node.attributes : [];
   attributes.push({ type: 'mdxJsxAttribute', name: 'id', value: id });
   heading.node.attributes = attributes;
-}
-
-/**
- * GitHub's heading-id rules, the ones Astro gives Markdown headings too, so a
- * heading in any script keeps a readable id that does not depend on its
- * position. `section` stands in for a heading that slugs to nothing ('!!!'),
- * because an empty id renders a contents link as a bare `#`; it goes through
- * the slugger like any other text, so a second one becomes `section-1`, not
- * `-1`. Author ids live in their own set because the slugger can only record
- * the slug of a value, never reserve an exact id.
- */
-function idFor(text: string, slugger: GithubSlugger, reserved: ReadonlySet<string>): string {
-  const base = slug(text) || 'section';
-  let id = slugger.slug(base);
-  while (reserved.has(id)) id = slugger.slug(base);
-  return id;
-}
-
-/** An anchor id for an outline entry's text, slugged the way headings are, that is none of the `taken` ids. */
-export function outlineIdFor(text: string, taken: Iterable<string>): string {
-  return idFor(text, new GithubSlugger(), new Set(taken));
 }
 
 /**

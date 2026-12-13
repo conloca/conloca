@@ -59,6 +59,7 @@ import { notifyEditorDirtyChanged } from '../editor-flush.js';
 import { commitDrafts, getSelectedBlock, markLiveEditing, setSelectedBlock } from '../selected-block.js';
 import { getMdastAtPath, slotIdToPath } from '../utils/mdast-tree.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
+import { heldFixes, heldKeyLists } from './held-work.js';
 import {
   anchorCaret,
   applyMarkdownEdit,
@@ -98,16 +99,6 @@ function typedText(keys: string[]) {
     else typed = typed.slice(0, -1);
   }
   return { typed, erased };
-}
-
-// The keys each bound editor holds for a body on its way back; they exist nowhere else.
-const heldKeyLists = new Set<string[]>();
-// Per bound editor: whether it holds a stale Source fix to copy, which exists nowhere else.
-const heldFixes = new Set<() => boolean>();
-
-/** Some editor holds typed keys for a body not back yet, or a stale Source fix to copy; a leave guard counts them. */
-export function hasHeldWork(): boolean {
-  return [...heldKeyLists].some((keys) => keys.length > 0) || [...heldFixes].some((holds) => holds());
 }
 
 /** The side panel's selection key once its component is gone: no block's, so no block republishes or clears it. */

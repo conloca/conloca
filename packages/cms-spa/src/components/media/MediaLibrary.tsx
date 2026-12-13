@@ -1,4 +1,6 @@
+import type { FolderListing } from '@conloca/content-api-client';
 import { Alert01Icon } from '@conloca/ui';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { type AssetEntry, useAssetFolders } from '../../hooks/index.js';
 import { Button, Skeleton, SkeletonGroup } from '../ui/index.js';
@@ -35,7 +37,13 @@ interface MediaLibraryProps {
   sort?: SortOption;
 }
 
-export function MediaLibrary({
+export function MediaLibrary(props: MediaLibraryProps) {
+  const listing = useAssetFolders(props.folder ?? '/');
+  return <MediaGrid {...props} listing={listing} />;
+}
+
+export function MediaGrid({
+  listing: { data, isLoading, error, isPaused, refetch },
   folder: initialFolder = '/',
   showToolbar = true,
   mode = 'page',
@@ -47,7 +55,7 @@ export function MediaLibrary({
   search: externalSearch,
   fileType: externalFileType,
   sort: externalSort,
-}: MediaLibraryProps) {
+}: MediaLibraryProps & { listing: UseQueryResult<FolderListing> }) {
   // Internal toolbar state (used when showToolbar=true and no external values)
   const [internalSearch, setInternalSearch] = useState('');
   const [internalFileType, setInternalFileType] = useState<FileTypeFilter>('all');
@@ -58,8 +66,6 @@ export function MediaLibrary({
   const fileType = externalFileType ?? internalFileType;
   const sort = externalSort ?? internalSort;
 
-  // Queries
-  const { data, isLoading, error, isPaused, refetch } = useAssetFolders(initialFolder);
   // Offline before the first answer the listing waits paused, neither loading nor failed: it is no empty folder. A
   // failed refresh keeps the media already shown.
   const failure = data ? null : (error?.message ?? (isPaused ? 'You are offline. Reconnect to load the media.' : null));

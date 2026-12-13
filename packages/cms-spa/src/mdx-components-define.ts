@@ -6,7 +6,8 @@
  * `mdx-components.ts`, which re-exports everything here for compatibility.
  * Mirrors the `page-schemas` / `page-schema-define` split.
  */
-import { type FragmentOutlineProps, type JsonValue, outlineIdFor } from '@conloca/mdx/render';
+import type { JsonValue } from '@conloca/mdx/render';
+import { type FragmentOutlineProps, outlineIdFor } from '@conloca/mdx/vocabulary';
 import type { JsxEditorProps } from '@mdxeditor/editor';
 import type { MdxJsxAttribute, MdxJsxFlowElement, MdxJsxTextElement } from 'mdast-util-mdx-jsx';
 import type { ComponentType } from 'react';

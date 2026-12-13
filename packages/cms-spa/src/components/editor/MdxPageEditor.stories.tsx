@@ -29,6 +29,7 @@ import { setSelectedBlock } from '../../selected-block.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { CMSLayout } from '../CMSLayout.js';
+import { CMSMDXEditor } from './CMSMDXEditor.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
 import { contrast } from './wcag-contrast.js';
@@ -210,39 +211,38 @@ export const ToolbarFollowsDarkTheme: Story = {
   },
 };
 
-/**
- * The block-type select's "Block type" placeholder reads at 4.5:1 or better on the toolbar. Measured in the same tick it
- * is found: once the editor takes a selection the select names the block instead.
- */
-async function blockTypeReadable(canvasElement: HTMLElement) {
-  const ratio = await waitFor(
-    () => {
-      const label = within(canvasElement).getByText('Block type', {
-        selector: '.mdxeditor-toolbar-wrap [data-placeholder] > span',
-      });
-      const toolbar = label.closest<HTMLElement>('.mdxeditor-toolbar-wrap');
-      if (!toolbar) throw new Error('The placeholder is not in the toolbar.');
-      return contrast(getComputedStyle(label).color, getComputedStyle(toolbar).backgroundColor);
-    },
-    { timeout: 10_000 },
-  );
-  await expect(ratio).toBeGreaterThanOrEqual(4.5);
-}
+/** Mount the page's editor without autofocus: selecting the first heading replaces the placeholder. */
+const blockTypeReadable = (theme: 'light' | 'dark'): Story => ({
+  beforeEach: installPage(theme),
+  render: function Render() {
+    const [client] = useState(() => new QueryClient());
+    return (
+      <QueryClientProvider client={client}>
+        <CMSMDXEditor
+          value="# Writing guidelines"
+          onChange={() => {}}
+          className={theme === 'dark' ? 'dark-theme' : undefined}
+        />
+      </QueryClientProvider>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const label = await within(canvasElement).findByText('Block type', {
+      selector: '.mdxeditor-toolbar-wrap [data-placeholder] > span',
+    });
+    const toolbar = label.closest<HTMLElement>('.mdxeditor-toolbar-wrap');
+    if (!toolbar) throw new Error('The placeholder is not in the toolbar.');
+    await expect(label).toBeVisible();
+    const ratio = contrast(getComputedStyle(label).color, getComputedStyle(toolbar).backgroundColor);
+    await expect(ratio).toBeGreaterThanOrEqual(4.5);
+  },
+});
 
 /** In the light theme the block-type placeholder is readable text, not the library's border grey. */
-export const BlockTypePlaceholderReadable: Story = {
-  play: async ({ canvasElement }) => {
-    await blockTypeReadable(canvasElement);
-  },
-};
+export const BlockTypePlaceholderReadable = blockTypeReadable('light');
 
 /** The same in the dark theme. */
-export const BlockTypePlaceholderReadableDark: Story = {
-  beforeEach: installPage('dark'),
-  play: async ({ canvasElement }) => {
-    await blockTypeReadable(canvasElement);
-  },
-};
+export const BlockTypePlaceholderReadableDark = blockTypeReadable('dark');
 
 async function compactEditorChrome(canvasElement: HTMLElement, maxHeight: number, expectedRows = 2) {
   const canvas = within(canvasElement);

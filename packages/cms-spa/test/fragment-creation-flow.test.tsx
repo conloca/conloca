@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
 import { ErrorCodes, getContentAPIClient, type LocalizedEntry, type UpdateResult } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import type { CMSMDXEditorProps } from '../src/components/editor/CMSMDXEditor.js';
 import { CreateFragmentDialog } from '../src/components/editor/CreateFragmentDialog.js';
+import { editorModules } from '../src/components/editor/editor-modules.js';
 import { FragmentEditor } from '../src/components/editor/FragmentEditor.js';
 import { PageEditor } from '../src/components/editor/PageEditor.js';
 import { ContentFragmentSelectorField } from '../src/components/fields/ContentFragmentSelectorField.js';
@@ -345,6 +346,11 @@ describe('MDXEditField', () => {
 });
 
 describe('FragmentEditor — from-page mode', () => {
+  beforeAll(async () => {
+    // These assertions cover the loaded editor, not the time it takes Bun to import it.
+    await editorModules.mdxEditor();
+  });
+
   test('renders shared-content banner with Back and Save when ?from=page', async () => {
     // Seed a fragment so FragmentEditor's load gate passes
     const created = await testApi.createContent({

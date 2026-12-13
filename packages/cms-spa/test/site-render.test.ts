@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { defineFragmentComponents, EMPTY_FRAGMENT_VOCABULARY, evaluateMDXToComponent } from '@conloca/mdx/render';
+import { defineFragmentComponents } from '@conloca/mdx/render';
 import { act, render } from '@testing-library/react';
 import { createElement, Fragment, forwardRef, memo, type ReactNode } from 'react';
 import { getSiteRender, setSiteRender, useSiteRender } from '../src/site-render.js';
@@ -53,14 +53,13 @@ describe('site render registry', () => {
     expect(Object.hasOwn(getSiteRender().frames, 'blog')).toBe(false);
   });
 
-  test('an evaluate that is not a function falls back to the editor renderer with one warning', () => {
+  test('an evaluate that is not a function falls back to the editor renderer with one warning', async () => {
     setSiteRender({ evaluate: 1 });
-    expect(getSiteRender()).toEqual({
-      evaluate: evaluateMDXToComponent,
-      vocabulary: EMPTY_FRAGMENT_VOCABULARY,
-      frames: {},
-      source: 'editor',
-    });
+    const fallback = getSiteRender();
+    expect(fallback.source).toBe('editor');
+    const { Component } = await fallback.evaluate('# My heading');
+    if (!Component) throw new Error('Fallback did not render the fragment');
+    expect(render(createElement(Component)).getByRole('heading').textContent).toBe('My heading');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]?.[0])).toContain('evaluate');
   });

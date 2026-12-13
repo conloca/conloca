@@ -14,8 +14,9 @@ export {
   fragmentPropSpec,
   mdxCarriesNoCode,
 } from './mdx/fragment-check.js';
-export { type FragmentOutlineComponent, outlineIdFor } from './mdx/heading-outline.js';
+export type { FragmentOutlineComponent } from './mdx/heading-outline.js';
 export { type JsonValue, staticDataValue } from './mdx/literal-attributes.js';
+export { outlineIdFor } from './mdx/outline-id.js';
 export {
   defineFragmentComponents,
   EMPTY_FRAGMENT_VOCABULARY,

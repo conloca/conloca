@@ -1,11 +1,6 @@
 import type { MDXHeading as FragmentHeading } from '@conloca/content-api';
-import {
-  EMPTY_FRAGMENT_VOCABULARY,
-  evaluateMDXToComponent,
-  type FragmentOutlineComponent,
-  type FragmentVocabulary,
-  isFragmentVocabulary,
-} from '@conloca/mdx/render';
+import type { FragmentOutlineComponent } from '@conloca/mdx/render';
+import { EMPTY_FRAGMENT_VOCABULARY, type FragmentVocabulary, isFragmentVocabulary } from '@conloca/mdx/vocabulary';
 import { type ComponentType, type ReactNode, useEffect, useState } from 'react';
 
 /**
@@ -52,7 +47,8 @@ declare global {
 }
 
 const FALLBACK: SiteRender = {
-  evaluate: evaluateMDXToComponent,
+  // A site with its own evaluator never needs the fallback parser.
+  evaluate: async (mdx, vocabulary) => (await import('@conloca/mdx/render')).evaluateMDXToComponent(mdx, vocabulary),
   vocabulary: EMPTY_FRAGMENT_VOCABULARY,
   frames: {},
   source: 'editor',
@@ -100,7 +96,7 @@ export function setSiteRender(input: { evaluate?: unknown; vocabulary?: unknown;
     console.warn('[conloca] editorFrames is not an object; using no frames');
   }
   const render: SiteRender = {
-    evaluate: siteEvaluate ?? evaluateMDXToComponent,
+    evaluate: siteEvaluate ?? FALLBACK.evaluate,
     vocabulary,
     frames,
     source: siteEvaluate ? 'site' : 'editor',

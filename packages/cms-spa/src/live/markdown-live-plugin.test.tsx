@@ -43,7 +43,8 @@ import { softBreakPlugin } from '../components/editor/soft-break-plugin.js';
 import { type MdxComponentProp, setMdxComponents } from '../mdx-components.js';
 import { isLiveEditing, setSelectedBlock } from '../selected-block.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
-import { hasHeldWork, markdownLivePlugin } from './markdown-live-plugin.js';
+import { hasHeldWork } from './held-work.js';
+import { markdownLivePlugin } from './markdown-live-plugin.js';
 
 const REMOTE = Symbol('remote');
 const BODY = '<Callout>\n\nHello\n\n</Callout>\n\nOther\n';

@@ -39,11 +39,11 @@ import {
   readPageOpenHint,
   usePageSkeletonHolds,
 } from './EditorBodySkeleton.js';
+import { editorModules, useEditorModule } from './editor-modules.js';
 import { FragmentContentWrapper, FragmentFieldWrapper } from './FragmentWrappers.js';
 import { preventLinkNavigation } from './InlinePreviewFrame.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
-import { PageEditor } from './PageEditor.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
 
 interface PageEditorWrapperProps {
@@ -614,6 +614,7 @@ function PuckPageEditorInner({
   const [searchParams] = useSearchParams();
   const updateContent = useUpdateLocalized();
 
+  const pageEditor = useEditorModule(editorModules.pageEditor());
   // Load page content for the active locale.
   const contentQuery = useLocalizedContent(id || '', currentLocale);
   const { data: content } = contentQuery;
@@ -738,7 +739,7 @@ function PuckPageEditorInner({
   if (liveDoc.state === 'failed') {
     return <PageLoadFailure message={liveDoc.message} onRetry={onRetry} />;
   }
-  if (!resolvedPuckData) {
+  if (!resolvedPuckData || !pageEditor) {
     return <HoldPageSkeleton header={puckHeader()} />;
   }
 
@@ -760,7 +761,7 @@ function PuckPageEditorInner({
 
   return (
     <>
-      <PageEditor
+      <pageEditor.PageEditor
         // A handover to a new replica remounts Puck on its content.
         key={live?.docKey}
         live={live}

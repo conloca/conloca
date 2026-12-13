@@ -35,7 +35,6 @@ import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from '../../live/held-fragment-edits.js';
-import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { useMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
@@ -50,25 +49,24 @@ import { ConflictDialog } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
-import { CMSMDXEditor, type CMSMDXEditorProps } from './CMSMDXEditor.js';
+import type { CMSMDXEditorProps } from './CMSMDXEditor.js';
 import { EditorBodySkeleton } from './EditorBodySkeleton.js';
 import { EditorChromeToggles } from './EditorChromeToggles.js';
 import { EditorHeader } from './EditorHeader.js';
 import { TEXT_EDITOR_PREVIEW_PANE_CLASS, TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS } from './editor-layout.js';
+import { editorModules, useEditorModule } from './editor-modules.js';
 import {
   FRAGMENT_STATUS_ID,
   FragmentEditorHeaderActions,
   FragmentSaveStatus,
   fragmentStatusText,
 } from './FragmentEditorHeaderActions.js';
-import { checkFragmentSave } from './fragment-save-check.js';
 import {
   pendingFragmentSave,
   trackFragmentSave,
   useFragmentContent,
   waitForFragmentSave,
 } from './fragment-save-lifetime.js';
-import { JsxPropsPanel } from './JsxPropsPanel.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
@@ -90,7 +88,7 @@ interface FragmentEditorProps {
   EditorComponent?: ElementType<CMSMDXEditorProps>;
 }
 
-export function FragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorProps = {}) {
+export function FragmentEditor({ EditorComponent }: FragmentEditorProps = {}) {
   const { id } = useParams<{ id: string }>();
   // The guard sits above the loading, missing and failed screens too: a locale switch reopens, and the old doc may still owe work.
   return useDocChannel() ? (
@@ -176,11 +174,12 @@ function LiveFragmentEditor({
   // The entry is the locale the doc was opened in: `live` changes only once a switched locale's doc is open, so a render
   // between the switch and that open must not tag the open editor's holds with the new locale.
   const entry = `${id}:${currentLocale}`;
+  const mdxEditor = useEditorModule(editorModules.mdxEditor());
   // biome-ignore lint/correctness/useExhaustiveDependencies: `entry` is read when `live` changes, see above.
   const bound = useMemo(() => {
-    if (!live) return null;
+    if (!live || !mdxEditor) return null;
     const text = live.doc.getText('body');
-    const plugin = markdownLivePlugin({
+    const plugin = mdxEditor.markdownLivePlugin({
       text,
       undoScope: [text],
       onSelectionBlock: (block) => channel?.setSelection(live.docKey, block === null ? null : `block:${block}`),
@@ -193,11 +192,12 @@ function LiveFragmentEditor({
           }
         : undefined,
       check: (markdown) =>
-        checkFragmentSave(markdown, checkInput.current.vocabulary, checkInput.current.descriptors)?.message ?? null,
+        mdxEditor.checkFragmentSave(markdown, checkInput.current.vocabulary, checkInput.current.descriptors)?.message ??
+        null,
       onHeld: (notice, markdown) => setHeldFragmentEdit(entry, live.docKey, notice, markdown),
     });
-    return { text, value: text.toJSON(), plugins: [plugin] };
-  }, [live, channel]);
+    return { text, value: text.toJSON(), plugins: [plugin], mdxEditor };
+  }, [live, channel, mdxEditor]);
 
   // A held edit from an earlier editor (a replaced doc, a locale switched back) is not put back: written over the body
   // now stored, it could undo a discard or restore or a teammate's change. It is offered to copy instead, still held;
@@ -344,7 +344,8 @@ function LiveFragmentEditor({
             }
           />
           <FragmentEditorSurface
-            EditorComponent={CMSMDXEditor}
+            EditorComponent={editing.bound.mdxEditor.CMSMDXEditor}
+            propsPanel={<editing.bound.mdxEditor.JsxPropsPanel />}
             editorKey={editing.live.docKey}
             content={editing.bound.value}
             // Live writes every change as made: the Diff view compares with the text opened, as the page editor's does.
@@ -368,7 +369,9 @@ function LiveFragmentEditor({
   );
 }
 
-function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorProps) {
+function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps) {
+  const mdxEditor = useEditorModule(editorModules.mdxEditor());
+  const EditorComponent = override ?? mdxEditor?.CMSMDXEditor;
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -566,12 +569,18 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
       identity,
       () => {
         refusalRef.current = undefined;
-        if (!isContentLoaded || routeIdentityChanged || identity.id !== id || identity.locale !== currentLocale) {
+        if (
+          !mdxEditor ||
+          !isContentLoaded ||
+          routeIdentityChanged ||
+          identity.id !== id ||
+          identity.locale !== currentLocale
+        ) {
           return Promise.resolve('error');
         }
         if (forceEtag === undefined && newContent === savedContentRef.current) return Promise.resolve('saved');
         const committed = flushRef.current;
-        const refusal = checkFragmentSave(newContent, committed.vocabulary, committed.descriptors);
+        const refusal = mdxEditor.checkFragmentSave(newContent, committed.vocabulary, committed.descriptors);
         if (refusal) {
           setErrorOperation('save');
           reportSaveError(refusal.message);
@@ -792,7 +801,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
   // Render the loading splash until we have the initial markdown — MDXEditorLib
   // only reads `markdown` once on mount, so we can't safely render the editor
   // with a placeholder empty string and update it later.
-  if (routeIdentityChanged || !currentLocale || isLoading || !isContentLoaded) {
+  if (routeIdentityChanged || !currentLocale || isLoading || !isContentLoaded || !EditorComponent || !mdxEditor) {
     return (
       <FragmentLoading
         previewOpen={previewOpen}
@@ -864,6 +873,7 @@ function SavedFragmentEditor({ EditorComponent = CMSMDXEditor }: FragmentEditorP
       <SharedFragmentBanner fromPage={fromPage} />
       <FragmentEditorSurface
         EditorComponent={EditorComponent}
+        propsPanel={<mdxEditor.JsxPropsPanel />}
         editorKey={`${id}-${currentLocale}`}
         content={content}
         savedContent={savedContentRef.current}
@@ -1268,6 +1278,7 @@ function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; l
 
 interface FragmentEditorSurfaceProps {
   EditorComponent: ElementType<CMSMDXEditorProps>;
+  propsPanel: ReactNode;
   editorKey: string;
   content: string;
   savedContent: string;
@@ -1284,6 +1295,7 @@ interface FragmentEditorSurfaceProps {
 
 function FragmentEditorSurface({
   EditorComponent,
+  propsPanel,
   editorKey,
   content,
   savedContent,
@@ -1348,7 +1360,7 @@ function FragmentEditorSurface({
           placeholder="Start writing your fragment…"
         />
       </div>
-      <JsxPropsPanel />
+      {propsPanel}
       {previewOpen && (
         <div className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-auto')}>
           <MDXLivePreview markdown={preview} />

@@ -15,7 +15,7 @@ import { DataOverview } from './components/data/DataOverview.js';
 import { FragmentEditor } from './components/editor/FragmentEditor.js';
 import { PageEditorWrapper } from './components/editor/PageEditorWrapper.js';
 import { FragmentList } from './components/pages/FragmentList.js';
-import { MediaPage } from './components/pages/MediaPage.js';
+import { MediaRoute } from './components/pages/MediaRoute.js';
 import { PageList } from './components/pages/PageList.js';
 import { RouteErrorPage } from './components/RouteErrorPage.js';
 import { type DataSchemas, useDataSchemas } from './data-schemas.js';
@@ -55,7 +55,7 @@ export function routeElements({ puckConfig, dataSchemas }: RouteDeps) {
         <Route path="fragments" element={<FragmentList />} />
         <Route path="data" element={<DataOverview dataSchemas={dataSchemas} />} />
         <Route path="data/:collection" element={<DataCollectionPage dataSchemas={dataSchemas} />} />
-        <Route path="media" element={<MediaPage />} />
+        <Route path="media" element={<MediaRoute />} />
       </Route>
       <Route
         path="/pages/:id"

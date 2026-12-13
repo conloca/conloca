@@ -1,5 +1,5 @@
 import { hasHeldDataValues } from '../../live/data-binding.js';
-import { hasHeldWork } from '../../live/markdown-live-plugin.js';
+import { hasHeldWork } from '../../live/held-work.js';
 import type { LiveStatus } from '../../live/messages.js';
 import { anyHeld } from '../../live/use-live.js';
 

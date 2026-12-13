@@ -1,7 +1,7 @@
 import { Banner, Button, DialogRoot, FolderIcon, IconButton, SheetContent, Upload01Icon, X01Icon } from '@conloca/ui';
 import { useEffect, useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
-import { useAssetFolders, useBulkDeleteAssets, useMoveAssets } from '../../hooks/index.js';
+import { useBulkDeleteAssets, useMoveAssets } from '../../hooks/index.js';
 import { getUIConfig } from '../../ui-config.js';
 import { assetPath, buildAssetPath } from '../../utils/asset-url.js';
 import { DeleteConfirmDialog, MoveFolderDialog } from '../dialogs/index.js';
@@ -11,23 +11,26 @@ import {
   BulkActionBar,
   FolderNav,
   FolderTreeSidebar,
-  MediaLibrary,
   MediaToolbar,
   UploadModal,
 } from '../media/index.js';
+import { MediaGrid } from '../media/MediaLibrary.js';
 import type { FileTypeFilter, SortOption } from '../media/MediaToolbar.js';
+import { type MediaFolder, useMediaFolder } from './useMediaFolder.js';
 
 /**
  * Full-page media management: the folder tree on the left (from 1280px; below that a "Folders" button opens it as a
  * sheet), the asset grid, and an asset's details as a sheet over the grid.
  */
 export function MediaPage() {
+  const folder = useMediaFolder();
+  return <MediaPageContent {...folder} />;
+}
+
+export function MediaPageContent({ currentFolder, setCurrentFolder, folderListing }: MediaFolder) {
   // Host-injected serve base for thumbnails; undefined in astro-cms /
   // local dev so AssetCard / AssetDetailSidebar keep their built-in default.
   const assetsBasePath = getUIConfig().assetsBasePath;
-
-  // Navigation state
-  const [currentFolder, setCurrentFolder] = useState('/');
 
   // Selection mode state
   const [isSelectMode, setIsSelectMode] = useState(false);
@@ -55,7 +58,6 @@ export function MediaPage() {
   const [foldersOpen, setFoldersOpen] = useState(false);
 
   // Queries and mutations
-  const folderListing = useAssetFolders(currentFolder);
   // Selected in the folder on screen; a name alone could match a file in another folder
   const selectedPaths = Array.from(selectedAssets, (filename) => assetPath(currentFolder, filename));
   const moveAssets = useMoveAssets();
@@ -261,9 +263,9 @@ export function MediaPage() {
 
         {/* Media Library (grid) - flex-1 to fill space */}
         <div className="flex-1 overflow-auto px-6 pt-4 pb-6">
-          <MediaLibrary
-            mode="page"
+          <MediaGrid
             folder={currentFolder}
+            listing={folderListing}
             assetsBasePath={assetsBasePath}
             selectedAssets={isSelectMode ? selectedAssets : undefined}
             onAssetClick={handleAssetClick}

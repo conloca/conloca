@@ -21,7 +21,7 @@ import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
-import { hasHeldWork, markdownLivePlugin } from '../../live/markdown-live-plugin.js';
+import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, useLiveStatus, usePresencePeers } from '../../live/use-live.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
@@ -36,11 +36,10 @@ import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { shouldBlockLeave } from '../dialogs/unsaved-guard.js';
-import { CMSMDXEditor } from './CMSMDXEditor.js';
 import { DocsPreviewButton } from './DocsPreviewButton.js';
 import { HoldPageSkeleton } from './EditorBodySkeleton.js';
 import { EditorHeader, PublishedPageLink, SaveButton, SaveStatusSlot } from './EditorHeader.js';
-import { JsxPropsPanel } from './JsxPropsPanel.js';
+import { editorModules, useEditorModule } from './editor-modules.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
@@ -358,10 +357,11 @@ function LiveMdxPageEditor({
   const publishedPathname = loadedContent?.localized?.pathname;
   const pagePathname = publishedPathname || id || 'page';
 
+  const mdxEditor = useEditorModule(editorModules.mdxEditor());
   const bound = useMemo(() => {
-    if (!live) return null;
+    if (!live || !mdxEditor) return null;
     const text = live.doc.getText('body');
-    const plugin = markdownLivePlugin({
+    const plugin = mdxEditor.markdownLivePlugin({
       text,
       undoScope: [text],
       onSelectionBlock: (block) => channel?.setSelection(live.docKey, block === null ? null : `block:${block}`),
@@ -375,7 +375,7 @@ function LiveMdxPageEditor({
         : undefined,
     });
     return { value: text.toJSON(), plugins: [plugin] };
-  }, [live, channel]);
+  }, [live, channel, mdxEditor]);
 
   const pageMetadata = useMemo(
     () => (loadedContent?.localized ? extractPageMetadata(loadedContent) : null),
@@ -403,7 +403,7 @@ function LiveMdxPageEditor({
     );
   }
 
-  if (!live || !bound) {
+  if (!live || !bound || !mdxEditor) {
     return (
       <>
         <HoldPageSkeleton header="mdx" page={{ existingLocales, pathname: publishedPathname }} />
@@ -438,7 +438,7 @@ function LiveMdxPageEditor({
           })}
           data-theme={resolvedTheme}
         >
-          <CMSMDXEditor
+          <mdxEditor.CMSMDXEditor
             key={live.docKey}
             value={bound.value}
             // Embedded, nothing in the frame toggles the formatting row: it is always shown.
@@ -452,7 +452,7 @@ function LiveMdxPageEditor({
             placeholder="Start writing your page…"
           />
         </div>
-        <JsxPropsPanel />
+        <mdxEditor.JsxPropsPanel />
       </div>
       {pageMetadata && (
         <PageMetadataDialog
@@ -631,6 +631,7 @@ function SavedMdxPageEditor({
 }) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const mdxEditor = useEditorModule(editorModules.mdxEditor());
   const updateContent = useUpdateLocalized();
   const { resolvedTheme } = useTheme();
 
@@ -986,36 +987,39 @@ function SavedMdxPageEditor({
       onBack={() => navigate('/pages')}
       existingLocales={existingLocales}
     >
-      <div className="conloca-editor-route h-full flex flex-col bg-page">
-        <SavedMdxPageToolbar
-          id={id}
-          currentLocale={currentLocale}
-          availableLocales={availableLocales}
-          localeLoading={localeLoading}
-          publishedPathname={publishedPathname}
-          pagePathname={pagePathname}
-          pageMetadata={pageMetadata}
-          saveState={saveState}
-          isDirty={isDirty}
-          hideSave={hideSave}
-          formattingOpen={formattingOpen}
-          onFormattingOpenChange={setFormattingOpen}
-          onCancel={handleCancel}
-          onLocaleChange={handleLocaleChange}
-          onOpenMetadata={() => setMetadataDialogOpen(true)}
-          onSave={handleSaveClick}
-        />
-        <DraftNoticeStrip id={id} locale={currentLocale} />
-        {localeLoadError && (
-          <p role="alert" className="px-4 py-2 text-sm text-red-04 dark:text-red-08">
-            {localeLoadError}
-          </p>
-        )}
-        {/* `min-h-0` is required on flex children that themselves overflow —
+      {!mdxEditor ? (
+        <HoldPageSkeleton header="mdx" page={{ existingLocales }} />
+      ) : (
+        <div className="conloca-editor-route h-full flex flex-col bg-page">
+          <SavedMdxPageToolbar
+            id={id}
+            currentLocale={currentLocale}
+            availableLocales={availableLocales}
+            localeLoading={localeLoading}
+            publishedPathname={publishedPathname}
+            pagePathname={pagePathname}
+            pageMetadata={pageMetadata}
+            saveState={saveState}
+            isDirty={isDirty}
+            hideSave={hideSave}
+            formattingOpen={formattingOpen}
+            onFormattingOpenChange={setFormattingOpen}
+            onCancel={handleCancel}
+            onLocaleChange={handleLocaleChange}
+            onOpenMetadata={() => setMetadataDialogOpen(true)}
+            onSave={handleSaveClick}
+          />
+          <DraftNoticeStrip id={id} locale={currentLocale} />
+          {localeLoadError && (
+            <p role="alert" className="px-4 py-2 text-sm text-red-04 dark:text-red-08">
+              {localeLoadError}
+            </p>
+          )}
+          {/* `min-h-0` is required on flex children that themselves overflow —
           without it the editor pane can't shrink past its content height
           and the page-level scrollbar takes over instead of the editor's. */}
-        <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0" inert={localeLoading}>
-          {/* `conloca-mdx-editor-surround` — paints the area around the
+          <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0" inert={localeLoading}>
+            {/* `conloca-mdx-editor-surround` — paints the area around the
             prose card with the host body bg (set by the
             useInjectHostStyles bridge after auto-discovered host CSS
             loads). Inside this surround, `hostWrapperPlugin` mirrors
@@ -1024,148 +1028,149 @@ function SavedMdxPageEditor({
             (eg a card surface), the wrapper paints; when the host's
             wrapper is transparent (Starlight's `<main>`), the
             surround's body bg shows through. */}
-          <div
-            className={cn('flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround', {
-              dark: resolvedTheme === 'dark',
-            })}
-            data-theme={resolvedTheme}
-          >
-            <CMSMDXEditor
-              // Re-mount on locale switch or Discard so the editor re-initializes with
-              // the chosen saved markdown — `value` is read once on first
-              // mount (the underlying BaseMDXEditor seeds its Lexical state
-              // from the initial prop and doesn't reactively swap it).
-              key={`${id}-${currentLocale}-${discardVersion}`}
-              value={content}
-              toolbarOpen={embedded || formattingOpen}
-              readOnly={localeLoading}
-              // Pull the host's real CSS for this page's published route.
-              // The id (`vx-…`) is Conloca's storage key, not a URL — the
-              // host renders the page at `loadedContent.localized.pathname`
-              // (frontmatter `pathname`), which may differ from the id
-              // entirely. Using the id here used to feed the content-wrapper
-              // endpoint a 404 URL, making it discover the 404 page's
-              // wrapper instead of the real one.
-              previewRouteUrl={publishedPathname || undefined}
-              onChange={(next, initialNormalize) => {
-                setContent(next);
-                // First parse pass round-trips the on-disk markdown through the
-                // library's mdast→lexical→markdown pipeline (e.g. bullet style
-                // and trailing-newline normalization). Treat that as the new
-                // saved baseline rather than a user edit, otherwise isDirty
-                // flips true the moment the editor mounts.
-                if (initialNormalize) {
-                  savedContentRef.current = next;
-                }
-              }}
-              onSave={bindSaveShortcut ? persist : undefined}
-              className={editorClassName}
-              autoFocus
-              placeholder="Start writing your page…"
-            />
-          </div>
-          {/* Right-side panel showing prop fields for the currently-selected
+            <div
+              className={cn('flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround', {
+                dark: resolvedTheme === 'dark',
+              })}
+              data-theme={resolvedTheme}
+            >
+              <mdxEditor.CMSMDXEditor
+                // Re-mount on locale switch or Discard so the editor re-initializes with
+                // the chosen saved markdown — `value` is read once on first
+                // mount (the underlying BaseMDXEditor seeds its Lexical state
+                // from the initial prop and doesn't reactively swap it).
+                key={`${id}-${currentLocale}-${discardVersion}`}
+                value={content}
+                toolbarOpen={embedded || formattingOpen}
+                readOnly={localeLoading}
+                // Pull the host's real CSS for this page's published route.
+                // The id (`vx-…`) is Conloca's storage key, not a URL — the
+                // host renders the page at `loadedContent.localized.pathname`
+                // (frontmatter `pathname`), which may differ from the id
+                // entirely. Using the id here used to feed the content-wrapper
+                // endpoint a 404 URL, making it discover the 404 page's
+                // wrapper instead of the real one.
+                previewRouteUrl={publishedPathname || undefined}
+                onChange={(next, initialNormalize) => {
+                  setContent(next);
+                  // First parse pass round-trips the on-disk markdown through the
+                  // library's mdast→lexical→markdown pipeline (e.g. bullet style
+                  // and trailing-newline normalization). Treat that as the new
+                  // saved baseline rather than a user edit, otherwise isDirty
+                  // flips true the moment the editor mounts.
+                  if (initialNormalize) {
+                    savedContentRef.current = next;
+                  }
+                }}
+                onSave={bindSaveShortcut ? persist : undefined}
+                className={editorClassName}
+                autoFocus
+                placeholder="Start writing your page…"
+              />
+            </div>
+            {/* Right-side panel showing prop fields for the currently-selected
             MDX JSX block. Reads from the shared registry that GenericBlock
             publishes to on selection. Renders nothing visible-but-empty
             when no block is selected. */}
-          <JsxPropsPanel />
-        </div>
+            <mdxEditor.JsxPropsPanel />
+          </div>
 
-        {/* In-app navigation guard (sidebar click, back button, programmatic
+          {/* In-app navigation guard (sidebar click, back button, programmatic
           navigate). beforeunload handles reload / tab close inside the hook. */}
-        {blocker.state === 'blocked' && !conflict && (
-          <UnsavedChangesDialog
-            pageName={pageMetadata?.title || pagePathname}
-            pending={saveState === 'saving'}
-            onSave={async () => {
-              localeLoadAttempt.current += 1;
-              // The invalidated locale request will no longer clear this state.
-              setLocaleLoading(false);
-              const attempt = ++navigationAttempt.current;
-              const destination = blocker.location.key;
-              const status = await persist(content);
-              const current = blockerRef.current;
-              if (
-                attempt !== navigationAttempt.current ||
-                current.state !== 'blocked' ||
-                current.location.key !== destination
-              )
-                return;
-              if (status === 'saved') {
-                current.proceed();
-              } else if (status === 'conflict') {
-                // Conflict dialog took over; release the blocker so it
-                // doesn't sit underneath the conflict modal.
-                current.reset();
-              }
-            }}
-            onDiscard={() => {
-              navigationAttempt.current += 1;
-              localeLoadAttempt.current += 1;
-              blocker.proceed();
-            }}
-            onCancel={() => {
-              // Staying on this route must not cancel a locale load already confirmed by the author.
-              navigationAttempt.current += 1;
-              blocker.reset();
-            }}
-          />
-        )}
+          {blocker.state === 'blocked' && !conflict && (
+            <UnsavedChangesDialog
+              pageName={pageMetadata?.title || pagePathname}
+              pending={saveState === 'saving'}
+              onSave={async () => {
+                localeLoadAttempt.current += 1;
+                // The invalidated locale request will no longer clear this state.
+                setLocaleLoading(false);
+                const attempt = ++navigationAttempt.current;
+                const destination = blocker.location.key;
+                const status = await persist(content);
+                const current = blockerRef.current;
+                if (
+                  attempt !== navigationAttempt.current ||
+                  current.state !== 'blocked' ||
+                  current.location.key !== destination
+                )
+                  return;
+                if (status === 'saved') {
+                  current.proceed();
+                } else if (status === 'conflict') {
+                  // Conflict dialog took over; release the blocker so it
+                  // doesn't sit underneath the conflict modal.
+                  current.reset();
+                }
+              }}
+              onDiscard={() => {
+                navigationAttempt.current += 1;
+                localeLoadAttempt.current += 1;
+                blocker.proceed();
+              }}
+              onCancel={() => {
+                // Staying on this route must not cancel a locale load already confirmed by the author.
+                navigationAttempt.current += 1;
+                blocker.reset();
+              }}
+            />
+          )}
 
-        {/* Locale-switch dirty dialog (separate flow — the user's still on the
+          {/* Locale-switch dirty dialog (separate flow — the user's still on the
           page after dismissing). */}
-        {showLocaleUnsavedDialog && !conflict && (
-          <UnsavedChangesDialog
-            pageName={pageMetadata?.title || pagePathname}
-            pending={saveState === 'saving'}
-            onSave={handleLocaleUnsavedSave}
-            onDiscard={handleLocaleUnsavedDiscard}
-            onCancel={handleLocaleUnsavedCancel}
-          />
-        )}
+          {showLocaleUnsavedDialog && !conflict && (
+            <UnsavedChangesDialog
+              pageName={pageMetadata?.title || pagePathname}
+              pending={saveState === 'saving'}
+              onSave={handleLocaleUnsavedSave}
+              onDiscard={handleLocaleUnsavedDiscard}
+              onCancel={handleLocaleUnsavedCancel}
+            />
+          )}
 
-        {conflict && conflict.reason === 'stale_write' && (
-          <ConflictDialog
-            conflict={conflict}
-            onReload={() => {
-              setConflict(null);
-              window.location.reload();
-            }}
-            onForceSave={async (newEtag) => {
-              // The server's etag is used for this write only: adopted on success, so a failed overwrite leaves the
-              // editor's next plain save refused again rather than silently writing over theirs.
-              let failure = 'Your version was not saved.';
-              saveErrorSinkRef.current = (message, reason) => {
-                failure = `Your version was not saved: ${message}${reason ? ` (${reason})` : ''}.`;
-              };
-              let status: PersistStatus;
-              try {
-                status = await persist(content, newEtag);
-              } finally {
-                saveErrorSinkRef.current = null;
-              }
-              if (status === 'saved') setConflict(null);
-              if (status === 'error') throw new Error(failure);
-              return status;
-            }}
-            onDownload={() => downloadText(`${id || 'page'}.mdx`, content)}
-            onCancel={() => {
-              setConflict(null);
-              setSaveState('idle');
-            }}
-          />
-        )}
-        {pageMetadata && (
-          <PageMetadataDialog
-            open={metadataDialogOpen}
-            onOpenChange={setMetadataDialogOpen}
-            page={pageMetadata}
-            onSave={handleSaveMetadata}
-          />
-        )}
+          {conflict && conflict.reason === 'stale_write' && (
+            <ConflictDialog
+              conflict={conflict}
+              onReload={() => {
+                setConflict(null);
+                window.location.reload();
+              }}
+              onForceSave={async (newEtag) => {
+                // The server's etag is used for this write only: adopted on success, so a failed overwrite leaves the
+                // editor's next plain save refused again rather than silently writing over theirs.
+                let failure = 'Your version was not saved.';
+                saveErrorSinkRef.current = (message, reason) => {
+                  failure = `Your version was not saved: ${message}${reason ? ` (${reason})` : ''}.`;
+                };
+                let status: PersistStatus;
+                try {
+                  status = await persist(content, newEtag);
+                } finally {
+                  saveErrorSinkRef.current = null;
+                }
+                if (status === 'saved') setConflict(null);
+                if (status === 'error') throw new Error(failure);
+                return status;
+              }}
+              onDownload={() => downloadText(`${id || 'page'}.mdx`, content)}
+              onCancel={() => {
+                setConflict(null);
+                setSaveState('idle');
+              }}
+            />
+          )}
+          {pageMetadata && (
+            <PageMetadataDialog
+              open={metadataDialogOpen}
+              onOpenChange={setMetadataDialogOpen}
+              page={pageMetadata}
+              onSave={handleSaveMetadata}
+            />
+          )}
 
-        <ErrorModal {...errorModalProps} title="Save Failed" />
-      </div>
+          <ErrorModal {...errorModalProps} title="Save Failed" />
+        </div>
+      )}
     </SavedMdxPageLoadState>
   );
 }
