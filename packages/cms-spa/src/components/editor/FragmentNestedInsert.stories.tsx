@@ -277,11 +277,11 @@ export const ToolbarInsertAfterVisitingNestedBody = toolbarInsertLoop(async ({ r
  */
 export const SlashMenuNearViewportBottom: Story = {
   args: {
-    value: `${Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}.`).join('\n\n')}\n\n<Eyebrow>\n  Near the bottom\n</Eyebrow>\n`,
+    value: `${Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}.`).join('\n\n')}\n\n<Section>\n  Near the bottom\n</Section>\n`,
   },
   play: async ({ canvasElement }) => {
     const { userEvent: real } = await import('vitest/browser');
-    const body = await editableIn(canvasElement, '[data-mdx-block="Eyebrow"] [contenteditable="true"]');
+    const body = await editableIn(canvasElement, '[data-mdx-block="Section"] [contenteditable="true"]');
     body.scrollIntoView({ block: 'end' });
     const scroller = await editableIn(canvasElement, '[data-testid="editor-scroll"]');
     const view = canvasElement.ownerDocument.defaultView ?? window;
@@ -302,7 +302,7 @@ export const SlashMenuNearViewportBottom: Story = {
     await expect({ top: rect.top >= 0, bottom: rect.bottom <= view.innerHeight }).toEqual({ top: true, bottom: true });
     const scrollTop = scroller.scrollTop;
     await real.click(within(menu).getByRole('option', { name: /Eyebrow/ }));
-    await waitFor(() => expect(markdown()).toMatch(/<Eyebrow>\s*Near the bottom\s*<Eyebrow \/>\s*<\/Eyebrow>\s*$/));
+    await waitFor(() => expect(markdown()).toMatch(/<Section>\s*Near the bottom\s*<Eyebrow \/>\s*<\/Section>\s*$/));
     await expect(scroller.scrollTop).toBe(scrollTop);
   },
 };

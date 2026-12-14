@@ -139,6 +139,45 @@ export const ParagraphToQuoteAndBack: Story = {
 const POST_SECTION =
   '<Section id="real-page" label="The real page">\n<Eyebrow>01 — The real page</Eyebrow>\n\n## Edit the page\n\n</Section>\n';
 
+function enterAfterTextStyle(name: 'Eyebrow' | 'QuietTitle', flow: boolean): Story {
+  const label = flow ? '\n  Heading\n' : 'Heading';
+  const style = `[data-mdx-block="${name}"] [contenteditable="true"]`;
+  return {
+    args: { value: `<Section>\n\n<${name}>${label}</${name}>\n\n</Section>\n` },
+    play: async ({ args, canvasElement, mount }) => {
+      await mount();
+      // The static catalog has no Vitest browser runner.
+      const { userEvent: real } = await import('vitest/browser');
+      const heading = within(await find(canvasElement, style)).getByText('Heading');
+      await real.click(heading);
+      const text = heading.firstChild;
+      if (!(text instanceof Text)) throw new Error('No heading text to place the caret in');
+      const selection = canvasElement.ownerDocument.getSelection();
+      selection?.collapse(text, text.length);
+      await real.keyboard('{End}');
+      await expect(selection?.anchorNode).toBe(text);
+      await expect(selection?.anchorOffset).toBe(text.length);
+      await expect(selection?.isCollapsed).toBe(true);
+      await real.keyboard('{Enter}Body text');
+      await waitFor(() => expect(blockType(canvasElement)).toHaveTextContent('Paragraph'));
+      const expected = new RegExp(`^<Section>\\s*<${name}>\\s*Heading\\s*</${name}>\\s+Body text\\s*</Section>\\s*$`);
+      await waitFor(() => expect(markdown()).toMatch(expected));
+
+      const saved = markdown();
+      // Reopen the saved document in a fresh editor, not the Lexical tree that just wrote it.
+      await mount(<div key={saved}>{meta.render({ ...args, value: saved })}</div>);
+      const section = await find(canvasElement, '.site-section');
+      await expect(await find(section, style)).toHaveTextContent(/^Heading$/);
+      await expect(await within(section).findByText('Body text')).toBeVisible();
+    },
+  };
+}
+
+export const EnterAfterInlineEyebrow = enterAfterTextStyle('Eyebrow', false);
+export const EnterAfterFlowEyebrow = enterAfterTextStyle('Eyebrow', true);
+export const EnterAfterInlineQuietTitle = enterAfterTextStyle('QuietTitle', false);
+export const EnterAfterFlowQuietTitle = enterAfterTextStyle('QuietTitle', true);
+
 export const OneLineComponentBackToParagraph: Story = {
   args: { value: POST_SECTION },
   play: async ({ canvasElement }) => {

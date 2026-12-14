@@ -27,7 +27,7 @@ import { getUIConfig, inEditorFrame } from '../../ui-config.js';
 import { assetRefOf } from '../../utils/asset-url.js';
 import { bodySyncPlugin } from './body-sync-plugin.js';
 import { draftImagePreview } from './draft-media-config.js';
-import { FragmentBlockTypeSelect } from './FragmentBlockTypeSelect.js';
+import { FragmentBlockTypeSelect, fragmentBlockEnterPlugin } from './FragmentBlockTypeSelect.js';
 import { FragmentComponentBlock } from './FragmentComponentBlock.js';
 import { GenericBlock } from './GenericBlock.js';
 import { hostWrapperPlugin } from './host-wrapper-plugin.js';
@@ -235,6 +235,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         jsxLayoutPlugin(),
         mdxComponentsPlugin({ fragment }),
         softBreakPlugin(),
+        ...(fragment ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
         nestedCaretPlugin(),
         hostWrapperPlugin({ wrapper: hostWrappers.content, codeBlockWrapper: hostWrappers.codeBlock }),

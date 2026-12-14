@@ -1,6 +1,8 @@
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $createHeadingNode, $createQuoteNode } from '@lexical/rich-text';
 import {
   activeEditor$,
+  addNestedEditorChild$,
   allowedHeadingLevels$,
   codeBlockEditorDescriptors$,
   convertSelectionToNode$,
@@ -14,15 +16,20 @@ import {
   jsxComponentDescriptors$,
   jsxIsAvailable$,
   jsxKindMismatchPolicy$,
+  type MdastJsx,
   NESTED_EDITOR_UPDATED_COMMAND,
   type Realm,
+  realmPlugin,
+  rootEditor$,
   Select,
   useCellValues,
+  useNestedEditorContext,
   useRealm,
 } from '@mdxeditor/editor';
 import {
   $createNodeSelection,
   $createParagraphNode,
+  $createRangeSelectionFromDom,
   $getEditor,
   $getNearestNodeFromDOMNode,
   $getNodeByKey,
@@ -33,13 +40,19 @@ import {
   $isRangeSelection,
   $isRootOrShadowRoot,
   $setSelection,
+  COMMAND_PRIORITY_BEFORE_EDITOR,
   getNearestEditorFromDOMNode,
+  HISTORY_PUSH_TAG,
+  KEY_ENTER_COMMAND,
   type LexicalEditor,
   type LexicalNode,
+  type PointType,
   type RootNode,
 } from 'lexical';
 import type * as Mdast from 'mdast';
-import { type MdxJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
+import { useEffect } from 'react';
+import { isJsxDescriptor, type MdxJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
+import { setSelectedBlock } from '../../selected-block.js';
 import { keptOutOf } from './offered-mdx-components.js';
 
 const COMPONENT = 'jsx:';
@@ -136,6 +149,92 @@ function $nodesOf(realm: Realm, blocks: Mdast.RootContent[]): LexicalNode[] {
   });
   return nodes;
 }
+
+/** Nothing after the caret in its node, nor after that node on the way to the body root. */
+function $atBodyEnd(point: PointType): boolean {
+  const node = point.getNode();
+  if (point.offset !== ($isElementNode(node) ? node.getChildrenSize() : node.getTextContentSize())) return false;
+  for (let current: LexicalNode | null = node; current; current = current.getParent()) {
+    if (current.getNextSibling()) return false;
+  }
+  return true;
+}
+
+function FragmentBlockEnter() {
+  const [body] = useLexicalComposerContext();
+  const { parentEditor: parent, lexicalNode, mdastNode } = useNestedEditorContext<MdastJsx>();
+  const realm = useRealm();
+  const components = useMdxComponents();
+  const style =
+    lexicalNode.getType() === 'jsx' &&
+    components.some((d) => isJsxDescriptor(d) && d.name === mdastNode.name && d.blockType);
+  useEffect(() => {
+    if (!style) return undefined;
+    return body.registerCommand(
+      KEY_ENTER_COMMAND,
+      (event, from) => {
+        if (
+          from !== body ||
+          !event ||
+          event.shiftKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          body.isComposing() ||
+          !body.isEditable()
+        )
+          return false;
+        // End can move the browser's caret before Lexical receives selectionchange.
+        const selection = $createRangeSelectionFromDom(
+          body.getRootElement()?.ownerDocument.getSelection() ?? null,
+          body,
+        );
+        if (!selection) return false;
+        if (!selection.isCollapsed() || !$atBodyEnd(selection.anchor)) {
+          // A flow body can hold paragraphs; an inline body saves only the first, so split its line instead.
+          if (mdastNode.type !== 'mdxJsxTextElement') return false;
+          event.preventDefault();
+          $setSelection(selection);
+          selection.insertLineBreak(false);
+          return true;
+        }
+        event.preventDefault();
+        // Let the nested key update finish before moving focus out of it.
+        queueMicrotask(() => {
+          parent.update(
+            () => {
+              const node = $getNodeByKey<typeof lexicalNode>(lexicalNode.getKey());
+              if (!node) return;
+              // Split the containing line after inline JSX, retaining any prose after its closing tag.
+              const offset = node.getIndexWithinParent() + 1;
+              const paragraph = node.isInline()
+                ? node.getParentOrThrow().select(offset, offset).insertParagraph()
+                : node.insertAfter($createParagraphNode());
+              if (!paragraph) return;
+              paragraph.selectStart();
+            },
+            { discrete: true, tag: HISTORY_PUSH_TAG },
+          );
+          if (parent === realm.getValue(rootEditor$)) setSelectedBlock(null);
+          realm.pub(activeEditor$, parent);
+          parent.focus();
+        });
+        return true;
+      },
+      COMMAND_PRIORITY_BEFORE_EDITOR,
+    );
+  }, [body, lexicalNode, mdastNode, parent, realm, style]);
+  return null;
+}
+
+/** Continue writing outside a fragment's text-style component on Enter. */
+export const fragmentBlockEnterPlugin = realmPlugin({
+  init(realm) {
+    realm.pub(addNestedEditorChild$, FragmentBlockEnter);
+  },
+});
 
 /** Put `nodes` where `node` was, and the caret in the last one: a component's caret goes into its body. */
 function $replaceWith(node: LexicalNode, nodes: LexicalNode[]): void {
