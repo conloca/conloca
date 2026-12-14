@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { type DiscoveredWrappers, findContentWrapper } from './content-wrapper.js';
 import { buildSiteUrl } from './lib/utils.js';
 import type { SiteStyles } from './site-styles.js';
@@ -175,6 +175,11 @@ export interface HostProbe {
 }
 
 const EMPTY_PROBE: HostProbe = { css: '', styles: [], wrappers: { content: null, codeBlock: null } };
+
+interface ProbeResult {
+  probe: HostProbe;
+  read: boolean;
+}
 
 /**
  * Read a loaded page. An editor in a parent frame has no dev endpoints, so
@@ -662,8 +667,8 @@ function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLEleme
 /**
  * Run a one-shot probe against the site's real rendered page at `url`, which
  * shares the editor's origin so `contentDocument` is readable. Resolves to
- * what the page yields (see `readProbedPage`), or an empty probe when the
- * frame failed to load.
+ * what the page yields (see `readProbedPage`). A failure or cancellation
+ * settles empty with `read: false`; a page we read can also yield empty styles.
  *
  * `signal` lets the caller cancel a probe (eg the user navigated to
  * a different page mid-fetch). Cleanup is best-effort.
@@ -674,10 +679,10 @@ export function probeHostStyles(
   theme: 'light' | 'dark' | null,
   discover: boolean,
   signal?: AbortSignal,
-): Promise<HostProbe> {
+): Promise<ProbeResult> {
   return new Promise((resolve) => {
-    if (typeof document === 'undefined') {
-      resolve(EMPTY_PROBE);
+    if (typeof document === 'undefined' || signal?.aborted) {
+      resolve({ probe: EMPTY_PROBE, read: false });
       return;
     }
 
@@ -692,14 +697,10 @@ export function probeHostStyles(
     iframe.setAttribute('aria-hidden', 'true');
     iframe.setAttribute('tabindex', '-1');
     iframe.setAttribute('data-conloca-probe-iframe', '');
-    iframe.src = url;
 
     let settled = false;
     let timeout: number | undefined;
-    const cleanup = () => {
-      if (iframe.parentElement) iframe.parentElement.removeChild(iframe);
-    };
-    const settle = (result: HostProbe = EMPTY_PROBE) => {
+    const settle = (probe?: HostProbe) => {
       if (settled) return;
       settled = true;
       // Cancel the deadline as well. A superseded probe (re-render, theme or
@@ -707,8 +708,9 @@ export function probeHostStyles(
       // surviving timer later reports a timeout for a probe that was already
       // resolved and is no longer in flight.
       if (timeout !== undefined) window.clearTimeout(timeout);
-      cleanup();
-      resolve(result);
+      signal?.removeEventListener('abort', abortHandler);
+      iframe.remove();
+      resolve({ probe: probe ?? EMPTY_PROBE, read: probe !== undefined });
     };
 
     const abortHandler = () => settle();
@@ -720,6 +722,8 @@ export function probeHostStyles(
     }, IFRAME_TIMEOUT_MS);
 
     iframe.addEventListener('load', () => {
+      if (settled) return;
+      // The deadline is for loading, not painting: a background tab can pause both animation frames.
       window.clearTimeout(timeout);
 
       // Force the iframe's theme to MATCH the editor's currently-active
@@ -762,10 +766,7 @@ export function probeHostStyles(
       // fonts ready."
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          if (signal?.aborted) {
-            settle();
-            return;
-          }
+          if (settled) return;
           try {
             const doc = iframe.contentDocument;
             if (!doc) {
@@ -781,18 +782,55 @@ export function probeHostStyles(
       });
     });
 
-    iframe.addEventListener('error', () => {
-      window.clearTimeout(timeout);
-      settle();
-    });
+    iframe.addEventListener('error', () => settle());
 
-    document.body.appendChild(iframe);
+    try {
+      iframe.src = url;
+      document.body.appendChild(iframe);
+    } catch (err) {
+      console.warn('[Conloca] Host style probe failed:', err);
+      settle();
+    }
   });
 }
 
+const measured = new Map<string, HostProbe>();
+type ProbeListener = (probe: HostProbe) => void;
+const running = new Map<string, { controller: AbortController; listeners: Set<ProbeListener> }>();
+
+function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<ProbeResult>, listener: ProbeListener) {
+  // Another editor may have finished between render and effect setup.
+  const cached = measured.get(key);
+  if (cached) {
+    listener(cached);
+    return undefined;
+  }
+  let entry = running.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const listeners = new Set<ProbeListener>();
+    entry = { controller, listeners };
+    running.set(key, entry);
+    void start(controller.signal).then(({ probe, read }) => {
+      if (controller.signal.aborted) return;
+      running.delete(key);
+      if (read) measured.set(key, probe);
+      for (const notify of listeners) notify(probe);
+    });
+  }
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (!entry.listeners.size && running.get(key) === entry) {
+      // A same-key remount must not join the abandoned frame, even before its promise settles.
+      running.delete(key);
+      entry.controller.abort();
+    }
+  };
+}
+
 /**
- * React hook wrapper. Re-probes whenever its inputs change (so dark/light
- * swaps refresh the captured styles).
+ * React hook wrapper. Reuses a successful read for the life of this frame.
  *
  * Probes the real page at `routeUrl`: real markup means utility classes and
  * inline styles are observed.
@@ -812,44 +850,36 @@ export function useProbedHostStyles(
   wrapperClass: string | null,
   options: { theme?: 'light' | 'dark' | null; discover?: boolean } = {},
 ): HostProbe & { settled: boolean } {
-  const [probe, setProbe] = useState<HostProbe>(EMPTY_PROBE);
-  const [settled, setSettled] = useState(false);
-  // Mirror of `probe.css` for the effect body — reading state inside the effect
-  // would stale-close over the mount value and mis-handle re-probes.
-  const cssRef = useRef(probe.css);
   const theme = options.theme ?? null;
   // Only an editor without the dev endpoints needs the page's styles and wrappers.
   const discover = options.discover ?? false;
   // The route is a site path; the page lives under the site's base, which need not be this document's origin root.
   const pageUrl = routeUrl ? buildSiteUrl(routeUrl) : undefined;
 
+  const key = useMemo(
+    () => JSON.stringify([pageUrl, wrapperClass, theme, discover]),
+    [pageUrl, wrapperClass, theme, discover],
+  );
+  const cached = pageUrl ? measured.get(key) : EMPTY_PROBE;
+  const [snapshot, setSnapshot] = useState(() => ({ key, probe: cached ?? EMPTY_PROBE, source: cached }));
+  let current = snapshot;
+  if (snapshot.key !== key || (cached && snapshot.source !== cached)) {
+    const probe = cached ? keepUnchanged(snapshot.probe, cached) : snapshot.probe;
+    current = { key, probe, source: cached };
+    setSnapshot(current);
+  }
+
   useEffect(() => {
-    if (!pageUrl) {
-      cssRef.current = '';
-      setProbe(EMPTY_PROBE);
-      setSettled(true);
-      return;
-    }
+    if (!pageUrl || cached) return undefined;
+    return subscribeProbe(
+      key,
+      (signal) => probeHostStyles(pageUrl, wrapperClass, theme, discover, signal),
+      (probe) =>
+        setSnapshot((prev) =>
+          prev.key === key ? { key, probe: keepUnchanged(prev.probe, probe), source: probe } : prev,
+        ),
+    );
+  }, [key, pageUrl, wrapperClass, theme, discover, cached]);
 
-    // First probe / empty prior result: stay unsettled so callers hold off
-    // fallback tiers. Re-probe with prior css: keep both until the new result
-    // lands (theme toggles must not flash the derived tier back in).
-    if (!cssRef.current) {
-      setSettled(false);
-    }
-
-    const controller = new AbortController();
-    void probeHostStyles(pageUrl, wrapperClass, theme, discover, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      cssRef.current = result.css;
-      setProbe((prev) => keepUnchanged(prev, result));
-      setSettled(true);
-    });
-
-    return () => {
-      controller.abort();
-    };
-  }, [pageUrl, wrapperClass, theme, discover]);
-
-  return { ...probe, settled };
+  return { ...current.probe, settled: !!current.source || !!current.probe.css };
 }

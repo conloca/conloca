@@ -1,8 +1,15 @@
 /// <reference lib="dom" />
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { createElement, useEffect } from 'react';
-import { findWrapperByClass, keepUnchanged, readProbedPage, useProbedHostStyles } from './host-style-probe.js';
+import {
+  findWrapperByClass,
+  type HostProbe,
+  keepUnchanged,
+  probeHostStyles,
+  readProbedPage,
+  useProbedHostStyles,
+} from './host-style-probe.js';
 import { setSiteBaseUrl } from './ui-config.js';
 
 function doc(html: string): Document {
@@ -188,5 +195,176 @@ describe('useProbedHostStyles settled flag', () => {
     // that happy-dom can measure every CSS property identically to Chrome.
     expect(last.settled).toBe(true);
     expect(typeof last.css).toBe('string');
+  });
+});
+
+// Hold the real frames off-document so no network or automatic load races the test.
+function captureFrames() {
+  const holder = document.createElement('div');
+  const frames: HTMLIFrameElement[] = [];
+  const append = document.body.appendChild.bind(document.body);
+  spyOn(document.body, 'appendChild').mockImplementation((node) => {
+    if (node instanceof HTMLIFrameElement && node.matches('iframe[data-conloca-probe-iframe]')) {
+      frames.push(node);
+      return holder.appendChild(node);
+    }
+    return append(node);
+  });
+  return frames;
+}
+
+function editor(url: string, wrapper: string | null = null, options: Parameters<typeof useProbedHostStyles>[2] = {}) {
+  return renderHook(() => useProbedHostStyles(url, wrapper, options));
+}
+
+async function load(frame: HTMLIFrameElement) {
+  Object.defineProperty(frame, 'contentDocument', {
+    value: doc('<style>.page { color: red; }</style><main><p>Page</p></main>'),
+  });
+  frame.dispatchEvent(new Event('load'));
+  await waitFor(() => expect(frame.parentElement).toBeNull());
+}
+
+describe('probe cache', () => {
+  afterEach(() => {
+    cleanup();
+    mock.restore();
+    jest.useRealTimers();
+  });
+
+  test('a second editor of the same page, wrapper class and theme reuses the answer without an iframe', async () => {
+    const frames = captureFrames();
+    const first = editor('/reuse', 'prose', { theme: 'light', discover: true });
+    await load(frames[0]);
+    expect(first.result.current.styles).toEqual(['.page { color: red; }']);
+    first.unmount();
+
+    const renders: (HostProbe & { settled: boolean })[] = [];
+    renderHook(() => renders.push(useProbedHostStyles('/reuse', 'prose', { theme: 'light', discover: true })));
+    expect(renders[0]?.settled).toBe(true);
+    expect(renders[0]?.styles).toEqual(['.page { color: red; }']);
+    expect(frames).toHaveLength(1);
+  });
+
+  test('an aborted probe is not kept: the next editor probes again', async () => {
+    const frames = captureFrames();
+    editor('/remount').unmount();
+    const next = editor('/remount');
+    expect(frames).toHaveLength(2);
+    expect(frames[0]?.parentElement).toBeNull();
+    // The aborted promise settles after the replacement started. A third editor still joins the replacement.
+    await act(async () => {});
+    const third = editor('/remount');
+    expect(frames).toHaveLength(2);
+    await load(frames[1]);
+    expect(next.result.current.settled).toBe(true);
+    expect(third.result.current.settled).toBe(true);
+    // An empty answer from a readable page is still a successful read.
+    expect(editor('/remount').result.current.settled).toBe(true);
+    expect(frames).toHaveLength(2);
+  });
+
+  test('a probe that timed out after 10 s is not kept', async () => {
+    jest.useFakeTimers();
+    const frames = captureFrames();
+    const first = editor('/timeout');
+    await act(async () => jest.advanceTimersByTime(9_999));
+    expect(first.result.current.settled).toBe(false);
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(first.result.current.settled).toBe(true);
+    expect(frames[0]?.parentElement).toBeNull();
+    first.unmount();
+    const next = editor('/timeout');
+    expect(next.result.current.settled).toBe(false);
+    expect(frames).toHaveLength(2);
+  });
+
+  test('a loaded page stays readable beyond the load deadline while its paints are suspended', async () => {
+    jest.useFakeTimers();
+    const paints: FrameRequestCallback[] = [];
+    spyOn(globalThis, 'requestAnimationFrame').mockImplementation((paint) => paints.push(paint));
+    const frames = captureFrames();
+    const first = editor('/delayed-paint', null, { discover: true });
+    Object.defineProperty(frames[0], 'contentDocument', { value: doc('<style>.page { color: blue; }</style>') });
+    frames[0].dispatchEvent(new Event('load'));
+
+    const resumePaint = async () => {
+      await act(async () => jest.advanceTimersByTime(10_001));
+      expect(first.result.current.settled).toBe(false);
+      const paint = paints.shift();
+      if (!paint) throw new Error('No paint was scheduled');
+      await act(async () => paint(performance.now()));
+    };
+    await resumePaint();
+    await resumePaint();
+    first.unmount();
+    const next = editor('/delayed-paint', null, { discover: true });
+    expect(next.result.current.styles).toEqual(['.page { color: blue; }']);
+    expect(next.result.current.settled).toBe(true);
+    expect(frames).toHaveLength(1);
+  });
+
+  test('a probe whose iframe fired error is not kept', async () => {
+    const frames = captureFrames();
+    const first = editor('/error');
+    await act(async () => {
+      frames[0].dispatchEvent(new Event('error'));
+    });
+    expect(first.result.current.settled).toBe(true);
+    const next = editor('/error');
+    first.unmount();
+    expect(next.result.current.settled).toBe(false);
+    expect(frames).toHaveLength(2);
+    expect(frames[1].parentElement).not.toBeNull();
+  });
+
+  test('two editors waiting on one running probe share it; it is aborted only when both have left', () => {
+    const frames = captureFrames();
+    const first = editor('/share');
+    const second = editor('/share');
+    expect(frames).toHaveLength(1);
+    frames[0].dispatchEvent(new Event('load'));
+    first.unmount();
+    expect(frames[0]?.parentElement).not.toBeNull();
+    second.unmount();
+    expect(frames[0]?.parentElement).toBeNull();
+  });
+
+  test.each(['theme', 'page', 'wrapper', 'discover'] as const)('another %s probes again', async (input) => {
+    const frames = captureFrames();
+    const url = `/key-${input}`;
+    const first = editor(url, null, { theme: 'light' });
+    await load(frames[0]);
+    first.unmount();
+    const next = editor(input === 'page' ? `${url}/other` : url, input === 'wrapper' ? 'prose' : null, {
+      theme: input === 'theme' ? 'dark' : 'light',
+      discover: input === 'discover',
+    });
+    expect(next.result.current.settled).toBe(false);
+    expect(frames).toHaveLength(2);
+  });
+
+  test('a page that cannot be read is not kept', async () => {
+    const frames = captureFrames();
+    const first = editor('/unreadable');
+    Object.defineProperty(frames[0], 'contentDocument', {
+      get() {
+        throw new DOMException('unreadable', 'SecurityError');
+      },
+    });
+    frames[0].dispatchEvent(new Event('load'));
+    await waitFor(() => expect(first.result.current.settled).toBe(true));
+    first.unmount();
+    editor('/unreadable');
+    expect(frames).toHaveLength(2);
+  });
+
+  test('an already aborted request does not open a probe iframe', async () => {
+    const frames = captureFrames();
+    const controller = new AbortController();
+    controller.abort();
+    const result = probeHostStyles('/aborted', null, null, false, controller.signal);
+    expect(frames).toHaveLength(0);
+    expect((await result).read).toBe(false);
   });
 });
