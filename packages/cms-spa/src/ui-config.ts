@@ -75,6 +75,8 @@ export type EditorWriteAccess =
 export interface UIConfig {
   basename?: string;
   apiBaseUrl?: string;
+  /** Whether the site serves the CMS component render endpoint. Defaults to true. */
+  renderEndpoint?: boolean;
   siteBaseUrl?: string; // Base URL for the site (e.g., '/docs' or 'https://example.com/docs')
   enableDevtools?: boolean;
   queryClientOptions?: QueryClientConfig;

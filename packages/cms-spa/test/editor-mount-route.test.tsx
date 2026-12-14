@@ -48,7 +48,18 @@ describe('an editor the site mounts under its own route', () => {
     expect(requested.filter((url) => url.startsWith('/__cms'))).toEqual([]);
   });
 
-  test('asks that route to render a registered component', async () => {
+  test('keeps a component’s own editor when the site has no render endpoint', async () => {
+    configureUI({ renderEndpoint: false });
+    setMdxComponents([{ name: 'Callout', kind: 'flow', Editor: () => <aside>Custom callout</aside> }]);
+    renderEditor('<Callout />');
+
+    expect(await screen.findByText('Custom callout')).toBeDefined();
+    expect(requested.filter((url) => url.endsWith('/api/render'))).toEqual([]);
+  });
+
+  test('resumes rendering on the standalone route after a site without an endpoint', async () => {
+    configureUI({ renderEndpoint: false });
+    configureUI({ basename: '/admin' });
     renderEditor('<Callout>Note</Callout>');
 
     await waitFor(() => expect(requested).toContain('/admin/api/render'));

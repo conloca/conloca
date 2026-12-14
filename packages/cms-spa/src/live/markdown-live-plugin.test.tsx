@@ -42,6 +42,7 @@ import { jsxLayoutPlugin } from '../components/editor/jsx-layout-plugin.js';
 import { softBreakPlugin } from '../components/editor/soft-break-plugin.js';
 import { type MdxComponentProp, setMdxComponents } from '../mdx-components.js';
 import { isLiveEditing, setSelectedBlock } from '../selected-block.js';
+import { configureUI } from '../ui-config.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
 import { hasHeldWork } from './held-work.js';
 import { markdownLivePlugin } from './markdown-live-plugin.js';
@@ -2020,6 +2021,20 @@ function renderedBySite({ inFlightFor }: { inFlightFor?: string } = {}) {
 }
 
 const TITLED = '<Callout title="Note">\n\nHello\n\n</Callout>\n\nOther\n';
+
+test('shows the editable component fallback immediately without a render endpoint', async () => {
+  const site = renderedBySite({ inFlightFor: 'Offline' });
+  try {
+    configureUI({ renderEndpoint: false });
+    const live = openLive('<Callout title="Offline">\n\nHello\n\n</Callout>');
+    const fallback = live.container.querySelector('.conloca-generic-block__fallback[data-mdx-block="Callout"]');
+    expect(fallback?.textContent).toContain('Hello');
+    expect(site).not.toHaveBeenCalled();
+  } finally {
+    site.mockRestore();
+    configureUI({});
+  }
+});
 
 /** The block's inline title field, once the block shows the render for its place `index` in the page. */
 async function inlineTitle(live: { container: HTMLElement }, index: number): Promise<HTMLElement> {

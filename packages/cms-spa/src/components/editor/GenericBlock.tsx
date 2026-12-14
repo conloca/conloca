@@ -27,7 +27,7 @@ import {
   trackDraft,
   useSelectedBlock,
 } from '../../selected-block.js';
-import { getCmsRoute } from '../../ui-config.js';
+import { getCmsRoute, getUIConfig } from '../../ui-config.js';
 import { bodyNeedsStaticHtml, isHtmlTag, mdastToHtml } from '../../utils/mdast-to-html.js';
 import {
   effectiveChildren,
@@ -1012,14 +1012,15 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
   // with a `<conloca-slot>` body slot. For containers it recurses
   // into children. `tree` is null when we lack an import source for
   // the root component — the fallback wrapper handles that path.
+  const renderEndpoint = getUIConfig().renderEndpoint !== false;
   const tree = useMemo<RenderTreeNode | null>(
-    () => buildRenderTree(node, descriptors, 'root', true),
+    () => (renderEndpoint ? buildRenderTree(node, descriptors, 'root', true) : null),
     // mdast attrs/children are regenerated on every render but
     // structurally stable, so we use stableStringify in cacheKey to
     // dedupe identical requests. Recomputing the tree per render is
     // cheap.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [node, descriptors],
+    [node, descriptors, renderEndpoint],
   );
 
   const selectionSignature = useMemo(() => stableStringify({ node }), [node]);
@@ -1508,7 +1509,7 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
         onClickCapture={handleAnchorClickInPreview}
         onAuxClickCapture={handleAnchorClickInPreview}
       >
-        {source && !error ? (
+        {tree && !error ? (
           <>
             <span
               ref={wrapperRef as unknown as React.RefObject<HTMLSpanElement>}
@@ -1540,7 +1541,7 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
           a descriptor) or the SSR call fails, fall back to a labelled
           wrapper so the body stays editable and visual chrome at least
           shows the block's name. */}
-      {source && !error ? (
+      {tree && !error ? (
         <>
           <div ref={wrapperRef} className="conloca-generic-block__rendered" />
           {/* Leaf mode: one slot at the wrapper level, portaled with a
