@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
+import { resolveObjectURL } from 'node:buffer';
 import { act, renderHook } from '@testing-library/react';
 import { configureUI } from '../ui-config.js';
 import {
   clearMediaCache,
+  collectMediaKeys,
   loadedMedia,
   MEDIA_CACHE_LIMIT,
   MEDIA_RETRY_AFTER_MS,
   mediaLoadState,
   mediaObjectUrl,
   useMediaCacheVersion,
+  useMediaKeysVersion,
   useMediaObjectUrl,
 } from './media-cache.js';
 import type { MediaLoadInput } from './protocol.js';
@@ -149,6 +152,34 @@ describe('the media object-URL cache', () => {
     expect(loads.filter((input) => input.path === 'hero.png')).toHaveLength(2);
   });
 
+  test('after switching paths, only the new failure notifies the reader', async () => {
+    const first = Promise.withResolvers<Blob>();
+    const second = Promise.withResolvers<Blob>();
+    configureUI({ loadMedia: ({ path }) => (path === 'first' ? first : second).promise });
+    const { result, rerender, unmount } = renderHook(
+      (path: string) => {
+        const { keys, value } = collectMediaKeys(() => mediaLoadState('repo', path));
+        useMediaKeysVersion(keys);
+        return value;
+      },
+      { initialProps: 'first' },
+    );
+    try {
+      rerender('second');
+      const pending = result.current;
+      await act(async () => {
+        first.resolve(new Blob());
+      });
+      expect(result.current).toBe(pending);
+      await act(async () => {
+        second.reject(new Error('missing'));
+      });
+      expect(result.current).toEqual({ status: 'failed' });
+    } finally {
+      unmount();
+    }
+  });
+
   test('without a loader nothing is loaded', () => {
     configureUI({});
     expect(mediaObjectUrl('serve', 'a.png')).toBeUndefined();
@@ -163,6 +194,49 @@ describe('the media object-URL cache', () => {
     expect(await loaded?.blob.text()).toBe('png');
     configureUI({ loadMedia: undefined });
     expect(await loadedMedia('repo', 'other.png')).toBeUndefined();
+  });
+
+  test('an observed URL stays usable under eviction pressure', async () => {
+    const { result, unmount } = renderHook(() => {
+      const { keys, value } = collectMediaKeys(() => mediaObjectUrl('serve', 'hero'));
+      useMediaKeysVersion(keys);
+      return value;
+    });
+    try {
+      await act(async () => {
+        await loadedMedia('serve', 'hero');
+      });
+      const url = defined(result.current);
+      await act(async () => {
+        await Promise.all(Array.from({ length: MEDIA_CACHE_LIMIT }, (_, i) => loadedMedia('serve', `other${i}`)));
+      });
+      expect(revoke).not.toHaveBeenCalledWith(url);
+      expect(result.current).toBe(url);
+      expect(await resolveObjectURL(url)?.text()).toBe('png');
+    } finally {
+      unmount();
+    }
+  });
+
+  test('a page displaying more than the limit stays loaded and releases the excess on unmount', async () => {
+    const paths = Array.from({ length: MEDIA_CACHE_LIMIT + 1 }, (_, i) => `visible${i}`);
+    const { result, unmount } = renderHook(() => {
+      const { keys, value } = collectMediaKeys(() => paths.map((path) => mediaObjectUrl('serve', path)));
+      useMediaKeysVersion(keys);
+      return value;
+    });
+    try {
+      await act(async () => {
+        await Promise.all(paths.map((path) => loadedMedia('serve', path)));
+      });
+      expect(result.current.every((url) => url?.startsWith('blob:'))).toBe(true);
+      expect(loads.map(({ path }) => path)).toEqual(paths);
+      expect(revoke).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+    await Promise.resolve();
+    expect(revoke).toHaveBeenCalledTimes(1);
   });
 
   test('a thumbnail whose entry was evicted keeps its URL and asks for no new load', async () => {

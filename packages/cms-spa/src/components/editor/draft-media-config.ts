@@ -4,7 +4,7 @@ import { draftMediaRefPath, mediaRefPath } from '@conloca/content-api-client';
 import type { FragmentVocabulary } from '@conloca/mdx/render';
 import type { Config, Field, Fields, PuckContext } from '@puckeditor/core';
 import { type ComponentType, createElement, isValidElement } from 'react';
-import { loadedMedia, mediaLoadState, useMediaCacheVersion } from '../../frame/media-cache.js';
+import { collectMediaKeys, loadedMedia, mediaLoadState, useMediaKeysVersion } from '../../frame/media-cache.js';
 import type { MediaLoadInput } from '../../frame/protocol.js';
 import { getUIConfig } from '../../ui-config.js';
 
@@ -203,6 +203,12 @@ function puckWithImages(puck: PuckContext, resolve: DraftImageResolver): PuckCon
   return { ...puck, metadata: { ...metadata, page, pages } };
 }
 
+function useShownMedia<T>(read: () => T): T {
+  const { value, keys } = collectMediaKeys(read);
+  useMediaKeysVersion(keys);
+  return value;
+}
+
 /**
  * Static declared fields bound traversal, plus the page settings in `puck.metadata`; dynamic field resolvers and
  * other runtime contexts remain untouched. Every image value `mediaSourceOf` accepts shows what `shownImage`
@@ -221,15 +227,14 @@ export function withDraftMediaRendering(config: Config): Config {
             // Rendered as an element so memo/forwardRef roots keep working. Root props are a
             // children/no-children union, so name the component's own prop type for createElement.
             render: (props: Parameters<typeof rootRender>[0]) => {
-              // Re-render when a loaded image arrives.
-              useMediaCacheVersion();
-              // SAFETY: `props` is typed from `rootRender` itself; the cast only picks one member of Puck's root union.
-              // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see the SAFETY note.
-              return createElement(rootRender as ComponentType<typeof props>, {
+              const shown = useShownMedia(() => ({
                 ...props,
                 ...fieldProps(props, root.fields, shownImage),
                 puck: puckWithImages(props.puck, shownImage),
-              });
+              }));
+              // SAFETY: `props` is typed from `rootRender` itself; the cast only picks one member of Puck's root union.
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see the SAFETY note.
+              return createElement(rootRender as ComponentType<typeof props>, shown);
             },
           },
         }
@@ -240,12 +245,12 @@ export function withDraftMediaRendering(config: Config): Config {
         {
           ...component,
           render: (props: Parameters<typeof component.render>[0]) => {
-            useMediaCacheVersion();
-            return createElement(component.render, {
+            const shown = useShownMedia(() => ({
               ...props,
               ...fieldProps(props, component.fields, shownImage),
               puck: puckWithImages(props.puck, shownImage),
-            });
+            }));
+            return createElement(component.render, shown);
           },
         },
       ]),
@@ -265,9 +270,11 @@ export function withShownImages(vocabulary: FragmentVocabulary): FragmentVocabul
   if (cached) return cached;
   const Img = vocabulary.elements.img ?? 'img';
   const ShownImg = (props: { src?: unknown }) => {
-    useMediaCacheVersion();
-    const source = typeof props.src === 'string' ? mediaSourceOf(props.src) : undefined;
-    return createElement(Img, source ? { ...props, src: shownImage(source) } : props);
+    const shown = useShownMedia(() => {
+      const source = typeof props.src === 'string' ? mediaSourceOf(props.src) : undefined;
+      return source ? { ...props, src: shownImage(source) } : props;
+    });
+    return createElement(Img, shown);
   };
   const shown: FragmentVocabulary = { ...vocabulary, elements: { ...vocabulary.elements, img: ShownImg } };
   shownImageVocabularies.set(vocabulary, shown);
