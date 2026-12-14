@@ -1,12 +1,15 @@
 import {
+  type ContentListResult,
   type ContentManifest,
+  getContentAPIClient,
   isRetryableReadFailure,
   localesOf,
   type MDXHeading,
   metaString,
+  type PageSnapshot,
   pageReferenceOf,
   StaleWriteError,
-  useContent,
+  useContentManifest,
   useDataContext,
   useFragments,
   useLocalizedContent,
@@ -44,7 +47,10 @@ import { FragmentContentWrapper, FragmentFieldWrapper } from './FragmentWrappers
 import { preventLinkNavigation } from './InlinePreviewFrame.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
+import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
+import { useEntryDeadline } from './use-entry-deadline.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
+import { PageBodyVersions, usePageBody } from './use-page-body.js';
 
 interface PageEditorWrapperProps {
   puckConfig: Config;
@@ -294,29 +300,6 @@ function PageLoadFailure({
   );
 }
 
-/** A page read that never answers must not leave the editor entry on "Loading..." with no way out. */
-const PAGE_ENTRY_DEADLINE_MS = 30_000;
-
-/**
- * Whether this route's current read has passed the deadline. It runs only while a read is in flight
- * (not while offline or on a failure screen), and every new read, or `restart`, gets a fresh one.
- */
-function useEntryDeadline(editorKey: string, routeReady: boolean, isFetching: boolean) {
-  const reading = !routeReady && isFetching;
-  const [attempt, setAttempt] = useState(0);
-  const wait = `${editorKey}#${attempt}`;
-  const [expiredWait, setExpiredWait] = useState<string | null>(null);
-  useEffect(() => {
-    if (!reading) return undefined;
-    const timer = setTimeout(() => setExpiredWait(wait), PAGE_ENTRY_DEADLINE_MS);
-    return () => {
-      clearTimeout(timer);
-      setExpiredWait(null);
-    };
-  }, [reading, wait]);
-  return { expired: reading && expiredWait === wait, restart: () => setAttempt((count) => count + 1) };
-}
-
 export function PageEditorWrapper({ puckConfig }: PageEditorWrapperProps) {
   const { id } = useParams();
   // An interrupted page navigation must not reuse the previous page's completed initialization.
@@ -330,25 +313,68 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
   const [searchParams] = useSearchParams();
   const openHint = readPageOpenHint(useLocation().state);
   const skeletonHolds = usePageSkeletonHolds();
+  // The host remounts the query client on branch switches. Never borrow a different site's or a filtered list.
+  const [listManifest] = useState(() => {
+    if (queryClient.getQueryData(['content', id]) !== undefined) return undefined;
+    const site = openHint?.site ?? 'default';
+    return queryClient
+      .getQueryData<ContentListResult>(['sites', site, 'pages', undefined])
+      ?.items.find((item) => item.id === id && item.kind === 'page' && item.site === site);
+  });
+  const requestedLocale = searchParams.get('locale');
+  const api = getContentAPIClient();
+  const opening = useMemo(() => {
+    const known = listManifest ?? queryClient.getQueryData<ContentManifest | null>(['content', id]);
+    if (!id || !known || !api.getPageSnapshot) return undefined;
+    const locale = requestedLocale ?? initialPageLocale(known.locales, null);
+    if (!hasPageLocale(known.locales, locale)) return undefined;
+    const read = api.getPageSnapshot.bind(api);
+    let pending: Promise<PageSnapshot | null> | undefined;
+    let opened = false;
+    return {
+      locale,
+      async queryFn() {
+        // Only the entry read needs a body. Later manifest invalidations must not read or replay one.
+        if (opened) {
+          pending = undefined;
+          return api.getContentManifest(id);
+        }
+        const request = read(id, locale);
+        pending = request;
+        const snapshot = await request;
+        opened = true;
+        return snapshot?.manifest ?? null;
+      },
+      takeBody: (bodyId: string, language: string) => {
+        if (bodyId !== id || language !== locale) return undefined;
+        // A body retry can beat the manifest's retry. It must not downgrade a failed snapshot to an older read.
+        const request = pending ?? (!opened ? read(id, locale) : undefined);
+        pending = undefined;
+        return request?.then((snapshot) => snapshot?.entry ?? null);
+      },
+    };
+  }, [api, id, listManifest, queryClient, requestedLocale]);
   // Use the kind-level hook so dispatch works regardless of which locales
   // exist for the page (a previous `useLocalizedContent(id, 'en')` would
   // stall on the loading branch for any page that exists only in non-en
   // locales — the headline use case for `mdxPagesDefaultLocale`).
   const {
-    data: content,
-    isLoading,
+    data: manifest,
+    isLoading: loadingManifest,
     isFetching,
     isFetchedAfterMount,
     isPaused: refreshPaused,
     error,
     refetch,
-  } = useContent(id || '');
-  const requestedLocale = searchParams.get('locale');
+  } = useContentManifest(id || '', opening);
+  // A list hint may open the editor while the full locale set loads, but never becomes confirmed cache data.
+  const content = manifest === undefined ? listManifest : manifest;
+  const isLoading = loadingManifest && !listManifest;
   const editorKey = `${id}:${requestedLocale ?? ''}`;
   const [readyRoute, setReadyRoute] = useState<{ key: string; locale: string } | null>(null);
   const readyRouteKey = readyRoute?.key;
   const routeReady = readyRouteKey === editorKey;
-  const entryDeadline = useEntryDeadline(editorKey, routeReady, isFetching);
+  const entryDeadline = useEntryDeadline(editorKey, !routeReady && isFetching);
   // Try again on a failed open mounts the Puck editor afresh, which opens the page's doc again.
   const [openAttempt, setOpenAttempt] = useState(0);
   const localeRefresh = useRef<{ key: string; request: ReturnType<typeof refetch> } | null>(null);
@@ -362,6 +388,20 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
 
   useEffect(() => {
     if (
+      readyRouteKey === editorKey &&
+      readyRoute &&
+      listManifest &&
+      manifest &&
+      !error &&
+      !hasPageLocale(manifest.locales, readyRoute.locale) &&
+      Object.keys(manifest.locales).length
+    ) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('locale', initialPageLocale(manifest.locales, requestedLocale));
+      void navigate({ search: nextParams.toString() }, { replace: true });
+      return undefined;
+    }
+    if (
       readyRouteKey === editorKey ||
       isLoading ||
       !content ||
@@ -371,7 +411,9 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
       return undefined;
     const refresh = localeRefresh.current;
     const refreshSettled = refresh?.key === editorKey && settledLocaleRefresh === refresh.request;
-    const needsRefresh = !isFetchedAfterMount || requestedLocaleMissing;
+    const needsRefresh =
+      (!isFetchedAfterMount && content !== listManifest) ||
+      (requestedLocaleMissing && !(opening && isFetchedAfterMount));
     if (!needsRefresh || (refreshSettled && !isFetching) || refreshUnavailable) {
       localeRefresh.current = null;
       const locale = initialPageLocale(content.locales, requestedLocale);
@@ -407,6 +449,11 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     isFetchedAfterMount,
     isFetching,
     isLoading,
+    listManifest,
+    manifest,
+    opening,
+    error,
+    readyRoute,
     navigate,
     readyRouteKey,
     refetch,
@@ -417,8 +464,25 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     settledLocaleRefresh,
   ]);
 
+  const bodyVersions = useMemo(
+    () => ({
+      confirmed: isFetchedAfterMount && !error ? (manifest ?? undefined) : undefined,
+      cached: manifest ?? undefined,
+      readHint: listManifest,
+      takeBody: opening?.takeBody,
+      checkingList: !!listManifest && !manifest && isFetching,
+    }),
+    [isFetchedAfterMount, error, manifest, listManifest, isFetching, opening],
+  );
+
   const retryManifest = () => {
     void refetch({ cancelRefetch: false });
+    // A mounted translation that shared this failed open must also observe its replacement request.
+    if (opening && routeReady && readyRoute?.locale === opening.locale) {
+      const key = ['content', id, opening.locale];
+      if (isRetryableReadFailure(error) && queryClient.getQueryState(key)?.error === error)
+        void queryClient.refetchQueries({ queryKey: key, exact: true, type: 'active' }, { cancelRefetch: false });
+    }
   };
   const retryEntry = () => {
     entryDeadline.restart();
@@ -471,18 +535,25 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
             onRetry={retryManifest}
           />
           <div className="relative min-h-0 flex-1">
-            {ready &&
-              (ready.content.type === 'mdx' ? (
-                <MdxPageEditor key={editorKey} initialLocale={ready.readyRoute.locale} existingLocales={pageLocales} />
-              ) : (
-                <PuckPageEditorInner
-                  key={`${editorKey}#${openAttempt}`}
-                  onRetry={() => setOpenAttempt((count) => count + 1)}
-                  puckConfig={puckConfig}
-                  locale={ready.readyRoute.locale}
-                  availableLocales={pageLocales}
-                />
-              ))}
+            <PageBodyVersions.Provider value={bodyVersions}>
+              {ready &&
+                (ready.content.type === 'mdx' ? (
+                  <MdxPageEditor
+                    key={editorKey}
+                    initialLocale={ready.readyRoute.locale}
+                    existingLocales={pageLocales}
+                  />
+                ) : (
+                  <PuckPageEditorInner
+                    key={`${editorKey}#${openAttempt}`}
+                    manifest={ready.content}
+                    onRetry={() => setOpenAttempt((count) => count + 1)}
+                    puckConfig={puckConfig}
+                    locale={ready.readyRoute.locale}
+                    availableLocales={pageLocales}
+                  />
+                ))}
+            </PageBodyVersions.Provider>
             <PageRouteSkeleton
               ready={ready !== null}
               holds={skeletonHolds}
@@ -573,10 +644,13 @@ function getPuckPageLoadScreen(
     error: localizedError,
     isLoading: isLoadingContent,
     isPaused,
-  }: ReturnType<typeof useLocalizedContent>,
+    timedOut,
+    retry,
+  }: ReturnType<typeof usePageBody>,
   { error: dataContextError, isLoading: isLoadingDataContext }: ReturnType<typeof useDataContext>,
   isResolving: boolean,
 ) {
+  if (timedOut) return <PageLoadFailure message="The page took too long to load." onRetry={retry} />;
   // A manifest can name a real translation whose localized content has not been cached on this device.
   if (!localizedError && isPaused && !content?.localized) {
     return <PageLoadFailure message="Reconnect to load this page version." />;
@@ -606,9 +680,15 @@ function getPuckPageLoadScreen(
 function PuckPageEditorInner({
   puckConfig,
   locale: currentLocale,
+  manifest,
   availableLocales,
   onRetry,
-}: PageEditorWrapperProps & { locale: string; availableLocales: string[]; onRetry: () => void }) {
+}: PageEditorWrapperProps & {
+  manifest: ContentManifest;
+  locale: string;
+  availableLocales: string[];
+  onRetry: () => void;
+}) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -616,8 +696,8 @@ function PuckPageEditorInner({
 
   const pageEditor = useEditorModule(editorModules.pageEditor());
   // Load page content for the active locale.
-  const contentQuery = useLocalizedContent(id || '', currentLocale);
-  const { data: content } = contentQuery;
+  const contentQuery = usePageBody(id || '', currentLocale);
+  const { data: content, settings } = contentQuery;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
 
   // Load user-created fragments for config enhancement
@@ -625,7 +705,11 @@ function PuckPageEditorInner({
 
   // The page being edited, as its blocks read it from the data context. Built
   // from every load of the page, so a Page settings save reaches the canvas.
-  const page = useMemo(() => (content?.localized ? pageReferenceOf(content, content.localized) : undefined), [content]);
+  const page = useMemo(() => {
+    if (settings) return pageReferenceOf(settings, settings.localized);
+    const version = manifest.locales[currentLocale];
+    return version ? pageReferenceOf(manifest, version) : undefined;
+  }, [settings, manifest, currentLocale]);
 
   // Build the data context blocks resolve and render against (the page, and
   // what its route binds, e.g. BlogPostGrid's feed) from the site's routing
@@ -732,7 +816,7 @@ function PuckPageEditorInner({
     };
   }, [blockChanges, enhancedConfig, routeCollections, routePages, dataContextLoading]);
 
-  const pageMetadata = useMemo(() => (content?.localized ? extractPageMetadata(content) : null), [content]);
+  const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
   const loadScreen = getPuckPageLoadScreen(contentQuery, dataContextQuery, isResolving);
   if (loadScreen) return loadScreen;
@@ -761,6 +845,9 @@ function PuckPageEditorInner({
 
   return (
     <>
+      {contentQuery.retryableError && (
+        <PageBodyRetryNotice retry={contentQuery.retry} isRetrying={contentQuery.isRetrying} />
+      )}
       <pageEditor.PageEditor
         // A handover to a new replica remounts Puck on its content.
         key={live?.docKey}
@@ -846,25 +933,23 @@ function PuckPageEditorInner({
         onOpenChange={setMetadataDialogOpen}
         focusField={metadataFocusField}
         page={pageMetadata!}
-        etag={content.localized?.etag}
+        etag={settings?.localized.etag}
         live={live !== undefined}
         onSave={async (metadata: PageMetadata, formEtag: string | undefined) => {
           if (live) {
             // Live, the write merges from the version the form's values came from, not one a refetch moved to.
             const etag = await liveSettings.save(metadata, formEtag ?? currentEtag);
             if (etag) setCurrentEtag(etag);
-            return;
+            return undefined;
           }
+          if (formEtag === undefined) throw new Error('Reload page settings before saving.');
           const result = await updateContent.mutateAsync({
             id: content.id,
             locale: currentLocale,
             data: buildMetadataUpdate(metadata),
-            etag: currentEtag,
+            etag: formEtag,
           });
 
-          if (result.success && result.etag) {
-            setCurrentEtag(result.etag);
-          }
           if (!result.success) {
             // A failure must throw so the dialog stays open and shows what
             // happened; some storage clients resolve failed writes as
@@ -873,6 +958,15 @@ function PuckPageEditorInner({
             // whose fields the dialog reloads.
             throw pageSettingsSaveError(result);
           }
+          if (result.etag !== undefined)
+            return contentQuery.acknowledgeSettings(
+              currentEtag,
+              formEtag,
+              result.etag,
+              'updatedContent' in result ? result.updatedContent : undefined,
+              setCurrentEtag,
+            );
+          return undefined;
         }}
       />
     </>

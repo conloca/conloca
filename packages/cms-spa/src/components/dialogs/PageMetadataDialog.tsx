@@ -48,14 +48,16 @@ function focusSettingField(form: HTMLFormElement | null, name: string): boolean 
   return true;
 }
 
+type SavedSettings = { page: PageMetadata; etag: string };
+
 interface PageMetadataDialogProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
   page: PageMetadata;
   /** The version `page` was read from; the form keeps the one it opened with, as a refetch must not move it. */
   etag?: string;
-  /** `etag`: the version the form's values came from, which a live write merges from. */
-  onSave?: (metadata: PageMetadata, etag: string | undefined) => void | Promise<void>;
+  /** Return the acknowledged snapshot when edits made during this save can continue from it. */
+  onSave?: (metadata: PageMetadata, etag: string | undefined) => void | Promise<void | SavedSettings>;
   /** The field to open at: focused and scrolled into view. */
   focusField?: string;
   /** Disables the URL path field and says why under it. */
@@ -146,7 +148,7 @@ interface PageMetadataFormProps {
   etag?: string;
   live?: boolean;
   descriptor: PageSchemaDescriptor | null;
-  onSave?: (metadata: PageMetadata, etag: string | undefined) => void | Promise<void>;
+  onSave?: PageMetadataDialogProps['onSave'];
   onSaved: () => void;
   pathnameNote?: string;
   publishDateNote?: string;
@@ -163,6 +165,21 @@ function coreFormValues(page: PageMetadata) {
     robots: page.robots || '',
     canonical: page.canonical || '',
   };
+}
+
+/** Start with the saved fields, then retain edits the author made after submitting them. */
+function keepLaterEdits(
+  saved: Record<string, unknown>,
+  sent: Record<string, unknown>,
+  current: Record<string, unknown>,
+) {
+  const values = { ...saved };
+  for (const key of Object.keys(sent)) if (!(key in current)) delete values[key];
+  for (const [key, value] of Object.entries(current)) {
+    if (!Object.is(value, sent[key]))
+      Object.defineProperty(values, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return values;
 }
 
 /** Edits a copy of the page's settings taken when the form mounts; unmounting it discards unsaved edits. */
@@ -252,8 +269,8 @@ function PageMetadataForm({
     setSaveError(null);
 
     const materializedCustom = descriptor?.ui ? unflattenFromHints(customValues) : customValues;
-    // Live, every setting the form does not hold comes from the page the form opened with, never from a refetch.
-    const page = live ? opened.current : pageProp;
+    // Untouched fields come from the snapshot that supplied this form's write precondition.
+    const page = opened.current;
 
     const metadata: PageMetadata = {
       title:
@@ -280,7 +297,16 @@ function PageMetadataForm({
     try {
       pending.current = true;
       setSaving(true);
-      await onSave?.(metadata, version.current);
+      const saved = await onSave?.(metadata, version.current);
+      if (saved && mounted.current && revision.current !== submittedRevision) {
+        const core = coreFormValues(saved.page);
+        const custom = flattenForHints(saved.page.customMeta ?? {}, new Set(Object.keys(descriptor?.ui ?? {})));
+        opened.current = saved.page;
+        version.current = saved.etag;
+        opening.current = { ...core, ...custom };
+        setCoreValues((current) => keepLaterEdits(core, coreValues, current));
+        setCustomValues((current) => keepLaterEdits(custom, customValues, current));
+      }
     } catch (error) {
       if (mounted.current) {
         // A clash loads the other value of each clashing field, so the next Apply starts from it.

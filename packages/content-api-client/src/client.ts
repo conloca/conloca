@@ -29,6 +29,12 @@ import type {
 } from '@conloca/content-api';
 import { ErrorCodes } from '@conloca/content-api';
 
+/** The current manifest and the selected translation, or a null entry if only other translations remain. */
+export interface PageSnapshot {
+  manifest: ContentManifest;
+  entry: LocalizedEntry | null;
+}
+
 export interface ContentAPIClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
@@ -39,7 +45,8 @@ export interface ContentAPIClientOptions {
  * frontmatter that the filesystem backend passes through unchecked (a missing title, a null description, a string
  * `tags`), so a strict `ContentEntry` check would refuse pages that open fine.
  */
-function contentEntryShape(value: unknown): ContentEntry {
+function contentEntryShape(body: string): ContentEntry {
+  const value: unknown = JSON.parse(body);
   if (
     typeof value !== 'object' ||
     value === null ||
@@ -54,6 +61,39 @@ function contentEntryShape(value: unknown): ContentEntry {
   // SAFETY: the checks above prove the id and the locales object, the only fields every caller relies on here.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
   return value as ContentEntry;
+}
+
+/** Only the envelope and body are required here; host-defined metadata stays opaque. */
+function localizedEntryShape(body: string): LocalizedEntry {
+  const value: unknown = JSON.parse(body);
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('id' in value) ||
+    typeof value.id !== 'string' ||
+    !('localized' in value) ||
+    typeof value.localized !== 'object' ||
+    value.localized === null ||
+    !('content' in value.localized) ||
+    typeof value.localized.content !== 'object' ||
+    value.localized.content === null ||
+    Array.isArray(value.localized.content)
+  ) {
+    throw new TypeError('Localized content response is not an entry with an id and body');
+  }
+  // SAFETY: the wire envelope is checked above; the content API supplies the remaining entry fields.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+  return value as LocalizedEntry;
+}
+
+async function readTransport<T>(pending: Promise<T>): Promise<T> {
+  try {
+    return await pending;
+  } catch (error) {
+    throw new APIClientError(error instanceof Error ? error.message : String(error), ErrorCodes.FETCH_ERROR, {
+      kind: 'network',
+    });
+  }
 }
 
 /**
@@ -152,56 +192,58 @@ export class ContentAPIClient {
     return (await response.json()) as Promise<T>;
   }
 
-  // Core content operations
-  async getContent(id: string): Promise<ContentEntry | null> {
-    const url = `${this.baseUrl}/content/${id}`;
+  private async readEntry<T>(url: string, label: string, decode: (body: string) => T): Promise<T | null> {
     // Validate configuration before classifying a rejected fetch. Keep relative URLs unchanged for the browser.
     void new URL(url, 'http://localhost');
     try {
-      const response = await this.fetch(url).catch((error: unknown) => {
-        throw new APIClientError(error instanceof Error ? error.message : String(error), ErrorCodes.FETCH_ERROR, {
-          kind: 'network',
-        });
-      });
+      const response = await readTransport(this.fetch(url));
       if (response.status === 404) {
         return null;
       }
       if (!response.ok) {
         // Preserve the HTTP status so cached recovery cannot hide an access refusal.
-        throw new APIClientError(`Failed to fetch content: ${response.statusText}`, ErrorCodes.FETCH_ERROR, {
+        throw new APIClientError(`Failed to fetch ${label}: ${response.statusText}`, ErrorCodes.FETCH_ERROR, {
           status: response.status,
         });
       }
-      const body = await response.text().catch((error: unknown) => {
-        throw new APIClientError(error instanceof Error ? error.message : String(error), ErrorCodes.FETCH_ERROR, {
-          kind: 'network',
-        });
-      });
-      return contentEntryShape(JSON.parse(body));
+      return decode(await readTransport(response.text()));
     } catch (error) {
-      console.error('Error fetching content:', error);
+      console.error(`Error fetching ${label}:`, error);
       throw error;
     }
   }
 
-  async getLocalized(id: string, locale: string, options: GetLocalizedOptions = {}): Promise<LocalizedEntry | null> {
-    try {
-      const params = new URLSearchParams();
-      if (options.ownWrite) params.set('ownWrite', options.ownWrite);
-      if (options.editor) params.set('editor', '1');
-      const query = params.size > 0 ? `?${params.toString()}` : '';
-      const response = await this.fetch(`${this.baseUrl}/content/${id}/${locale}${query}`);
-      if (response.status === 404) {
-        return null;
-      }
-      if (!response.ok) {
-        throw new Error(`Failed to fetch localized content: ${response.statusText}`);
-      }
-      return (await response.json()) as LocalizedEntry;
-    } catch (error) {
-      console.error('Error fetching localized content:', error);
-      throw error;
-    }
+  getContent(id: string): Promise<ContentEntry | null> {
+    return this.readEntry(`${this.baseUrl}/content/${id}`, 'content', contentEntryShape);
+  }
+
+  /** The manifest without bodies; this base derives it from the complete entry. */
+  async getContentManifest(id: string): Promise<ContentManifest | null> {
+    const entry = await this.getContent(id);
+    if (!entry) return null;
+    const locales = Object.fromEntries(
+      Object.entries(entry.locales).map(([locale, localized]) => {
+        const { content: _, ...version } = localized;
+        return [locale, version];
+      }),
+    );
+    return { ...entry, locales };
+  }
+
+  /** Read the complete manifest together with one body at the same revision, when the transport supports it. */
+  getPageSnapshot?(id: string, locale: string): Promise<PageSnapshot | null>;
+
+  /** Read one body for an already known manifest. */
+  getLocalizedWithManifest(manifest: ContentManifest, locale: string): Promise<LocalizedEntry | null> {
+    return this.getLocalized(manifest.id, locale);
+  }
+
+  getLocalized(id: string, locale: string, options: GetLocalizedOptions = {}): Promise<LocalizedEntry | null> {
+    const params = new URLSearchParams();
+    if (options.ownWrite) params.set('ownWrite', options.ownWrite);
+    if (options.editor) params.set('editor', '1');
+    const query = params.size > 0 ? `?${params.toString()}` : '';
+    return this.readEntry(`${this.baseUrl}/content/${id}/${locale}${query}`, 'localized content', localizedEntryShape);
   }
 
   /** The base and the replaced version of a clobbered save, for Restore; null once dismissed. */
@@ -616,8 +658,8 @@ export class APIClientError extends Error {
 }
 
 /**
- * A read that failed in transport or with a 5xx: the only failures after which a caller may keep a cached copy or
- * wait for another read. A 401/403, a parse failure or any other error stays terminal.
+ * Transport and service failures can be retried while keeping a cached copy.
+ * Access refusals, malformed responses and conflicts stay terminal.
  */
 export function isRetryableReadFailure(error: unknown): error is APIClientError {
   if (!(error instanceof APIClientError) || error.code !== ErrorCodes.FETCH_ERROR) return false;

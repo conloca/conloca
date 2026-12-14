@@ -23,6 +23,7 @@ import {
 import type { StatusFilter } from './page-list-model.js';
 
 interface PageTableProps {
+  site?: string;
   pages: Page[];
   selectedLocale: string;
   isMultiLocale: boolean;
@@ -158,7 +159,15 @@ function LocaleChipsSkeleton({ locales, className }: { locales: string[]; classN
 }
 
 /** The list's table. Its wrapper isolates the stacking context, so a row's raised actions never paint over dialogs. */
-export function PageTable({ pages, selectedLocale, isMultiLocale, onPreview, onDelete, notesOf }: PageTableProps) {
+export function PageTable({
+  site,
+  pages,
+  selectedLocale,
+  isMultiLocale,
+  onPreview,
+  onDelete,
+  notesOf,
+}: PageTableProps) {
   return (
     <div className={PAGE_TABLE_WRAPPER_CLASS} data-testid="page-table-container">
       <Table className={PAGE_TABLE_CLASS}>
@@ -169,6 +178,7 @@ export function PageTable({ pages, selectedLocale, isMultiLocale, onPreview, onD
             <PageRow
               key={page.id}
               page={page}
+              site={site}
               selectedLocale={selectedLocale}
               isMultiLocale={isMultiLocale}
               onPreview={onPreview}

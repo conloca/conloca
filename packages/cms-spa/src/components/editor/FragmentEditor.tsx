@@ -4,7 +4,7 @@ import {
   metaString,
   StaleWriteError,
   type UpdateResult,
-  useContent,
+  useContentManifest,
   useLocalizedContent,
   useSitesConfig,
   useUpdateLocalized,
@@ -1227,7 +1227,7 @@ function FragmentHostChrome({
   const embedded = getUIConfig().embeddedChrome === true;
   // A locale with no version yet has no name of its own: it takes the fragment's name from another locale. Until those
   // are read nothing is reported, rather than name the fragment by the id in its address.
-  const { data: manifest, isPending } = useContent(embedded && !loaded?.name ? (id ?? '') : '');
+  const { data: manifest, isPending } = useContentManifest(embedded && !loaded?.name ? (id ?? '') : '');
   const version = loaded?.name ? loaded : Object.values(manifest?.locales ?? {}).find((other) => other?.name);
   const name = version?.name || (isPending ? undefined : id);
   // Named as the fragments list names it: its title, else its file name.

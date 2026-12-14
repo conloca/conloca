@@ -44,6 +44,7 @@ export interface MdxHeaderHint {
 
 /** What the page list or the create flow knows of a page it opens, passed as the editor route's state. */
 export interface PageOpenHint {
+  site?: string;
   type: 'mdx' | 'puck';
   pathname?: string;
 }
@@ -58,9 +59,9 @@ export function readPageOpenHint(state: unknown): PageOpenHint | null {
   if (typeof page !== 'object' || page === null || !('type' in page)) return null;
   if (page.type !== 'mdx' && page.type !== 'puck') return null;
   const pathname = 'pathname' in page && typeof page.pathname === 'string' ? page.pathname : undefined;
-  return { type: page.type, pathname };
+  const site = 'site' in page && typeof page.site === 'string' ? page.site : undefined;
+  return { type: page.type, pathname, site };
 }
-
 /** A control at its real size, drawn as a skeleton shape. */
 function Ghost({ children }: { children: ReactNode }) {
   return (

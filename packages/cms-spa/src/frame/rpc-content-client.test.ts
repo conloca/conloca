@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { ContentAPIClient } from '@conloca/content-api-client';
+import { ContentAPIClient, type ContentManifest } from '@conloca/content-api-client';
 import { fakePortPair } from '../../test/fake-ports.js';
 import { configureUI } from '../ui-config.js';
 import { CONTENT_METHOD_CLASSIFICATION, ContentWriteRefusedError, guardContentWrites } from '../write-access.js';
@@ -43,7 +43,6 @@ async function loadedUrl(): Promise<string> {
 describe('the content client inside an editor frame', () => {
   test('every content method becomes one call with the same name and arguments', async () => {
     const methods = Object.keys(CONTENT_METHOD_CLASSIFICATION).filter((method) => method !== 'uploadAsset');
-    expect(methods.length).toBe(38);
     for (const method of methods) {
       expect(Object.hasOwn(client, method)).toBe(true);
       const call: unknown = Reflect.get(client, method);
@@ -52,7 +51,87 @@ describe('the content client inside an editor frame', () => {
       expect(await call.call(client, 'a', 2)).toEqual({ answered: method });
       expect(calls.at(-1)).toEqual([method, ['a', 2]]);
     }
-    expect(calls.length).toBe(38);
+    expect(calls).toHaveLength(methods.length);
+  });
+
+  const manifest: ContentManifest = { id: 'page', kind: 'page', collection: 'pages', type: 'puck', locales: {} };
+
+  test('falls back to getContent and removes the bodies when an older parent lacks the manifest read', async () => {
+    const version = { locale: 'en', etag: 'v', modified: '', created: '', meta: { title: 'Page' } };
+    const old = new RpcContentClient({
+      call: async (method, args = []) => {
+        calls.push([method, args]);
+        if (method !== 'getContent') throw new RpcError(`Method not allowed: ${method}`, 'method_not_allowed');
+        return { ...manifest, locales: { en: { ...version, content: { puckData: {} } } } };
+      },
+    });
+    expect(await old.getContentManifest('page')).toEqual({ ...manifest, locales: { en: version } });
+    expect(calls).toEqual([
+      ['getContentManifest', ['page']],
+      ['getContent', ['page']],
+    ]);
+  });
+
+  test('opens the selected version using the reads an older parent supports', async () => {
+    const version = { locale: 'de', etag: 'v', modified: '', created: '', meta: { title: 'Deutsch' } };
+    const current = { ...manifest, locales: { de: version } };
+    const entry = { ...manifest, localized: { ...version, content: { mdx: 'Deutsch' } } };
+    const old = new RpcContentClient({
+      call: async (method, args = []) => {
+        calls.push([method, args]);
+        if (method === 'getContentManifest') return current;
+        if (method === 'getLocalizedWithManifest') return entry;
+        throw new RpcError(`Method not allowed: ${method}`, 'method_not_allowed');
+      },
+    });
+    expect(await old.getPageSnapshot?.('page', 'de')).toEqual({ manifest: current, entry });
+    expect(calls.map(([method]) => method)).toEqual([
+      'getPageSnapshot',
+      'getContentManifest',
+      'getLocalizedWithManifest',
+    ]);
+  });
+
+  test('refuses an older parent’s body if a newer settings read still cannot confirm its version', async () => {
+    const version = { locale: 'en', etag: 'point', modified: '', created: '', meta: { title: 'Page' } };
+    const old = new RpcContentClient({
+      call: async (method) => {
+        if (method === 'getContentManifest') return { ...manifest, locales: { en: version } };
+        if (method === 'getLocalizedWithManifest')
+          return { ...manifest, localized: { ...version, etag: 'other', content: { mdx: 'Different version' } } };
+        throw new RpcError(`Method not allowed: ${method}`, 'method_not_allowed');
+      },
+    });
+    await expect(old.getPageSnapshot?.('page', 'en')).rejects.toMatchObject({ details: { status: 503 } });
+  });
+
+  test('falls back to the requested locale when an older parent lacks the body read', async () => {
+    failing.set(
+      'getLocalizedWithManifest',
+      new RpcError('Method not allowed: getLocalizedWithManifest', 'method_not_allowed'),
+    );
+    expect(await client.getLocalizedWithManifest(manifest, 'de')).toMatchObject({ answered: 'getLocalized' });
+    expect(calls).toEqual([
+      ['getLocalizedWithManifest', [manifest, 'de']],
+      ['getLocalized', ['page', 'de']],
+    ]);
+  });
+
+  test.each([
+    new RpcError('Invalid arguments', 'bad_arguments'),
+    new RpcError('Permission denied', 'method_not_allowed'),
+  ])('does not retry a genuine refusal: %s', async (error) => {
+    failing.set('getContentManifest', error);
+    failing.set('getLocalizedWithManifest', error);
+    await expect(client.getContentManifest('page')).rejects.toBe(error);
+    await expect(client.getLocalizedWithManifest(manifest, 'en')).rejects.toBe(error);
+    failing.set('getPageSnapshot', error);
+    await expect(client.getPageSnapshot?.('page', 'en')).rejects.toBe(error);
+    expect(calls.map(([method]) => method)).toEqual([
+      'getContentManifest',
+      'getLocalizedWithManifest',
+      'getPageSnapshot',
+    ]);
   });
 
   test('it is still a ContentAPIClient, so the write guard wraps it', async () => {

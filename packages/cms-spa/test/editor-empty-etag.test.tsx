@@ -264,14 +264,14 @@ describe('An envelope whose content has not arrived', () => {
     });
   }
 
-  test('MdxPageEditor holds the splash instead of opening an empty buffer', async () => {
+  test('MdxPageEditor reports the malformed envelope instead of opening an empty buffer', async () => {
     const created = await createMdxPage('/getting-started');
     serveContentlessEnvelope();
 
     renderInDataRouter(<MdxPageEditor />, '/pages/:id', `/pages/${created.id!}`);
     await settleContentlessRead();
 
-    expect(screen.getByText('Loading page')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: "This page didn't load" })).toBeTruthy();
     expect(screen.queryByTestId('mdx-page-settings')).toBeNull();
     expect(document.querySelector('[contenteditable="true"]')).toBeNull();
   });

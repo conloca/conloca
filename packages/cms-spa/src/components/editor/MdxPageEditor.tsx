@@ -1,16 +1,15 @@
 import {
-  getContentAPIClient,
+  isRetryableReadFailure,
   metaString,
   StaleWriteError,
   type UpdateResult,
-  useContent,
-  useLocalizedContent,
+  useContentManifest,
   useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import { ArrowLeftIcon, Button, EmptyState, IconButton, Settings01Icon } from '@conloca/ui';
 import cn from 'clsx';
-import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { reportNoPage } from '../../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
@@ -32,6 +31,7 @@ import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
+import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
@@ -42,9 +42,11 @@ import { EditorHeader, PublishedPageLink, SaveButton, SaveStatusSlot } from './E
 import { editorModules, useEditorModule } from './editor-modules.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
+import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
+import { PageBodyVersions, usePageBody, useReadPageLocale } from './use-page-body.js';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 type PersistStatus = 'saved' | 'conflict' | 'error';
@@ -213,7 +215,10 @@ function useMdxPageChrome({
   const draftPage = draftToolsPage(id, currentLocale);
   // A locale with no stored version yet (a translation being written) has no name of its own: it takes the page's
   // name from another locale. Until the page's versions are read, the id is all there is to name it by.
-  const { data: manifest, isPending: manifestPending } = useContent(id ?? '');
+  const { takeBody, confirmed, cached } = useContext(PageBodyVersions);
+  const titleVersions = useContentManifest(!takeBody && !pageMetadata?.title && !publishedPathname ? (id ?? '') : '');
+  const manifest = takeBody ? (confirmed ?? cached) : titleVersions.data;
+  const manifestPending = takeBody ? !manifest : titleVersions.isPending;
   const otherName = Object.values(manifest?.locales ?? {})
     .map((version) => metaString(version?.meta.title) || version?.pathname)
     .find(Boolean);
@@ -345,7 +350,13 @@ function LiveMdxPageEditor({
   const { data: sitesConfig } = useSitesConfig();
   const availableLocales = Array.from(new Set([...(sitesConfig?.globalLocales || ['en']), ...existingLocales]));
   // The page as stored: its identity (pathname, collection) and its settings; its body comes from the shared doc.
-  const { data: loadedContent } = useLocalizedContent(id || '', currentLocale);
+  const {
+    data: loadedContent,
+    error: bodyError,
+    retryableError,
+    retry,
+    isRetrying,
+  } = usePageBody(id || '', currentLocale);
   const liveDoc = useLiveDoc(id ? { kind: 'mdx', id, locale: currentLocale } : null);
   const live = liveDoc.state === 'ready' ? liveDoc.live : undefined;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
@@ -390,12 +401,14 @@ function LiveMdxPageEditor({
     };
   }, [pagePathname]);
 
-  if (liveDoc.state === 'failed') {
+  const refused = bodyError && !isRetryableReadFailure(bodyError);
+  const failureMessage = refused ? bodyError.message : liveDoc.state === 'failed' ? liveDoc.message : undefined;
+  if (failureMessage !== undefined) {
     return (
       <>
         <MdxPageLoadFailure
-          message={liveDoc.message}
-          onRetry={() => onRetry(currentLocale)}
+          message={failureMessage}
+          onRetry={refused ? undefined : () => onRetry(currentLocale)}
           onBack={() => navigate('/pages')}
         />
         {leaveDialog}
@@ -431,6 +444,7 @@ function LiveMdxPageEditor({
         onBack={() => navigate('/pages')}
       />
       <DraftNoticeStrip id={id} locale={currentLocale} docKey={live.docKey} />
+      {retryableError && <PageBodyRetryNotice retry={retry} isRetrying={isRetrying} />}
       <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0">
         <div
           className={cn('flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround', {
@@ -679,38 +693,38 @@ function SavedMdxPageEditor({
   // Existing translations remain reachable while configured locales still allow creating a new version.
   const availableLocales = Array.from(new Set([...(sitesConfig?.globalLocales || ['en']), ...existingLocales]));
 
-  const { data: loadedContent, isLoading, error, isPaused } = useLocalizedContent(id || '', currentLocale);
+  const {
+    data: loadedContent,
+    settings,
+    isLoading,
+    error,
+    isPaused,
+    timedOut,
+    retry,
+    retryableError,
+    isRetrying,
+    reconciled,
+    acknowledgeSettings,
+  } = usePageBody(id || '', currentLocale);
+  const refused = error && !isRetryableReadFailure(error);
+  const isDirty = isContentLoaded && content !== savedContentRef.current;
+  const seenReconciliation = useRef<typeof reconciled>(null);
 
   useEffect(() => {
-    // First-load gate: never re-seed from background refetches. TanStack
-    // Query emits a new `loadedContent` ref on window-focus refetch, on
-    // `useUpdateLocalized.onSuccess` (which calls `setQueryData`), and on
-    // any cache invalidation — without this gate, the effect would call
-    // `setContent(serverMdx)` and silently overwrite the user's typing.
-    // Manual remote-reload remains available via the conflict dialog.
-    //
-    // The predicate is "the localized payload ARRIVED", not "it carries an
-    // etag". An etag is NOT proof of arrival: an index that parses only
-    // the first 4 KB of each file defers the etag for anything larger
-    // (`parseContentHeader`, `complete: false` → `etag: ''`), so any doc over
-    // that window is served with `etag: ''`, and gating on a truthy etag would
-    // never open. PageEditorWrapper does not gate on the etag either.
-    //
-    // Arrival is proven by the payload, not by the envelope around it:
-    // `localized` alone is present on a response whose content has not
-    // arrived, and opening there seeds an empty buffer that the next save
-    // writes over the real document.
-    if (!isContentLoaded && loadedContent?.localized?.content) {
-      setCurrentEtag(loadedContent.localized.etag);
-      const data = loadedContent.localized.content as { mdx?: string } | undefined;
-      const mdx = data?.mdx || '';
-      savedContentRef.current = mdx;
-      setContent(mdx);
-      setIsContentLoaded(true);
-    }
-  }, [loadedContent, isContentLoaded]);
-
-  const isDirty = isContentLoaded && content !== savedContentRef.current;
+    // A background cache update must not reinitialize the editor. Only the explicit entry reconciliation may
+    // replace the initial read, and never after the author has started editing that read.
+    const newReconciliation = reconciled && reconciled !== seenReconciliation.current;
+    seenReconciliation.current = reconciled;
+    if (isContentLoaded && (!newReconciliation || reconciled !== loadedContent || isDirty)) return;
+    // A large file can have no indexed etag. The localized payload, not its etag, proves arrival.
+    if (!loadedContent?.localized?.content) return;
+    const { mdx = '' } = loadedContent.localized.content;
+    savedContentRef.current = mdx;
+    setContent(mdx);
+    setCurrentEtag(loadedContent.localized.etag);
+    if (isContentLoaded) setDiscardVersion((version) => version + 1);
+    else setIsContentLoaded(true);
+  }, [loadedContent, isContentLoaded, isDirty, reconciled]);
 
   const blocker = useUnsavedChangesGuard(isDirty);
   const blockerRef = useRef(blocker);
@@ -724,20 +738,18 @@ function SavedMdxPageEditor({
     return () => {
       navigationAttempt.current += 1;
       localeLoadAttempt.current += 1;
+      appliedLocaleLoads.current += 1;
     };
   }, []);
 
   const editorClassName = resolvedTheme === 'dark' ? 'dark-theme' : undefined;
-  const publishedPathname = loadedContent?.localized?.pathname;
+  const publishedPathname = settings?.localized.pathname;
   const pagePathname = publishedPathname || id || 'page';
 
   // Snapshot of the page's frontmatter for the metadata dialog. Recomputes
   // whenever the loaded entry changes — including after a successful
   // metadata save, when TanStack Query refetches.
-  const pageMetadata = useMemo(
-    () => (loadedContent?.localized ? extractPageMetadata(loadedContent) : null),
-    [loadedContent],
-  );
+  const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
   useEffect(() => {
     const prev = document.title;
@@ -755,20 +767,20 @@ function SavedMdxPageEditor({
   }, [saveState]);
 
   const persist = async (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
-    if (!id) return 'error';
+    if (!id || refused) return 'error';
     setSaveState('saving');
     // A locale switch may land while this save runs; its etag, baseline, conflict and error belong to the locale read
     // it saved, not to the one on screen when it ends, even when that is the same locale read again.
     const startedOnLoad = appliedLocaleLoads.current;
     const switchedAway = () => appliedLocaleLoads.current !== startedOnLoad;
-    const reportConflict = (refused: UpdateResult): PersistStatus => {
+    const reportConflict = (conflictResult: UpdateResult): PersistStatus => {
       if (switchedAway()) {
         showError(`The ${currentLocale} version changed elsewhere, so this save was not applied`);
         setSaveState('idle');
       } else {
         // Don't throw: the conflict dialog handles recovery and the editor stays mounted on the same route. Throwing
         // would also flip saveState to 'error', which fights the conflict pill.
-        setConflict(refused);
+        setConflict(conflictResult);
         setSaveState('conflict');
       }
       return 'conflict';
@@ -853,23 +865,28 @@ function SavedMdxPageEditor({
   // metadata save bumps the etag we'd hand to the next body save. We don't
   // touch `content`/`savedContentRef` here: this write only updates the
   // YAML head, body is rebuilt from the existing on-disk file.
-  const handleSaveMetadata = async (metadata: PageMetadata) => {
-    if (!id) return;
+  const handleSaveMetadata = async (metadata: PageMetadata, formEtag: string | undefined) => {
+    if (!id) return undefined;
+    if (formEtag === undefined) throw new Error('Reload page settings before saving.');
+    const startedOnLoad = appliedLocaleLoads.current;
     const result = await updateContent.mutateAsync({
       id,
       locale: currentLocale,
       data: buildMetadataUpdate(metadata),
-      etag: currentEtag,
+      etag: formEtag,
     });
 
-    if (result.success && result.etag) {
-      setCurrentEtag(result.etag);
-    }
-    // A failure must throw, like a rejected write does: the dialog then stays
-    // open with the author's edits and says what happened.
     if (!result.success) throw pageSettingsSaveError(result);
+    if (result.etag !== undefined && startedOnLoad === appliedLocaleLoads.current)
+      return acknowledgeSettings(
+        currentEtag,
+        formEtag,
+        result.etag,
+        'updatedContent' in result ? result.updatedContent : undefined,
+        setCurrentEtag,
+      );
+    return undefined;
   };
-
   const handleCancel = () => {
     if (isDirty) {
       // Trigger the same blocker dialog the navigation guard uses by trying
@@ -894,6 +911,7 @@ function SavedMdxPageEditor({
     await switchLocale(newLocale);
   };
 
+  const readLocale = useReadPageLocale(id ?? '');
   const switchLocale = async (newLocale: string) => {
     if (!id) return;
     navigationAttempt.current += 1;
@@ -902,8 +920,7 @@ function SavedMdxPageEditor({
     setLocaleLoadError(null);
 
     try {
-      const client = getContentAPIClient();
-      const newLocaleContent = await client.getLocalized(id, newLocale);
+      const newLocaleContent = await readLocale(newLocale);
       if (attempt !== localeLoadAttempt.current) return;
       // A save that ended during this read moved the baseline, so the text on screen may be unsaved work again: ask
       // before replacing it.
@@ -977,6 +994,26 @@ function SavedMdxPageEditor({
     setPendingLocaleSwitch(null);
   };
 
+  if (timedOut || refused || (error && !isContentLoaded))
+    return (
+      <>
+        <MdxPageLoadFailure
+          message={timedOut ? 'The page took too long to load.' : firstLoadFailureMessage(error, isPaused)}
+          onRetry={timedOut ? retry : undefined}
+          onBack={() => navigate('/pages')}
+        />
+        {blocker.state === 'blocked' && (
+          <DeleteConfirmDialog
+            isOpen
+            title="Discard unsaved changes?"
+            message="Leaving this page will discard your unsaved changes."
+            confirmLabel="Discard changes"
+            onCancel={blocker.reset}
+            onConfirm={blocker.proceed}
+          />
+        )}
+      </>
+    );
   return (
     <SavedMdxPageLoadState
       isContentLoaded={isContentLoaded}
@@ -1010,6 +1047,7 @@ function SavedMdxPageEditor({
             onSave={handleSaveClick}
           />
           <DraftNoticeStrip id={id} locale={currentLocale} />
+          {retryableError && <PageBodyRetryNotice retry={retry} isRetrying={isRetrying} />}
           {localeLoadError && (
             <p role="alert" className="px-4 py-2 text-sm text-red-04 dark:text-red-08">
               {localeLoadError}
@@ -1164,6 +1202,7 @@ function SavedMdxPageEditor({
               open={metadataDialogOpen}
               onOpenChange={setMetadataDialogOpen}
               page={pageMetadata}
+              etag={settings?.localized.etag}
               onSave={handleSaveMetadata}
             />
           )}

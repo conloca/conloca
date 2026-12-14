@@ -139,6 +139,7 @@ function CopyPathButton({ path, title }: { path: string; title: string }) {
 }
 
 interface PageRowProps {
+  site?: string;
   page: Page;
   selectedLocale: string;
   isMultiLocale: boolean;
@@ -156,7 +157,7 @@ interface PageRowProps {
  * their buttons take pointer events, so the gaps between them stay part of the row. The table wrapper
  * isolates the stacking context, so the raised actions never paint over dialogs.
  */
-export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }: PageRowProps) {
+export function PageRow({ site, page, isMultiLocale, onPreview, onDelete, notes = [] }: PageRowProps) {
   const navigate = useNavigate();
   // A transition paints the pressed, busy row at once and keeps the list until the editor route can render.
   const [isPending, startTransition] = useTransition();
@@ -164,7 +165,7 @@ export function PageRow({ page, isMultiLocale, onPreview, onDelete, notes = [] }
     // One tap opens the editor; repeats while it loads would stack duplicate history entries.
     if (isPending) return;
     // The editor draws the page's own header while it loads.
-    const hint: PageOpenHint = { type: page.type, pathname: page.path };
+    const hint: PageOpenHint = { type: page.type, pathname: page.path, site };
     startTransition(() =>
       navigate(`/pages/${page.id}?locale=${encodeURIComponent(locale)}`, { state: { page: hint } }),
     );

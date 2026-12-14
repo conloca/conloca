@@ -7,6 +7,7 @@ import type {
   UpdateLocaleInput,
 } from '@conloca/content-api';
 import { APIClientError, ContentAPIClient, isRetryableReadFailure, StaleWriteError } from '../src/client.js';
+import { jsonResponse, mockContentEntry, mockContentManifest, mockLocalizedEntry } from '../src/test-helpers.js';
 
 /** A refusal as the backend answers one, its `details` naming the limit it hit. */
 function refusal(status: number, details: { limit: string } | undefined, headers: Record<string, string> = {}) {
@@ -26,6 +27,58 @@ describe('ContentAPIClient', () => {
     fetchMock = mock(() => Promise.resolve(new Response()));
     global.fetch = fetchMock as any;
     client = new ContentAPIClient();
+  });
+
+  it('returns the manifest without bodies', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(mockContentEntry()));
+    expect(await client.getContentManifest('test-id')).toEqual(mockContentManifest());
+  });
+
+  it("reads the requested locale of the manifest's id", async () => {
+    const body = mockLocalizedEntry();
+    fetchMock.mockResolvedValueOnce(jsonResponse(body));
+    expect(await client.getLocalizedWithManifest(mockContentManifest(), 'en')).toEqual(body);
+    expect(fetchMock).toHaveBeenCalledWith('/__conloca/api/content/test-id/en');
+  });
+
+  describe('localized reads', () => {
+    it.each([401, 403, 409, 503])('preserves HTTP %s without retrying access refusals or conflicts', async (status) => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+      const error = await client.getLocalized('test-id', 'en').catch((cause: unknown) => cause);
+      expect(error).toMatchObject({ code: 'FETCH_ERROR', details: { status } });
+      expect(isRetryableReadFailure(error)).toBe(status === 503);
+    });
+
+    it('treats a missing locale as deleted, not a failed read', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      expect(await client.getLocalized('test-id', 'en')).toBeNull();
+    });
+
+    it('recognizes failed transport before or after successful headers', async () => {
+      const lost = new TypeError('Connection lost');
+      fetchMock.mockRejectedValueOnce(lost);
+      fetchMock.mockResolvedValueOnce(
+        new Response(new ReadableStream({ start: (controller) => controller.error(lost) })),
+      );
+      const failures = await Promise.all([
+        client.getLocalized('test-id', 'en').catch((cause: unknown) => cause),
+        client.getLocalizedWithManifest(mockContentManifest(), 'en').catch((cause: unknown) => cause),
+      ]);
+      for (const error of failures) {
+        expect(error).toMatchObject({ code: 'FETCH_ERROR', details: { kind: 'network' } });
+        expect(isRetryableReadFailure(error)).toBe(true);
+      }
+    });
+
+    it.each(['not json', 'null', '{"id":"test-id","localized":{}}'])(
+      'rejects a malformed successful response as terminal: %s',
+      async (body) => {
+        fetchMock.mockResolvedValueOnce(new Response(body));
+        const error = await client.getLocalized('test-id', 'en').catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(isRetryableReadFailure(error)).toBe(false);
+      },
+    );
   });
 
   describe('getContent', () => {
@@ -144,6 +197,7 @@ describe('ContentAPIClient', () => {
     it.each([
       [{ kind: 'network' }, true],
       [{ status: 503 }, true],
+      [{ status: 409 }, false],
       [{ status: 403 }, false],
       [{ status: 401 }, false],
       [undefined, false],

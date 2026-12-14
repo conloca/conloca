@@ -87,7 +87,7 @@ async function dataCollectionEntries(
   const loadLane = (index: number): Promise<void> => {
     const entry = published[index];
     if (!entry) return Promise.resolve();
-    return client.getLocalized(entry.manifest.id, locale).then((localized) => {
+    return client.getLocalizedWithManifest(entry.manifest, locale).then((localized) => {
       entries[index] = {
         id: entry.manifest.id,
         name: entry.name,

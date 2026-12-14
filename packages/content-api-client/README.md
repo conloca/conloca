@@ -8,7 +8,7 @@ content operations.
 This package provides:
 
 - `ContentAPIClient` - HTTP client for content operations
-- React hooks (`useContent`, `useLocalizedContent`, `useUpdateLocalized`, etc.) built on TanStack Query
+- React hooks (`useContentManifest`, `useLocalizedContent`, `useUpdateLocalized`, etc.) built on TanStack Query
 - Full TypeScript support with comprehensive types
 - Dual ETags that refuse a write made against an outdated version
 - Test helpers (`@conloca/content-api-client/testing`) that mock `fetch` in unit tests
@@ -387,10 +387,10 @@ affected, so other components that show the same content update without extra co
 the server answers, and their query keys are not exported. To reload a query yourself, call its `refetch`:
 
 ```tsx
-import { useContent } from '@conloca/content-api-client';
+import { useContentManifest } from '@conloca/content-api-client';
 
 export function ContentStatus({ id }: { id: string }) {
-  const { data, isLoading, error, refetch } = useContent(id);
+  const { data, isLoading, error, refetch } = useContentManifest(id);
 
   if (isLoading) return <p>Loading…</p>;
   if (error) return <p>{error.message}</p>;
@@ -454,7 +454,7 @@ their existing behavior.
 ### React Hooks
 
 - `setContentAPIClient(client: ContentAPIClient)` / `getContentAPIClient()` - Set or read the client the hooks use
-- `useContent(id: string)` - Fetch content by ID
+- `useContentManifest(id: string)` - Fetch content metadata by ID
 - `useLocalizedContent(id: string, locale: string)` - Fetch localized content
 - `useCreateContent()` - Create content mutation
 - `useUpdateLocalized()` - Update one locale mutation (takes the same input as `updateLocalized`)

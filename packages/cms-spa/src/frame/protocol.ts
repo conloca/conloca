@@ -216,7 +216,10 @@ export interface FrameEventPayloads {
 /** Content methods the page may call; the parent refuses every other client method. */
 export const FRAME_CONTENT_METHODS = [
   'getContent',
+  'getContentManifest',
+  'getPageSnapshot',
   'getLocalized',
+  'getLocalizedWithManifest',
   'getSitePages',
   'getFragments',
   'getData',
@@ -291,7 +294,10 @@ export type FrameMethod = (typeof FRAME_CONTENT_METHODS)[number] | (typeof FRAME
 /** The most arguments each method takes, as the client declares them. */
 export const FRAME_METHOD_MAX_ARGS = {
   getContent: 1,
+  getContentManifest: 1,
+  getPageSnapshot: 2,
   getLocalized: 2,
+  getLocalizedWithManifest: 2,
   getSitePages: 2,
   getFragments: 2,
   getData: 2,

@@ -1,6 +1,12 @@
 /// <reference lib="dom" />
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, spyOn } from 'bun:test';
-import { getContentAPIClient, type UpdateResult } from '@conloca/content-api-client';
+import {
+  APIClientError,
+  type ContentManifest,
+  ErrorCodes,
+  getContentAPIClient,
+  type UpdateResult,
+} from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -35,6 +41,7 @@ import { HTML_COMMENT_NOTICE } from '../../live/markdown-live-plugin.js';
 import type { LiveStatus } from '../../live/messages.js';
 import { configureUI } from '../../ui-config.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
+import { PageBodyVersions } from './use-page-body.js';
 
 const BASE_URL = '/__cms/api';
 let fake: FakeDocChannel;
@@ -44,7 +51,7 @@ let docKey = '';
 beforeEach(() => {
   // The site stores Georgian, while the configured global choices still omit it.
   setupTestAPI(BASE_URL, {
-    sites: { default: { locales: ['en', 'nl', 'ka'], defaultLocale: 'en' } },
+    sites: { default: { locales: ['en', 'nl', 'ka', 'fr'], defaultLocale: 'en' } },
     globalLocales: ['en', 'nl', 'fr'],
   });
   puts = 0;
@@ -67,12 +74,13 @@ afterEach(() => {
 interface PageOptions {
   live?: boolean;
   existingLocales?: readonly string[];
+  confirmVersions?: boolean;
 }
 
 async function mount(
   mdx: string,
   options?: FakeDocChannelOptions,
-  { live = true, existingLocales = [] }: PageOptions = {},
+  { live = true, existingLocales = [], confirmVersions = false }: PageOptions = {},
 ) {
   const created = await testApi.createContent({
     kind: 'page',
@@ -100,6 +108,7 @@ async function mount(
     }
     testApi.setContent(entry);
   }
+  const confirmed = confirmVersions ? await getContentAPIClient().getContentManifest(id) : null;
   fake = createFakeDocChannel({ mdx }, options);
   configureUI({ docChannel: live ? fake.channel : undefined });
   const router = createMemoryRouter(
@@ -112,19 +121,22 @@ async function mount(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  render(
+  const view = (manifest: ContentManifest | null) => (
     <QueryClientProvider client={client}>
       <ThemeProvider>
-        <RouterProvider router={router} />
+        <PageBodyVersions.Provider value={{ readHint: confirmed ?? undefined, confirmed: manifest ?? undefined }}>
+          <RouterProvider router={router} />
+        </PageBodyVersions.Provider>
       </ThemeProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { router, id };
+  const { rerender } = render(view(confirmed));
+  return { router, id, client, confirm: (manifest: ContentManifest) => rerender(view(manifest)) };
 }
 
 /** Opens `mdx` as a live page in the MDX page editor, with the doc channel `fake`. */
 async function openLive(mdx: string, options?: FakeDocChannelOptions, pageOptions?: PageOptions) {
-  const { router, id } = await mount(mdx, options, pageOptions);
+  const { router, id, client, confirm } = await mount(mdx, options, pageOptions);
   const root = await waitFor(() => {
     const element = document.querySelector<HTMLElement>('[contenteditable]');
     if (!element) throw new Error('editor not mounted');
@@ -135,7 +147,7 @@ async function openLive(mdx: string, options?: FakeDocChannelOptions, pageOption
   // The replica the editor is bound to: the fake numbers each open of the page.
   const opened = [4, 3, 2, 1].map((generation) => `mdx:web:${id}:en#${generation}`);
   docKey = opened.find((key) => fake.channel.live(key) !== undefined) ?? '';
-  return { editor, root, router, id };
+  return { editor, root, router, id, client, confirm };
 }
 
 async function openPage(
@@ -247,6 +259,30 @@ describe('MdxPageEditor bound to a shared doc', () => {
     fireEvent.click(back);
     await screen.findByText('Changes not synced yet');
     expect(router.state.location.pathname).not.toBe('/pages');
+  });
+
+  it.each([false, true])('guards Back without exposing a refused dirty body (live: %s)', async (live) => {
+    const { editor, root, router, client, id } = await openPage('Private text\n', { live });
+    typeAtEnd(editor, ' draft');
+    await waitFor(() => expect(root.textContent).toBe('Private text draft'));
+    if (live) await act(() => fake.channel.receive('live.status', unsynced));
+
+    const failure = new APIClientError('Body access refused', ErrorCodes.FETCH_ERROR, { status: 403 });
+    const read = spyOn(getContentAPIClient(), 'getLocalized').mockRejectedValue(failure);
+    onTestFinished(() => read.mockRestore());
+    await act(() => client.invalidateQueries({ queryKey: ['content', id, 'en'], exact: true }));
+    await screen.findByText('Body access refused');
+    const back = screen.getByRole('button', { name: 'Back to pages' });
+    fireEvent.click(back);
+    const dialog = await screen.findByRole('dialog');
+    expect(document.querySelector('[contenteditable]')).toBeNull();
+    expect(document.body.textContent).not.toContain('Private text');
+    fireEvent.click(within(dialog).getByRole('button', { name: live ? 'Stay' : 'Cancel' }));
+    expect(router.state.location.pathname).toBe(`/pages/${id}`);
+    fireEvent.click(back);
+    fireEvent.click(await screen.findByRole('button', { name: live ? 'Leave anyway' : 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pages'));
+    expect(puts).toBe(0);
   });
 
   it('leaves on Sync and continue once the flush succeeds, and stays with the reason when it fails', async () => {
@@ -558,6 +594,118 @@ describe('MdxPageEditor locale navigation', () => {
     expect(await screen.findByRole('heading', { name: "This page didn't load" })).toBeTruthy();
     expect(screen.queryByText(/Failed to fetch/)).toBeNull();
     expect(screen.getByText("The server didn't answer. Check your connection, then try again.")).toBeTruthy();
+  });
+
+  it.each([false, true])(
+    'reconciles the saved text and its write precondition unless edited (dirty: %s)',
+    async (dirty) => {
+      const { id, editor, confirm } = await openPage('First version\n', { live: false, confirmVersions: true });
+      const api = getContentAPIClient();
+      const first = await api.getLocalized(id, 'en');
+      if (!first) throw new Error('Missing English fixture');
+      const next = await testApi.updateLocalized({
+        id,
+        locale: 'en',
+        etag: first.localized.etag,
+        data: { content: { mdx: 'Second version\n' } },
+      });
+      const manifest = await api.getContentManifest(id);
+      if (!next.success || !manifest) throw new Error('Remote edit failed');
+      const pending = Promise.withResolvers<void>();
+      const readBody = api.getLocalizedWithManifest.bind(api);
+      const read = spyOn(api, 'getLocalizedWithManifest').mockImplementationOnce(async (...args) => {
+        await pending.promise;
+        return readBody(...args);
+      });
+      onTestFinished(() => {
+        pending.resolve();
+        read.mockRestore();
+      });
+      confirm(manifest);
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      if (dirty) {
+        typeAtEnd(editor, ' draft');
+        await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+      }
+      await act(async () => {
+        pending.resolve();
+        await read.mock.results[0].value;
+      });
+      const root = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[contenteditable]');
+        if (!el) throw new Error('Editor did not remain open');
+        expect(el.textContent).toBe(dirty ? 'First version draft' : 'Second version');
+        return el;
+      });
+      if (!dirty) {
+        const reconciledEditor = getNearestEditorFromDOMNode(root);
+        if (!reconciledEditor) throw new Error('Missing editor on the second version');
+        typeAtEnd(reconciledEditor, ' draft');
+      }
+      await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+      const write = spyOn(api, 'updateLocalized');
+      onTestFinished(() => write.mockRestore());
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(write).toHaveBeenCalled());
+      expect(write.mock.calls[0][0]).toMatchObject({
+        etag: dirty ? first.localized.etag : next.etag,
+        data: {
+          content: { mdx: expect.stringMatching(dirty ? /^First version draft\n?$/ : /^Second version draft\n?$/) },
+        },
+      });
+    },
+  );
+
+  it('keeps acknowledged settings and their write precondition alongside a dirty saved body', async () => {
+    const { id, editor } = await openPage('English\n', { live: false });
+    typeAtEnd(editor, ' draft');
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+    const api = getContentAPIClient();
+    const write = spyOn(api, 'updateLocalized');
+    onTestFinished(() => write.mockRestore());
+
+    fireEvent.click(screen.getByLabelText('Page settings'));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByDisplayValue('Old'), { target: { value: 'Renamed' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitForElementToBeRemoved(dialog);
+
+    fireEvent.click(screen.getByLabelText('Page settings'));
+    dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Renamed');
+    fireEvent.change(within(dialog).getByLabelText(/^Description/), { target: { value: 'Details' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitForElementToBeRemoved(dialog);
+    const version = await api.getLocalized(id, 'en');
+    expect(version?.localized.meta).toMatchObject({ title: 'Renamed', description: 'Details' });
+    expect(version?.localized.content).toEqual({ mdx: 'English\n' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(3));
+    expect(write.mock.calls[2][0]).toMatchObject({
+      etag: version?.localized.etag,
+      data: { content: { mdx: expect.stringMatching(/^English draft\n?$/) } },
+    });
+  });
+
+  it('opens the current translation after another author changes a cached locale', async () => {
+    const { id, client } = await openPage('English\n', {
+      live: false,
+      existingLocales: ['fr'],
+      confirmVersions: true,
+    });
+    const french = await getContentAPIClient().getLocalized(id, 'fr');
+    if (!french) throw new Error('French fixture was not created');
+    client.setQueryData(['content', id, 'fr'], french);
+    await testApi.updateLocalized({
+      id,
+      locale: 'fr',
+      etag: french.localized.etag,
+      data: { content: { mdx: 'New translation\n' } },
+    });
+
+    await chooseLocale('fr');
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('New translation'));
   });
 
   it('keeps a saved-mode draft on Cancel and saves it before opening an existing unconfigured translation', async () => {

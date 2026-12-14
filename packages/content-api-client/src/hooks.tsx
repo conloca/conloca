@@ -3,7 +3,6 @@ import type {
   AssetEntry,
   AssetMetadataPatch,
   AssetUsage,
-  ContentEntry,
   ContentListResult,
   ContentManifest,
   CreateContentInput,
@@ -22,7 +21,7 @@ import type {
   SitesConfig,
   UpdateLocaleInput,
 } from '@conloca/content-api';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
 import { buildRouteData, type RouteData } from './data-bindings.js';
@@ -98,22 +97,33 @@ const queryKeys = {
 
 // ===== Core Content Hooks =====
 
-export function useContent(id: string) {
+export function useContentManifest(
+  id: string,
+  options?: { initialData?: () => ContentManifest | undefined; queryFn?: () => Promise<ContentManifest | null> },
+) {
   const client = getContentAPIClient();
 
-  return useQuery<ContentEntry | null>({
+  return useQuery<ContentManifest | null>({
     queryKey: queryKeys.content(id),
-    queryFn: () => client.getContent(id),
+    queryFn: options?.queryFn ?? (() => client.getContentManifest(id)),
+    initialData: options?.initialData,
     enabled: !!id,
   });
 }
 
-export function useLocalizedContent(id: string, locale: string) {
+export function useLocalizedContent(
+  id: string,
+  locale: string,
+  manifest?: ContentManifest,
+  refetchOnMount?: false | 'always',
+) {
   const client = getContentAPIClient();
 
   return useQuery<LocalizedEntry | null>({
     queryKey: queryKeys.localized(id, locale),
-    queryFn: () => client.getLocalized(id, locale),
+    ...(refetchOnMount !== undefined && { refetchOnMount }),
+    queryFn: () =>
+      manifest?.id === id ? client.getLocalizedWithManifest(manifest, locale) : client.getLocalized(id, locale),
     enabled: !!id && !!locale,
   });
 }
@@ -125,24 +135,11 @@ export function useCreateContent() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: CreateContentInput) => {
-      const result = await client.createContent(data);
-      if (result.success && result.id) {
-        // Fetch the full content to get server-generated data
-        const fullContent = await client.getContent(result.id);
-        return { ...result, fullContent };
-      }
-      return result;
-    },
+    mutationFn: (data: CreateContentInput) => client.createContent(data),
     onSuccess: (result, variables) => {
-      if (result.success && result.id && 'fullContent' in result && result.fullContent) {
-        // Cache the server's response
-        queryClient.setQueryData(queryKeys.content(result.id), result.fullContent);
-
+      if (result.success && result.id) {
         if (variables.kind === 'page' && variables.site) {
-          // Refetch the page lists (any locale filter) instead of appending the fetched entry: the list says
-          // whether the page is published and the entry does not, so an appended page would read as live
-          // until the refetch anyway.
+          // Only the listing knows whether the new page is published.
           void queryClient.invalidateQueries({ queryKey: queryKeys.sitePagesOfSite(variables.site) });
         } else if (variables.kind === 'fragment') {
           // Invalidate all fragment queries to ensure the new fragment appears everywhere
@@ -153,6 +150,16 @@ export function useCreateContent() {
         }
       }
     },
+  });
+}
+
+/** Keep the saved body in the localized cache, never in the manifest sent with subsequent reads. */
+function cacheSavedLocale(queryClient: QueryClient, id: string, locale: string, entry: LocalizedEntry) {
+  queryClient.setQueryData(queryKeys.localized(id, locale), entry);
+  queryClient.setQueryData<ContentManifest | null>(queryKeys.content(id), (old) => {
+    if (!old) return old;
+    const { content: _, ...version } = entry.localized;
+    return { ...old, locales: { ...old.locales, [locale]: version } };
   });
 }
 
@@ -172,20 +179,7 @@ export function useUpdateLocalized() {
     },
     onSuccess: (result, variables) => {
       if (result.success && 'updatedContent' in result && result.updatedContent) {
-        // Update the localized content query with server data
-        queryClient.setQueryData(queryKeys.localized(variables.id, variables.locale), result.updatedContent);
-
-        // Update the full content entry
-        queryClient.setQueryData(queryKeys.content(variables.id), (old: ContentEntry | null | undefined) => {
-          if (!old) return old;
-          return {
-            ...old,
-            locales: {
-              ...old.locales,
-              [variables.locale]: result.updatedContent!.localized,
-            },
-          };
-        });
+        cacheSavedLocale(queryClient, variables.id, variables.locale, result.updatedContent);
 
         // Update list queries to reflect the server data. A locale the list item does not hold yet is not
         // added from the saved version: the version cannot say whether it was ever published, and a list
@@ -274,7 +268,7 @@ export function useDeleteContent() {
       if (result.success) {
         if (variables.locale) {
           // For locale-specific deletion, update the content entry to remove the locale
-          queryClient.setQueryData(queryKeys.content(variables.id), (old: ContentEntry | null | undefined) => {
+          queryClient.setQueryData(queryKeys.content(variables.id), (old: ContentManifest | null | undefined) => {
             if (!old) return old;
             const locale = variables.locale!;
             const { [locale]: _, ...remainingLocales } = old.locales;
@@ -657,20 +651,7 @@ export function useBatchUpdate() {
 
           const operation = variables[index];
 
-          // Update localized content
-          queryClient.setQueryData(queryKeys.localized(operation.id, operation.locale), content);
-
-          // Update full content entry
-          queryClient.setQueryData(queryKeys.content(operation.id), (old: ContentEntry | null | undefined) => {
-            if (!old) return old;
-            return {
-              ...old,
-              locales: {
-                ...old.locales,
-                [operation.locale]: content.localized,
-              },
-            };
-          });
+          cacheSavedLocale(queryClient, operation.id, operation.locale, content);
         });
 
         // Update list queries with server data

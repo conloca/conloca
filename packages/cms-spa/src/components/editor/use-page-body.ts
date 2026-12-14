@@ -1,0 +1,188 @@
+import {
+  type ContentManifest,
+  getContentAPIClient,
+  isRetryableReadFailure,
+  type LocalizedEntry,
+} from '@conloca/content-api-client';
+import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { EDITOR_DIRTY_CHANGED_EVENT, isOpenEditorDirty } from '../../editor-flush.js';
+import { extractPageMetadata } from '../../utils/pageMetadata.js';
+import { useEntryDeadline } from './use-entry-deadline.js';
+
+/** A scoped list hint supplies routing metadata only. Neither it nor a stored etag proves a live body is current. */
+export const PageBodyVersions = createContext<{
+  readHint?: ContentManifest;
+  confirmed?: ContentManifest;
+  cached?: ContentManifest;
+  checkingList?: boolean;
+  takeBody?: (id: string, locale: string) => Promise<LocalizedEntry | null> | undefined;
+}>({});
+
+function matchesVersion(
+  entry: LocalizedEntry | null | undefined,
+  manifest: ContentManifest | undefined,
+  id: string,
+  locale: string,
+) {
+  const etag = manifest?.locales[locale]?.etag;
+  return (
+    !!etag &&
+    manifest?.id === id &&
+    entry?.id === id &&
+    entry.site === manifest.site &&
+    entry.localized.locale === locale &&
+    entry.localized.etag === etag
+  );
+}
+
+const REMOVED_PAGE_VERSION = new Error('This page version no longer exists.');
+
+function hintForLocale(hint: ContentManifest | undefined, id: string, locale: string) {
+  // biome-ignore lint/suspicious/noPrototypeBuiltins: the standalone editor targets ES2020.
+  return hint?.id === id && Object.prototype.hasOwnProperty.call(hint.locales, locale) && hint.locales[locale]
+    ? hint
+    : undefined;
+}
+/** Saved MDX reads the target before replacing its buffer so a failed language switch leaves the draft intact. */
+export function useReadPageLocale(id: string) {
+  const { confirmed, cached, readHint } = useContext(PageBodyVersions);
+  const client = useQueryClient();
+  return async (locale: string) => {
+    const state = client.getQueryState<LocalizedEntry | null>(['content', id, locale]);
+    if (
+      !onlineManager.isOnline() &&
+      state?.status === 'success' &&
+      matchesVersion(state.data, confirmed ?? cached, id, locale)
+    )
+      return state.data;
+    const hint = hintForLocale(confirmed ?? readHint, id, locale);
+    const api = getContentAPIClient();
+    return hint ? api.getLocalizedWithManifest(hint, locale) : api.getLocalized(id, locale);
+  };
+}
+function subscribeDirty(notify: () => void) {
+  window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
+  return () => window.removeEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
+}
+
+/** A previous visit's body must not initialize the draft until its revision is known. */
+export function usePageBody(id: string, locale: string) {
+  const { confirmed, cached, checkingList, readHint, takeBody } = useContext(PageBodyVersions);
+  const client = useQueryClient();
+  const key = ['content', id, locale];
+  const hint = hintForLocale(confirmed ?? readHint, id, locale);
+  const api = getContentAPIClient();
+  const query = useQuery({
+    queryKey: key,
+    queryFn: () =>
+      takeBody?.(id, locale) ?? (hint ? api.getLocalizedWithManifest(hint, locale) : api.getLocalized(id, locale)),
+    refetchOnMount: 'always',
+    enabled: !!id && !!locale,
+  });
+  const [baseline, setBaseline] = useState<LocalizedEntry | null>(null);
+  const dirty = useSyncExternalStore(subscribeDirty, isOpenEditorDirty, () => false);
+  const admitted = baseline?.id === id && baseline.localized.locale === locale ? baseline : null;
+  const offline = query.isPaused && !query.error && matchesVersion(query.data, confirmed ?? cached, id, locale);
+
+  // On a list open, two independent reads race. If the full manifest names a different revision, re-read
+  // once for that revision. After that the localized read wins: a live body's etag can be newer than its manifest.
+  const started = useRef<{ id: string; locale: string; etag: string } | null>(null);
+  const [settled, setSettled] = useState<{
+    id: string;
+    locale: string;
+    etag: string;
+    response: LocalizedEntry | null;
+  } | null>(null);
+  const etag = confirmed?.locales[locale]?.etag;
+  const mismatch =
+    !!readHint &&
+    !!etag &&
+    !!query.data &&
+    query.isFetchedAfterMount &&
+    !query.error &&
+    query.data.localized.etag !== etag;
+  const checking = mismatch && !(settled?.id === id && settled.locale === locale && settled.etag === etag);
+  useEffect(() => {
+    if (!checking || !etag || query.isFetching || query.isPaused) return;
+    const previous = started.current;
+    if (previous?.id === id && previous.locale === locale && previous.etag === etag) return;
+    const attempt = { id, locale, etag };
+    started.current = attempt;
+    void query.refetch({ cancelRefetch: false }).then((result) => {
+      if (started.current === attempt) setSettled({ ...attempt, response: result.isSuccess ? result.data : null });
+    });
+  }, [checking, etag, id, locale, query.isFetching, query.isPaused, query.refetch]);
+
+  const retryableError = admitted && dirty && isRetryableReadFailure(query.error) ? query.error : null;
+  const removed = !!admitted && query.isFetchedAfterMount && query.data === null;
+  const error = removed ? REMOVED_PAGE_VERSION : retryableError ? null : query.error;
+  // Only protect a body actually admitted in this mount. Null and terminal refusals always withdraw it.
+  const keepDraft = !!admitted && dirty && !!query.data && !error;
+  const accepted = offline || (query.isFetchedAfterMount && !checking) || (admitted && query.data === admitted);
+  const data = keepDraft ? admitted : !error && accepted ? query.data : undefined;
+  useEffect(() => {
+    if (data !== undefined && data !== baseline) setBaseline(data);
+    else if (error && !removed && baseline) setBaseline(null);
+  }, [data, baseline, error, removed]);
+  const waitingForVersions = checkingList && data === null;
+  const waiting = (!data && !error && (query.isFetching || checking)) || !!waitingForVersions;
+  const deadline = useEntryDeadline(`${id}:${locale}`, waiting);
+  const retry = () => {
+    deadline.restart();
+    const queryKey = waitingForVersions ? ['content', id] : key;
+    void client.cancelQueries({ queryKey, exact: true }).then(() => client.refetchQueries({ queryKey, exact: true }));
+  };
+  // Settings edit the server's snapshot, independently of the draft's body. The dialog must hold on to the
+  // settings and etag of that same snapshot even if another read finishes before the person presses Save.
+  const settings = data && query.data?.id === id && query.data.localized.locale === locale ? query.data : undefined;
+  const acknowledgeSettings = (
+    bodyEtag: string,
+    formEtag: string,
+    writeEtag: string,
+    readBack: LocalizedEntry | null | undefined,
+    setBodyEtag: (etag: string) => void,
+  ) => {
+    if (!readBack) {
+      // No paired read-back. Clear a confirmed deletion; otherwise recheck before offering settings again.
+      if (readBack === null) client.setQueryData(key, null);
+      else void query.refetch();
+      return undefined;
+    }
+    if (
+      !data ||
+      readBack.id !== id ||
+      readBack.site !== data.site ||
+      readBack.localized.locale !== locale ||
+      writeEtag !== readBack.localized.etag
+    )
+      return undefined;
+    // The form's own acknowledgement is independent of whether this write may advance a dirty body.
+    if (
+      bodyEtag === data.localized.etag &&
+      formEtag === bodyEtag &&
+      replaceEqualDeep(data.localized.content, readBack.localized.content) === data.localized.content
+    ) {
+      setBaseline((previous) =>
+        previous && previous.id === id && previous.localized.locale === locale && previous.localized.etag === bodyEtag
+          ? { ...readBack, localized: { ...readBack.localized, content: previous.localized.content } }
+          : previous,
+      );
+      setBodyEtag(writeEtag);
+    }
+    return { page: extractPageMetadata(readBack), etag: writeEtag };
+  };
+  return {
+    data,
+    settings,
+    acknowledgeSettings,
+    reconciled: settled?.id === id && settled.locale === locale ? settled.response : null,
+    isLoading: query.isLoading || waiting,
+    error,
+    retryableError,
+    isRetrying: query.isFetching,
+    isPaused: query.isPaused,
+    timedOut: deadline.expired,
+    retry,
+  };
+}

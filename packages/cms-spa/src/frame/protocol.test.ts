@@ -95,7 +95,10 @@ describe('the editor frame contract', () => {
   });
 
   test('the content methods are every classified method except the eight the parent never serves', () => {
-    expect(FRAME_CONTENT_METHODS).toHaveLength(31);
+    for (const method of ['getContentManifest', 'getLocalizedWithManifest', 'getPageSnapshot'] as const) {
+      expect(FRAME_CONTENT_METHODS).toContain(method);
+      expect(CONTENT_METHOD_CLASSIFICATION[method]).toBe('read');
+    }
     const served = [...FRAME_CONTENT_METHODS, ...REFUSED];
     expect(served).toHaveLength(Object.keys(CONTENT_METHOD_CLASSIFICATION).length);
     expect(new Set(served)).toEqual(new Set(Object.keys(CONTENT_METHOD_CLASSIFICATION)));
@@ -120,7 +123,9 @@ describe('the editor frame contract', () => {
 
   test('each content method allows exactly as many arguments as the client declares', () => {
     for (const method of FRAME_CONTENT_METHODS) {
-      const declared = ContentAPIClient.prototype[method].length;
+      // The snapshot is optional: the base client declares its signature but has no implementation.
+      const snapshotArgs: Parameters<NonNullable<ContentAPIClient['getPageSnapshot']>>['length'] = 2;
+      const declared = method === 'getPageSnapshot' ? snapshotArgs : ContentAPIClient.prototype[method].length;
       // listFolder(path = '/') reports 0: a default parameter ends Function.length.
       expect<number>(FRAME_METHOD_MAX_ARGS[method]).toBe(method === 'listFolder' ? 1 : declared);
     }

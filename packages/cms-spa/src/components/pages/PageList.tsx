@@ -348,6 +348,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
         // With no page shown the table keeps its headings, and says what the filters leave out under them.
         <>
           <PageTable
+            site={currentSite}
             pages={filteredPages}
             selectedLocale={selectedLocale}
             isMultiLocale={isMultiLocale}

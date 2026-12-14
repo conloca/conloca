@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, jest, onTestFinished, spyOn } from 'bun:test';
 import type { ContentMeta } from '@conloca/content-api';
-import { getContentAPIClient } from '@conloca/content-api-client';
+import { APIClientError, ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -348,7 +348,6 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
     await waitFor(() => expect(spy).toHaveBeenCalled());
     expect(spy.mock.calls[0]?.[0].etag).toBe(opened);
   });
-
   it('show the read is pending, and open with the held settings when it fails', async () => {
     await openPage(true, type);
     const client = getContentAPIClient();
@@ -466,7 +465,9 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
 });
 
 it('live MDX Page settings says it could not load them when neither the page nor the read on open loaded', async () => {
-  const spy = spyOn(getContentAPIClient(), 'getLocalized').mockRejectedValue(new Error('offline'));
+  const spy = spyOn(getContentAPIClient(), 'getLocalized').mockRejectedValue(
+    new APIClientError('offline', ErrorCodes.FETCH_ERROR, { kind: 'network' }),
+  );
   onTestFinished(() => spy.mockRestore());
   await openPage(true, 'mdx');
 
@@ -485,11 +486,13 @@ describe('Page settings with the flag off', () => {
     await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Old'));
   });
 
-  it("Save sends the editor's current version, as before, not the one the dialog opened with", async () => {
+  it('Save retains the form revision when the editor observes a concurrent rename', async () => {
     const id = await openPage(false);
     await openSettings();
+    const opened = await testApi.getLocalized(id, 'en');
+    if (!opened) throw new Error('Missing initial page');
     await teammateRetitles(id, 'Theirs');
-    const current = await refetched(id);
+    await refetched(id);
     const client = getContentAPIClient();
     const spy = spyOn(client, 'updateLocalized');
     onTestFinished(() => spy.mockRestore());
@@ -498,9 +501,9 @@ describe('Page settings with the flag off', () => {
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
     await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy.mock.calls[0]?.[0].etag).toBe(current);
+    expect(spy.mock.calls[0]?.[0].etag).toBe(opened.localized.etag);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta.title).toBe('Theirs');
   });
-
   it('Save leaves the inputs editable while it is out, as before', async () => {
     await openPage(false);
     await openSettings();

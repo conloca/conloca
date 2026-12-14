@@ -196,18 +196,26 @@ describe('PageEditorWrapper entry deadline', () => {
   });
 
   /** Open the editor on a page whose page reads answer as `replies` says, one per read. */
-  async function openPage({ cached, replies }: { cached: boolean; replies: Reply[] }) {
+  async function openPage({
+    cached,
+    replies,
+    type = 'puck',
+  }: {
+    cached: boolean;
+    replies: Reply[];
+    type?: 'puck' | 'mdx';
+  }) {
     const created = await testApi.createContent({
       kind: 'page',
       site: 'default',
       collection: 'pages',
-      type: 'puck',
+      type,
       meta: { title: 'About' },
       locales: {
         en: {
           pathname: '/about',
           meta: { title: 'About' },
-          content: { puckData: { content: [], root: { props: {} }, zones: {} } },
+          content: type === 'mdx' ? { mdx: '# About' } : { puckData: { content: [], root: { props: {} }, zones: {} } },
         },
       },
     });
@@ -272,6 +280,27 @@ describe('PageEditorWrapper entry deadline', () => {
       expect(screen.queryByRole('heading', { name: "This page didn't load" })).toBeNull();
     });
   }
+
+  test.each(['puck', 'mdx'] as const)(
+    'bounds a stalled %s localized read and retries that body without another manifest read',
+    async (type) => {
+      const client = getContentAPIClient();
+      const body = spyOn(client, 'getLocalizedWithManifest').mockImplementationOnce(() => new Promise(() => {}));
+      try {
+        await openPage({ cached: false, replies: ['answer'], type });
+        expect(body).toHaveBeenCalledTimes(1);
+        await act(async () => jest.advanceTimersByTime(30_001));
+        expect(screen.getByText('The page took too long to load.')).toBeTruthy();
+        jest.useRealTimers();
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(await screen.findByTestId(type === 'mdx' ? 'mdx-page-settings' : 'mock-puck-editor')).toBeTruthy();
+        expect(body).toHaveBeenCalledTimes(2);
+        expect(reads).toBe(1);
+      } finally {
+        body.mockRestore();
+      }
+    },
+  );
 
   test('time spent on a failure screen does not count against the next read', async () => {
     await openPage({ cached: false, replies: ['network-error', 'held'] });

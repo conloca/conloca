@@ -2,6 +2,7 @@ import {
   APIClientError,
   ContentAPIClient,
   type ContentEntry,
+  type ContentManifest,
   ErrorCodes,
   getContentAPIClient,
   type LocalizedEntry,
@@ -343,6 +344,440 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+function navigationStory(
+  source:
+    | 'cold'
+    | 'list'
+    | 'missing'
+    | 'filtered'
+    | 'other site'
+    | 'held body'
+    | 'cached body'
+    | 'removed'
+    | 'matched'
+    | 'racing versions'
+    | 'dirty racing versions'
+    | 'manifest behind body'
+    | 'offline switch',
+  type: 'puck' | 'mdx' = 'puck',
+): Story {
+  const locale = source === 'missing' || source === 'removed' ? 'fr' : 'en';
+  let client: QueryClient;
+  let manifestGate: ReturnType<typeof Promise.withResolvers<void>>;
+  let bodyGate: ReturnType<typeof Promise.withResolvers<void>>;
+  let reads: string[];
+  return {
+    beforeEach: () => {
+      const previous = getContentAPIClient();
+      const wasOnline = onlineManager.isOnline();
+      const config = getUIConfig();
+      configureUI({
+        ...config,
+        siteId: 'website',
+        dataBindings: { siteName: 'default', locale: 'en', routes: { pages: { collections: ['posts'] } } },
+      });
+      manifestGate = Promise.withResolvers<void>();
+      bodyGate = Promise.withResolvers<void>();
+      reads = [];
+      class NavigationAPI extends TranslatedContentAPI {
+        override async getContent(id: string) {
+          reads.push('full');
+          return super.getContent(id);
+        }
+        override async getContentManifest(id: string) {
+          reads.push('manifest');
+          await manifestGate.promise;
+          if (source === 'manifest behind body') {
+            const stale = englishManifest();
+            stale.locales.en = { ...PAGE.localized, etag: 'last-served' };
+            return stale;
+          }
+          if (source.endsWith('racing versions')) {
+            this.page = {
+              ...PAGE,
+              localized: {
+                ...PAGE.localized,
+                etag: 'v2',
+                content: { puckData: { root: { props: { title: 'New revision' } }, content: [] } },
+              },
+            };
+          }
+          return source === 'removed' ? englishManifest() : super.getContent(id);
+        }
+        override async getLocalizedWithManifest(manifest: ContentManifest, lang: string) {
+          reads.push(`hint:${lang}`);
+          if (source === 'removed' && lang === 'fr') return null;
+          await bodyGate.promise;
+          return super.getLocalized(manifest.id, lang);
+        }
+        override async getLocalized(id: string, lang: string) {
+          reads.push(`localized:${lang}`);
+          if (source === 'removed' && lang === 'fr') return null;
+          await bodyGate.promise;
+          return super.getLocalized(id, lang);
+        }
+        override async getData() {
+          reads.push('context');
+          return { items: [], total: 0 };
+        }
+      }
+      client = new QueryClient(getUIConfig().queryClientOptions);
+      const site = source === 'other site' ? 'another-site' : PAGE.site;
+      if (!['cold', 'held body', 'matched', 'offline switch'].includes(source)) {
+        const { content: _, ...version } = PAGE.localized;
+        const manifest: ContentManifest = {
+          id: PAGE.id,
+          collection: PAGE.collection,
+          site,
+          kind: 'page',
+          type: 'puck',
+          locales: { en: { ...version, meta: { title: 'Old list title' } } },
+        };
+        if (source === 'removed') manifest.locales.fr = { ...version, locale: 'fr', pathname: '/fr/page' };
+        client.setQueryData(['sites', site, 'pages', source === 'filtered' ? 'en' : undefined], {
+          items: [manifest],
+          total: 1,
+        });
+      }
+      if (source === 'cached body' || source === 'matched') {
+        client.setQueryData(['content', PAGE.id, 'en'], {
+          ...PAGE,
+          localized: {
+            ...PAGE.localized,
+            content: { puckData: { content: [], root: { props: { title: 'Unconfirmed body' } } } },
+          },
+        });
+      }
+      const navigation = new NavigationAPI(type);
+      if (source === 'offline switch') client.setQueryData(['content', PAGE.id, 'fr'], navigation.frenchPage);
+      setContentAPIClient(navigation);
+      if (['cold', 'held body', 'matched', 'offline switch'].includes(source)) manifestGate.resolve();
+      if (source !== 'held body' && source !== 'cached body' && source !== 'matched') bodyGate.resolve();
+      return () => {
+        manifestGate.resolve();
+        bodyGate.resolve();
+        client.clear();
+        onlineManager.setOnline(wasOnline);
+        configureUI(config);
+        setContentAPIClient(previous);
+      };
+    },
+    render: () => <SavingPageEditor client={client} locale={locale} />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement);
+      if (type === 'mdx') {
+        await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
+        onlineManager.setOnline(false);
+        await chooseEditorLocale(canvasElement, 'fr');
+        await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
+        await expect(reads.toSorted()).toEqual(['hint:en', 'manifest']);
+        return;
+      }
+      if (source === 'removed') {
+        await waitFor(() => expect(reads).toContain('hint:fr'));
+        await expect(canvas.queryByRole('heading', { name: "This page didn't load" })).not.toBeInTheDocument();
+        manifestGate.resolve();
+      }
+      if (source === 'missing' || source === 'filtered' || source === 'other site') {
+        await waitFor(() => expect(reads).toContain('manifest'));
+        await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
+        manifestGate.resolve();
+      }
+      if (source === 'held body' || source === 'cached body' || source === 'matched') {
+        await waitFor(() => expect(reads).toContain('context'));
+        await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
+        bodyGate.resolve();
+      }
+      await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5000 })).toHaveValue(
+        locale === 'en' || source === 'removed' ? 'Page' : 'French page',
+      );
+      if (source === 'list') {
+        const title = canvas.getByRole('textbox', { name: 'title' });
+        await userEvent.clear(title);
+        await userEvent.type(title, 'Unsaved title');
+        manifestGate.resolve();
+        await expect(await canvas.findByRole('combobox', { name: 'Locale' })).toBeVisible();
+        await expect(title.isConnected).toBe(true);
+        await expect(title).toHaveValue('Unsaved title');
+      }
+      if (source === 'offline switch') {
+        onlineManager.setOnline(false);
+        await chooseEditorLocale(canvasElement, 'fr');
+        await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
+      }
+      if (source === 'removed') {
+        await expect(reads).toContain('hint:en');
+        return;
+      }
+      if (source === 'manifest behind body') {
+        manifestGate.resolve();
+        await waitFor(() => expect(reads.filter((read) => read === 'hint:en')).toHaveLength(2));
+        await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue('Page');
+        await expect(reads.toSorted()).toEqual(['context', 'hint:en', 'hint:en', 'manifest']);
+        return;
+      }
+      if (source.endsWith('racing versions')) {
+        const title = canvas.getByRole('textbox', { name: 'title' });
+        if (source === 'dirty racing versions') await userEvent.type(title, ' local');
+        manifestGate.resolve();
+        await waitFor(() => expect(reads.filter((read) => read === 'hint:en')).toHaveLength(2));
+        if (source === 'dirty racing versions') {
+          await waitFor(() =>
+            expect(client.getQueryData<LocalizedEntry>(['content', PAGE.id, 'en'])?.localized.etag).toBe('v2'),
+          );
+          await expect(title.isConnected).toBe(true);
+          await expect(title).toHaveValue('Page local');
+        } else {
+          await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('New revision'));
+        }
+        return;
+      }
+      await expect(reads.toSorted()).toEqual(['context', 'manifest', `hint:${locale}`].toSorted());
+    },
+  };
+}
+
+export const OpensAfterOneManifestRead = navigationStory('cold');
+export const OpensFromTheListBeforeManifestRefresh = navigationStory('list');
+export const WaitsForTheManifestWhenTheListLacksTheLocale = navigationStory('missing');
+export const IgnoresALanguageFilteredList = navigationStory('filtered');
+export const IgnoresAnotherSitesList = navigationStory('other site');
+export const WaitsForTheConfirmedBody = navigationStory('cached body');
+export const RemovedListedLocaleFallsBackToEnglish = navigationStory('removed');
+export const ReconcilesBodyWhenManifestLandsLater = navigationStory('racing versions');
+export const AcceptsCurrentBodyAfterOneReconciliation = navigationStory('manifest behind body');
+export const PreservesEditsWhenManifestLandsLater = navigationStory('dirty racing versions');
+export const ValidatesOnlineBodyEvenWhenStoredEtagsMatch = navigationStory('matched');
+export const SwitchesOfflineToAConfirmedCachedLocale = navigationStory('offline switch');
+export const SwitchesOfflineToAConfirmedCachedMdxLocale = navigationStory('offline switch', 'mdx');
+export const StartsTheDataContextBeforeTheBody = navigationStory('held body');
+/** Open the current saved settings, edit one field, and wait for that write before opening the form again. */
+async function saveSettingsField(
+  canvas: ReturnType<typeof within>,
+  label: 'Title' | 'Description',
+  value: string,
+  expectedTitle?: string,
+) {
+  await userEvent.click(canvas.getByRole('button', { name: 'Page settings' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  if (expectedTitle !== undefined)
+    await expect(dialog.getByRole('textbox', { name: /^Title/ })).toHaveValue(expectedTitle);
+  const input = dialog.getByRole('textbox', { name: new RegExp(`^${label}`) });
+  await userEvent.clear(input);
+  await userEvent.type(input, value);
+  await userEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+}
+
+/** Consecutive settings writes keep the form fresh without saving or resetting the dirty Puck buffer. */
+export const SettingsAndBodyUseSuccessiveAcknowledgedRevisions: Story = {
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    api = new (class extends HeldSaveContentAPI {
+      override async updateLocalized(input: UpdateInput) {
+        if (input.etag !== this.page.localized.etag)
+          return { success: false, reason: 'stale_write' as const, currentEtag: this.page.localized.etag };
+        const { meta: changes } = input.data;
+        const { localized } = this.page;
+        this.page = {
+          ...this.page,
+          localized: {
+            ...localized,
+            meta: {
+              ...localized.meta,
+              title: changes?.title ?? localized.meta.title,
+              description: changes?.description ?? localized.meta.description,
+            },
+          },
+        };
+        return super.updateLocalized(input);
+      }
+    })();
+    api.release();
+    setContentAPIClient(api);
+    return () => setContentAPIClient(previous);
+  },
+  render: () => <SavingPageEditor />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const title = await canvas.findByRole('textbox', { name: 'title' });
+    await userEvent.type(title, ' body draft');
+    await saveSettingsField(canvas, 'Title', 'Saved title');
+    await expect(title.isConnected).toBe(true);
+    await expect(title).toHaveValue('Page body draft');
+    await saveSettingsField(canvas, 'Description', 'Saved description', 'Saved title');
+    await expect(title.isConnected).toBe(true);
+    await expect(title).toHaveValue('Page body draft');
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.page.localized.content.puckData.root.props.title).toBe('Page body draft'));
+    await expect(api.page.localized.meta).toMatchObject({ title: 'Saved title', description: 'Saved description' });
+    await expect(api.saves).toBe(3);
+  },
+};
+
+/** A settings read-back includes another writer's body; the next settings form and the dirty body now have different baselines. */
+function mergedSettingsWrite(type: 'puck' | 'mdx'): Story {
+  let settingsEtags: string[];
+  let bodyEtags: string[];
+  return {
+    beforeEach: () => {
+      const previous = getContentAPIClient();
+      settingsEtags = [];
+      bodyEtags = [];
+      api = new (class extends TranslatedContentAPI {
+        override async updateLocalized({ etag, data }: UpdateInput) {
+          (data.content ? bodyEtags : settingsEtags).push(etag);
+          if (etag !== this.page.localized.etag)
+            return { success: false, reason: 'stale_write' as const, currentEtag: this.page.localized.etag };
+          const first = settingsEtags.length === 1;
+          this.page = {
+            ...this.page,
+            localized: {
+              ...this.page.localized,
+              etag: first ? 'merged' : 'next',
+              meta: {
+                ...this.page.localized.meta,
+                title: data.meta?.title ?? this.page.localized.meta.title,
+                description: data.meta?.description ?? this.page.localized.meta.description,
+              },
+              content:
+                data.content ??
+                (type === 'mdx'
+                  ? { mdx: 'Remote body' }
+                  : { puckData: { root: { props: { title: 'Remote body' } }, content: [] } }),
+            },
+          };
+          // The first writer's own etag is not that of the concurrent merged read-back.
+          return { success: true, etag: first ? 'rename' : 'next' };
+        }
+      })(type);
+      setContentAPIClient(api);
+      return () => setContentAPIClient(previous);
+    },
+    render: () => <SavingPageEditor />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement);
+      const field =
+        type === 'puck'
+          ? await canvas.findByRole('textbox', { name: 'title' })
+          : await canvas.findByRole('heading', { name: 'Hello' });
+      await userEvent.click(field);
+      await userEvent.keyboard(' draft');
+      await waitFor(() =>
+        expect(canvas.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled', 'true'),
+      );
+      await saveSettingsField(canvas, 'Title', 'B');
+      await saveSettingsField(canvas, 'Description', 'Second edit', 'B');
+      await expect(settingsEtags).toEqual(['v1', 'merged']);
+      if (type === 'puck') await expect(field).toHaveValue('Page draft');
+      else await expect(field).toHaveTextContent('draft');
+      await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+      await expect(
+        await screen.findByRole('dialog', { name: 'This page changed while you were editing' }),
+      ).toBeVisible();
+      await expect(bodyEtags).toEqual(['v1']);
+      await expect(api.page.localized.meta).toMatchObject({ title: 'B', description: 'Second edit' });
+      await expect(
+        type === 'mdx' ? api.page.localized.content.mdx : api.page.localized.content.puckData.root.props.title,
+      ).toBe('Remote body');
+    },
+  };
+}
+export const MergedPuckSettingsKeepTheirOwnWriteRevision = mergedSettingsWrite('puck');
+export const MergedMdxSettingsKeepTheirOwnWriteRevision = mergedSettingsWrite('mdx');
+
+function editSettingsDuringWrite(type: 'puck' | 'mdx'): Story {
+  let writes: { title: string | null | undefined; etag: string }[];
+  let first: ReturnType<typeof Promise.withResolvers<void>>;
+  return {
+    beforeEach: () => {
+      const previous = getContentAPIClient();
+      first = Promise.withResolvers<void>();
+      writes = [];
+      api = new (class extends TranslatedContentAPI {
+        override async updateLocalized({ etag, data }: UpdateInput) {
+          writes.push({ title: data.meta?.title, etag });
+          if (writes.length === 1) await first.promise;
+          if (etag !== this.page.localized.etag)
+            return { success: false, reason: 'stale_write' as const, currentEtag: this.page.localized.etag };
+          const next = `v${writes.length + 1}`;
+          const localized = this.page.localized;
+          this.page = {
+            ...this.page,
+            localized: {
+              ...localized,
+              etag: next,
+              meta: { ...localized.meta, title: data.meta?.title ?? localized.meta.title },
+            },
+          };
+          return { success: true, etag: next };
+        }
+      })(type);
+      setContentAPIClient(api);
+      return () => {
+        first.resolve();
+        setContentAPIClient(previous);
+      };
+    },
+    render: () => <SavingPageEditor />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement);
+      await userEvent.click(await canvas.findByRole('button', { name: 'Page settings' }));
+      const form = within(await screen.findByRole('dialog'));
+      const title = form.getByRole('textbox', { name: /^Title/ });
+      await userEvent.clear(title);
+      await userEvent.type(title, 'B');
+      await userEvent.click(form.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(writes).toEqual([{ title: 'B', etag: 'v1' }]));
+      await userEvent.clear(title);
+      await userEvent.type(title, 'C');
+      first.resolve();
+      const save = await form.findByRole('button', { name: 'Save' });
+      await waitFor(() => expect(save).not.toHaveAttribute('aria-disabled', 'true'));
+      await expect(title).toHaveValue('C');
+      await userEvent.click(save);
+      await waitFor(() =>
+        expect(writes).toEqual([
+          { title: 'B', etag: 'v1' },
+          { title: 'C', etag: 'v2' },
+        ]),
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await expect(api.page.localized.meta.title).toBe('C');
+    },
+  };
+}
+export const PuckSettingsSaveEditsTypedDuringAWrite = editSettingsDuringWrite('puck');
+export const MdxSettingsSaveEditsTypedDuringAWrite = editSettingsDuringWrite('mdx');
+
+/** A language configured on the site may acquire a translation after this editor's manifest was read. */
+export const AddedMdxTranslationKeepsItsAddressAndSettings: Story = {
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    api = new (class extends TranslatedContentAPI {
+      override async getContentManifest() {
+        return { ...englishManifest(), type: 'mdx' as const };
+      }
+      override async getLocalizedWithManifest(hint: ContentManifest, locale: string) {
+        return hint.locales[locale] ? this.getLocalized(hint.id, locale) : null;
+      }
+    })('mdx');
+    setContentAPIClient(api);
+    return () => setContentAPIClient(previous);
+  },
+  render: () => <SavingPageEditor />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
+    await chooseEditorLocale(canvasElement, 'fr');
+    await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
+    await userEvent.click(canvas.getByRole('button', { name: 'Page settings' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await expect(dialog.getByRole('textbox', { name: /^Title/ })).toHaveValue('French page');
+    await expect(dialog.getByDisplayValue('/fr/page')).toBeVisible();
+  },
+};
 
 /** Text typed while a save is out stays in the editor once the save lands, still unsaved, and the next save keeps it. */
 export const TypingDuringASaveKeepsTheText: Story = {
@@ -1481,6 +1916,30 @@ export const ChangingLocaleProtectsUnsavedEdits: Story = {
 /** Individual manifest requests can fail, disappear, or be replaced while the route waits. */
 class ControlledManifestContentAPI extends TranslatedContentAPI {
   readonly manifestIds: string[] = [];
+  readonly reconnectBody = Promise.withResolvers<void>();
+  holdBody = false;
+  transientBodyFailure?: 'unavailable' | 'network';
+  writeEtags: (string | undefined)[] = [];
+  override async updateLocalized(input: UpdateInput) {
+    this.writeEtags.push(input.etag);
+    return super.updateLocalized(input);
+  }
+  override async getLocalized(id: string, locale: string) {
+    if (this.holdBody) await this.reconnectBody.promise;
+    if (this.transientBodyFailure) {
+      const standalone = new ContentAPIClient({
+        fetch: Object.assign(
+          async () => {
+            if (this.transientBodyFailure === 'network') throw new TypeError('Connection lost');
+            return new Response(null, { status: 503 });
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      });
+      return standalone.getLocalized(id, locale);
+    }
+    return super.getLocalized(id, locale);
+  }
   private readonly pending: ReturnType<typeof Promise.withResolvers<ContentEntry | null>>[] = [];
 
   get manifestReads(): number {
@@ -1508,6 +1967,7 @@ class ControlledManifestContentAPI extends TranslatedContentAPI {
   }
 
   releasePending(): void {
+    this.reconnectBody.resolve();
     for (const request of this.pending) request.resolve(null);
   }
 }
@@ -1668,10 +2128,27 @@ export const OpensCachedLocaleWhileOffline: Story = {
     await expect(manifestRecoveryApi.manifestReads).toBe(0);
     await userEvent.clear(title);
     await userEvent.type(title, 'My offline draft');
+    manifestRecoveryApi.holdBody = true;
     onlineManager.setOnline(true);
     await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
     manifestRecoveryApi.releaseManifest(1, 'translated');
     await waitFor(() => expect(canvas.queryByText(/Showing cached page versions/)).not.toBeInTheDocument());
+    await expect(title.isConnected).toBe(true);
+    await expect(title).toHaveValue('My offline draft');
+    manifestRecoveryApi.page = {
+      ...PAGE,
+      localized: {
+        ...PAGE.localized,
+        etag: 'remote',
+        content: { puckData: { content: [], root: { props: { title: 'Changed remotely' } } } },
+      },
+    };
+    manifestRecoveryApi.reconnectBody.resolve();
+    await waitFor(() =>
+      expect(manifestRecoveryClient.getQueryData<LocalizedEntry>(['content', PAGE.id, 'en'])?.localized.etag).toBe(
+        'remote',
+      ),
+    );
     await expect(title.isConnected).toBe(true);
     await expect(title).toHaveValue('My offline draft');
     await chooseEditorLocale(canvasElement, 'fr');
@@ -1680,6 +2157,86 @@ export const OpensCachedLocaleWhileOffline: Story = {
     await waitFor(() => expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('French page'));
   },
 };
+
+/** A terminal body refusal wins even over the offline body that was already admitted for editing. */
+export const OfflineDraftClosesOnBodyRefusal: Story = {
+  beforeEach: () => prepareOfflineManifestRecovery('en'),
+  render: () => <RecoveringManifestEditor />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5000 });
+    await userEvent.type(title, ' offline');
+    manifestRecoveryApi.holdBody = true;
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
+    // The page is still listed; it is the localized read that refuses access.
+    manifestRecoveryApi.releaseManifest(1);
+    manifestRecoveryApi.reconnectBody.reject(
+      new APIClientError('Body access refused', ErrorCodes.FETCH_ERROR, { status: 403 }),
+    );
+    await expect(await canvas.findByText('Body access refused', {}, { timeout: 5000 })).toBeVisible();
+    await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
+  },
+};
+
+/** A cached locale opened offline keeps its dirty buffer and original write precondition through a failed recheck. */
+function retryDirtyTranslation(failure: 'unavailable' | 'network'): Story {
+  return {
+    beforeEach: () => {
+      const wasOnline = onlineManager.isOnline();
+      const cleanup = prepareManifestRecovery(60_000, 'en');
+      manifestRecoveryClient.setQueryData(['content', PAGE.id, 'fr'], manifestRecoveryApi.frenchPage);
+      return () => {
+        cleanup();
+        onlineManager.setOnline(wasOnline);
+      };
+    },
+    render: () => <RecoveringManifestEditor />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement);
+      await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
+      manifestRecoveryApi.releaseManifest(1, 'translated');
+      await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue('Page');
+      onlineManager.setOnline(false);
+      await chooseEditorLocale(canvasElement, 'fr');
+      const title = await canvas.findByRole('textbox', { name: 'title' });
+      await waitFor(() => expect(title).toHaveValue('French page'));
+      await userEvent.type(title, ' local');
+      manifestRecoveryApi.transientBodyFailure = failure;
+      onlineManager.setOnline(true);
+      await expect(
+        await canvas.findByText(/Could not check for changes to this translation/, {}, { timeout: 5000 }),
+      ).toBeVisible();
+      const retry = canvas.getByRole('button', { name: 'Try again' });
+      await expect(retry).toBeVisible();
+      await expect(title.isConnected).toBe(true);
+      await expect(title).toHaveValue('French page local');
+      manifestRecoveryApi.transientBodyFailure = undefined;
+      manifestRecoveryApi.frenchPage = {
+        ...manifestRecoveryApi.frenchPage,
+        localized: {
+          ...manifestRecoveryApi.frenchPage.localized,
+          etag: 'v2',
+          content: { puckData: { root: { props: { title: 'Remote French title' } }, content: [] } },
+        },
+      };
+      await userEvent.click(retry);
+      await waitFor(() => expect(canvas.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(manifestRecoveryClient.getQueryData<LocalizedEntry>(['content', PAGE.id, 'fr'])?.localized.etag).toBe(
+          'v2',
+        ),
+      );
+      await expect(title.isConnected).toBe(true);
+      await expect(title).toHaveValue('French page local');
+      await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(manifestRecoveryApi.writeEtags).toEqual(['v1']));
+      manifestRecoveryApi.release();
+    },
+  };
+}
+export const RetriesTransientBodyFailureWithoutLosingOfflineTranslation = retryDirtyTranslation('unavailable');
+export const RetriesLostConnectionWithoutLosingOfflineTranslation = retryDirtyTranslation('network');
 
 /** A known translation can still require a network read for its localized content. */
 export const OfflineSwitchToAnUncachedTranslationWaitsForConnection: Story = {

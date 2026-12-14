@@ -21,7 +21,10 @@ export type ContentMethodAccess = 'read' | 'write';
  */
 const CONTENT_METHOD_ACCESS = {
   getContent: 'read',
+  getContentManifest: 'read',
+  getPageSnapshot: 'read',
   getLocalized: 'read',
+  getLocalizedWithManifest: 'read',
   getClobbered: 'read',
   // Dismissing deletes the record of a clobbered save.
   dismissClobbered: 'write',

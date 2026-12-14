@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type {
   AssetEntry,
-  ContentEntry,
   ContentListResult,
   ContentManifest,
   FolderTreeNode,
@@ -20,7 +19,7 @@ import {
   useAddLocale,
   useBatchUpdate,
   useBulkDeleteAssets,
-  useContent,
+  useContentManifest,
   useCreateContent,
   useCreateFolder,
   useData,
@@ -38,7 +37,7 @@ import {
   useUploadAsset,
 } from '../src/hooks.js';
 import { pageStatusOf } from '../src/page-status.js';
-import { jsonResponse } from '../src/test-helpers.js';
+import { jsonResponse, mockContentManifest, mockLocalizedEntry } from '../src/test-helpers.js';
 
 /** The `unpublished` marker on the first listed page's English version. */
 function unpublishedOfFresh(data: ContentListResult | undefined) {
@@ -100,70 +99,61 @@ describe('Content API Hooks', () => {
     setContentAPIClient(mockClient);
   });
 
-  describe('useContent', () => {
-    it('should fetch content by ID', async () => {
-      const mockContent: ContentEntry = {
-        id: 'test-id',
-        kind: 'page',
-        type: 'puck',
-        collection: 'pages',
-        site: 'test-site',
-        locales: {
-          en: {
-            locale: 'en',
-            created: new Date().toISOString(),
-            content: { puckData: {} },
-            meta: {
-              title: 'Test',
-            },
-            etag: '"123"',
-            modified: new Date().toISOString(),
-            pathname: '/test',
-          },
-        },
-      };
-
-      mockClient.getContent = mock(() => Promise.resolve(mockContent));
-
-      const { result } = renderHook(() => useContent('test-id'), { wrapper });
-
-      expect(result.current.isLoading).toBe(true);
-      expect(result.current.data).toBeUndefined();
-
-      await waitFor(() => {
-        expect(result.current.isLoading).toBe(false);
-      });
-
-      expect(mockClient.getContent).toHaveBeenCalledWith('test-id');
-      expect(result.current.data).toEqual(mockContent);
-      expect(result.current.error).toBeNull();
-    });
-
-    it('should handle errors', async () => {
-      const error = new Error('Failed to fetch');
-      mockClient.getContent = mock(() => Promise.reject(error));
-
-      const { result } = renderHook(() => useContent('test-id'), { wrapper });
-
-      await waitFor(() => {
-        expect(result.current.isError).toBe(true);
-      });
-
-      expect(result.current.error).toEqual(error);
-      expect(result.current.data).toBeUndefined();
-    });
-
-    it('should not fetch if ID is empty', async () => {
-      const { result } = renderHook(() => useContent(''), { wrapper });
-
-      // Should be disabled and not loading
-      expect(result.current.isLoading).toBe(false);
-      expect(result.current.data).toBeUndefined();
-      expect(mockClient.getContent).not.toHaveBeenCalled();
-    });
+  it('reads the manifest once under the content key', async () => {
+    const manifest = mockContentManifest();
+    const readManifest = mock(async () => manifest);
+    mockClient.getContentManifest = readManifest;
+    const { result } = renderHook(() => useContentManifest(manifest.id), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(queryClient.getQueryData<ContentManifest>(['content', manifest.id])).toEqual(manifest);
+    expect(readManifest).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the body from a supplied manifest without another manifest read', async () => {
+    const manifest = mockContentManifest();
+    const body = mockLocalizedEntry();
+    const readManifest = mock(async () => manifest);
+    const readWithManifest = mock<ContentAPIClient['getLocalizedWithManifest']>(async () => body);
+    const readById = mock(async () => body);
+    mockClient.getContentManifest = readManifest;
+    mockClient.getLocalizedWithManifest = readWithManifest;
+    mockClient.getLocalized = readById;
+    const { result } = renderHook(() => useLocalizedContent(manifest.id, 'en', manifest), { wrapper });
+    await waitFor(() => expect(result.current.data).toEqual(body));
+    expect(readWithManifest).toHaveBeenCalledWith(manifest, 'en');
+    expect(readManifest).not.toHaveBeenCalled();
+    expect(readById).not.toHaveBeenCalled();
+  });
   describe('useLocalizedContent', () => {
+    it('can reuse a cached body on mount without skipping the first read on a miss', async () => {
+      const cached = mockLocalizedEntry({ id: 'cached' });
+      const fresh = mockLocalizedEntry({ id: 'missing' });
+      queryClient.setQueryData(['content', cached.id, 'en'], cached);
+      const readById = mock<ContentAPIClient['getLocalized']>(async () => fresh);
+      mockClient.getLocalized = readById;
+      const { result, rerender } = renderHook(({ id }) => useLocalizedContent(id, 'en', undefined, false), {
+        wrapper,
+        initialProps: { id: cached.id },
+      });
+      expect(result.current.data).toEqual(cached);
+      expect(readById).not.toHaveBeenCalled();
+      rerender({ id: fresh.id });
+      await waitFor(() => expect(result.current.data).toEqual(fresh));
+      expect(readById).toHaveBeenCalledWith(fresh.id, 'en');
+    });
+
+    it('reads the requested entry when the manifest hint belongs to another entry', async () => {
+      const stale = mockContentManifest({ id: 'previous' });
+      const current = mockLocalizedEntry({ id: 'current' });
+      mockClient.getLocalized = mock(async () => current);
+      const readWithManifest = mock(async () => mockLocalizedEntry({ id: stale.id }));
+      mockClient.getLocalizedWithManifest = readWithManifest;
+      const { result } = renderHook(() => useLocalizedContent(current.id, 'en', stale), { wrapper });
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(result.current.data?.id).toBe(current.id);
+      expect(readWithManifest).not.toHaveBeenCalled();
+    });
+
     it('should fetch localized content', async () => {
       const mockContent: LocalizedEntry = {
         id: 'test-id',
@@ -198,7 +188,9 @@ describe('Content API Hooks', () => {
   });
 
   describe('useCreateContent', () => {
-    it('should create content', async () => {
+    it('creates without reading the entry back', async () => {
+      const readBack = mock(async () => null);
+      mockClient.getContent = readBack;
       const createData = {
         kind: 'page' as const,
         site: 'test-site',
@@ -215,27 +207,6 @@ describe('Content API Hooks', () => {
         },
       };
 
-      // Mock the getContent call that happens after creation
-      const createdContent: ContentEntry = {
-        id: 'new-id',
-        type: 'puck',
-        kind: 'page',
-        site: 'test-site',
-        collection: 'content',
-        locales: {
-          en: {
-            locale: 'en',
-            etag: 'metaHash.contentHash',
-            created: new Date().toISOString(),
-            modified: new Date().toISOString(),
-            pathname: '/new',
-            meta: { title: 'New Page' },
-            content: { puckData: {} },
-          },
-        },
-      };
-      mockClient.getContent = mock(() => Promise.resolve(createdContent));
-
       const { result } = renderHook(() => useCreateContent(), { wrapper });
 
       expect(result.current.isPending).toBe(false);
@@ -247,7 +218,7 @@ describe('Content API Hooks', () => {
       });
 
       expect(mockClient.createContent).toHaveBeenCalledWith(createData);
-      expect(mockClient.getContent).toHaveBeenCalledWith('new-id');
+      expect(readBack).not.toHaveBeenCalled();
       expect(result.current.data).toMatchObject({ success: true, id: 'new-id', etag: 'metaHash.contentHash' });
     });
 
@@ -721,12 +692,12 @@ describe('Content API Hooks', () => {
       let inFlight = 0;
       let maxInFlight = 0;
       mockClient.getData = mock(() => Promise.resolve({ items: team, total: team.length }));
-      mockClient.getLocalized = mock(async (id: string) => {
+      mockClient.getLocalizedWithManifest = mock(async (item: ContentManifest) => {
+        const { id } = item;
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         await new Promise((resolve) => setTimeout(resolve, 5));
         inFlight -= 1;
-        const item = team.find((entry) => entry.id === id)!;
         return {
           id,
           kind: 'data' as const,
@@ -1013,7 +984,16 @@ describe('Content API Hooks', () => {
       mockClient.getLocalized = mock(() => Promise.resolve(germanLocalized()));
     }
 
+    function expectSavedCaches() {
+      const saved = savedLocalized();
+      const manifest = queryClient.getQueryData<ContentManifest>(['content', 'fresh']);
+      expect(manifest?.locales.en?.etag).toBe(saved.localized.etag);
+      expect(manifest?.locales.en).not.toHaveProperty('content');
+      expect(queryClient.getQueryData<LocalizedEntry>(['content', 'fresh', 'en'])).toEqual(saved);
+    }
+
     it('keeps the marker on a page after one of its locales is saved', async () => {
+      queryClient.setQueryData(['content', 'fresh'], freshPage());
       mockClient.getSitePages = mock(() => Promise.resolve({ items: [freshPage()], total: 1 }));
       mockClient.getLocalized = mock(() => Promise.resolve(savedLocalized()));
       const { result } = renderHook(() => ({ pages: useSitePages('test-site'), save: useUpdateLocalized() }), {
@@ -1029,11 +1009,13 @@ describe('Content API Hooks', () => {
       });
       await waitFor(() => expect(result.current.save.isSuccess).toBe(true));
 
+      expectSavedCaches();
       expect(result.current.pages.data?.items[0].locales.en?.meta.title).toBe('Fresh, edited');
       expect(unpublishedOfFresh(result.current.pages.data)).toBe(true);
     });
 
     it('keeps the marker on a page after a batch save', async () => {
+      queryClient.setQueryData(['content', 'fresh'], freshPage());
       mockClient.getSitePages = mock(() => Promise.resolve({ items: [freshPage()], total: 1 }));
       mockClient.getLocalized = mock(() => Promise.resolve(savedLocalized()));
       mockClient.batchUpdate = mock(() =>
@@ -1054,29 +1036,12 @@ describe('Content API Hooks', () => {
       ]);
       await waitFor(() => expect(result.current.batch.isSuccess).toBe(true));
 
+      expectSavedCaches();
       expect(result.current.pages.data?.items[0].locales.en?.meta.title).toBe('Fresh, edited');
       expect(unpublishedOfFresh(result.current.pages.data)).toBe(true);
     });
 
     it('lists a newly created page as the server lists it, marker included, in every locale filter', async () => {
-      const fetched: ContentEntry = {
-        id: 'fresh',
-        site: 'test-site',
-        kind: 'page',
-        type: 'puck',
-        collection: 'pages',
-        locales: {
-          en: {
-            locale: 'en',
-            pathname: '/fresh',
-            etag: 'etag-1',
-            created: FRESH_AT,
-            modified: FRESH_AT,
-            meta: { title: 'Fresh' },
-            content: { puckData: {} },
-          },
-        },
-      };
       // The server lists pages only once the create has reached it.
       let serverHasPage = false;
       mockClient.getSitePages = mock(() =>
@@ -1086,7 +1051,6 @@ describe('Content API Hooks', () => {
         serverHasPage = true;
         return Promise.resolve({ success: true, id: 'fresh', etag: 'etag-1' });
       });
-      mockClient.getContent = mock(() => Promise.resolve(fetched));
       const { result } = renderHook(
         () => ({
           all: useSitePages('test-site'),
