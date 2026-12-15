@@ -38,6 +38,7 @@ import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
 import { nestedCaretPlugin } from './nested-caret-plugin.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
+import { wordHeadingPlugin } from './word-heading-plugin.js';
 
 const EDITOR_CSS: string = import.meta.env.CONLOCA_EDITOR_CSS || '';
 
@@ -235,6 +236,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         jsxLayoutPlugin(),
         mdxComponentsPlugin({ fragment }),
         softBreakPlugin(),
+        wordHeadingPlugin(),
         ...(fragment ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
         nestedCaretPlugin(),

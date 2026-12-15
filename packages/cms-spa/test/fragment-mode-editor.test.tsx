@@ -29,6 +29,7 @@ import {
   getNearestEditorFromDOMNode,
   type LexicalEditor,
   type LexicalNode,
+  PASTE_COMMAND,
   type ParagraphNode,
   SELECTION_CHANGE_COMMAND,
   SKIP_DOM_SELECTION_TAG,
@@ -286,6 +287,27 @@ async function openInsertMenu(): Promise<string[]> {
 }
 
 describe('fragment mode', () => {
+  test('pastes Word web headings with inline formatting without promoting ordinary paragraphs or list items', async () => {
+    const { container, ref } = renderEditor('');
+    const editor = await waitFor(() => lexicalOf(container.querySelector('[contenteditable="true"]')));
+    place(editor, () => $getRoot().selectEnd());
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      'text/html',
+      '<p role="heading" aria-level="2"><span>Part <strong>two</strong></span></p>' +
+        '<p>Body</p><p aria-level="3">No role</p><p role="heading" aria-level="7">Invalid level</p>' +
+        '<ul><li>Item</li></ul>',
+    );
+    act(() => {
+      editor.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
+    });
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown().trimEnd()).toBe(
+        '## Part **two**\n\nBody\n\nNo role\n\nInvalid level\n\n- Item',
+      ),
+    );
+  });
+
   test('offers only vocabulary components in fragment mode, with a synthesized one for a component without a descriptor', async () => {
     expect(offeredMdxComponents(descriptors, vocabulary).map((d) => d.name)).toEqual([
       'Callout',
