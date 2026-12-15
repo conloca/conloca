@@ -1158,6 +1158,10 @@ export function markdownLivePlugin(input: {
           const inFocus = realm.getValue(inFocus$);
           // setMarkdown focuses the root while the editor has focus, which would pull focus out of the block.
           if (inBlock) realm.pub(inFocus$, false);
+          // This pass rebuilds the block holding focus. Taking its DOM out blurs the focused element in the middle of
+          // Lexical's reconcile; a table cell, or a body inside another body, writes to the editor around it on blur,
+          // and Lexical cannot reconcile that editor inside this one: the page breaks. Blurred first, it writes before.
+          if (written && inBlock && document.activeElement instanceof HTMLElement) document.activeElement.blur();
           const rebuilt = new Map<string, string | null>();
           // SAFETY: widened on purpose; TS cannot see the assignment inside the `editor.update` closure.
           let outcome = 'shown' as 'shown' | 'write' | 'wait' | 'hold';

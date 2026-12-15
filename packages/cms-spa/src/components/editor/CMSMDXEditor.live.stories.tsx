@@ -1627,6 +1627,56 @@ export const LiveInsertDuringTeammateEditToTheSection: Story = {
   },
 };
 
+/** Puts the caret at the end of the editor in a Section that shows `shown` and nothing else: a cell or an inner body. */
+async function caretInSection(canvasElement: HTMLElement, shown: string): Promise<void> {
+  const editable = await waitFor(() => {
+    const found = [
+      ...canvasElement.querySelectorAll<HTMLElement>('section.site-section [contenteditable="true"]'),
+    ].find((element) => element.textContent === shown);
+    if (!found) throw new Error(`no editor in the Section showing ${shown}`);
+    return found;
+  });
+  await userEvent.click(editable);
+  getNearestEditorFromDOMNode(editable)?.update(() => $getRoot().selectEnd(), { discrete: true });
+}
+
+/**
+ * Typing in a table cell in a Section's body when a teammate's edit to that Section arrives: the Section shows the edit,
+ * and the caret goes back to the cell, so typing goes on there.
+ */
+export const LiveTypeInSectionTableCellDuringTeammateEdit: Story = {
+  beforeEach: sectionVocabulary,
+  render: () => (
+    <SoloEditor initial={'<Section>\n\nHello\n\n| a | b |\n| - | - |\n| c | d |\n\n</Section>\n\nOther\n'} fragment />
+  ),
+  play: async ({ canvasElement }) => {
+    await caretInSection(canvasElement, 'c');
+    await userEvent.keyboard('x');
+    await teammateEditsTheSection();
+    await waitFor(() => expect(solo.editor?.getRootElement()?.textContent).toContain('Hey Hello'));
+    await userEvent.keyboard('y');
+    await waitFor(() => expect(solo.text.toJSON()).toContain('cxy'));
+    await expect(solo.text.toJSON()).toContain('Hey Hello');
+  },
+};
+
+/** The same in a Section inside the Section's body: typing goes on in the inner Section's body. */
+export const LiveTypeInInnerSectionDuringTeammateEdit: Story = {
+  beforeEach: sectionVocabulary,
+  render: () => (
+    <SoloEditor initial={'<Section>\n\nHello\n\n<Section>\n\nInner\n\n</Section>\n\n</Section>\n\nOther\n'} fragment />
+  ),
+  play: async ({ canvasElement }) => {
+    await caretInSection(canvasElement, 'Inner');
+    await userEvent.keyboard('x');
+    await teammateEditsTheSection();
+    await waitFor(() => expect(solo.editor?.getRootElement()?.textContent).toContain('Hey Hello'));
+    await userEvent.keyboard('y');
+    await waitFor(() => expect(solo.text.toJSON()).toContain('Innerxy'));
+    await expect(solo.text.toJSON()).toContain('Hey Hello');
+  },
+};
+
 /** Closing Insert with Escape puts focus back in the Section's body, and the teammate's edit that waited shows. */
 export const LiveInsertEscapeShowsTheTeammateEdit: Story = {
   beforeEach: sectionVocabulary,
