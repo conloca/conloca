@@ -124,6 +124,8 @@ export interface MediaLoadInput {
   route: 'serve' | 'repo';
   /** Relative to the media root (`uploads/hero.png`): raw, never URL-encoded, no leading slash. */
   path: string;
+  /** Asks for a copy at most this many pixels wide; the host may answer the original. */
+  width?: number;
 }
 
 /** The answer to `preview.open`. */

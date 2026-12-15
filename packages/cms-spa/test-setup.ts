@@ -4,12 +4,26 @@ import { afterEach, expect, mock } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { Data } from '@puckeditor/core';
 import React from 'react';
+import { intersectionEntry } from './test/intersection-entry.js';
 
 // Configure Happy DOM before importing jest-dom. Its testing-library dependency
 // binds `screen` to the global document at module evaluation time.
 // Editor and host-style probe tests need browser-like iframe documents;
 // Happy DOM 21 disables iframe page loading by default.
 GlobalRegistrator.register({ settings: { enableIframePageLoading: true } });
+// Happy DOM does not compute intersections. Treat mounted cards as visible unless a test controls the viewport.
+globalThis.IntersectionObserver = class extends IntersectionObserver {
+  private readonly callback: IntersectionObserverCallback;
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    super(callback, options);
+    this.callback = callback;
+  }
+  override observe(target: Element) {
+    queueMicrotask(() => {
+      if (target.isConnected) this.callback([intersectionEntry(target, true)], this);
+    });
+  }
+};
 // Bun prints a failing matcher's element with every property, React's internals included: 100M+ characters and
 // seconds per failed try, so a retried wait times out on a busy runner. Print only the tag.
 Object.defineProperty(Node.prototype, Bun.inspect.custom, {

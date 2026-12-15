@@ -6,13 +6,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { AssetEntry } from '@conloca/content-api-client';
 import { ContentAPIClient, getContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { AssetCard } from '../src/components/media/AssetCard.js';
 import { AssetDetailSidebar } from '../src/components/media/AssetDetailSidebar.js';
 import { MediaPage } from '../src/components/pages/MediaPage.js';
 import { clearMediaCache } from '../src/frame/media-cache.js';
 import type { MediaLoadInput } from '../src/frame/protocol.js';
 import { configureUI } from '../src/ui-config.js';
+import { intersectionEntry } from './intersection-entry.js';
 import { renderWithProviders } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
@@ -178,14 +179,47 @@ describe('library thumbnails and details', () => {
     configureUI({});
   });
 
-  test('an image linked from the site folder loads through the repository route', async () => {
-    renderWithProviders(
-      <AssetCard asset={{ ...team, folder: '/library', ref: '/assets/library/team.png' }} />,
-      undefined,
-      false,
-    );
+  test('a mounted repo card loads its thumbnail once, within 200px of its scrolling container', async () => {
+    const Observer = globalThis.IntersectionObserver;
+    let observed: Element | undefined;
+    let fire: ((near: boolean) => void) | undefined;
+    class ControlledObserver extends Observer {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super(callback, options);
+        expect(options?.rootMargin).toBe('200px');
+        expect(options?.root).toBe(screen.getByTestId('scroll'));
+        fire = (near) => callback([intersectionEntry(observed ?? document.body, near)], this);
+      }
+      override observe(target: Element) {
+        observed = target;
+      }
+    }
+    globalThis.IntersectionObserver = ControlledObserver;
+    try {
+      renderWithProviders(
+        <div data-testid="scroll" style={{ overflowY: 'auto' }}>
+          <AssetCard asset={{ ...team, folder: '/library', ref: '/assets/library/team.png' }} />
+        </div>,
+        undefined,
+        false,
+      );
+      expect(observed).toBe(screen.getByTestId('scroll').querySelector('[data-slot="asset-tile-frame"]') ?? undefined);
+      act(() => fire?.(false));
+      expect(loads).toEqual([]);
+      act(() => fire?.(true));
+      const image = await screen.findByRole('img');
+      act(() => fire?.(false));
+      expect(screen.getByRole('img')).toBe(image);
+      expect(loads).toEqual([{ route: 'repo', path: 'library/team.png', width: 320 }]);
+    } finally {
+      globalThis.IntersectionObserver = Observer;
+    }
+  });
+
+  test('an upload card loads its original', async () => {
+    renderWithProviders(<AssetCard asset={{ ...team, folder: '/library' }} />, undefined, false);
     await screen.findByRole('img');
-    expect(loads).toEqual([{ route: 'repo', path: 'library/team.png' }]);
+    expect(loads).toEqual([{ route: 'serve', path: 'library/team.png' }]);
   });
 
   test('a card names the file as stored, not the name it was uploaded under', () => {

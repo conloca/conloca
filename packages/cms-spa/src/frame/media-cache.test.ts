@@ -16,6 +16,7 @@ import {
 } from './media-cache.js';
 import type { MediaLoadInput } from './protocol.js';
 
+const readHero = (width?: number) => collectMediaKeys(() => mediaObjectUrl('repo', 'hero.png', { width }));
 let loads: MediaLoadInput[] = [];
 let revoke: ReturnType<typeof spyOn<typeof URL, 'revokeObjectURL'>>;
 
@@ -49,6 +50,43 @@ describe('the media object-URL cache', () => {
     await Bun.sleep(0);
     expect(loads).toEqual([{ route: 'repo', path: 'hero.png' }]);
     expect(mediaObjectUrl('repo', 'hero.png')).toStartWith('blob:');
+  });
+
+  test('a thumbnail and full-size detail get distinct object URLs and collected keys', async () => {
+    expect(readHero(320).keys).not.toEqual(readHero().keys);
+    await Promise.all([loadedMedia('repo', 'hero.png', { width: 320 }), loadedMedia('repo', 'hero.png')]);
+    expect(readHero(320).value).toStartWith('blob:');
+    expect(readHero().value).toStartWith('blob:');
+    expect(readHero().value).not.toBe(readHero(320).value);
+    expect(loads).toEqual([
+      { route: 'repo', path: 'hero.png', width: 320 },
+      { route: 'repo', path: 'hero.png' },
+    ]);
+  });
+
+  test('a mounted reader switching from thumbnail to detail never shows the thumbnail as the original', async () => {
+    const { result, rerender, unmount } = renderHook<string | undefined, { width?: number }>(
+      ({ width }) => useMediaObjectUrl('repo', 'hero.png', { width }),
+      { initialProps: { width: 320 } },
+    );
+    try {
+      await act(async () => {
+        await loadedMedia('repo', 'hero.png', { width: 320 });
+      });
+      const thumbnail = result.current;
+      expect(thumbnail).toStartWith('blob:');
+      rerender({});
+      expect(result.current).toBeUndefined();
+      await act(async () => {
+        await loadedMedia('repo', 'hero.png');
+      });
+      expect(result.current).toStartWith('blob:');
+      expect(result.current).not.toBe(thumbnail);
+      rerender({ width: 320 });
+      expect(result.current).toBe(thumbnail);
+    } finally {
+      unmount();
+    }
   });
 
   test('serve and repo bytes of one path are separate entries', async () => {

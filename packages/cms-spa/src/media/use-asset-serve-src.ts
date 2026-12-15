@@ -12,11 +12,17 @@ import { assetPath, buildAssetServeUrl } from '../utils/asset-url.js';
 export function useAssetServeSrc(
   assetsBasePath: string,
   asset: Pick<AssetEntry, 'folder' | 'filename' | 'ref'>,
+  options?: { width?: number; load?: boolean },
 ): string | undefined {
   const source: MediaLoadInput = (asset.ref === undefined ? undefined : mediaSourceOf(asset.ref)) ?? {
     route: 'serve',
     path: assetPath(asset.folder, asset.filename),
   };
-  const loaded = useMediaObjectUrl(source.route, source.path);
+  const loaded = useMediaObjectUrl(
+    source.route,
+    source.path,
+    source.route === 'repo' ? options : undefined,
+    options?.load,
+  );
   return getUIConfig().loadMedia ? loaded : buildAssetServeUrl(assetsBasePath, asset.folder, asset.filename);
 }

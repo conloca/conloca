@@ -4,7 +4,10 @@ import { MediaIssueBadge } from '../../media/MediaIssueBadge.js';
 import { useAssetScope } from '../../media/use-asset-scope.js';
 import { useAssetServeSrc } from '../../media/use-asset-serve-src.js';
 import { useMediaIssue } from '../../media/use-media-issue.js';
+import { useNearViewport } from '../../media/use-near-viewport.js';
 import { AssetTile } from '../ui/index.js';
+
+export const CARD_THUMBNAIL_WIDTH = 320;
 
 interface AssetCardProps {
   asset: AssetEntry;
@@ -33,10 +36,12 @@ export function AssetCard({
   // reports. Returns null when the host has no opinion — surfaces
   // degrade exactly like the scope pill in standalone mounts.
   const issue = useMediaIssue(asset.filename, asset.folder);
-  const src = useAssetServeSrc(assetsBasePath, asset);
+  const { ref, near } = useNearViewport<HTMLSpanElement>();
+  const src = useAssetServeSrc(assetsBasePath, asset, { width: CARD_THUMBNAIL_WIDTH, load: near });
 
   return (
     <AssetTile
+      frameRef={ref}
       src={src}
       alt={asset.alt || asset.originalName}
       name={asset.filename}

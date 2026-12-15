@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { Checkbox } from './checkbox.js';
 import { cn } from './cn.js';
 
@@ -15,6 +15,7 @@ export function AssetTile({
   onSelect,
   onOpen,
   checkboxLabel,
+  frameRef,
   children,
 }: {
   src?: string | null;
@@ -27,12 +28,14 @@ export function AssetTile({
   /** Double click: open the asset's details. */
   onOpen?: () => void;
   checkboxLabel?: string;
+  frameRef?: Ref<HTMLSpanElement>;
   children?: ReactNode;
 }) {
   const interactive = onSelect !== undefined || onOpen !== undefined;
   const body = (
     <>
       <span
+        ref={frameRef}
         data-slot="asset-tile-frame"
         className={cn(
           'relative flex aspect-square items-center justify-center overflow-hidden rounded-[12px] bg-subtle outline -outline-offset-1',

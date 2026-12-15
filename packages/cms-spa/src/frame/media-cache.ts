@@ -9,6 +9,12 @@ export const MEDIA_CACHE_LIMIT = 300;
 /** A failed load is tried again on the first read after this long, so a busy or briefly missing image recovers. */
 export const MEDIA_RETRY_AFTER_MS = 30_000;
 
+export type MediaLoadOptions = Pick<MediaLoadInput, 'width'>;
+
+function cacheKey(route: MediaLoadInput['route'], path: string, width?: number): string {
+  return width === undefined ? `${route}:${path}` : `w${width}:${route}:${path}`;
+}
+
 /** Where the bytes of a path stand. */
 export type MediaLoadState = { status: 'loaded'; url: string } | { status: 'loading' } | { status: 'failed' };
 
@@ -85,8 +91,8 @@ function evict(newest?: MediaEntry) {
  * The entry of `path` on `route`: a hit refreshes its recency; a miss, or a failure older than
  * `MEDIA_RETRY_AFTER_MS`, starts its one load. `undefined` without a loader.
  */
-function entryFor(route: MediaLoadInput['route'], path: string): MediaEntry | undefined {
-  const key = `${route}:${path}`;
+function entryFor(route: MediaLoadInput['route'], path: string, width?: number): MediaEntry | undefined {
+  const key = cacheKey(route, path, width);
   collecting?.add(key);
   const entry = touch(key);
   if (entry && (entry.failedAt === undefined || Date.now() - entry.failedAt < MEDIA_RETRY_AFTER_MS)) return entry;
@@ -94,7 +100,7 @@ function entryFor(route: MediaLoadInput['route'], path: string): MediaEntry | un
   if (!loadMedia) return undefined;
   const pending: MediaEntry = {};
   entries.set(key, pending);
-  pending.loaded = loadMedia({ route, path }).then(
+  pending.loaded = loadMedia(width === undefined ? { route, path } : { route, path, width }).then(
     (blob) => {
       // Cleared (or replaced) while loading: these bytes may be stale.
       if (entries.get(key) !== pending) return;
@@ -119,8 +125,12 @@ function entryFor(route: MediaLoadInput['route'], path: string): MediaEntry | un
 }
 
 /** Where the bytes of `path` on `route` stand; starts the load on a miss. `undefined` without a loader. */
-export function mediaLoadState(route: MediaLoadInput['route'], path: string): MediaLoadState | undefined {
-  const entry = entryFor(route, path);
+export function mediaLoadState(
+  route: MediaLoadInput['route'],
+  path: string,
+  options?: MediaLoadOptions,
+): MediaLoadState | undefined {
+  const entry = entryFor(route, path, options?.width);
   if (entry === undefined) return undefined;
   if (entry.url) return { status: 'loaded', url: entry.url };
   return entry.failedAt === undefined ? { status: 'loading' } : { status: 'failed' };
@@ -130,16 +140,21 @@ export function mediaLoadState(route: MediaLoadInput['route'], path: string): Me
  * The object URL of `path` on `route`: a hit refreshes its recency; a miss starts one load and
  * returns `undefined` (so does a key that is loading or failed, and every key without a loader).
  */
-export function mediaObjectUrl(route: MediaLoadInput['route'], path: string): string | undefined {
-  return entryFor(route, path)?.url;
+export function mediaObjectUrl(
+  route: MediaLoadInput['route'],
+  path: string,
+  options?: MediaLoadOptions,
+): string | undefined {
+  return entryFor(route, path, options?.width)?.url;
 }
 
 /** The object URL and bytes of `path` on `route` once loaded through the same cache; `undefined` if that fails or there is no loader. */
 export async function loadedMedia(
   route: MediaLoadInput['route'],
   path: string,
+  options?: MediaLoadOptions,
 ): Promise<{ url: string; blob: Blob } | undefined> {
-  const entry = entryFor(route, path);
+  const entry = entryFor(route, path, options?.width);
   await entry?.loaded;
   return entry?.url && entry.blob ? { url: entry.url, blob: entry.blob } : undefined;
 }
@@ -218,15 +233,20 @@ export function useMediaCacheVersion(): number {
  * for the same key until the cache is cleared, even if eviction drops its entry meanwhile, so
  * a mounted thumbnail neither flickers nor loads again.
  */
-export function useMediaObjectUrl(route: MediaLoadInput['route'], path: string): string | undefined {
+export function useMediaObjectUrl(
+  route: MediaLoadInput['route'],
+  path: string,
+  options?: MediaLoadOptions,
+  load = true,
+): string | undefined {
   useMediaCacheVersion();
-  const key = `${route}:${path}`;
+  const key = cacheKey(route, path, options?.width);
   const shown = useRef<{ key: string; url: string; generation: number } | undefined>(undefined);
   if (shown.current?.key === key && shown.current.generation === generation) {
     touch(key);
     return shown.current.url;
   }
-  const url = mediaObjectUrl(route, path);
+  const url = load ? mediaObjectUrl(route, path, options) : touch(key)?.url;
   if (url) shown.current = { key, url, generation };
   return url;
 }
