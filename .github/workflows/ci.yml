@@ -130,6 +130,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
           include-hidden-files: true
+        continue-on-error: true
 
       # --- Cleanup ------------------------------------------------------------
 
