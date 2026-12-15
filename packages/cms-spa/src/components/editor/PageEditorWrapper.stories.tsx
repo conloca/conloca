@@ -337,6 +337,9 @@ async function expectTheEditorSkeleton(canvasElement: HTMLElement) {
   await expect(canvas.queryByText('Loading...')).not.toBeInTheDocument();
 }
 
+// A story's first wait for the MDX editor also waits for its code to load: about 0.9 s here, longer on a busy CI runner.
+const mdxEditorLoad = { timeout: 5000 };
+
 const meta = {
   title: 'Editor/PageEditorWrapper',
   parameters: { layout: 'fullscreen' },
@@ -467,7 +470,7 @@ function navigationStory(
     play: async ({ canvasElement }) => {
       const canvas = within(canvasElement);
       if (type === 'mdx') {
-        await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
+        await expect(await canvas.findByRole('heading', { name: 'Hello' }, mdxEditorLoad)).toBeVisible();
         onlineManager.setOnline(false);
         await chooseEditorLocale(canvasElement, 'fr');
         await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
@@ -661,7 +664,7 @@ function mergedSettingsWrite(type: 'puck' | 'mdx'): Story {
       const field =
         type === 'puck'
           ? await canvas.findByRole('textbox', { name: 'title' })
-          : await canvas.findByRole('heading', { name: 'Hello' });
+          : await canvas.findByRole('heading', { name: 'Hello' }, mdxEditorLoad);
       await userEvent.click(field);
       await userEvent.keyboard(' draft');
       await waitFor(() =>
@@ -769,7 +772,7 @@ export const AddedMdxTranslationKeepsItsAddressAndSettings: Story = {
   render: () => <SavingPageEditor />,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: 'Hello' }, mdxEditorLoad)).toBeVisible();
     await chooseEditorLocale(canvasElement, 'fr');
     await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
     await userEvent.click(canvas.getByRole('button', { name: 'Page settings' }));
@@ -958,7 +961,7 @@ function mdxExistingLocalesRemainSelectable(configuredLocales: string[]): Story 
     render: () => <SavingPageEditor locale="en" />,
     play: async ({ canvasElement }) => {
       const canvas = within(canvasElement);
-      await expect(await canvas.findByRole('heading', { name: 'Hello' })).toBeVisible();
+      await expect(await canvas.findByRole('heading', { name: 'Hello' }, mdxEditorLoad)).toBeVisible();
       await chooseEditorLocale(canvasElement, 'fr');
       await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
       if (configuredLocales.includes('nl')) {
@@ -1690,7 +1693,7 @@ export const OpensTheSelectedMdxLocale: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(await canvas.findByRole('heading', { name: 'Edit: /fr/page' })).toBeVisible();
-    await expect(await canvas.findByRole('heading', { name: 'Bonjour' })).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: 'Bonjour' }, mdxEditorLoad)).toBeVisible();
   },
 };
 
