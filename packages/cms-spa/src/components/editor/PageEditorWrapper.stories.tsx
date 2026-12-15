@@ -1155,8 +1155,9 @@ const LOADING_VIEWPORTS = {
       phone390: { name: 'Phone 390', styles: { width: '390px', height: '844px' } },
       tablet768: { name: 'Tablet 768', styles: { width: '768px', height: '1024px' } },
       tablet800: { name: 'Tablet 800', styles: { width: '800px', height: '1024px' } },
+      desktop1260: { name: 'Desktop 1260', styles: { width: '1260px', height: '800px' } },
       desktop1280: { name: 'Desktop 1280', styles: { width: '1280px', height: '800px' } },
-      desktop1580: { name: 'Desktop 1580', styles: { width: '1580px', height: '900px' } },
+      desktop1728: { name: 'Desktop 1728', styles: { width: '1728px', height: '1117px' } },
     },
   },
 };
@@ -1473,8 +1474,13 @@ const loadingShowsTheEditorSkeleton = (
       skeletonHeader,
     );
     await expectLoadingBodyGeometry(canvasElement, page, skeleton);
-    if (page.startsWith('embedded') && type === 'mdx' && size === 'tablet768' && text === 100) {
-      // The in-between width the story is for: the formatting row wrapped onto a second line.
+    if (
+      page.startsWith('embedded') &&
+      type === 'mdx' &&
+      (size === 'tablet768' || size === 'desktop1260') &&
+      text === 100
+    ) {
+      // The in-between widths these stories are for: the formatting row wrapped onto a second line.
       const toolbar = canvasElement.querySelector('.mdxeditor-toolbar-wrap')?.getBoundingClientRect();
       await expect(toolbar?.height).toBeGreaterThan(60);
     }
@@ -1550,6 +1556,11 @@ export const EmbeddedMdxMatchesTheLoadedToolsRowOnATablet: Story = loadingShowsT
   'embedded two-locale saved mdx',
   'tablet768',
 );
+/** A 940px pane is 6px short of the formatting row's one line: the narrowest placeholder that still wraps with it. */
+export const EmbeddedMdxMatchesTheLoadedToolsRowJustShortOfOneLine: Story = loadingShowsTheEditorSkeleton(
+  'embedded two-locale saved mdx',
+  'desktop1260',
+);
 /** At 200 % text the toolbar's icons keep their pixels while its spacing and select grow: so does the skeleton. */
 export const EmbeddedMdxMatchesTheLoadedToolsRowAtLargeText: Story = loadingShowsTheEditorSkeleton(
   'embedded two-locale saved mdx',
@@ -1567,12 +1578,12 @@ export const EmbeddedMdxMatchesTheLoadedToolsRowAtLargeTextOnADesktop: Story = l
   200,
 );
 /**
- * At 150 % text a 1100px pane holds the formatting row on one line, where a placeholder that grew all its sizes with the
+ * At 150 % text a 1248px pane holds the formatting row on one line, where a placeholder that grew all its sizes with the
  * text would wrap it: its icons keep their pixels.
  */
 export const EmbeddedMdxMatchesTheLoadedToolsRowAtMidText: Story = loadingShowsTheEditorSkeleton(
   'embedded two-locale saved mdx',
-  'desktop1580',
+  'desktop1728',
   150,
 );
 

@@ -333,6 +333,7 @@
         "@conloca/ui": "workspace:*",
         "@lexical/link": "^0.48.0",
         "@lexical/list": "^0.48.0",
+        "@lexical/rich-text": "^0.48.0",
         "@mdxeditor/editor": "^4.2.3",
         "github-slugger": "^2.0.0",
         "hast-util-to-jsx-runtime": "^2.3.6",

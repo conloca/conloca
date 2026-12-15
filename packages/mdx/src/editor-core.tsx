@@ -36,6 +36,8 @@ import {
   toolbarPlugin,
 } from '@mdxeditor/editor';
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useSyncExternalStore } from 'react';
+import { AlignmentSelect, alignmentPlugin } from './alignment.js';
+import { ClearFormatting } from './clear-formatting.js';
 import { conlocaCodeBlockDescriptor } from './code-block-frame.js';
 import { iconComponentFor } from './editor-icons.js';
 import { joinEsm, type PreservedEsm, splitEsm } from './esm-passthrough.js';
@@ -351,6 +353,7 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
           tablePlugin(),
           thematicBreakPlugin(),
           markdownFidelityPlugin(),
+          alignmentPlugin(),
           undoHistoryPlugin(),
           // frontmatterPlugin intentionally omitted: metadata (title,
           // description, id, created, modified) is server-owned and stripped
@@ -401,10 +404,12 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
                           <BoldItalicUnderlineToggles />
                           <StrikeThroughSupSubToggles />
                           <HighlightToggle />
+                          <ClearFormatting />
                           <Separator />
                           <ListsToggle />
                           <Separator />
                           {blockTypeSelect ?? <BlockTypeSelect />}
+                          <AlignmentSelect />
                           <Separator />
                           <CreateLink />
                           {insertButtons && (

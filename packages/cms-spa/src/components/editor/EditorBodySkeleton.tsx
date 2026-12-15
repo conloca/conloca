@@ -387,15 +387,15 @@ function PuckHeaderSkeleton({ existingLocales = [] }: MdxHeaderHint) {
  * library lays out its toolbar: the formatting controls in one unbroken group, then the rich-text/source switch pushed
  * to the far end, wrapping below them when the pane cannot hold both; a pane 40em wide or less scrolls the row
  * instead. Sized in the toolbar's own units, so it holds at any text size: its icons are fixed pixels, its spacing and
- * the block-type select follow the text.
+ * the block-type and alignment selects follow the text.
  */
-// shortcut: copies @mdxeditor/editor 4.2.5's toolbar as measured on 2026-12-05 in the story runner's Chromium, the loaded embedded MDX editor at 1280px wide and text 100 % and at 1580px and text 150 % (the widest row that still wraps rather than scrolls): 0.375rem padding, a 0.25rem column gap and the 4px row gap of editor-styles.css; the group 2rem tall (its separators' 1rem plus 0.5rem margins) and, less the 28px Insert button, 338px + 18rem wide (24px icons, rem padding, separators and the select); the switch three 24px icons in 0.25rem padding plus 0.5rem. Re-measure on a library upgrade or a toolbar change: of the embedded MDX loading stories, the 768px/100 % story checks it from below (the row must wrap, 6px to spare); the 1280px/100 % and 1580px/150 % stories from above (it must not); on a phone and at text 200 % the row scrolls.
+// shortcut: copies @mdxeditor/editor 4.2.5's toolbar as measured on 2026-12-14 in the story runner's Chromium, the loaded embedded MDX editor at 1280px wide and text 100 % and at 1728px and text 150 % (the widest row that still wraps rather than scrolls): 0.375rem padding, a 0.25rem column gap and the 4px row gap of editor-styles.css; the group 2rem tall (its separators' 1rem plus 0.5rem margins) and, less the 28px Insert button, 354px + 27.75rem wide (24px and 16px icons, rem padding, separators and the two selects); the switch three 24px icons in 0.25rem padding plus 0.5rem. Re-measure on a library upgrade or a toolbar change: of the embedded MDX loading stories, the 1260px/100 % story checks it from below (the row must wrap, 6px to spare); the 1280px/100 % and 1728px/150 % stories from above (it must not, 14px and 56px to spare); on a phone and at text 200 % the row scrolls.
 function TextToolsRowSkeleton() {
   return (
     <div data-testid="editor-skeleton-tools" className="@container shrink-0">
       <div className="flex flex-wrap items-center gap-x-[0.25rem] gap-y-[4px] p-[0.375rem] [@container(max-width:40em)]:flex-nowrap [@container(max-width:40em)]:overflow-hidden">
         <div className="flex shrink-0 items-center">
-          <Skeleton shape="block" className="h-[2rem] w-[calc(338px+18rem)]" />
+          <Skeleton shape="block" className="h-[2rem] w-[calc(354px+27.75rem)]" />
           <Ghost>
             <IconButton icon={Plus01Icon} label="Insert" size="sm" />
           </Ghost>

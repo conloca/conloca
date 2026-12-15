@@ -138,7 +138,10 @@ export function FragmentComponentBlock({ mdastNode }: JsxEditorProps) {
   // The component's classes may follow its props.
   useLayoutEffect(syncBodyClass);
   // The fallback card's classes are Conloca's chrome, not the site's.
-  const bodyProps = useMemo(() => (SiteComponent ? { ref: attachBody } : undefined), [SiteComponent, attachBody]);
+  const bodyProps = useMemo(
+    () => ({ ref: SiteComponent ? attachBody : undefined, 'data-conloca-block-body': block ? '' : undefined }),
+    [SiteComponent, attachBody, block],
+  );
   // The body has its own boundary: a body that fails to load shows the card without a body, where the component's
   // boundary would remount the same failing body in its card forever.
   const editable = hasChildren ? (
