@@ -161,8 +161,9 @@ describe('dispatchInsert', () => {
 const target = (blocks: boolean): InsertTarget => ({
   editor: createEditor(),
   line: null,
+  after: null,
   blocks,
-  inOutline: false,
+  outline: null,
   inside: { block: null, inline: null },
 });
 

@@ -18,6 +18,7 @@ import {
   useInsertPublishers,
   useRunBuiltIn,
   useSiteInserts,
+  useTargetFor,
 } from './insert-payload.js';
 import { canInsert, insertKindOf, useInsertTarget } from './insert-placement.js';
 
@@ -61,15 +62,16 @@ const ROW = 'h-auto min-h-8 flex-col items-start justify-center gap-0 py-1.5';
 
 /**
  * The toolbar's one add menu, always shown: the editor's picture, table, divider line and code block on top, then the
- * site's components and snippets grouped by `insert.category`, less the `outline` components while the caret is inside
- * one. A row that cannot go where the caret is (a block in a table cell or a one-line body, anything when read-only) is
- * disabled.
+ * site's components and snippets grouped by `insert.category`. A contents entry (`outline`) chosen inside one adds the
+ * next one, right after it. A row that cannot go where it would land (a block in a table cell or a one-line body,
+ * anything when read-only) is disabled.
  */
 export function InsertMdxComponentButton() {
   const target = useInsertTarget();
   const readOnly = useCellValue(readOnly$);
   const publishers = useInsertPublishers(target);
   const runBuiltIn = useRunBuiltIn(target);
+  const targetFor = useTargetFor(target);
   const groups = groupByCategory(useSiteInserts(target));
   // A row chosen puts focus where its insert goes (the text, or the picture picker, which takes it once it opens).
   const chosen = useRef(false);
@@ -118,7 +120,7 @@ export function InsertMdxComponentButton() {
               {group.descriptors.map((descriptor) => (
                 <MenuItem
                   key={descriptor.name}
-                  disabled={!canInsert(insertKindOf(descriptor), target, readOnly)}
+                  disabled={!canInsert(insertKindOf(descriptor), targetFor(descriptor.name), readOnly)}
                   onClick={() => {
                     chosen.current = true;
                     dispatchInsert(descriptor, publishers);

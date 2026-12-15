@@ -17,6 +17,7 @@ import {
   useInsertPublishers,
   useRunBuiltIn,
   useSiteInserts,
+  useTargetFor,
 } from './insert-payload.js';
 import { canInsert, insertKindOf, insertTargetOf, useInsertSite } from './insert-placement.js';
 
@@ -74,13 +75,14 @@ export function SlashMenuPlugin() {
   const inserts = useSiteInserts(target);
   const publishers = useInsertPublishers(target);
   const runBuiltIn = useRunBuiltIn(target);
+  const targetFor = useTargetFor(target);
 
   const triggerFn = useBasicTypeaheadTriggerMatch('/', { minLength: 0, maxLength: 32 });
 
   const query = (queryString ?? '').toLowerCase();
   const matching = [
     ...BUILT_IN_INSERTS.filter((b) => canInsert(b.kind, target, readOnly)).map(builtInOption),
-    ...inserts.filter((d) => canInsert(insertKindOf(d), target, readOnly)).map(siteOption),
+    ...inserts.filter((d) => canInsert(insertKindOf(d), targetFor(d.name), readOnly)).map(siteOption),
   ].filter((option) => option.words.join(' ').includes(query));
   // An entry named exactly what the author typed goes first; the rest keep their order.
   const exact = (option: InsertOption) => query !== '' && option.words.slice(0, 2).includes(query);

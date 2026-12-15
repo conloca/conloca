@@ -15,7 +15,7 @@ import {
 } from '@mdxeditor/editor';
 import type { Root } from 'mdast';
 import type { MdxJsxFlowElement, MdxJsxTextElement } from 'mdast-util-mdx-jsx';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   isJsxDescriptor,
   isSnippetDescriptor,
@@ -181,36 +181,41 @@ export function useRunBuiltIn(target: InsertTarget | null): (key: BuiltInKey) =>
 }
 
 /**
- * The site's components and snippets the menus offer where `target` is: a contents entry is left out inside one, at any
- * depth, and a component is left out directly inside one whose descriptor disallows it.
+ * Where the site's component or snippet `name` goes from `target`: a contents entry inside another one goes right after
+ * the outermost one (`InsertTarget.outline`), anything else where `target` says.
+ */
+export function useTargetFor(target: InsertTarget | null): (name: string) => InsertTarget | null {
+  const { vocabulary } = useSiteRender();
+  return useCallback(
+    (name: string) => (vocabulary.outline?.[name] && target?.outline ? target.outline : target),
+    [vocabulary, target],
+  );
+}
+
+/**
+ * The site's components and snippets the menus offer where `target` is: a component is left out directly inside one
+ * whose descriptor disallows it, in the editor it would land in (`useTargetFor`).
  */
 export function useSiteInserts(target: InsertTarget | null): readonly MdxComponentDescriptor[] {
   const offered = useInsertableMdxComponents();
   const known = useMdxComponents();
-  const { vocabulary } = useSiteRender();
-  const inOutline = !!target?.inOutline;
-  const block = target?.inside.block ?? null;
-  const inline = target?.inside.inline ?? null;
-  return useMemo(() => {
-    const keptOut = { block: keptOutOf(known, block), inline: keptOutOf(known, inline) };
-    return offered.filter(
-      (d) => !(inOutline && vocabulary.outline?.[d.name]) && !keptOut[insertKindOf(d)].includes(d.name),
-    );
-  }, [offered, known, vocabulary, inOutline, block, inline]);
+  const targetFor = useTargetFor(target);
+  return offered.filter((d) => !keptOutOf(known, targetFor(d.name)?.inside[insertKindOf(d)] ?? null).includes(d.name));
 }
 
 /**
  * The slash menu's and toolbar's publishers. Each insert lands in the editor the author was last in (a component's
- * body is its own editor), where `placeForInsert` puts it.
+ * body is its own editor), where `placeForInsert` puts it; a contents entry inside another one, right after it.
  */
 export function useInsertPublishers(target: InsertTarget | null): InsertPublishers {
   const realm = useRealm();
+  const targetFor = useTargetFor(target);
   const publishJsx = usePublisher(insertJsx$);
   const publishMarkdown = usePublisher(insertMarkdown$);
   return useMemo<InsertPublishers>(
     () => ({
       jsx: (payload) => {
-        placeForInsert(realm, target, insertKindOf(payload));
+        placeForInsert(realm, targetFor(payload.name), insertKindOf(payload));
         publishJsx(payload);
       },
       markdown: (value) => {
@@ -218,7 +223,7 @@ export function useInsertPublishers(target: InsertTarget | null): InsertPublishe
         publishMarkdown(value);
       },
     }),
-    [realm, target, publishJsx, publishMarkdown],
+    [realm, target, targetFor, publishJsx, publishMarkdown],
   );
 }
 

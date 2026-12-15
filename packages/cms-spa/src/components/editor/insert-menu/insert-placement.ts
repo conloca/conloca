@@ -57,15 +57,18 @@ export type InsertKind = 'block' | 'inline';
 
 /**
  * Where an insert goes. `line` is the one-line text-style component (`blockType`) the caret is in: a block goes beside
- * its line, in the editor around it. `blocks` is false where only a line of text fits: a table cell or a one-line body.
- * `inOutline` is true inside a component that is a contents entry, at any depth. `inside` names the component an
- * insert of each kind lands directly in, null for the document itself.
+ * its line, in the editor around it. `after` is a component a block goes right after, in the editor around it, wherever
+ * the caret is in it. `blocks` is false where only a line of text fits: a table cell or a one-line body. `outline` is
+ * where a contents entry goes instead: inside one, at any depth, right after the outermost one, as the next entry
+ * (entries never nest); null outside one. `inside` names the component an insert of each kind lands directly in, null
+ * for the document itself.
  */
 export interface InsertTarget {
   editor: LexicalEditor;
   line: Host | null;
+  after: Host | null;
   blocks: boolean;
-  inOutline: boolean;
+  outline: InsertTarget | null;
   inside: Record<InsertKind, string | null>;
 }
 
@@ -96,8 +99,16 @@ function parentOf(editor: LexicalEditor): LexicalEditor | null {
   return holder ? getNearestEditorFromDOMNode(holder) : null;
 }
 
+/** A component whose body is an editor of its own: its name and kind, and its node in the editor around it. */
+interface Component {
+  name: string | null;
+  type: (MdxJsxFlowElement | MdxJsxTextElement)['type'];
+  key: NodeKey;
+  parent: LexicalEditor;
+}
+
 /** The component whose body `editor` is, if any. */
-function componentOf(editor: LexicalEditor): MdxJsxFlowElement | MdxJsxTextElement | null {
+function componentOf(editor: LexicalEditor): Component | null {
   const parent = parentOf(editor);
   const root = editor.getRootElement();
   if (!parent || !root) return null;
@@ -106,7 +117,9 @@ function componentOf(editor: LexicalEditor): MdxJsxFlowElement | MdxJsxTextEleme
   return parent.getEditorState().read(
     () => {
       const node = $getNearestNodeFromDOMNode(root);
-      return isComponentNode(node) ? node.getMdastNode() : null;
+      if (!isComponentNode(node)) return null;
+      const { name, type } = node.getMdastNode();
+      return { name, type, key: node.getKey(), parent };
     },
     { editor: parent },
   );
@@ -119,11 +132,16 @@ function componentOf(editor: LexicalEditor): MdxJsxFlowElement | MdxJsxTextEleme
  */
 export function insertTargetOf(editor: LexicalEditor | null, site: InsertSite): InsertTarget | null {
   if (!editor) return null;
-  let inOutline = false;
-  for (let body: LexicalEditor | null = editor; body && !inOutline; body = parentOf(body)) {
-    const name = componentOf(body)?.name;
-    inOutline = !!name && site.outline.has(name);
+  let entry: Host | null = null;
+  for (let body: LexicalEditor | null = editor; body; body = parentOf(body)) {
+    const around = componentOf(body);
+    if (around?.name && site.outline.has(around.name)) {
+      entry = { name: around.name, key: around.key, parent: around.parent, body };
+    }
   }
+  // The outermost entry's editor has none around it: its own `outline` is null.
+  const outer = entry && insertTargetOf(entry.parent, site);
+  const outline = entry && outer ? { ...outer, line: null, after: entry } : null;
   const component = componentOf(editor);
   const cell = ['td', 'th'].includes(editor.getRootElement()?.parentNode?.nodeName.toLowerCase() ?? '');
   // A table cell is an editor of its own, not a component's body: what goes in it sits in the component around the table.
@@ -134,9 +152,9 @@ export function insertTargetOf(editor: LexicalEditor | null, site: InsertSite): 
   const line = oneLine ? hostOf(editor, site.blockTypes) : null;
   if (line) {
     const beside = componentOf(line.parent)?.name ?? null;
-    return { editor, line, blocks: true, inOutline, inside: { block: beside, inline: name } };
+    return { editor, line, after: null, blocks: true, outline, inside: { block: beside, inline: name } };
   }
-  return { editor, line: null, blocks: !cell && !oneLine, inOutline, inside: { block: name, inline: name } };
+  return { editor, line: null, after: null, blocks: !cell && !oneLine, outline, inside: { block: name, inline: name } };
 }
 
 /**
@@ -203,7 +221,7 @@ function $blockInsertPoint(selection: BaseSelection | null): InsertPoint | null 
   return { parent, index: line.getIndexWithinParent() + (before ? 0 : 1), replace };
 }
 
-/** Beside a text style's line: before it with the caret at the start of its body, else after it. Call inside an update. */
+/** Beside a component's block, in the editor around it: before it if `before`, else after it. Call inside an update. */
 function $besideLine(line: Host, before: boolean): InsertPoint | null {
   const node = $getNodeByKey(line.key);
   const block = node && $blockOf(node);
@@ -325,10 +343,13 @@ export function placeForInsert(realm: Realm, target: InsertTarget | null, kind: 
     target.editor.update($caretAfterSelectedComponent, { discrete: true });
     return;
   }
-  const { line } = target;
-  const editor = line ? line.parent : target.editor;
-  // The committed state: a flushing read, called inside an update of the body, would commit it midway.
+  const { line, after: entry } = target;
+  const host = entry ?? line;
+  const editor = host ? host.parent : target.editor;
+  // Before a text style's line with the caret at the start of its body. The committed state: a flushing read, called
+  // inside an update of the body, would commit it midway.
   const before =
+    !entry &&
     !!line &&
     line.body.getEditorState().read(() => {
       const selection = $getSelection();
@@ -343,7 +364,7 @@ export function placeForInsert(realm: Realm, target: InsertTarget | null, kind: 
   const after: AfterInsert = {};
   editor.update(
     () => {
-      const point = line ? $besideLine(line, before) : $blockInsertPoint($getSelection());
+      const point = host ? $besideLine(host, before) : $blockInsertPoint($getSelection());
       let { parent, index, replace } = point ?? { parent: null, index: 0, replace: null };
       if (!parent || $isRootOrShadowRoot(parent)) {
         // A caret move: no undo step of its own, and nothing for `bodySyncPlugin` to write back.
@@ -373,7 +394,7 @@ export function placeForInsert(realm: Realm, target: InsertTarget | null, kind: 
     },
     { discrete: true },
   );
-  if (line) realm.pub(activeEditor$, line.parent);
+  if (host) realm.pub(activeEditor$, host.parent);
   // `after` is filled once the placement runs: called inside an update of `editor`, that is after this returns.
   // shortcut: assumes the insert and the edits it sets off have run by this timer (mdxeditor inserts from a
   // microtask); were one later, its empty line would stay and its undo step with it. Recheck on an mdxeditor upgrade.

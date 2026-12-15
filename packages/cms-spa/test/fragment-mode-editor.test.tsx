@@ -900,8 +900,8 @@ describe('where an insert lands', () => {
     const read = (editor: LexicalEditor | null, at = site) => {
       const target = insertTargetOf(editor, at);
       if (!target) return null;
-      const { line, blocks, inOutline } = target;
-      return { line: line?.name, besideMain: line?.parent === main, blocks, inOutline };
+      const { line, blocks, outline } = target;
+      return { line: line?.name, besideMain: line?.parent === main, blocks, inOutline: !!outline };
     };
     expect(read(null)).toBeNull();
     expect(read(main)).toEqual({ line: undefined, besideMain: false, blocks: true, inOutline: false });
@@ -935,6 +935,33 @@ describe('where an insert lands', () => {
       inOutline: true,
     });
   });
+
+  test.each([
+    ['at the start of its body', 'section.site-section', () => $getRoot().selectStart()],
+    ['in a Group inside it', 'section.site-section .site-group', () => $getRoot().selectEnd()],
+  ] as const)(
+    'Section from inside a Section, %s, adds the next section right after it and takes the caret; one undo takes it back',
+    async (_case, selector, select) => {
+      const markdown = 'Lead\n\n<Section id="s" label="S">\n\n<Group>\n\nx\n\n</Group>\n\n</Section>\n\nEnd';
+      const { container, ref } = renderEditor(markdown);
+      const root = await editorIn(container);
+      place(await editorIn(container, selector), select);
+      await insertFromMenu('Section');
+      await waitFor(() =>
+        expect(ref.current?.getMarkdown()).toBe(
+          'Lead\n\n<Section id="s" label="S">\n\n<Group>\n\nx\n\n</Group>\n\n</Section>\n\n<Section>\n  <Eyebrow>01 — Section label</Eyebrow>\n\n  ## Section title\n\n  Section text.\n</Section>\n\nEnd',
+        ),
+      );
+      const added = lexicalOf(
+        container.querySelectorAll('section.site-section')[1]?.querySelector('[contenteditable="true"]'),
+      );
+      await waitFor(() => expect(added.getEditorState().read(() => $isRangeSelection($getSelection()))).toBe(true));
+      act(() => {
+        root.dispatchCommand(UNDO_COMMAND, undefined);
+      });
+      await waitFor(() => expect(ref.current?.getMarkdown()).toBe(markdown));
+    },
+  );
 
   test('insertTargetOf names the component an insert lands directly inside', async () => {
     const { container } = renderEditor(
@@ -1361,21 +1388,22 @@ describe('the Insert menu', () => {
     expect(await screen.findByRole('dialog', { name: 'Select Image' })).toBeDefined();
   });
 
-  test('inside a Section body, Section is not offered, at any depth', async () => {
+  test('inside a Section body, at any depth, Section is offered: the next section goes after this one', async () => {
     setSiteRender({ vocabulary: siteVocabulary });
     setMdxComponents(siteDescriptors);
-    const { container } = renderEditor('Lead\n\n<Section id="s" label="S">\n\n<Group>\n\nx\n\n</Group>\n\n</Section>');
-    place(await editorIn(container), () => $getRoot().selectStart());
-    expect(await openInsertMenu()).toContain('Section');
-    expect(slashOptions()).toContain('Section');
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Picture' }), { key: 'Escape' });
+    const { container } = renderEditor(
+      'Lead\n\n<Section id="s" label="S">\n\n<Group>\n\nx\n\n</Group>\n\n| a | b |\n| - | - |\n| c | d |\n\n</Section>',
+    );
     place(await editorIn(container, 'section.site-section .site-group'), () => $getRoot().selectEnd());
-    const items = await openInsertMenu();
-    expect(items).toContain('Group');
-    expect(items).not.toContain('Section');
+    await openInsertMenu();
+    expect(insertRows()).toMatchObject({ Group: true, Section: true });
     // The `/` menu of the body the caret is in.
-    expect(slashOptions('.site-group')).toContain('Group');
-    expect(slashOptions('.site-group')).not.toContain('Section');
+    expect(slashOptions('.site-group')).toContain('Section');
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Picture' }), { key: 'Escape' });
+    // A table cell takes no block, but the next section does not go in it.
+    place(await editorIn(container, 'section.site-section td'), () => $getRoot().selectEnd());
+    await openInsertMenu();
+    expect(insertRows()).toMatchObject({ Group: false, Section: true });
   });
 
   test('a component the Section disallows is not offered directly inside it, but is inside a Group in it', async () => {
