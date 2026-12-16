@@ -463,6 +463,158 @@ This is a hero fragment without ID or timestamps.`;
       const remainingTempFiles = finalFiles.filter((f) => f.includes('.tmp.'));
       expect(remainingTempFiles).toHaveLength(0);
     });
+
+    test('rejects duplicate pathname on concurrent createContent across collections', async () => {
+      contentApi = await FileSystemContentAPI.create({
+        contentRoot: join(tempDir, 'content'),
+        canvasDir: join(tempDir, 'canvas'),
+      });
+
+      const [r1, r2] = await Promise.all([
+        contentApi.createContent({
+          type: 'puck',
+          kind: 'page',
+          site: 'shop',
+          collection: 'pages',
+          locales: {
+            en: {
+              pathname: '/race-create',
+              meta: { title: 'From Pages' },
+              content: { puckData: { content: [], root: {} } },
+            },
+          },
+        }),
+        contentApi.createContent({
+          type: 'puck',
+          kind: 'page',
+          site: 'shop',
+          collection: 'blog',
+          locales: {
+            en: {
+              pathname: '/race-create',
+              meta: { title: 'From Blog' },
+              content: { puckData: { content: [], root: {} } },
+            },
+          },
+        }),
+      ]);
+
+      const successes = [r1, r2].filter((r) => r.success);
+      const failures = [r1, r2].filter((r) => !r.success);
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.reason).toBe('pathname_taken');
+
+      const matching = [...contentApi.listAllContent()].filter((m) => m.locales.en?.pathname === '/race-create');
+      expect(matching).toHaveLength(1);
+    });
+
+    test('rejects duplicate pathname on concurrent updateLocalized renames across collections', async () => {
+      contentApi = await FileSystemContentAPI.create({
+        contentRoot: join(tempDir, 'content'),
+        canvasDir: join(tempDir, 'canvas'),
+      });
+
+      const c1 = await contentApi.createContent({
+        type: 'puck',
+        kind: 'page',
+        site: 'shop',
+        collection: 'pages',
+        locales: {
+          en: {
+            pathname: '/rename-a',
+            meta: { title: 'Page A' },
+            content: { puckData: { content: [], root: {} } },
+          },
+        },
+      });
+      const c2 = await contentApi.createContent({
+        type: 'puck',
+        kind: 'page',
+        site: 'shop',
+        collection: 'blog',
+        locales: {
+          en: {
+            pathname: '/rename-b',
+            meta: { title: 'Blog B' },
+            content: { puckData: { content: [], root: {} } },
+          },
+        },
+      });
+      const id1 = getCreatedId(c1);
+      const id2 = getCreatedId(c2);
+      const m1 = await contentApi.getContent(id1);
+      const m2 = await contentApi.getContent(id2);
+      assertDefined(m1);
+      assertDefined(m2);
+
+      const [u1, u2] = await Promise.all([
+        contentApi.updateLocalized({
+          id: id1,
+          locale: 'en',
+          etag: m1.locales.en.etag,
+          data: { pathname: '/race-target' },
+        }),
+        contentApi.updateLocalized({
+          id: id2,
+          locale: 'en',
+          etag: m2.locales.en.etag,
+          data: { pathname: '/race-target' },
+        }),
+      ]);
+
+      const successes = [u1, u2].filter((r) => r.success);
+      const failures = [u1, u2].filter((r) => !r.success);
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.reason).toBe('pathname_taken');
+
+      const matching = [...contentApi.listAllContent()].filter((m) => m.locales.en?.pathname === '/race-target');
+      expect(matching).toHaveLength(1);
+    });
+
+    test('never deletes the last locale when deleteLocalized races across all remaining locales', async () => {
+      contentApi = await FileSystemContentAPI.create({
+        contentRoot: join(tempDir, 'content'),
+        canvasDir: join(tempDir, 'canvas'),
+      });
+
+      const created = await contentApi.createContent({
+        type: 'puck',
+        kind: 'page',
+        site: 'shop',
+        collection: 'pages',
+        locales: {
+          en: {
+            pathname: '/race-del-en',
+            meta: { title: 'EN' },
+            content: { puckData: { content: [], root: {} } },
+          },
+          nl: {
+            pathname: '/race-del-nl',
+            meta: { title: 'NL' },
+            content: { puckData: { content: [], root: {} } },
+          },
+        },
+      });
+      const id = getCreatedId(created);
+      const entry = await contentApi.getContent(id);
+      assertDefined(entry);
+
+      const [d1, d2] = await Promise.all([
+        contentApi.deleteLocalized({ id, locale: 'en', etag: entry.locales.en.etag }),
+        contentApi.deleteLocalized({ id, locale: 'nl', etag: entry.locales.nl.etag }),
+      ]);
+
+      const successes = [d1, d2].filter((r) => r.success);
+      const failures = [d1, d2].filter((r) => !r.success);
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+
+      const remaining = await contentApi.getContent(id);
+      assertDefined(remaining);
+      expect(Object.keys(remaining.locales)).toHaveLength(1);
+    });
   });
 
   describe('Type guards for production use', () => {
