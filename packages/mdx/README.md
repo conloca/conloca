@@ -38,6 +38,9 @@ Workers, a strict CSP): it imports no editor code and no Node.js APIs, and it ne
 - **findUnknownFragmentComponents(mdx, names)** - The component tags in `mdx` that `names` does not declare, with lines
 - **checkFragmentMdx(mdx, names, propSpecs)** - Why the renderer would refuse or change `mdx`, or `undefined`; also
   checks declared prop types; `names` undefined skips the unknown-component check
+- **checkDocumentMdx(mdx, names, propSpecs?, disallow?)** - Validates a document page before rendering or publishing.
+  Authors may use Markdown and the site's declared fragment components with static props, not explicit HTML or
+  JavaScript. An unavailable list of component names permits Markdown only.
 - **fragmentPropSpec(field)** - The prop spec `checkFragmentMdx` reads for one component descriptor field
 - **fragmentComponentProps(attributes)** - The props a published component receives for its parsed attributes
 - **parseFragmentMdx(mdx)** - The renderer's syntax tree for `mdx`, before any transform

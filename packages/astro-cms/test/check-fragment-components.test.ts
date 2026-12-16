@@ -20,14 +20,30 @@ function fragment(id: string, body: string, schedule: Record<string, string> = {
 /** The problem line of fragment `e`, whose MDX does not parse. */
 const parseLine = (lines: string[]) => lines.find((l) => l.startsWith('e (en) '));
 
+/** Whether the document page `unsafe`, which holds an expression, was refused. */
+const refusedExpression = (lines: string[]) =>
+  lines.some((line) => line.includes('unsafe.en.mdx') && line.includes('expressions'));
+
 describe('checkFragmentComponents', () => {
   let root: string;
   let contentRoot: string;
   const warn = mock((_message: string) => {});
   const logger = { warn };
 
-  const check = (fragmentComponentsPath: string | undefined) =>
-    checkFragmentComponents({ contentRoot, root, vite: {}, fragmentComponentsPath, logger });
+  const check = (
+    fragmentComponentsPath: string | undefined,
+    options: { onDemand?: boolean; site?: string; schemasPath?: string } = {},
+  ) =>
+    checkFragmentComponents({
+      contentRoot,
+      root,
+      vite: {},
+      fragmentComponentsPath,
+      onDemand: false,
+      logger,
+      ...options,
+    });
+  const pages = () => join(contentRoot, 'main', 'pages');
 
   beforeEach(async () => {
     warn.mockClear();
@@ -62,6 +78,82 @@ describe('checkFragmentComponents', () => {
   afterEach(async () => {
     FileSystemContentAPI.clearCaches();
     await rm(root, { recursive: true, force: true });
+  });
+
+  describe('document pages', () => {
+    beforeEach(async () => {
+      await mkdir(pages(), { recursive: true });
+      await writeFile(join(pages(), 'guide.en.mdx'), fragment('guide', '\n<Callout />\n', { publishAt: FUTURE }));
+      await writeFile(join(pages(), 'old.en.mdx'), fragment('old', '\n<Unknown />\n', { unpublishAt: PAST }));
+      await writeFile(join(pages(), 'unsafe.en.mdx'), fragment('unsafe', '\n{notMarkdown}\n'));
+    });
+
+    test('checks live and scheduled ones against the site vocabulary and skips expired ones', async () => {
+      const lines = await check('./good.mjs');
+      expect(refusedExpression(lines)).toBe(true);
+      expect(lines.some((line) => line.includes('guide.en.mdx') || line.includes('old.en.mdx'))).toBe(false);
+    });
+
+    test('with every page prerendered, a vocabulary that cannot load here only warns and skips component names', async () => {
+      const lines = await check('./broken.mjs');
+      expect(lines.some((line) => line.includes('guide.en.mdx'))).toBe(false);
+      expect(refusedExpression(lines)).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('nor the hydration mapping');
+    });
+
+    test('with pages rendered on request, a vocabulary that cannot load here refuses every component', async () => {
+      const lines = await check('./broken.mjs', { onDemand: true });
+      expect(
+        lines.some((line) => line.includes('guide.en.mdx') && line.includes('component list could not be loaded')),
+      ).toBe(true);
+      expect(refusedExpression(lines)).toBe(true);
+      expect(warn.mock.calls[0]?.[0]).toContain('pages rendered on request have no other check');
+    });
+
+    test("refuses the prop types and nesting the editor's save check refuses, from the schemas module", async () => {
+      const callout = {
+        name: 'Callout',
+        kind: 'flow',
+        hasChildren: true,
+        disallow: ['Callout'],
+        props: [{ name: 'tone', type: 'string', options: [{ value: 'info', label: 'Info' }] }],
+      };
+      await writeFile(join(root, 'schemas.mjs'), `export const mdxComponents = [${JSON.stringify(callout)}];\n`);
+      await writeFile(join(pages(), 'tone.en.mdx'), fragment('tone', '\n<Callout tone="loud" />\n'));
+      await writeFile(join(pages(), 'nested.en.mdx'), fragment('nested', '\n<Callout>\n\n<Callout />\n\n</Callout>\n'));
+      const lines = await check('./good.mjs', { schemasPath: './schemas.mjs' });
+      expect(lines).toContain(
+        'tone (en) content/main/pages/tone.en.mdx:9: Callout prop "tone" must be one of info (line 2).',
+      );
+      expect(lines).toContain(
+        "nested (en) content/main/pages/nested.en.mdx:11: Callout can't go directly inside Callout (line 4).",
+      );
+      expect(lines.some((line) => line.includes('guide.en.mdx'))).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    test("checks only the built site's own document pages and never external docs", async () => {
+      const docs = join(root, 'docs');
+      await mkdir(docs);
+      await writeFile(join(docs, 'intro.mdx'), fragment('intro', '\n<Unknown />\n'));
+      await mkdir(join(contentRoot, 'other', 'pages'), { recursive: true });
+      await writeFile(
+        join(contentRoot, 'other', 'pages', 'elsewhere.en.mdx'),
+        fragment('elsewhere', '\n<Unknown />\n'),
+      );
+      const site = { locales: ['en'], defaultLocale: 'en' };
+      await writeFile(
+        join(contentRoot, 'sites.json'),
+        JSON.stringify({ sites: { main: { ...site, mdxPages: docs }, other: site }, globalLocales: ['en'] }),
+      );
+      const own = await check('./good.mjs', { site: 'main' });
+      expect(refusedExpression(own)).toBe(true);
+      expect(own.some((line) => line.includes('elsewhere.en.mdx') || line.includes('intro.mdx'))).toBe(false);
+      const every = await check('./good.mjs');
+      expect(every.some((line) => line.includes('elsewhere.en.mdx') && line.includes('<Unknown>'))).toBe(true);
+      expect(every.some((line) => line.includes('intro.mdx'))).toBe(false);
+    });
   });
 
   test('reports live fragments using undeclared components, skips expired, includes scheduled', async () => {
@@ -108,7 +200,7 @@ describe('checkFragmentComponents', () => {
     };
     const hydration = "import { withHydration } from '@conloca/astro-cms/hydration';\n";
     const checkWithHydration = (fragmentComponentsPath: string) =>
-      checkFragmentComponents({ contentRoot, root, vite, fragmentComponentsPath, logger });
+      checkFragmentComponents({ contentRoot, root, vite, fragmentComponentsPath, onDemand: false, logger });
 
     test('one the build cannot map is a problem line with the render error', async () => {
       await writeFile(

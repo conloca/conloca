@@ -59,66 +59,36 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
       store.clear();
 
       for (const manifest of content) {
-        // Skip type:'mdx' pages — they're owned by an external renderer
-        // (any Astro loader reading from a site's `mdxPages` path in
-        // sites.json, such as Starlight's stock docsLoader) and would
-        // otherwise collide with the puck-page route handler.
-        if (kind === 'page' && manifest.type === 'mdx') continue;
-
         for (const [locale, localeVersion] of Object.entries(manifest.locales)) {
           if (!localeVersion) continue;
+          if (kind === 'page' && manifest.type === 'mdx' && localeVersion.mdxPageSource !== 'native') continue;
 
           const entryId = `${manifest.id}/${locale}`;
 
-          // For data and page collections, fetch full content to get the actual content fields
-          let dataContent: Record<string, unknown> | undefined;
-          let mdxContent: string | undefined;
-          let puckData: unknown | undefined;
-
-          if (kind === 'data') {
-            const fullContent = await api.getLocalized(manifest.id, locale);
-            if (fullContent?.localized.content?.data) {
-              dataContent = fullContent.localized.content.data;
-            }
-          } else if (kind === 'fragment') {
-            const fullContent = await api.getLocalized(manifest.id, locale);
-            if (fullContent?.localized.content?.mdx) {
-              mdxContent = fullContent.localized.content.mdx;
-            }
-          } else if (kind === 'page') {
-            // For page collections, fetch full content to get puckData
-            // This enables getCollection('pages') to return entries with puckData included
-            const fullContent = await api.getLocalized(manifest.id, locale);
-            if (fullContent?.localized.content?.puckData) {
-              puckData = fullContent.localized.content.puckData;
-            }
-          }
+          // oxlint-disable-next-line eslint/no-await-in-loop -- reads one file at a time, never a whole collection at once.
+          const entry = await api.getLocalized(manifest.id, locale);
+          const stored = entry?.localized.content;
+          const { mdx: _mdx, puckData: _puck, ...meta } = localeVersion.meta;
 
           // Any key added here that is not part of PageMeta must also be
           // listed in LOADER_RESERVED_FIELDS (internal/entry-validation.ts),
           // or a host page-meta field of the same name will replace it on every page.
-          const data: Record<string, unknown> = {
+          const data = {
             id: manifest.id,
             locale,
             ...(localeVersion.pathname && { pathname: localeVersion.pathname }),
             ...(localeVersion.name && { name: localeVersion.name }),
-            ...localeVersion.meta,
+            ...meta,
             created: localeVersion.created,
             modified: localeVersion.modified,
             publishAt: localeVersion.publishAt,
             unpublishAt: localeVersion.unpublishAt,
-            // Include the data content for data collections
-            ...(dataContent && { data: dataContent }),
+            ...(kind === 'data' && stored?.data && { data: stored.data }),
+            ...(manifest.type === 'mdx' && stored?.mdx !== undefined && { mdx: stored.mdx }),
+            ...(kind === 'page' &&
+              manifest.type === 'puck' &&
+              stored?.puckData !== undefined && { puckData: stored.puckData }),
           };
-
-          if (mdxContent !== undefined) {
-            data.mdx = mdxContent;
-          }
-
-          // Include puckData for page collections (added separately to avoid spread type issues)
-          if (puckData !== undefined) {
-            data.puckData = puckData;
-          }
 
           const validatedData = options.parseEntry
             ? validEntryData(options.parseEntry, data, {

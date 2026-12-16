@@ -65,16 +65,19 @@ export interface CMSMDXEditorProps
    * while typing (no `/api/render`), and insert components without imports.
    */
   fragment?: boolean;
+  /** Native pages share the fragment vocabulary, never the documentation renderer's imports. */
+  nativeDocument?: boolean;
 }
 
 export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
-  ({ previewRouteUrl, fragment = false, ...props }, ref) => {
+  ({ previewRouteUrl, fragment = false, nativeDocument = false, ...props }, ref) => {
+    const siteComponents = fragment || nativeDocument;
     const uploadAsset = useUploadAsset();
     const { vocabulary } = useSiteRender();
     const registered = useMdxComponents();
     const registeredMdxComponents = useMemo(
-      () => offeredMdxComponents(registered, fragment ? vocabulary : undefined),
-      [registered, fragment, vocabulary],
+      () => offeredMdxComponents(registered, siteComponents ? vocabulary : undefined),
+      [registered, siteComponents, vocabulary],
     );
     // Style injection has two paths:
     //
@@ -234,16 +237,16 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     const extraPlugins = useMemo<RealmPlugin[]>(
       () => [
         jsxLayoutPlugin(),
-        mdxComponentsPlugin({ fragment }),
+        mdxComponentsPlugin({ fragment: siteComponents }),
         softBreakPlugin(),
         wordHeadingPlugin(),
-        ...(fragment ? [fragmentBlockEnterPlugin()] : []),
+        ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
         nestedCaretPlugin(),
         hostWrapperPlugin({ wrapper: hostWrappers.content, codeBlockWrapper: hostWrappers.codeBlock }),
         ...(props.extraPlugins ?? []),
       ],
-      [fragment, hostWrappers, props.extraPlugins],
+      [siteComponents, hostWrappers, props.extraPlugins],
     );
     const jsxComponentDescriptors = useMemo<JsxComponentDescriptor[]>(
       // Filter to JSX flavors before translating — snippets live in the same
@@ -251,22 +254,22 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       // toJsxComponentDescriptor throws if handed one to surface the misuse.
       () =>
         registeredMdxComponents.filter(isJsxDescriptor).map((descriptor) =>
-          fragment
+          siteComponents
             ? toJsxComponentDescriptor({ ...descriptor, Editor: undefined }, FragmentComponentBlock, {
                 withImport: false,
               })
             : toJsxComponentDescriptor(descriptor, GenericBlock),
         ),
-      [registeredMdxComponents, fragment],
+      [registeredMdxComponents, siteComponents],
     );
     const blockTypeSelect = useMemo(
       () =>
-        fragment ? (
+        siteComponents ? (
           <FragmentBlockTypeSelect
             components={registeredMdxComponents.filter(isJsxDescriptor).filter((d) => d.blockType)}
           />
         ) : undefined,
-      [registeredMdxComponents, fragment],
+      [registeredMdxComponents, siteComponents],
     );
 
     // Wire paste/drop image uploads to the same backend mutation that powers
@@ -283,7 +286,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     );
 
     return (
-      <FragmentModeContext.Provider value={fragment}>
+      <FragmentModeContext.Provider value={nativeDocument ? 'document' : fragment}>
         <BaseMDXEditor
           ref={ref}
           {...props}

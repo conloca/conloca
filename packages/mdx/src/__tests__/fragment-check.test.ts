@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { jsonAttributeValue } from '../mdx/literal-attributes.js';
 import {
+  checkDocumentMdx,
   checkFragmentMdx,
   defineFragmentComponents,
   evaluateMDXToComponent,
@@ -23,6 +24,27 @@ const specs = {
   },
 } satisfies Record<string, Record<string, FragmentPropSpec>>;
 const check = (mdx: string) => checkFragmentMdx(mdx, names, specs);
+
+describe('document page language', () => {
+  test('accepts Markdown and declared components with static props', () => {
+    expect(checkDocumentMdx('# Title\n\n<Callout count={3}>**Hi**</Callout>', names)).toBeUndefined();
+    expect(checkDocumentMdx('# Title\n\n`<Callout />`', undefined)).toBeUndefined();
+  });
+
+  test('refuses undeclared JSX (including HTML), code and code-bearing props', () => {
+    for (const [body, error] of [
+      ['<Other />', '<Other>'],
+      ['<section>Hi</section>', '<section>'],
+      ["import X from './x'", 'import'],
+      ['{value}', 'expressions'],
+      ['<Callout style={compute()} />', 'style'],
+      ['<Callout count={compute()} />', 'count'],
+    ]) {
+      expect(checkDocumentMdx(body, names)?.message).toContain(error);
+    }
+    expect(checkDocumentMdx('<Callout />', undefined)?.message).toContain('<Callout>');
+  });
+});
 
 describe('checkFragmentMdx without a vocabulary', () => {
   test('skips only the unknown-component check', () => {

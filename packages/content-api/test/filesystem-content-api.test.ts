@@ -45,9 +45,11 @@ createContentAPITestSuite('FileSystemContentAPI', async () => {
   };
   await writeFile(join(contentRoot, 'sites.json'), JSON.stringify(sitesConfig, null, 2));
 
+  // MDX pages here are document pages, which a site publishes only through its document check; this one accepts all.
   const api = await FileSystemContentAPI.create({
     contentRoot,
     canvasDir,
+    validateDocumentMdx: async () => undefined,
   });
 
   let counter = 0;

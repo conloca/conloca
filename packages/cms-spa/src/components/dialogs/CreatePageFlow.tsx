@@ -1,15 +1,34 @@
-import { APIClientError, useCreateContent } from '@conloca/content-api-client';
+import { APIClientError, useCreateContent, useSitesConfig } from '@conloca/content-api-client';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
+import { editorWriteAccess } from '../../write-access.js';
 import type { PageOpenHint } from '../editor/EditorBodySkeleton.js';
+import { Button } from '../ui/index.js';
 import { CreatePageDialog } from './CreatePageDialog.js';
 
 interface CreatePageFlowProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   site: string;
+  documentation?: boolean;
+}
+
+/** "New documentation page", for an editor who can write to a site with an external documentation folder. */
+export function NewDocumentationPage({ site }: { site: string }) {
+  const { data } = useSitesConfig();
+  const [open, setOpen] = useState(false);
+  if (!editorWriteAccess().writable || !data?.sites?.[site]?.mdxPages) return null;
+  return (
+    <>
+      <Button variant="secondary" onClick={() => setOpen(true)}>
+        New documentation page
+      </Button>
+      <CreatePageFlow documentation open={open} onOpenChange={setOpen} site={site} />
+    </>
+  );
 }
 
 const createTemplateContent = (componentName: string) => [
@@ -23,10 +42,10 @@ const createTemplateContent = (componentName: string) => [
 
 /**
  * The create-page dialog together with what happens after Create: the page is created and its editor opens; a
- * refusal shows in the dialog, which stays open. Shared by the Dashboard and the Pages list, so both New Page
- * buttons behave the same.
+ * refusal shows in the dialog, which stays open. Shared by the Dashboard, the Pages list and New documentation page,
+ * so every create button behaves the same.
  */
-export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps) {
+export function CreatePageFlow({ open, onOpenChange, site, documentation }: CreatePageFlowProps) {
   const navigate = useNavigate();
   const createContent = useCreateContent();
 
@@ -34,7 +53,7 @@ export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps
     let failure: string;
     try {
       const config = getUIConfig();
-      const templateConfig = config.templates?.[data.template];
+      const templateConfig = data.format === 'puck' ? config.templates?.[data.template] : undefined;
 
       // Shared metadata. Description is only added when MDX picked it
       // up — Puck pages don't render it today, so the manifest stays
@@ -47,14 +66,14 @@ export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps
       // Build a type-specific content payload. MDX pages send an empty
       // body — the editor opens to a blank canvas. Puck pages keep the
       // existing template-driven payload.
-      const templateContent =
-        data.format !== 'mdx' && templateConfig?.component ? createTemplateContent(templateConfig.component) : [];
+      const templateContent = templateConfig?.component ? createTemplateContent(templateConfig.component) : [];
       const result = await (data.format === 'mdx'
         ? createContent.mutateAsync({
             kind: 'page',
             site,
             collection: 'pages',
             type: 'mdx',
+            mdxPageSource: data.mdxPageSource,
             meta,
             locales: {
               [data.locale]: {
@@ -108,5 +127,13 @@ export function CreatePageFlow({ open, onOpenChange, site }: CreatePageFlowProps
     throw new Error(failure);
   };
 
-  return <CreatePageDialog open={open} onOpenChange={onOpenChange} onCreatePage={handleCreatePage} site={site} />;
+  return (
+    <CreatePageDialog
+      documentation={documentation}
+      open={open}
+      onOpenChange={onOpenChange}
+      onCreatePage={handleCreatePage}
+      site={site}
+    />
+  );
 }

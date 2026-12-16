@@ -43,6 +43,7 @@ async function createPageTitled(title: string, afterCheck?: () => Promise<unknow
   // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
   await waitFor(() => expect(document.querySelector('[aria-busy="true"]') === null).toBe(true));
   fireEvent.click(screen.getByTestId('new-page-button'));
+  fireEvent.click(await screen.findByRole('radio', { name: 'Visual page (Puck)' }));
   fireEvent.change(await screen.findByTestId('page-title-input'), { target: { value: title } });
   // Create waits for the path check; a plain boolean keeps each poll cheap.
   await waitFor(() => {

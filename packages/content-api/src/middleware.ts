@@ -56,7 +56,7 @@ type Refusal = Exclude<
  * changing one field is told which one (`details.field`), so none of these falls through to a 500
  * whose only clue is a raw error string.
  */
-const refusals: Record<Refusal, { code: ErrorCode; status: 400 | 409; message: string }> = {
+const refusals = {
   already_exists: { code: ErrorCodes.ALREADY_EXISTS, status: 409, message: 'Content already exists' },
   name_taken: { code: ErrorCodes.NAME_TAKEN, status: 409, message: 'A fragment with that name already exists' },
   pathname_taken: { code: ErrorCodes.PATHNAME_TAKEN, status: 409, message: 'Pathname already taken' },
@@ -67,6 +67,8 @@ const refusals: Record<Refusal, { code: ErrorCode; status: 400 | 409; message: s
   },
   invalid_name: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Invalid name' },
   invalid_collection: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Invalid collection' },
+  invalid_mdx_page_source: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Invalid MDX page source' },
+  invalid_document: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Invalid document MDX' },
   invalid_locale: { code: ErrorCodes.INVALID_LOCALE, status: 400, message: 'Invalid locale' },
   invalid_pathname: { code: ErrorCodes.INVALID_PATHNAME, status: 400, message: 'Invalid pathname' },
   metadata_too_large: { code: ErrorCodes.METADATA_TOO_LARGE, status: 400, message: 'Metadata too large' },
@@ -75,7 +77,7 @@ const refusals: Record<Refusal, { code: ErrorCode; status: 400 | 409; message: s
   // could send would satisfy it.
   no_sites_configured: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Site not found' },
   unknown_site: { code: ErrorCodes.INVALID_REQUEST, status: 400, message: 'Site not found' },
-};
+} satisfies Record<Refusal, { code: ErrorCode; status: 400 | 409; message: string }>;
 
 function refusalOf(reason: string | undefined) {
   return reason !== undefined && Object.hasOwn(refusals, reason) ? refusals[reason as Refusal] : undefined;

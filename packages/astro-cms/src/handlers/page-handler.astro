@@ -3,8 +3,10 @@
  * Page Handler Component
  *
  * This Astro component is injected via injectRoute() to handle content pages.
- * It implements getStaticPaths() for static page generation and renders
- * content using the Puck Render component with an optional Layout wrapper.
+ * It implements getStaticPaths() for static page generation and renders each
+ * page inside the optional Layout: a visual page with the Puck Render
+ * component, a native MDX document page as Markdown plus the site's fragment
+ * components only.
  *
  * MDX fragments are evaluated at build time and rendered as React components.
  */
@@ -23,7 +25,8 @@ import type { PageData, ResolvedRoutingConfig } from '@conloca/astro-cms';
 import { hasHydratableComponents, staticPathParams } from '@conloca/astro-cms';
 import { createPageRendererWithFragments, RenderWithHydration } from '@conloca/astro-cms/components';
 import { type ContentAPI, isContentPublished, pageTimestampsOf } from '@conloca/content-api';
-import { type Data, Render } from '@puckeditor/core';
+import { evaluateMDXToComponent } from '@conloca/mdx/render';
+import { Render } from '@puckeditor/core';
 import type { GetStaticPaths } from 'astro';
 import type { ComponentType } from 'react';
 // The astro-free render core is emitted by tsc to `dist/ts/src/handlers/`;
@@ -35,6 +38,7 @@ import {
   createReaderContentSource,
   findUnknownComponentTypes,
   getPageEntries,
+  loadDocumentPage,
   loadFragmentVocabulary,
   loadMdxComponents,
   type MdxFragmentComponent,
@@ -54,14 +58,6 @@ import PageRoot from './PageRoot.astro';
 // Do not hardcode here — it overrides the route-level config
 
 type AstroCollectionEntry = Awaited<ReturnType<typeof getCollection>>[number];
-
-let evaluateMDXToComponentPromise: Promise<typeof import('@conloca/mdx/node').evaluateMDXToComponent> | undefined;
-
-async function loadEvaluateMDXToComponent() {
-  evaluateMDXToComponentPromise ??= import('@conloca/mdx/node').then((module) => module.evaluateMDXToComponent);
-
-  return evaluateMDXToComponentPromise;
-}
 
 export const getStaticPaths: GetStaticPaths = async () => {
   const config = routingConfig as ResolvedRoutingConfig;
@@ -196,7 +192,8 @@ try {
     title: data.title || data.id,
     description: data.description,
     pathname,
-    puckData: data.puckData as Data,
+    puckData: data.puckData,
+    mdx: data.mdx,
     collection,
     route: {
       name: routeName,
@@ -228,8 +225,8 @@ const dataContext = await buildDataContext(source, config.routes[routeName], con
 const hasPuckData = !!page?.puckData && Object.keys(page.puckData).length > 0;
 let resolvedPuckData = page?.puckData;
 
-if (hasPuckData && page) {
-  resolvedPuckData = await resolvePuckData(page.puckData, puckConfig, dataContext);
+if (hasPuckData && resolvedPuckData) {
+  resolvedPuckData = await resolvePuckData(resolvedPuckData, puckConfig, dataContext);
 }
 
 if (hasPuckData && resolvedPuckData) {
@@ -246,7 +243,8 @@ if (hasPuckData && resolvedPuckData) {
 let PageRenderer: ComponentType | undefined;
 let mdxComponents: MdxFragmentComponent[] = [];
 
-if (hasPuckData && page && resolvedPuckData) {
+let documentHasIslands = false;
+if (page?.mdx !== undefined || (hasPuckData && resolvedPuckData)) {
   const showErrors = import.meta.env.DEV || previewContentApi !== undefined;
   // A broken render module fails the static build and shows in previews, but must not take down a live SSR site.
   const fragmentVocabulary = await loadFragmentVocabulary(
@@ -255,12 +253,16 @@ if (hasPuckData && page && resolvedPuckData) {
     fragmentComponentsPath,
     fragmentIslandLoaders,
   );
-  if (fragmentVocabulary) {
+  if (page?.mdx !== undefined) {
+    const document = await loadDocumentPage(page.mdx, fragmentVocabulary);
+    PageRenderer = document.Component;
+    documentHasIslands = document.islands;
+  } else if (fragmentVocabulary && resolvedPuckData) {
     try {
       mdxComponents = await loadMdxComponents(
         source,
         config.locale,
-        await loadEvaluateMDXToComponent(),
+        evaluateMDXToComponent,
         import.meta.env.DEV,
         fragmentVocabulary,
         showErrors,
@@ -274,16 +276,17 @@ if (hasPuckData && page && resolvedPuckData) {
 }
 
 const needsHydration =
-  hasPuckData &&
-  resolvedPuckData &&
-  (hasHydratableComponents(resolvedPuckData, puckConfig) ||
-    (PageRenderer !== undefined && pageHasFragmentIslands(resolvedPuckData, mdxComponents)));
+  documentHasIslands ||
+  (hasPuckData &&
+    resolvedPuckData &&
+    (hasHydratableComponents(resolvedPuckData, puckConfig) ||
+      (PageRenderer !== undefined && pageHasFragmentIslands(resolvedPuckData, mdxComponents))));
 ---
 
 {Layout && page ? (
   <Layout title={page.title ?? 'Page'} description={page.description} page={dataContext.page}>
     <PageRoot framed={framed}>
-    {hasPuckData && PageRenderer ? (
+    {PageRenderer ? (
       <PageRenderer />
     ) : hasPuckData && resolvedPuckData ? (
       needsHydration ? (
@@ -309,7 +312,7 @@ const needsHydration =
     </head>
     <body>
       <PageRoot framed={framed}>
-      {hasPuckData && PageRenderer ? (
+      {PageRenderer ? (
         <PageRenderer />
       ) : hasPuckData && resolvedPuckData ? (
         needsHydration ? (

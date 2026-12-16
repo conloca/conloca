@@ -86,6 +86,11 @@ function createButton() {
   return screen.getByTestId('create-page-submit') as HTMLButtonElement;
 }
 
+function openVisualPage(onCreatePage?: () => void) {
+  render(<CreatePageDialog open site="default" onCreatePage={onCreatePage} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
+}
+
 /** A failed check is logged; keep that out of the test output. */
 function silenceCheckFailureLog() {
   const consoleError = spyOn(console, 'error').mockImplementation(() => {});
@@ -93,11 +98,77 @@ function silenceCheckFailureLog() {
   return consoleError;
 }
 
+describe('page type', () => {
+  test('requires an explicit choice even with a free path; switching away from a template removes its prefix', async () => {
+    configureUI({ templates: { article: { label: 'Article', component: 'Article', pathPrefix: '/articles/' } } });
+    const available = installClient(onePageAt('/taken'));
+    const create = mock(() => {});
+    render(<CreatePageDialog open onCreatePage={create} />);
+    typeTitle('Guide');
+    await waitFor(() => expect(available).toHaveBeenCalled());
+    expect(createButton().disabled).toBe(true);
+    expect(screen.queryByLabelText('Template')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
+    fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'article' } });
+    expect(screen.getByLabelText<HTMLInputElement>('URL Path').value).toBe('/articles/guide');
+    fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
+    expect(screen.queryByLabelText('Template')).toBeNull();
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    fireEvent.click(createButton());
+    expect(create).toHaveBeenCalledWith({
+      title: 'Guide',
+      path: '/guide',
+      locale: 'en',
+      format: 'mdx',
+      mdxPageSource: 'native',
+    });
+  });
+
+  test('says a page type is missing once the author types a title, on the choice itself', () => {
+    installClient(onePageAt('/taken'));
+    render(<CreatePageDialog open />);
+    const pageType = screen.getByRole('radiogroup', { name: 'Page type (required)' });
+    expect(screen.queryByText('Choose a page type')).toBeNull();
+
+    typeTitle('Guide');
+
+    const missing = screen.getByText('Choose a page type');
+    expect(pageType.getAttribute('aria-describedby')).toBe(missing.id);
+    expect(pageType.getAttribute('aria-invalid')).toBe('true');
+    expect(createButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
+
+    expect(screen.queryByText('Choose a page type')).toBeNull();
+    expect(pageType.hasAttribute('aria-describedby')).toBe(false);
+    expect(pageType.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  test('creates external documentation without offering native types or templates', async () => {
+    configureUI({ templates: { article: { label: 'Article', component: 'Article', pathPrefix: '/articles/' } } });
+    const create = mock(() => {});
+    installClient(onePageAt('/taken'));
+    render(<CreatePageDialog open documentation onCreatePage={create} />);
+    typeTitle('Help');
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByLabelText('Template')).toBeNull();
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    fireEvent.click(createButton());
+    expect(create).toHaveBeenCalledWith({
+      title: 'Help',
+      path: '/help',
+      locale: 'en',
+      format: 'mdx',
+      mdxPageSource: 'external',
+    });
+  });
+});
+
 describe('CreatePageDialog pathname check', () => {
   test('warns and blocks Create when the pathname is already in use', async () => {
     configureUI({});
     const isPathnameAvailable = installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
 
@@ -110,7 +181,7 @@ describe('CreatePageDialog pathname check', () => {
   test('checks the pathname in the locale the page will be created in', async () => {
     configureUI({ locales: { list: ['en', 'de'], defaultLocale: 'en' } });
     const isPathnameAvailable = installClient(onePageAt('/kontakt', 'de'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     fireEvent.change(screen.getByLabelText('Primary Locale'), { target: { value: 'de' } });
     typeTitle('Kontakt');
@@ -130,7 +201,7 @@ describe('CreatePageDialog pathname check', () => {
   test('lets a free pathname through without a warning', async () => {
     configureUI({});
     const isPathnameAvailable = installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Brand New');
 
@@ -143,7 +214,7 @@ describe('CreatePageDialog pathname check', () => {
     configureUI({});
     const onCreatePage = mock(() => {});
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+    openVisualPage(onCreatePage);
 
     typeTitle('Brand New');
     const brandNew = await openCheck('/brand-new');
@@ -167,7 +238,7 @@ describe('CreatePageDialog pathname check', () => {
     configureUI({ locales: { list: ['en', 'de'], defaultLocale: 'en' } });
     const onCreatePage = mock(() => {});
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+    openVisualPage(onCreatePage);
 
     typeTitle('Kontakt');
     const english = await openCheck('/kontakt');
@@ -188,7 +259,7 @@ describe('CreatePageDialog pathname check', () => {
   test('ignores a late answer for a pathname the author already moved away from', async () => {
     configureUI({});
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
     const contact = await openCheck('/contact');
@@ -206,7 +277,7 @@ describe('CreatePageDialog pathname check', () => {
   test('keeps waiting for the newer pathname when the abandoned check answers first', async () => {
     configureUI({});
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
     const contact = await openCheck('/contact');
@@ -231,7 +302,7 @@ describe('CreatePageDialog pathname check', () => {
     configureUI({});
     const consoleError = silenceCheckFailureLog();
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('About');
     const firstAbout = await openCheck('/about');
@@ -262,7 +333,7 @@ describe('CreatePageDialog pathname check', () => {
   test('waits before saying it is checking, even after an abandoned slow check', async () => {
     configureUI({});
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
     const contact = await openCheck('/contact');
@@ -293,7 +364,7 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
   test('checks the path under the prefix when the author types one without it, and says so', async () => {
     configureUI({ templates: blogTemplate });
     const isPathnameAvailable = installClient(onePageAt('/blog/hello'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     chooseTemplate('blog');
     typePath('/hello');
@@ -309,7 +380,7 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
     configureUI({ templates: blogTemplate });
     const onCreatePage = mock(() => {});
     const isPathnameAvailable = installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+    openVisualPage(onCreatePage);
 
     chooseTemplate('blog');
     typeTitle('Hello');
@@ -325,7 +396,7 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
     configureUI({ templates: blogTemplate });
     const onCreatePage = mock(() => {});
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+    openVisualPage(onCreatePage);
 
     chooseTemplate('blog');
     typeTitle('Hello');
@@ -347,7 +418,7 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
     configureUI({ templates: { blog: { label: 'Blog Post', component: 'BlogPostTemplate', pathPrefix } } });
     const onCreatePage = mock(() => {});
     const isPathnameAvailable = installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+    openVisualPage(onCreatePage);
 
     chooseTemplate('blog');
     typeTitle('Post');
@@ -373,7 +444,7 @@ describe('CreatePageDialog when the pathname check fails', () => {
     silenceCheckFailureLog();
     fetchStub.mockImplementation(() => Promise.resolve(Response.json({ error }, { status })));
     setContentAPIClient(new ContentAPIClient());
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
 
@@ -387,7 +458,7 @@ describe('CreatePageDialog when the pathname check fails', () => {
     configureUI({});
     silenceCheckFailureLog();
     const openCheck = installHoldingClient();
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Contact');
     const contact = await openCheck('/contact');
@@ -420,7 +491,7 @@ describe('CreatePageDialog when the author types the URL path', () => {
   test('keeps the typed path when the title changes afterwards', async () => {
     configureUI({});
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Фото галерея');
     typePath('/foto');
@@ -433,7 +504,7 @@ describe('CreatePageDialog when the author types the URL path', () => {
   test('keeps the typed path when the template changes, and creates the page under its prefix', async () => {
     configureUI({ templates: blogTemplate });
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Hello');
     typePath('/greeting');
@@ -456,7 +527,7 @@ describe('CreatePageDialog when the author types the URL path', () => {
       configureUI({ templates });
       const onCreatePage = mock(() => {});
       installClient(onePageAt('/contact'));
-      render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+      openVisualPage(onCreatePage);
 
       fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'blog' } });
       typeTitle('Hello');
@@ -475,7 +546,7 @@ describe('CreatePageDialog when the author types the URL path', () => {
       configureUI({ templates });
       const onCreatePage = mock(() => {});
       installClient(onePageAt('/contact'));
-      render(<CreatePageDialog open={true} site="default" onCreatePage={onCreatePage} />);
+      openVisualPage(onCreatePage);
 
       fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'blog' } });
       typeTitle('Hello');
@@ -491,7 +562,7 @@ describe('CreatePageDialog when the author types the URL path', () => {
     test('takes the old prefix off when the new template has none', () => {
       configureUI({ templates });
       installClient(onePageAt('/contact'));
-      render(<CreatePageDialog open={true} site="default" />);
+      openVisualPage();
 
       fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'blog' } });
       typeTitle('Hello');
@@ -502,10 +573,28 @@ describe('CreatePageDialog when the author types the URL path', () => {
     });
   });
 
+  // A document page takes no template, so it takes no template prefix either.
+  test('takes the template prefix off when the author switches to a document page', async () => {
+    configureUI({ templates: blogTemplate });
+    const onCreatePage = mock(() => {});
+    installClient(onePageAt('/contact'));
+    openVisualPage(onCreatePage);
+
+    fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'blog' } });
+    typeTitle('Guide');
+    typePath('/blog/guide-v2');
+    fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
+
+    expect(pathInput().value).toBe('/guide-v2');
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    fireEvent.click(createButton());
+    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/guide-v2', format: 'mdx' }));
+  });
+
   test('makes the path from the title again once the author clears it', async () => {
     configureUI({});
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Hello');
     typePath('/custom');
@@ -523,7 +612,7 @@ describe('CreatePageDialog with a title that has no letters a–z or digits', ()
   test('asks the author to type the URL path the title cannot make', () => {
     configureUI({});
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Фото галерея');
 
@@ -534,7 +623,7 @@ describe('CreatePageDialog with a title that has no letters a–z or digits', ()
   test('stops asking once the author types a path', async () => {
     configureUI({});
     installClient(onePageAt('/contact'));
-    render(<CreatePageDialog open={true} site="default" />);
+    openVisualPage();
 
     typeTitle('Фото галерея');
     typePath('/foto');

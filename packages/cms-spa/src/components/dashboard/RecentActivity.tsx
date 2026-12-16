@@ -2,7 +2,7 @@ import { localesOf, type PageStatus, pageStatusOf, useSitePages } from '@conloca
 import { Alert01Icon, File01Icon, List, ListRow, Skeleton, SkeletonGroup, StatusDot } from '@conloca/ui';
 import { useMemo } from 'react';
 import { useHref, useLinkClickHandler } from 'react-router-dom';
-import { pageStatusLabel } from '../../ui-config.js';
+import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
 import { relativeTime } from '../../utils/format-date.js';
 
 interface RecentPage {
@@ -14,7 +14,7 @@ interface RecentPage {
 }
 
 export function RecentActivity() {
-  const { data, isLoading, error } = useSitePages('default');
+  const { data, isLoading, error } = useSitePages(getUIConfig().contentSite ?? 'default');
 
   const recentPages = useMemo<RecentPage[]>(() => {
     if (!data?.items) return [];

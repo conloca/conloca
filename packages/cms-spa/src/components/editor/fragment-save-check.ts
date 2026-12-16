@@ -1,11 +1,26 @@
 import {
+  checkDocumentMdx,
   checkFragmentMdx,
   type FragmentMdxProblem,
   type FragmentPropSpec,
   type FragmentVocabulary,
   fragmentPropSpec,
 } from '@conloca/mdx/render';
+import { getMdxComponents } from '../../mdx-components.js';
 import { isJsxDescriptor, type MdxComponents } from '../../mdx-components-define.js';
+import { getSiteRender } from '../../site-render.js';
+
+/** Check a document page against the current site's renderer, including edits from Source view. */
+export function checkDocumentSave(mdx: string): FragmentMdxProblem | undefined {
+  const { vocabulary } = getSiteRender();
+  const descriptors = getMdxComponents();
+  return checkDocumentMdx(
+    mdx,
+    new Set(Object.keys(vocabulary.components)),
+    fragmentPropSpecs(descriptors),
+    fragmentDisallow(descriptors),
+  );
+}
 
 /** The prop specs the save check reads from the editor's JSX descriptors. */
 export function fragmentPropSpecs(descriptors: MdxComponents): Record<string, Record<string, FragmentPropSpec>> {

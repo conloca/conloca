@@ -1,6 +1,7 @@
 import { type FileHandle, open, readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import fg from 'fast-glob';
+import { findMdxContentStartPosition } from './etag-utils.js';
 import type { BackendReadResult, ContentReaderBackend } from './reader-backend.js';
 
 const DEFAULT_GLOB = '**/*.{vxjson,mdx,json}';
@@ -92,14 +93,20 @@ export class FileSystemReaderBackend implements ContentReaderBackend {
         // Always yield a copy. Slicing a `Uint8Array` allocates a fresh view
         // backed by a new buffer in V8, so the next read into `targetBuffer`
         // can't poison the bytes we just handed out.
-        const header = targetBuffer.slice(0, bytesRead);
+        let header: Uint8Array = targetBuffer.slice(0, bytesRead);
+        // The header must hold an MDX file's whole front matter, which a native page's redirect history can grow
+        // past headerBytes: cut YAML fails to parse or loses the fields past the cut.
+        if (relativePath.endsWith('.mdx') && bytesRead < stat.size && findMdxContentStartPosition(header) === -1) {
+          // oxlint-disable-next-line no-await-in-loop -- the generator yields one file at a time, as the reads above do.
+          header = await readFile(absolutePath);
+        }
 
         yield {
           ok: true,
           path: relativePath,
           size: stat.size,
           header,
-          complete: bytesRead === stat.size,
+          complete: header.byteLength === stat.size,
         };
       } catch (error) {
         yield {

@@ -238,7 +238,8 @@ describe('Create Page Dialog', () => {
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
     try {
-      const { queryByText, getByText } = renderWithProviders(<CreatePageDialog open={true} />, {}, false);
+      const { queryByText, getByText, getByRole } = renderWithProviders(<CreatePageDialog open={true} />, {}, false);
+      fireEvent.click(getByRole('radio', { name: 'Visual page (Puck)' }));
       expect(getByText(/Good Template/)).toBeTruthy();
       expect(queryByText(/Broken Template/)).toBeNull();
     } finally {
@@ -263,7 +264,8 @@ describe('Create Page Dialog', () => {
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => warnings.push(args.join(' '));
     try {
-      const { getByText } = renderWithProviders(<CreatePageDialog open={true} />, {}, false);
+      const { getByText, getByRole } = renderWithProviders(<CreatePageDialog open={true} />, {}, false);
+      fireEvent.click(getByRole('radio', { name: 'Visual page (Puck)' }));
       expect(getByText(/Early Template/)).toBeTruthy();
     } finally {
       console.warn = originalWarn;
@@ -339,7 +341,7 @@ describe('Create Page Dialog', () => {
 
   test('submits the normalized pathname when input has trailing slash', async () => {
     const onCreatePage = mock();
-    const { getByLabelText, getByTestId } = renderWithProviders(
+    const { getByLabelText, getByTestId, getByRole } = renderWithProviders(
       <CreatePageDialog open={true} onCreatePage={onCreatePage} />,
       {},
       false,
@@ -349,6 +351,7 @@ describe('Create Page Dialog', () => {
     const pathInput = getByLabelText('URL Path') as HTMLInputElement;
 
     fireEvent.change(titleInput, { target: { value: 'Test' } });
+    fireEvent.click(getByRole('radio', { name: 'Visual page (Puck)' }));
     fireEvent.change(pathInput, { target: { value: '/foo/' } });
 
     // Wait for the debounced availability check to complete so the

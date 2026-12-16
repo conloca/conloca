@@ -278,6 +278,7 @@ describeRoute('/pages', () => {
 
     fireEvent.click(screen.getByTestId('new-page-button'));
     await showing('create-page-dialog');
+    fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
     fireEvent.change(screen.getByTestId('page-title-input'), { target: { value: 'Smoke page' } });
     fireEvent.change(screen.getByTestId('page-path-input'), { target: { value: '/smoke-page' } });
     await settled(() => expect(isDisabled(screen.getByTestId('create-page-submit'))).toBe(false));

@@ -20,6 +20,8 @@ interface CreatePageDialogProps {
   /** Rejects with why the page was not created; the dialog stays open, shows it, and closes once it resolves. */
   onCreatePage?: (data: CreatePageData) => void | Promise<void>;
   site?: string; // Site identifier for pathname validation
+  /** Creates a page in the site's external documentation folder: always MDX, so no page type or template is asked. */
+  documentation?: boolean;
 }
 
 /** The answer of the latest pathname check; only 'available' lets the page be created. */
@@ -84,9 +86,9 @@ function CreatePageForm({
   onOpenChange,
   onCreatePage,
   site = 'default',
+  documentation = false,
   onClosed,
 }: CreatePageDialogProps & { onClosed: () => void }) {
-  // Get config once so format/locale defaults can read from it
   const config = getUIConfig();
   const templates = config.templates || {};
   // A typo in templates.<key>.component fails silently otherwise: the dialog
@@ -103,7 +105,6 @@ function CreatePageForm({
     warnUnknownTemplateComponentOnce(key, template.component, Object.keys(registeredComponents));
     return false;
   });
-  const mdxEnabled = Boolean(config.mdxPagesEnabled);
   const configuredLocales = config.locales?.list ?? ['en'];
   const defaultLocale = config.locales?.defaultLocale ?? configuredLocales[0] ?? 'en';
 
@@ -115,11 +116,9 @@ function CreatePageForm({
   const pathTyped = useRef(false);
   const [template, setTemplate] = useState<string>('blank');
   const [locale, setLocale] = useState(defaultLocale);
-  // Format: 'puck' (visual editor) or 'mdx' (document page). Default to
-  // 'puck' to match prior behavior; the MDX option only renders when
-  // at least one site in `sites.json` declares an `mdxPages` path.
-  const [format, setFormat] = useState<'puck' | 'mdx'>('puck');
+  const [format, setFormat] = useState<'' | 'puck' | 'mdx'>(documentation ? 'mdx' : '');
   const formatLabelId = useId();
+  const formatErrorId = useId();
   // Only collected/shown for MDX pages. Optional — leaving it empty is
   // valid; renderers that surface a description use it when present.
   const [description, setDescription] = useState('');
@@ -202,11 +201,6 @@ function CreatePageForm({
 
   // Auto-generate path from title, including template prefix if applicable,
   // until the author types a path of their own.
-  // We read `templates` via getUIConfig() inside the effect so the dep array
-  // stays stable — using the component-scope `templates` here would re-run the
-  // effect on every render (since `config.templates || {}` creates a fresh
-  // empty object each time when no templates are configured), which clobbers
-  // manual edits to the path.
   useEffect(() => {
     if (pathTyped.current) return;
     const slug = slugify(title);
@@ -215,16 +209,8 @@ function CreatePageForm({
       return;
     }
 
-    const templateConfig = getUIConfig().templates?.[template];
-    if (templateConfig?.pathPrefix) {
-      const prefix = templateConfig.pathPrefix.endsWith('/')
-        ? templateConfig.pathPrefix
-        : `${templateConfig.pathPrefix}/`;
-      setPath(`${prefix}${slug}`);
-    } else {
-      setPath(`/${slug}`);
-    }
-  }, [title, template]);
+    setPath(`${prefixOf(pathPrefix)}/${slug}`);
+  }, [title, pathPrefix]);
 
   // Template change handler - path update handled by useEffect above, until the author types a
   // path: a typed one under the old template's prefix moves to the new one's.
@@ -233,9 +219,16 @@ function CreatePageForm({
     setTemplate(newTemplate);
   };
 
+  // Only a visual page takes the template's prefix, so a typed path under it moves off it as on a change to Blank.
+  const handleFormatChange = (next: CreatePageData['format']) => {
+    const nextPrefix = next === 'puck' ? templates[template]?.pathPrefix : undefined;
+    if (pathTyped.current) setPath(movePathPrefix(path, pathPrefix, nextPrefix));
+    setFormat(next);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (creating) return;
+    if (!format || creating) return;
     // Submit the path that was checked: tidied (missing leading slash,
     // doubled slashes, trailing slash) and under the template's prefix.
     if (!newPathValid) {
@@ -248,12 +241,10 @@ function CreatePageForm({
       await onCreatePage?.({
         title,
         path: newPathValue,
-        template,
         locale,
-        format,
-        // Only forward description when MDX is chosen — Puck pages don't
-        // use it today and we want the payload to stay clean.
-        ...(format === 'mdx' && description ? { description } : {}),
+        ...(format === 'puck'
+          ? { format, template }
+          : { format, mdxPageSource: documentation ? 'external' : 'native', ...(description ? { description } : {}) }),
       });
       onOpenChange?.(false);
     } catch (error) {
@@ -266,6 +257,8 @@ function CreatePageForm({
   const pathError = Boolean(pathShapeError || (pathnameCheck === 'taken' && path));
   // A title such as 'Фото' makes no path, so the field stays empty until the author types one.
   const titleMakesNoPath = title.trim() !== '' && !slugify(title);
+  // Focus starts in Title, below the page type: say why Create stays disabled once the author has typed one.
+  const formatMissing = !format && title !== '';
 
   return (
     <Dialog.Root
@@ -281,34 +274,42 @@ function CreatePageForm({
       }}
     >
       <Dialog.Content size="md" initialFocus={titleRef} data-testid="create-page-dialog">
-        <Dialog.Header title="Create New Page" closeDisabled={creating} />
+        <Dialog.Header title={documentation ? 'New documentation page' : 'Create New Page'} closeDisabled={creating} />
         <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-col">
           {/* The bottom padding is the last field's focus outline (2px, 2px out), which the scrolling body would clip. */}
           <Dialog.Body className="space-y-4 pb-1">
-            {mdxEnabled && (
+            {!documentation && (
               <div className="flex flex-col gap-[6px]">
                 <span id={formatLabelId} className="text-sm font-medium text-foreground">
-                  Format
+                  Page type (required)
                 </span>
                 <RadioGroup
                   aria-labelledby={formatLabelId}
+                  aria-describedby={formatMissing ? formatErrorId : undefined}
+                  aria-invalid={formatMissing || undefined}
                   name="format"
                   value={format}
-                  onValueChange={(value) => setFormat(value === 'mdx' ? 'mdx' : 'puck')}
+                  required
+                  onValueChange={(value) => handleFormatChange(value === 'mdx' ? 'mdx' : 'puck')}
                 >
                   <ChoiceRow
                     value="puck"
-                    title="Visual page"
+                    title="Visual page (Puck)"
                     meta="Drag-and-drop blocks on a canvas."
                     data-testid="page-format-puck"
                   />
                   <ChoiceRow
                     value="mdx"
                     title="Document page (MDX)"
-                    meta="Markdown page rendered by the host site."
+                    meta="Markdown and components registered by this site."
                     data-testid="page-format-mdx"
                   />
                 </RadioGroup>
+                {formatMissing && (
+                  <p id={formatErrorId} role="alert" className="text-sm text-red-04 dark:text-red-08">
+                    Choose a page type
+                  </p>
+                )}
               </div>
             )}
 
@@ -448,6 +449,7 @@ function CreatePageForm({
                 Boolean(pathShapeError) ||
                 pathnameCheck !== 'available' ||
                 pathnameLoading ||
+                !format ||
                 !title ||
                 !path ||
                 creating

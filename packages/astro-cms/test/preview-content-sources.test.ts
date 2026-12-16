@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import type { LoaderContext } from 'astro/loaders';
 import { createCollectionBackedContentAPI } from '../src/handlers/collection-content-api.js';
 import { createCollectionContentSource, createReaderContentSource } from '../src/handlers/page-render-core.js';
 import { createPageEntryParser } from '../src/internal/entry-validation.js';
+import { resolveRouteConfig } from '../src/lib/routing-config.js';
 import { conlocaLoader } from '../src/loader.js';
 import type { ResolvedRoutingConfig } from '../src/types.js';
 import { optionalAuthorFields } from './fixtures/typia/host-schemas.js';
@@ -70,30 +71,31 @@ describe('createReaderContentSource', () => {
     expect((record.puckData as { content: { props: { text: string } }[] }).content[0].props.text).toBe('DRAFT');
   });
 
-  test('maps the synthetic fragments collection to a kind:fragment query and skips mdx pages', async () => {
-    const seen: unknown[] = [];
-    const api = {
-      *listAllContent(filters: { collection?: string; kind?: string }) {
-        seen.push(filters);
-        // A page whose type is mdx must be skipped by the reader (external renderer).
-        yield {
-          id: 'mdx-page',
-          type: 'mdx',
-          kind: 'page',
-          collection: 'pages',
-          locales: {
-            en: { locale: 'en', pathname: '/x', etag: 'e', created: 'c', modified: 'm', meta: { title: 'X' } },
-          },
-        } satisfies ContentManifest;
+  test('maps the synthetic fragments collection to a kind:fragment query and skips external docs', async () => {
+    // External docs are never claimed by the site's normal page route.
+    const external: ContentManifest = {
+      id: 'mdx-page',
+      type: 'mdx',
+      kind: 'page',
+      collection: 'pages',
+      locales: {
+        en: {
+          locale: 'en',
+          mdxPageSource: 'external',
+          pathname: '/x',
+          etag: 'e',
+          created: 'c',
+          modified: 'm',
+          meta: { title: 'X' },
+        },
       },
-      async getLocalized() {
-        return null;
-      },
-    } as unknown as ContentAPI;
+    };
+    const api = fakeApi([external], {});
+    const listAllContent = spyOn(api, 'listAllContent');
     const source = createReaderContentSource(api, { parsers: {} });
     expect(await source.listEntries('__conloca_fragments')).toEqual([]);
-    expect(seen).toContainEqual({ kind: 'fragment' });
-    // The mdx page is filtered out entirely.
+    expect(listAllContent).toHaveBeenCalledWith({ kind: 'fragment' });
+    // The external page is filtered out entirely.
     expect(await source.listEntries('pages')).toEqual([]);
   });
 });
@@ -202,6 +204,42 @@ describe('createReaderContentSource — the entry parser runs on preview records
     }).load(context);
     return createCollectionContentSource({ getCollection: async () => stored, isDev: false }).listEntries('pages');
   }
+
+  test('the built and preview routes include only native locales, even for an empty document', async () => {
+    const root = writeContentRoot({ title: 'Launch' });
+    try {
+      const docs = join(root, 'external-docs');
+      writeFileSync(
+        join(root, 'sites.json'),
+        JSON.stringify({
+          sites: { shop: { locales: ['en', 'de'], defaultLocale: 'en', mdxPages: docs } },
+          globalLocales: ['en', 'de'],
+        }),
+      );
+      mkdirSync(join(docs, 'de'), { recursive: true });
+      const frontmatter = '---\nid: vx-guide\ntitle: Guide\ncreated: 2024-01-01\nmodified: 2024-01-02\n---\n';
+      writeFileSync(join(root, 'shop', 'pages', 'guide.en.mdx'), frontmatter);
+      writeFileSync(join(docs, 'de', 'guide.mdx'), `${frontmatter}# External`);
+      const built = await builtRecords(root);
+      const api = await createContentAPI({ contentRoot: root });
+      const records = await createReaderContentSource(api, { parsers: { pages: parsePage } }).listEntries('pages');
+      const guide = { id: 'vx-guide', title: 'Guide', pathname: '/guide', mdx: '' };
+      for (const source of [built, records]) {
+        expect(source.filter(({ id }) => id === guide.id)).toMatchObject([{ ...guide, locale: 'en' }]);
+      }
+      const fromBuild = await createCollectionBackedContentAPI({
+        routing: routing({ pages: resolveRouteConfig({ pattern: '/[...slug]', collection: 'pages' }) }),
+        getCollection: async (name) => (name === 'pages' ? built.map((data) => ({ data })) : []),
+      });
+      expect(await fromBuild.getLocalized(guide.id, 'en')).toMatchObject({
+        kind: 'page',
+        type: 'mdx',
+        localized: { mdxPageSource: 'native', content: { mdx: '' } },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test('a preview record carries the same values as the built one', async () => {
     const root = writeContentRoot({ author: 'Ada' });

@@ -16,6 +16,7 @@ import {
   getDataCollectionEntries,
   getPageEntries,
   getPagesByPrefix,
+  loadDocumentPage,
   loadFragmentVocabulary,
   loadMdxComponents,
   type MdxFragmentComponent,
@@ -42,6 +43,23 @@ function sourceOf(byCollection: Record<string, Record<string, unknown>[]>): Page
 
 const routingConfig = (routes: ResolvedRoutingConfig['routes']): ResolvedRoutingConfig =>
   ({ enabled: true, locale: 'en', siteName: 'default', fallback: '404', routes }) as ResolvedRoutingConfig;
+
+describe('document page render', () => {
+  const vocabulary = defineFragmentComponents({
+    components: { Notice: () => createElement('aside', null, 'Site notice') },
+    elements: { h2: () => createElement('h2', null, 'Site heading') },
+  });
+  test('renders Markdown through the site element and component vocabulary', async () => {
+    const { Component } = await loadDocumentPage('## Title\n\n<Notice />', vocabulary);
+    const html = renderToStaticMarkup(createElement(Component));
+    expect(html).toContain('<h2>Site heading</h2>');
+    expect(html).toContain('<aside>Site notice</aside>');
+  });
+  test('refuses explicit HTML and names missing components before rendering', async () => {
+    await expect(loadDocumentPage('<div>Hi</div>', vocabulary)).rejects.toThrow('<div>');
+    await expect(loadDocumentPage('<Unknown />', vocabulary)).rejects.toThrow('<Unknown>');
+  });
+});
 
 describe('normalizePathname', () => {
   // Site nav links carry trailing slashes ('/faq/') while entry pathnames are
@@ -562,6 +580,14 @@ describe('fragment islands', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  test('loadDocumentPage reports whether a document page renders an island', async () => {
+    const vocabulary = await loadFragmentVocabulary(() => islandModule(), true, undefined, {
+      Counter: async () => Counter,
+    });
+    expect((await loadDocumentPage('# Title\n\n<Counter />', vocabulary)).islands).toBe(true);
+    expect((await loadDocumentPage('# Title\n\n<Callout />', vocabulary)).islands).toBe(false);
   });
 
   describe('pageHasFragmentIslands', () => {

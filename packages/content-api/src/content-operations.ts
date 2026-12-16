@@ -39,6 +39,7 @@ export interface CreateValidationResult {
     | 'invalid_name'
     | 'name_taken'
     | 'invalid_collection'
+    | 'invalid_mdx_page_source'
     | 'invalid_locale'
     | 'missing_field'
     | 'unknown_site'
@@ -101,21 +102,21 @@ export function buildPathnameHistory(
 /**
  * Build a locale manifest
  */
-export function buildLocaleVersion(params: {
-  locale: string;
-  etag: string;
-  created: string;
-  modified: string;
-  meta: ContentMeta;
-  kind: 'fragment' | 'page' | 'data';
-  publishAt?: string;
-  unpublishAt?: string;
-  pathname?: string;
-  name?: string;
-  previousPathnames?: Record<string, string>;
-}): LocaleVersion {
+export function buildLocaleVersion(
+  params: LocalePathData & {
+    etag: string;
+    created: string;
+    modified: string;
+    meta: ContentMeta;
+    kind: 'fragment' | 'page' | 'data';
+    publishAt?: string;
+    unpublishAt?: string;
+    previousPathnames?: Record<string, string>;
+  },
+): LocaleVersion {
   const manifest: LocaleVersion = {
     locale: params.locale,
+    ...(params.mdxPageSource && { mdxPageSource: params.mdxPageSource }),
     etag: params.etag,
     created: params.created,
     modified: params.modified,
@@ -179,6 +180,19 @@ export function validateCreateContent(
     getNameConflict: (collection: string, name: string) => string | null;
   },
 ): CreateValidationResult {
+  if (
+    data.mdxPageSource !== undefined &&
+    (data.kind !== 'page' ||
+      data.type !== 'mdx' ||
+      (data.mdxPageSource !== 'native' && data.mdxPageSource !== 'external'))
+  ) {
+    return {
+      valid: false,
+      reason: 'invalid_mdx_page_source',
+      field: 'mdxPageSource',
+      error: 'Only an MDX page can select native or external storage.',
+    };
+  }
   const misplaced = checkEntryPlace(data.collection, Object.keys(data.locales));
   if (misplaced) return misplaced;
 
@@ -393,7 +407,11 @@ export function checkAddLocale(
     // A create's reason for the same metadata.
     return { valid: false, reason: 'metadata_too_large', error: checked.error ?? 'Invalid metadata' };
   }
-  return { valid: true, meta: checked.sortedMeta, at: { locale, name: first?.name, pathname } };
+  return {
+    valid: true,
+    meta: checked.sortedMeta,
+    at: { locale, name: first?.name, pathname, mdxPageSource: first?.mdxPageSource },
+  };
 }
 
 /** A refused new language, as {@link AddLocaleResult} answers it. */
@@ -513,6 +531,18 @@ export function checkPagePathname(
     return { valid: false, reason: 'pathname_taken', error: `Pathname ${tidied} already exists`, existingId };
   }
   return { valid: true, pathname: tidied };
+}
+
+/** Why page `id` cannot move to the tidied `pathname`: another page redirects from it, as a create refuses. */
+export function pathnameRedirectRefusal(site: Site | undefined, pathname: string, locale: string, id: string) {
+  const redirect = site?.getByPreviousPathname(pathname, locale);
+  return redirect && redirect.id !== id
+    ? {
+        success: false as const,
+        reason: 'pathname_in_redirects' as const,
+        error: new Error(`Pathname ${pathname} is already in use as a redirect`),
+      }
+    : undefined;
 }
 
 /**

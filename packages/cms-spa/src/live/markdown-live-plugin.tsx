@@ -358,10 +358,13 @@ export function markdownLivePlugin(input: {
    * throws is no verdict on the body, so it always holds.
    */
   check?: (markdown: string) => string | null;
+  /** Document pages must expose even a pre-existing import for correction; only documentation hides ESM. */
+  nativeDocument?: boolean;
   /** The held edit's notice and text on each held edit, or nulls once nothing is held. */
   onHeld?(notice: string | null, markdown: string | null): void;
 }): RealmPlugin {
   const { text, held, check } = input;
+  const bodyOf = (raw: string) => (input.nativeDocument ? raw : splitEsm(raw).body);
   /** Why `markdown` may not be written; a check that throws holds (fails closed) rather than sending unchecked. */
   const problemWith = (markdown: string): string | null => {
     try {
@@ -767,7 +770,7 @@ export function markdownLivePlugin(input: {
           }
           const problem = check ? problemWith(next) : null;
           // Held while it fails, unless the check refused the text last sent too.
-          if (problem !== null && (realm.getValue(unsent$) !== null || !refused(shadow))) {
+          if (problem !== null && (input.nativeDocument || realm.getValue(unsent$) !== null || !refused(shadow))) {
             setUnsent(`Not saved: ${problem}`, next);
             return;
           }
@@ -786,6 +789,7 @@ export function markdownLivePlugin(input: {
             }
           }
           releaseHold();
+          if (input.nativeDocument && realm.getValue(fix$) !== null) realm.pub(fix$, null);
         };
 
         // The editor's markdown while mdxeditor imports the Source text once more on the switch back (see
@@ -881,6 +885,24 @@ export function markdownLivePlugin(input: {
         });
         /** A body the editor cannot import opens the Source view, editable, to fix it in; nothing ever locks on it. */
         const settleImport = (body: string): boolean => {
+          const problem = input.nativeDocument ? problemWith(body) : null;
+          if (problem) {
+            shadow = body;
+            // The rich-text editor read this body without what the check refused (an import): its markdown would write
+            // that loss and replace the Source view's text. Refused as unreadable MDX is, it puts out nothing until the
+            // switch back reads the fixed source.
+            realm.pubIn({
+              [markdownProcessingError$]: { error: problem, source: body },
+              [fix$]: fixNotice(body, problem),
+              [viewMode$]: 'source',
+            });
+            // CodeMirror mounts from markdown$, not its own change signal. Give it the complete stored source.
+            realm.pub(markdown$, body);
+            // Showing the original, not typing it: it must never become a pending write.
+            clearTimeout(sourceTimer);
+            source = null;
+            return true;
+          }
           const error = realm.getValue(markdownProcessingError$);
           if (!error) {
             realm.pub(fix$, null);
@@ -1077,8 +1099,8 @@ export function markdownLivePlugin(input: {
           leaveBehind();
           const sourceWaits = source !== null;
           const shown = realm.getValue(markdownSourceEditorValue$);
-          const before = splitEsm(replica.text.toJSON()).body;
-          const after = splitEsm(text.toJSON()).body;
+          const before = bodyOf(replica.text.toJSON());
+          const after = bodyOf(text.toJSON());
           const was = shadow;
           shadow = withChange(was, before, after);
           let next = shadow;
@@ -1087,9 +1109,9 @@ export function markdownLivePlugin(input: {
             const mine = createEditorReplica(replica.text);
             try {
               applyMarkdownEdit(mine.text, was, shown, LOCAL_ORIGIN);
-              const typed = splitEsm(mine.text.toJSON()).body;
+              const typed = bodyOf(mine.text.toJSON());
               syncEditorReplica(mine, text);
-              next = withChange(shown, typed, splitEsm(mine.text.toJSON()).body);
+              next = withChange(shown, typed, bodyOf(mine.text.toJSON()));
             } finally {
               mine.doc.destroy();
             }
@@ -1120,7 +1142,7 @@ export function markdownLivePlugin(input: {
                 const read = $readCaret();
                 return read && { read, anchor: anchorCaret(replica.text, read, $blockTexts()) };
               });
-          const body = splitEsm(text.toJSON()).body;
+          const body = bodyOf(text.toJSON());
           // setMarkdown$ drops a text equal to the editor's after trimming, and no onChange follows.
           if (body.trim() === shadow.trim()) {
             syncEditorReplica(replica, text);
@@ -1379,7 +1401,7 @@ export function markdownLivePlugin(input: {
           if (notice != null && realm.getValue(notice$) === null) lock(notice);
         };
         lockIfHeld();
-        settleImport(shadow);
+        settleImport(input.nativeDocument ? opened : shadow);
         const stopHeld = held?.subscribe(lockIfHeld);
         const observer = (_event: Y.YTextEvent, transaction: Y.Transaction) => {
           if (transaction.origin === LOCAL_ORIGIN || transaction.origin === STRANDED_ORIGIN) return;
@@ -1441,7 +1463,7 @@ export function markdownLivePlugin(input: {
          */
         const checkedStep = (stack: 'undoStack' | 'redoStack') => {
           const step = () => (stack === 'undoStack' ? undo.undo() : undo.redo());
-          if (!check || refused(shadow)) {
+          if (!check || (!input.nativeDocument && refused(shadow))) {
             step();
             return;
           }
@@ -1454,7 +1476,7 @@ export function markdownLivePlugin(input: {
             return;
           }
           if (after === null) return;
-          const body = splitEsm(after).body;
+          const body = bodyOf(after);
           if (problemWith(body) === null) {
             step();
             return;

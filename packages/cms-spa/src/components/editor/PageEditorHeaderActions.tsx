@@ -62,7 +62,7 @@ interface PageEditorHeaderActionsProps {
 }
 
 /** PageEditor keeps preview clicks actionable so an unavailable preview can explain how to recover. */
-function PagePreviewButton({
+export function PagePreviewButton({
   onPreview,
   previewDisabledReason,
   previewPending,

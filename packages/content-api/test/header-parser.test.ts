@@ -205,6 +205,43 @@ describe('parseContentHeader — pure parser', () => {
     expect(result.localeVersion.pathname).toBe('/');
   });
 
+  it('an MDX page in the main layout is native unless its backend says otherwise, and only a native one keeps redirects', () => {
+    const mdx = [
+      '---',
+      'id: page-guide',
+      'title: Guide',
+      'previousPathnames:',
+      "  /old-guide: '2026-01-01T00:00:00.000Z'",
+      '---',
+      '',
+      '# Guide',
+    ].join('\n');
+    const bytes = enc.encode(mdx);
+    const parse = (mdxPageSource?: 'native' | 'external') => {
+      const result = parseContentHeader({
+        path: 'main/pages/guide.en.mdx',
+        mdxPageSource,
+        header: bytes,
+        size: bytes.byteLength,
+        complete: true,
+      });
+      if (!result.ok) throw new Error('not parsed');
+      return result.localeVersion;
+    };
+
+    expect(parse()).toMatchObject({
+      mdxPageSource: 'native',
+      previousPathnames: { '/old-guide': '2026-01-01T00:00:00.000Z' },
+      meta: { title: 'Guide' },
+    });
+    expect(parse().meta).not.toHaveProperty('previousPathnames');
+    // A documentation file's front matter belongs to its author: the field stays author metadata.
+    const external = parse('external');
+    expect(external.mdxPageSource).toBe('external');
+    expect(external.previousPathnames).toBeUndefined();
+    expect(external.meta).toHaveProperty('previousPathnames');
+  });
+
   it('nested MDX page path derives the nested pathname', () => {
     const mdx = ['---', 'id: page-post', 'title: Post', '---', '', 'Body.'].join('\n');
     const bytes = enc.encode(mdx);

@@ -2,9 +2,10 @@ import type { FragmentVocabulary } from '@conloca/mdx/render';
 import { createContext, useContext, useMemo } from 'react';
 import { isJsxDescriptor, type MdxComponents, useMdxComponents } from '../../mdx-components.js';
 import { useSiteRender } from '../../site-render.js';
+import { checkDocumentSave } from './fragment-save-check.js';
 
-/** True inside a fragment editor: only the site's fragment vocabulary is offered, rendered by the site's own components. */
-export const FragmentModeContext = createContext(false);
+/** Fragments and document pages use the site's runtime components rather than imported docs components. */
+export const FragmentModeContext = createContext<boolean | 'document'>(false);
 
 /**
  * The components an editor knows, as its parser reads them. A page gets every descriptor; a fragment gets the snippets
@@ -36,10 +37,16 @@ export function keptOutOf(descriptors: MdxComponents, name: string | null): read
  */
 function insertableMdxComponents(
   descriptors: MdxComponents,
-  fragment: boolean,
+  fragment: boolean | 'document',
   vocabulary: FragmentVocabulary,
 ): MdxComponents {
-  if (fragment) return offeredMdxComponents(descriptors, vocabulary);
+  if (fragment) {
+    const offered = offeredMdxComponents(descriptors, vocabulary);
+    // A document keeps only the snippets its save check would keep: no imports, only the site's components.
+    return fragment === 'document'
+      ? offered.filter((d) => isJsxDescriptor(d) || !checkDocumentSave(d.content))
+      : offered;
+  }
   const fragmentOnly = Object.keys(vocabulary.components);
   return descriptors.filter((d) => !isJsxDescriptor(d) || d.import !== undefined || !fragmentOnly.includes(d.name));
 }

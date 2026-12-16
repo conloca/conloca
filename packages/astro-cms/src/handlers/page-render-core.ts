@@ -22,7 +22,9 @@ import {
   selectPagesByPrefix,
 } from '@conloca/content-api';
 import {
+  checkDocumentMdx,
   EMPTY_FRAGMENT_VOCABULARY,
+  evaluateMDXToComponent as evaluateMdx,
   type FragmentOutlineComponent,
   type FragmentVocabulary,
   isFragmentVocabulary,
@@ -69,6 +71,7 @@ interface BaseEntryData {
 export interface PageEntryData extends BaseEntryData {
   pathname?: string;
   puckData?: Data;
+  mdx?: string;
 }
 
 /**
@@ -98,7 +101,7 @@ export interface MdxFragmentComponent {
   islands: boolean;
 }
 
-type EvaluateMDXToComponentFn = typeof import('@conloca/mdx/node')['evaluateMDXToComponent'];
+type EvaluateMDXToComponentFn = typeof evaluateMdx;
 
 /**
  * Collection-backed {@link PageContentSource}. The production render path
@@ -349,6 +352,16 @@ export async function loadFragmentVocabulary(
   return loaded.vocabulary;
 }
 
+/** Render a document through the fragment evaluator only after its source passes the document language check. */
+export async function loadDocumentPage(mdx: string, vocabulary: FragmentVocabulary | undefined) {
+  const names = vocabulary && new Set(Object.keys(vocabulary.components));
+  const problem = checkDocumentMdx(mdx, names);
+  if (problem) throw new Error(problem.message);
+  const { Component, componentNames, error } = await evaluateMdx(mdx, vocabulary);
+  if (!Component) throw error ?? new Error('Document could not be rendered');
+  return { Component, islands: componentNames.some((name) => isFragmentIsland(vocabulary?.components[name])) };
+}
+
 /**
  * Evaluate every published MDX fragment for a locale into a renderable React
  * component, with the site's fragment `vocabulary`. `evaluateMDXToComponent`
@@ -549,8 +562,7 @@ export interface ReaderContentSourceOptions {
  *
  * The synthetic `__conloca_fragments` collection is not a real ContentAPI
  * collection (the loader flattens every fragment collection into it), so it maps
- * to a `kind: 'fragment'` query; `type: 'mdx'` PAGES are skipped exactly as the
- * loader skips them (they belong to an external renderer).
+ * to a `kind: 'fragment'` query. External docs belong to their own renderer.
  */
 export function createReaderContentSource(api: ContentAPI, options: ReaderContentSourceOptions): PageContentSource {
   const { renderLocale, parsers } = options;
@@ -575,24 +587,26 @@ export function createReaderContentSource(api: ContentAPI, options: ReaderConten
   ): Promise<Record<string, unknown> | null> => {
     const localeVersion = manifest.locales[locale];
     if (!localeVersion) return null;
+    if (manifest.kind === 'page' && manifest.type === 'mdx' && localeVersion.mdxPageSource !== 'native') return null;
     const localized = await api.getLocalized(manifest.id, locale);
     const built = localized ? builtRecordOf(localized) : undefined;
     if (built) return built;
     const content = localized?.localized.content;
-    const record: Record<string, unknown> = {
+    const { mdx: _mdx, puckData: _puck, ...meta } = localeVersion.meta;
+    const record = {
       id: manifest.id,
       locale,
       ...(localeVersion.pathname !== undefined && { pathname: localeVersion.pathname }),
       ...(localeVersion.name !== undefined && { name: localeVersion.name }),
-      ...localeVersion.meta,
+      ...meta,
       created: localeVersion.created,
       modified: localeVersion.modified,
       publishAt: localeVersion.publishAt,
       unpublishAt: localeVersion.unpublishAt,
       ...(content?.data !== undefined && { data: content.data }),
+      ...(manifest.type === 'mdx' && content?.mdx !== undefined && { mdx: content.mdx }),
+      ...(manifest.type === 'puck' && content?.puckData !== undefined && { puckData: content.puckData }),
     };
-    if (content?.mdx !== undefined) record.mdx = content.mdx;
-    if (content?.puckData !== undefined) record.puckData = content.puckData;
     return parseRecord(collection, record);
   };
 
@@ -600,9 +614,6 @@ export function createReaderContentSource(api: ContentAPI, options: ReaderConten
     async listEntries(collection) {
       const records: Record<string, unknown>[] = [];
       for (const manifest of api.listAllContent(filtersFor(collection))) {
-        // Mirror the loader's skip: `type: 'mdx'` pages are owned by an
-        // external renderer, not this puck-page handler.
-        if (manifest.kind === 'page' && manifest.type === 'mdx') continue;
         for (const locale of Object.keys(manifest.locales)) {
           if (renderLocale !== undefined && locale !== renderLocale) continue;
           const record = await shapeEntry(collection, manifest, locale);

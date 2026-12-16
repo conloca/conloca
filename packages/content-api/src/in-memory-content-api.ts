@@ -11,12 +11,20 @@ import {
   checkPagePathname,
   generateContentId,
   isContentPublished,
+  pathnameRedirectRefusal,
   shouldUpdateModifiedTimestamp,
   updatePublishDates,
   validateAndPrepareMetadata,
   validateCreateContent,
 } from './content-operations.js';
-import { applyMetaPatch, getCurrentISODate, localesOf, mapLocales, mapSiteNames } from './content-utils.js';
+import {
+  applyMetaPatch,
+  getCurrentISODate,
+  localesOf,
+  mapLocales,
+  mapSiteNames,
+  nativeMetaRefusal,
+} from './content-utils.js';
 import { Data } from './data.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition } from './etag-utils.js';
 import { Fragments } from './fragments.js';
@@ -165,6 +173,26 @@ export class InMemoryContentAPI implements ContentAPI {
       };
     }
 
+    const external = data.site && this.sitesConfig.sites[data.site]?.mdxPages;
+    const mdxPageSource =
+      data.kind === 'page' && data.type === 'mdx'
+        ? (data.mdxPageSource ?? (external ? 'external' : 'native'))
+        : undefined;
+    if (mdxPageSource === 'external' && !external) {
+      return {
+        success: false,
+        reason: 'invalid_mdx_page_source',
+        field: 'mdxPageSource',
+        error: new Error(`Site ${data.site} has no external MDX pages folder.`),
+      };
+    }
+    if (mdxPageSource === 'native') {
+      for (const meta of [data.meta, ...Object.values(data.locales).map((localeData) => localeData.meta)]) {
+        const invalid = nativeMetaRefusal(meta);
+        if (invalid) return invalid;
+      }
+    }
+
     // Generate ID
     const id = generateContentId();
     const now = getCurrentISODate();
@@ -183,7 +211,7 @@ export class InMemoryContentAPI implements ContentAPI {
         const meta = { ...data.meta, ...localeData.meta } as ContentMeta;
         return this.newLocaleVersion(
           { id, type: data.type, kind: data.kind },
-          { locale, name: data.name, pathname: localeData.pathname },
+          { locale, name: data.name, pathname: localeData.pathname, mdxPageSource },
           {
             meta,
             content: localeData.content,
@@ -274,14 +302,12 @@ export class InMemoryContentAPI implements ContentAPI {
 
     // Build locale manifest using shared function
     return buildLocaleVersion({
-      locale: at.locale,
+      ...at,
       etag,
       created: now,
       modified: now,
       meta,
       kind,
-      pathname: at.pathname,
-      name: at.name,
       publishAt,
       unpublishAt,
     });
@@ -293,6 +319,10 @@ export class InMemoryContentAPI implements ContentAPI {
     if (!manifest) return { success: false, reason: 'not_found' };
     const checked = checkAddLocale(manifest, input, this.sites);
     if (!checked.valid) return addLocaleRefusal(checked);
+    if (checked.at.mdxPageSource === 'native') {
+      const invalid = nativeMetaRefusal(input.meta);
+      if (invalid) return invalid;
+    }
 
     const now = getCurrentISODate();
     const localeVersion = this.newLocaleVersion(manifest, checked.at, { meta: checked.meta, content, now });
@@ -338,6 +368,11 @@ export class InMemoryContentAPI implements ContentAPI {
       };
     }
 
+    if (localeVersion.mdxPageSource === 'native' && data.meta) {
+      const invalid = nativeMetaRefusal(data.meta);
+      if (invalid) return invalid;
+    }
+
     let nextMeta = localeVersion.meta;
     // Validate the same metadata object that will be stored.
     if (data.meta) {
@@ -363,6 +398,8 @@ export class InMemoryContentAPI implements ContentAPI {
       if (!checked.valid) {
         return { success: false, reason: checked.reason, error: new Error(checked.error) };
       }
+      const redirected = pathnameRedirectRefusal(site, checked.pathname, locale, id);
+      if (redirected) return redirected;
       pathname = checked.pathname;
     }
 

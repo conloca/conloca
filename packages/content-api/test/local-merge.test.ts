@@ -77,7 +77,8 @@ beforeEach(async () => {
   lockDir = join(dir, '..', `${basename(dir)}-locks`);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'sites.json'), JSON.stringify(SITES));
-  opts = { contentRoot: dir, lockDir, lockStaleMs: 2_000 };
+  // The MDX page is a document page, which a site publishes only through its document check; this one accepts all.
+  opts = { contentRoot: dir, lockDir, lockStaleMs: 2_000, validateDocumentMdx: async () => undefined };
   const setup = await instance();
   id = getCreatedId(
     await setup.createContent({

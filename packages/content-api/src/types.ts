@@ -3,6 +3,8 @@ import type { FieldConflict } from './merge/types.js';
 export interface ContentAPIOptions {
   contentRoot: string;
   canvasDir?: string;
+  /** Validate publishable document page bodies against the site's fragment vocabulary. */
+  validateDocumentMdx?: (mdx: string, site: string) => Promise<string | undefined>;
 
   /**
    * Optional override for the mdx-type pages path. The canonical home for
@@ -16,9 +18,10 @@ export interface ContentAPIOptions {
    * from. The rendering pipeline is the project's own choice — Conloca only
    * owns CRUD on the file bytes.
    *
-   * When omitted AND no site in sites.json has `mdxPages`, .mdx files
-   * fall back to living alongside Puck pages at
-   * `{contentRoot}/{site}/pages/`.
+   * Document pages always live alongside Puck pages at
+   * `{contentRoot}/{site}/{collection}/`. MDX creates without an explicit
+   * destination use the site's external folder when configured, otherwise
+   * that native location.
    */
   mdxPagesRoot?: string;
 
@@ -153,9 +156,13 @@ export interface ContentIdentity {
   collection: string;
 }
 
+export type MdxPageSource = 'native' | 'external';
+
 // Locale file data derived from file path
 export interface LocalePathData {
   locale: string;
+  /** MDX pages only: the root that owns this language's file, never frontmatter. */
+  mdxPageSource?: MdxPageSource;
   pathname?: string; // pages only - derived from file path
   name?: string; // fragments only - derived from filename
 }
@@ -178,9 +185,7 @@ export interface LocaleVersion extends LocalePathData {
   meta: ContentMeta; // title, description, seo, etc.
   /**
    * Path of the file backing this locale, as the hydrating backend knows it.
-   * Set during filesystem hydration; absent on backends that do not read
-   * files and on manifests built in-memory before the first rescan. Diagnostic only — it exists so an error about this locale can
-   * name a file a human can open instead of the opaque content id.
+   * The filesystem reader uses the actual path to retain layouts such as folder/index.
    */
   sourcePath?: string;
 }
@@ -234,6 +239,7 @@ export interface UpdateResult {
     | 'not_found'
     | 'stale_write'
     | 'write_error'
+    | 'invalid_document'
     | 'invalid_pathname'
     | 'pathname_taken'
     | 'pathname_in_redirects'
@@ -317,6 +323,8 @@ export interface FindOptions {
 
 export interface CreateContentInput {
   kind: 'fragment' | 'page' | 'data';
+  /** MDX pages only. Omit for the site's legacy destination (external when configured). */
+  mdxPageSource?: MdxPageSource;
   site?: string; // Required for pages, must be undefined for fragments and data
   collection: string;
   type: ContentType;
@@ -426,17 +434,21 @@ export interface SitesConfig {
         [locale: string]: string;
       };
       /**
-       * Optional filesystem path for this site's mdx-type pages.
-       * When set, .mdx files under this path are surfaced in the CMS
-       * as `kind: 'page'` + `type: 'mdx'` content owned by this site.
+       * Optional filesystem path for this site's external documentation pages
+       * (`mdxPageSource: 'external'`). When set, .mdx files under this path
+       * are surfaced in the CMS as `kind: 'page'` + `type: 'mdx'` content
+       * owned by this site, and an MDX page created without a source goes here.
        *
        * Path is interpreted relative to the project root (the same
        * cwd Astro uses), not the content root, so it can live anywhere
        * the renderer expects (e.g. `./src/content/docs` for Starlight).
        *
-       * When omitted, .mdx files for this site are expected to live
-       * alongside Puck (`.vxjson`) pages at `{contentRoot}/{site}/pages/`
-       * — the file extension determines the page type.
+       * Document pages (`mdxPageSource: 'native'`) live alongside Puck
+       * (`.vxjson`) pages at `{contentRoot}/{site}/{collection}/` whether or not
+       * this is set — the file extension determines the page type. A site that
+       * declares the same folder as a site listed before it, or a folder inside
+       * that one's, is warned about and its `mdxPages` ignored: the earlier site
+       * keeps the folder.
        */
       mdxPages?: string;
     };
@@ -594,6 +606,8 @@ export interface CreateResult {
     | 'pathname_taken'
     | 'pathname_in_redirects'
     | 'invalid_collection'
+    | 'invalid_mdx_page_source'
+    | 'invalid_document'
     | 'invalid_locale'
     | 'metadata_too_large'
     | 'missing_field'
@@ -618,6 +632,7 @@ export interface AddLocaleResult extends Omit<CreateResult, 'reason'> {
   reason?:
     | 'not_found'
     | 'locale_exists'
+    | 'invalid_document'
     | 'invalid_locale'
     | 'metadata_too_large'
     | 'unknown_site'

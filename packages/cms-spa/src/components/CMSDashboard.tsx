@@ -2,16 +2,16 @@ import { useSitePages } from '@conloca/content-api-client';
 import { buttonClasses, Plus01Icon, Upload01Icon } from '@conloca/ui';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { getUIConfig } from '../ui-config.js';
 import { RecentActivity } from './dashboard/RecentActivity.js';
-import { CreatePageFlow } from './dialogs/CreatePageFlow.js';
+import { CreatePageFlow, NewDocumentationPage } from './dialogs/CreatePageFlow.js';
 import { NoPagesYet } from './pages/NoPagesYet.js';
 import { Button } from './ui/index.js';
 
-const DASHBOARD_SITE = 'default';
-
 export function CMSDashboard() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
-  const { data: sitePages } = useSitePages(DASHBOARD_SITE);
+  const site = getUIConfig().contentSite ?? 'default';
+  const { data: sitePages } = useSitePages(site);
   // Only a load that succeeded empty means no pages; a failed load keeps Recent activity.
   const noPages = sitePages !== undefined && (sitePages.items?.length ?? 0) === 0;
 
@@ -26,6 +26,7 @@ export function CMSDashboard() {
             <Upload01Icon />
             Upload
           </Link>
+          <NewDocumentationPage site={site} />
           {/* The empty state offers its own New page; one button per action. */}
           {!noPages && (
             <Button size="md" onClick={() => setShowCreateDialog(true)}>
@@ -45,7 +46,7 @@ export function CMSDashboard() {
         </section>
       )}
 
-      <CreatePageFlow open={showCreateDialog} onOpenChange={setShowCreateDialog} site={DASHBOARD_SITE} />
+      <CreatePageFlow open={showCreateDialog} onOpenChange={setShowCreateDialog} site={site} />
     </div>
   );
 }

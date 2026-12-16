@@ -3,7 +3,8 @@ import matter from 'gray-matter';
 import { type ContentPathLayout, parseContentPathLayout } from './content-path.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition } from './etag-utils.js';
 import { FRONT_MATTER } from './front-matter.js';
-import type { ContentData, ContentManifest, ContentMeta, LocaleVersion, VXJSONFile } from './types.js';
+import { takeDocumentHistory } from './mdx-frontmatter.js';
+import type { ContentData, ContentManifest, ContentMeta, LocaleVersion, MdxPageSource, VXJSONFile } from './types.js';
 import { toUrlSafeBase64 } from './url-safe-base64.js';
 import { VXJSON } from './vxjson.js';
 
@@ -191,6 +192,7 @@ function etagFor(path: string, bytes: Uint8Array, contentStartPos?: number): str
  */
 export function parseContentHeader(input: {
   path: string;
+  mdxPageSource?: MdxPageSource;
   header: Uint8Array;
   size: number;
   complete: boolean;
@@ -266,7 +268,13 @@ export function parseContentHeader(input: {
     ...(layout.name ? { name: layout.name } : {}),
     meta: parsedMeta.meta || { title: layout.name || 'Untitled' },
     sourcePath: path,
+    ...(layout.kind === 'page' && path.endsWith('.mdx') && { mdxPageSource: input.mdxPageSource ?? 'native' }),
   };
+
+  if (localeVersion.mdxPageSource === 'native') {
+    const history = takeDocumentHistory(localeVersion.meta);
+    if (history) localeVersion.previousPathnames = history;
+  }
 
   // An MDX header cut off inside its front matter may hold the id past the cut, so it gets none from its path. The
   // decoder drops a leading BOM, so six bytes hold the opening `---` either way.

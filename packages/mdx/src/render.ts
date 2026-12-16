@@ -7,6 +7,7 @@
 export { type FragmentJsxAttribute, fragmentComponentProps } from './mdx/component-props.js';
 export { evaluateMDXToComponent, fragmentHeadingIds, parseFragmentMdx } from './mdx/evaluate.js';
 export {
+  checkDocumentMdx,
   checkFragmentMdx,
   type FragmentMdxProblem,
   type FragmentPropField,

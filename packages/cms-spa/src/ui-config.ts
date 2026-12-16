@@ -89,17 +89,12 @@ export interface UIConfig {
   projectRoot?: string;
   /** Relative path to schemas file (e.g., './src/schemas.ts') */
   schemasPath?: string;
+  /** Logical site in sites.json that the local editor is serving. */
+  contentSite?: string;
   /** Page creation templates */
   templates?: Record<string, TemplateConfig>;
   /** Optional display labels for page statuses; domain values and filtering stay unchanged. */
   pageStatusLabels?: Partial<Record<PageStatus, string>>;
-  /**
-   * True when at least one site in `sites.json` declares an `mdxPages`
-   * path. Drives whether the create-page dialog exposes the "Document
-   * page" (MDX) option. When absent or false, the dialog only creates
-   * Puck pages — the historical behavior.
-   */
-  mdxPagesEnabled?: boolean;
   /**
    * The site's supported locales. Comes from the top-level `locales`
    * option on `conlocaCMS({...})` (which can be derived from

@@ -113,7 +113,7 @@ export class Site {
         reason:
           reason === 'pathname_taken' || reason === 'pathname_in_redirects' || reason === 'name_taken'
             ? 'already_exists'
-            : reason === 'invalid_name'
+            : reason === 'invalid_name' || reason === 'invalid_document'
               ? 'write_error'
               : reason,
         error: updateResult.error,

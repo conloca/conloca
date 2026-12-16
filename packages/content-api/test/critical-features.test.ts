@@ -510,7 +510,7 @@ describe('Critical Features - Redirect Generation', () => {
       });
     });
 
-    test('handles redirect conflicts by using most recent update', async () => {
+    test("refuses a move onto another page's old path, so that page keeps its redirect", async () => {
       // Create two pages
       const page1 = await api.createContent({
         kind: 'page',
@@ -542,26 +542,19 @@ describe('Critical Features - Redirect Generation', () => {
         etag: content.localized.etag,
       });
 
-      // Wait a bit to ensure different timestamps
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      // Page 2: /other -> /original (takes the pathname that page1 abandoned)
+      // Page 2: /other -> /original, the pathname page1 left and still redirects from
       content = await api.getLocalized(getCreatedId(page2), 'en');
       assertDefined(content, 'Content should exist');
-      await api.updateLocalized({
+      const moved = await api.updateLocalized({
         id: getCreatedId(page2),
         locale: 'en',
         data: { pathname: '/original' },
         etag: content.localized.etag,
       });
+      expect(moved).toMatchObject({ success: false, reason: 'pathname_in_redirects' });
 
-      // Generate redirects - should handle the conflict
       const redirects = await generateRedirectMap(api);
-
-      // /original should redirect to /temp (page1's history)
-      // because page2 now owns /original as its current pathname
-      expect(redirects.shop['/original']).toBe('/temp');
-      expect(redirects.shop['/other']).toBe('/original');
+      expect(redirects.shop).toEqual({ '/original': '/temp' });
     });
 
     test('ignores pages without pathname history', async () => {

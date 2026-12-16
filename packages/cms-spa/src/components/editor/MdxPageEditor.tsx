@@ -7,9 +7,18 @@ import {
   useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
-import { ArrowLeftIcon, Button, EmptyState, IconButton, Settings01Icon } from '@conloca/ui';
+import {
+  ArrowLeftIcon,
+  Banner,
+  Button,
+  CopyField,
+  EmptyState,
+  IconButton,
+  Settings01Icon,
+  Textarea,
+} from '@conloca/ui';
 import cn from 'clsx';
-import { type ReactElement, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { reportNoPage } from '../../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
@@ -20,6 +29,7 @@ import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
+import { heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, useLiveStatus, usePresencePeers } from '../../live/use-live.js';
 import { setSelectedBlock } from '../../selected-block.js';
@@ -43,10 +53,12 @@ import { editorModules, useEditorModule } from './editor-modules.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
+import { PagePreviewButton } from './PageEditorHeaderActions.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
 import { PageBodyVersions, usePageBody, useReadPageLocale } from './use-page-body.js';
+import { usePagePreview } from './usePagePreview.js';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 type PersistStatus = 'saved' | 'conflict' | 'error';
@@ -89,6 +101,25 @@ export function MdxPageEditor({
 }
 
 const LIVE_PATHNAME_NOTE = "The URL path can't be changed while the page is edited live.";
+
+/** A replaced replica cannot replay an unsent edit onto the replacement. Keep the original available to copy. */
+function DocumentRecovery({ entry, docKey, children }: { entry: string; docKey: string; children: ReactNode }) {
+  const [held, setHeld] = useState(() => heldFragmentEdit(entry));
+  if (held === undefined) return children;
+  const release = () => {
+    setHeldFragmentEdit(entry, docKey, null, null);
+    setHeld(undefined);
+  };
+  return (
+    <div role="alert" className="space-y-3 p-4">
+      <p>This document was reopened before your last edit could be saved. Copy the edit before continuing.</p>
+      <CopyField value={held} label="Your unsent edit" copyLabel="Copy changes" onCopied={release} />
+      <Button variant="secondary" onClick={release}>
+        Discard unsent edit
+      </Button>
+    </div>
+  );
+}
 
 /** Outlines each top-level block a teammate has selected, with their name, in this editor's content root. */
 export function usePeerBlockOutlines(docKey: string, root: HTMLElement | null): void {
@@ -172,6 +203,7 @@ function useLiveLocaleNavigation(initialLocale: string) {
 }
 
 interface MdxPageChrome {
+  nativeDocument: boolean;
   /** The page's stored data has been read: until then its name and address are not known. */
   loaded: boolean;
   id: string | undefined;
@@ -201,6 +233,7 @@ function sitePath(pathname: string): string {
  * buttons do. Returns the Recent versions dialog the toolbar's ⋯ opens.
  */
 function useMdxPageChrome({
+  nativeDocument,
   loaded,
   id,
   currentLocale,
@@ -211,7 +244,8 @@ function useMdxPageChrome({
   peers,
   save,
   handlers,
-}: MdxPageChrome): ReactElement | null {
+}: MdxPageChrome) {
+  const preview = usePagePreview(publishedPathname);
   const draftPage = draftToolsPage(id, currentLocale);
   // A locale with no stored version yet (a translation being written) has no name of its own: it takes the page's
   // name from another locale. Until the page's versions are read, the id is all there is to name it by.
@@ -234,9 +268,15 @@ function useMdxPageChrome({
           page: { title: name, path: publishedPathname ?? '', back: 'Back to pages', settings: true },
           save,
           // The shell opens this path on the site it is bound to, itself: never an address the page names.
-          preview: publishedPathname
-            ? { pending: false, path: sitePath(publishedPathname) }
-            : { pending: false, path: '', disabledReason: MDX_PREVIEW_NO_ADDRESS },
+          preview:
+            nativeDocument && publishedPathname
+              ? {
+                  pending: preview.pending,
+                  ...(preview.blockedReason ? { disabledReason: preview.blockedReason } : {}),
+                }
+              : publishedPathname
+                ? { pending: false, path: sitePath(publishedPathname) }
+                : { pending: false, path: '', disabledReason: MDX_PREVIEW_NO_ADDRESS },
           locale: { current: currentLocale, available: availableLocales },
           peers,
           drafts: draftPage !== null,
@@ -244,6 +284,7 @@ function useMdxPageChrome({
       : null,
     {
       ...handlers,
+      ...(nativeDocument && publishedPathname ? { preview: preview.open } : {}),
       locale: (locale) => {
         if (availableLocales.includes(locale)) handlers.locale(locale);
       },
@@ -251,13 +292,27 @@ function useMdxPageChrome({
       discard: draftActions.discard,
     },
   );
-  return draftActions.dialog;
+  return {
+    dialog: draftActions.dialog,
+    previewButton: nativeDocument ? (
+      publishedPathname && (
+        <PagePreviewButton
+          onPreview={preview.open}
+          previewPending={preview.pending}
+          previewDisabledReason={preview.blockedReason ?? undefined}
+        />
+      )
+    ) : (
+      <DocsPreviewButton />
+    ),
+  };
 }
 
 /**
  * The live MDX page's header: drawn here, or with `embeddedChrome` handed to the embedding shell's toolbar instead.
  */
 function LiveMdxPageToolbar({
+  nativeDocument,
   loaded,
   id,
   live,
@@ -275,6 +330,7 @@ function LiveMdxPageToolbar({
   loaded: boolean;
   id: string | undefined;
   live: FrameLiveDoc;
+  nativeDocument: boolean;
   currentLocale: string;
   availableLocales: string[];
   publishedPathname: string | undefined;
@@ -288,7 +344,8 @@ function LiveMdxPageToolbar({
 }) {
   const { buildUrl } = useSiteBaseUrl();
   const peers = usePresencePeers(live.docKey);
-  const dialog = useMdxPageChrome({
+  const { dialog, previewButton } = useMdxPageChrome({
+    nativeDocument,
     loaded,
     id,
     currentLocale,
@@ -311,7 +368,7 @@ function LiveMdxPageToolbar({
         <>
           <PeerAvatars live={live} />
           <LocaleSelector currentLocale={currentLocale} availableLocales={availableLocales} onChange={onLocaleChange} />
-          <DocsPreviewButton />
+          {previewButton}
           {publishedPathname && <PublishedPageLink href={buildUrl(publishedPathname)} />}
           <IconButton
             icon={Settings01Icon}
@@ -357,6 +414,14 @@ function LiveMdxPageEditor({
     retry,
     isRetrying,
   } = usePageBody(id || '', currentLocale);
+  const { readHint, confirmed } = useContext(PageBodyVersions);
+  const versions = confirmed ?? readHint;
+  const sourceVersion =
+    loadedContent?.localized ??
+    versions?.locales[currentLocale] ??
+    Object.values(versions?.locales ?? {}).find(Boolean);
+  const nativeDocument = sourceVersion?.mdxPageSource === 'native';
+  const entryKey = `${id}:${currentLocale}`;
   const liveDoc = useLiveDoc(id ? { kind: 'mdx', id, locale: currentLocale } : null);
   const live = liveDoc.state === 'ready' ? liveDoc.live : undefined;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
@@ -375,6 +440,14 @@ function LiveMdxPageEditor({
     const plugin = mdxEditor.markdownLivePlugin({
       text,
       undoScope: [text],
+      ...(nativeDocument
+        ? {
+            nativeDocument: true,
+            check: (markdown: string) => mdxEditor.checkDocumentSave(markdown)?.message ?? null,
+            onHeld: (notice: string | null, markdown: string | null) =>
+              setHeldFragmentEdit(entryKey, live.docKey, notice, markdown),
+          }
+        : {}),
       onSelectionBlock: (block) => channel?.setSelection(live.docKey, block === null ? null : `block:${block}`),
       onRootElement: setEditorRoot,
       held: channel
@@ -386,7 +459,7 @@ function LiveMdxPageEditor({
         : undefined,
     });
     return { value: text.toJSON(), plugins: [plugin] };
-  }, [live, channel, mdxEditor]);
+  }, [live, channel, mdxEditor, nativeDocument, entryKey]);
 
   const pageMetadata = useMemo(
     () => (loadedContent?.localized ? extractPageMetadata(loadedContent) : null),
@@ -402,7 +475,8 @@ function LiveMdxPageEditor({
   }, [pagePathname]);
 
   const refused = bodyError && !isRetryableReadFailure(bodyError);
-  const failureMessage = refused ? bodyError.message : liveDoc.state === 'failed' ? liveDoc.message : undefined;
+  const failureMessage =
+    bodyError && (refused || !versions) ? bodyError.message : liveDoc.state === 'failed' ? liveDoc.message : undefined;
   if (failureMessage !== undefined) {
     return (
       <>
@@ -416,7 +490,7 @@ function LiveMdxPageEditor({
     );
   }
 
-  if (!live || !bound || !mdxEditor) {
+  if (!live || !bound || !mdxEditor || (!versions && loadedContent === undefined && !bodyError)) {
     return (
       <>
         <HoldPageSkeleton header="mdx" page={{ existingLocales, pathname: publishedPathname }} />
@@ -428,6 +502,7 @@ function LiveMdxPageEditor({
   return (
     <div className="conloca-editor-route h-full flex flex-col bg-page">
       <LiveMdxPageToolbar
+        nativeDocument={nativeDocument}
         // The body comes from the shared doc, which may open before the page's stored data is read.
         loaded={loadedContent !== undefined}
         id={id}
@@ -452,19 +527,21 @@ function LiveMdxPageEditor({
           })}
           data-theme={resolvedTheme}
         >
-          <mdxEditor.CMSMDXEditor
-            key={live.docKey}
-            value={bound.value}
-            // Embedded, nothing in the frame toggles the formatting row: it is always shown.
-            toolbarOpen={embedded || formattingOpen}
-            previewRouteUrl={publishedPathname || undefined}
-            // The live plugin writes every change; there is nothing to save.
-            onChange={() => {}}
-            extraPlugins={bound.plugins}
-            className={resolvedTheme === 'dark' ? 'dark-theme' : undefined}
-            autoFocus
-            placeholder="Start writing your page…"
-          />
+          <DocumentRecovery key={live.docKey} entry={entryKey} docKey={live.docKey}>
+            <mdxEditor.CMSMDXEditor
+              nativeDocument={nativeDocument}
+              value={bound.value}
+              // Embedded, nothing in the frame toggles the formatting row: it is always shown.
+              toolbarOpen={embedded || formattingOpen}
+              previewRouteUrl={publishedPathname || undefined}
+              // The live plugin writes every change; there is nothing to save.
+              onChange={() => {}}
+              extraPlugins={bound.plugins}
+              className={resolvedTheme === 'dark' ? 'dark-theme' : undefined}
+              autoFocus
+              placeholder="Start writing your page…"
+            />
+          </DocumentRecovery>
         </div>
         <mdxEditor.JsxPropsPanel />
       </div>
@@ -487,6 +564,7 @@ function LiveMdxPageEditor({
 }
 
 interface SavedMdxPageToolbarProps {
+  nativeDocument: boolean;
   id: string | undefined;
   currentLocale: string;
   availableLocales: string[];
@@ -506,6 +584,7 @@ interface SavedMdxPageToolbarProps {
 }
 
 function SavedMdxPageToolbar({
+  nativeDocument,
   id,
   currentLocale,
   availableLocales,
@@ -526,7 +605,8 @@ function SavedMdxPageToolbar({
   const { buildUrl } = useSiteBaseUrl();
   // The toolbar's buttons do what the header's did, and wait like them while a locale loads.
   // Mounted once the page is read.
-  const dialog = useMdxPageChrome({
+  const { dialog, previewButton } = useMdxPageChrome({
+    nativeDocument,
     loaded: true,
     id,
     currentLocale,
@@ -567,7 +647,7 @@ function SavedMdxPageToolbar({
             onChange={onLocaleChange}
             disabled={localeLoading}
           />
-          <DocsPreviewButton />
+          {previewButton}
           {publishedPathname && <PublishedPageLink href={buildUrl(publishedPathname)} />}
           <IconButton
             icon={Settings01Icon}
@@ -651,6 +731,9 @@ function SavedMdxPageEditor({
 
   const [currentLocale, setCurrentLocale] = useState<string>(initialLocale);
   const [currentEtag, setCurrentEtag] = useState<string>('');
+  const [nativeDocument, setNativeDocument] = useState(false);
+  // Never normalize an invalid source into a different document, or hide its imports from the author.
+  const [sourceProblem, setSourceProblem] = useState<string>();
   const [pendingLocaleSwitch, setPendingLocaleSwitch] = useState<string | null>(null);
   const [showLocaleUnsavedDialog, setShowLocaleUnsavedDialog] = useState(false);
 
@@ -717,14 +800,18 @@ function SavedMdxPageEditor({
     seenReconciliation.current = reconciled;
     if (isContentLoaded && (!newReconciliation || reconciled !== loadedContent || isDirty)) return;
     // A large file can have no indexed etag. The localized payload, not its etag, proves arrival.
-    if (!loadedContent?.localized?.content) return;
+    if (!loadedContent?.localized?.content || !mdxEditor) return;
     const { mdx = '' } = loadedContent.localized.content;
+    setSourceProblem(
+      loadedContent.localized.mdxPageSource === 'native' ? mdxEditor.checkDocumentSave(mdx)?.message : undefined,
+    );
     savedContentRef.current = mdx;
     setContent(mdx);
+    setNativeDocument(loadedContent.localized.mdxPageSource === 'native');
     setCurrentEtag(loadedContent.localized.etag);
     if (isContentLoaded) setDiscardVersion((version) => version + 1);
     else setIsContentLoaded(true);
-  }, [loadedContent, isContentLoaded, isDirty, reconciled]);
+  }, [loadedContent, isContentLoaded, isDirty, reconciled, mdxEditor]);
 
   const blocker = useUnsavedChangesGuard(isDirty);
   const blockerRef = useRef(blocker);
@@ -766,8 +853,17 @@ function SavedMdxPageEditor({
     return () => clearTimeout(timer);
   }, [saveState]);
 
+  const saveRefusal = useRef<string | undefined>(undefined);
   const persist = async (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
-    if (!id || refused) return 'error';
+    saveRefusal.current = undefined;
+    if (!id || refused || !mdxEditor) return 'error';
+    const problem = nativeDocument ? mdxEditor.checkDocumentSave(newContent) : undefined;
+    if (problem) {
+      saveRefusal.current = problem.message;
+      reportSaveError(problem.message);
+      setSaveState('error');
+      return 'error';
+    }
     setSaveState('saving');
     // A locale switch may land while this save runs; its etag, baseline, conflict and error belong to the locale read
     // it saved, not to the one on screen when it ends, even when that is the same locale read again.
@@ -801,6 +897,7 @@ function SavedMdxPageEditor({
         }
         setCurrentEtag(result.etag);
         savedContentRef.current = newContent;
+        if (contentRef.current === newContent) setSourceProblem(undefined);
         setSaveState('saved');
         return 'saved';
       }
@@ -833,7 +930,7 @@ function SavedMdxPageEditor({
         if (!isDirtyRef.current) return { ok: true };
         const status = await persistRef.current(contentRef.current);
         if (status === 'error' || status === 'conflict') {
-          return { ok: false, message: 'Could not save editor changes.' };
+          return { ok: false, message: saveRefusal.current ?? 'Could not save editor changes.' };
         }
         return { ok: true };
       },
@@ -934,12 +1031,19 @@ function SavedMdxPageEditor({
         // Missing locale → clear so the dirty-check doesn't misfire and the
         // unsaved-changes dialog can't write OLD content under the NEW locale.
         setCurrentEtag('');
+        setSourceProblem(undefined);
         savedContentRef.current = '';
         setContent('');
       } else {
         setCurrentEtag(newLocaleContent.localized.etag);
+        setNativeDocument(newLocaleContent.localized.mdxPageSource === 'native');
         const newData = newLocaleContent.localized.content as { mdx?: string } | undefined;
         const mdx = newData?.mdx || '';
+        setSourceProblem(
+          newLocaleContent.localized.mdxPageSource === 'native'
+            ? mdxEditor?.checkDocumentSave(mdx)?.message
+            : undefined,
+        );
         savedContentRef.current = mdx;
         setContent(mdx);
       }
@@ -1029,6 +1133,7 @@ function SavedMdxPageEditor({
       ) : (
         <div className="conloca-editor-route h-full flex flex-col bg-page">
           <SavedMdxPageToolbar
+            nativeDocument={nativeDocument}
             id={id}
             currentLocale={currentLocale}
             availableLocales={availableLocales}
@@ -1072,39 +1177,61 @@ function SavedMdxPageEditor({
               })}
               data-theme={resolvedTheme}
             >
-              <mdxEditor.CMSMDXEditor
-                // Re-mount on locale switch or Discard so the editor re-initializes with
-                // the chosen saved markdown — `value` is read once on first
-                // mount (the underlying BaseMDXEditor seeds its Lexical state
-                // from the initial prop and doesn't reactively swap it).
-                key={`${id}-${currentLocale}-${discardVersion}`}
-                value={content}
-                toolbarOpen={embedded || formattingOpen}
-                readOnly={localeLoading}
-                // Pull the host's real CSS for this page's published route.
-                // The id (`vx-…`) is Conloca's storage key, not a URL — the
-                // host renders the page at `loadedContent.localized.pathname`
-                // (frontmatter `pathname`), which may differ from the id
-                // entirely. Using the id here used to feed the content-wrapper
-                // endpoint a 404 URL, making it discover the 404 page's
-                // wrapper instead of the real one.
-                previewRouteUrl={publishedPathname || undefined}
-                onChange={(next, initialNormalize) => {
-                  setContent(next);
-                  // First parse pass round-trips the on-disk markdown through the
-                  // library's mdast→lexical→markdown pipeline (e.g. bullet style
-                  // and trailing-newline normalization). Treat that as the new
-                  // saved baseline rather than a user edit, otherwise isDirty
-                  // flips true the moment the editor mounts.
-                  if (initialNormalize) {
-                    savedContentRef.current = next;
-                  }
-                }}
-                onSave={bindSaveShortcut ? persist : undefined}
-                className={editorClassName}
-                autoFocus
-                placeholder="Start writing your page…"
-              />
+              {sourceProblem ? (
+                <div className="flex h-full flex-col gap-2 p-4">
+                  <Banner variant="danger" layout="inline">
+                    {sourceProblem} Edit the source, then save to return to the editor.
+                  </Banner>
+                  <Textarea
+                    aria-label="Document source"
+                    className="min-h-40 flex-1 font-mono"
+                    value={content}
+                    readOnly={localeLoading}
+                    onChange={(event) => setContent(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (bindSaveShortcut && (event.ctrlKey || event.metaKey) && event.key === 's') {
+                        event.preventDefault();
+                        void persist(content);
+                      }
+                    }}
+                  />
+                </div>
+              ) : (
+                <mdxEditor.CMSMDXEditor
+                  // Re-mount on locale switch or Discard so the editor re-initializes with
+                  // the chosen saved markdown — `value` is read once on first
+                  // mount (the underlying BaseMDXEditor seeds its Lexical state
+                  // from the initial prop and doesn't reactively swap it).
+                  key={`${id}-${currentLocale}-${discardVersion}`}
+                  nativeDocument={nativeDocument}
+                  value={content}
+                  toolbarOpen={embedded || formattingOpen}
+                  readOnly={localeLoading}
+                  // Pull the host's real CSS for this page's published route.
+                  // The id (`vx-…`) is Conloca's storage key, not a URL — the
+                  // host renders the page at `loadedContent.localized.pathname`
+                  // (frontmatter `pathname`), which may differ from the id
+                  // entirely. Using the id here used to feed the content-wrapper
+                  // endpoint a 404 URL, making it discover the 404 page's
+                  // wrapper instead of the real one.
+                  previewRouteUrl={publishedPathname || undefined}
+                  onChange={(next, initialNormalize) => {
+                    setContent(next);
+                    // First parse pass round-trips the on-disk markdown through the
+                    // library's mdast→lexical→markdown pipeline (e.g. bullet style
+                    // and trailing-newline normalization). Treat that as the new
+                    // saved baseline rather than a user edit, otherwise isDirty
+                    // flips true the moment the editor mounts.
+                    if (initialNormalize) {
+                      savedContentRef.current = next;
+                    }
+                  }}
+                  onSave={bindSaveShortcut ? persist : undefined}
+                  className={editorClassName}
+                  autoFocus
+                  placeholder="Start writing your page…"
+                />
+              )}
             </div>
             {/* Right-side panel showing prop fields for the currently-selected
             MDX JSX block. Reads from the shared registry that GenericBlock

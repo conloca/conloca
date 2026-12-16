@@ -1,3 +1,5 @@
+import type { MdxPageSource } from './types.js';
+
 /**
  * Backend-agnostic source of content blob bytes.
  *
@@ -15,7 +17,8 @@ export interface ContentReaderBackend {
   /**
    * Stream the set of content paths matching the optional glob, attaching up
    * to `headerBytes` (default 4096) of each blob's bytes plus a `complete`
-   * flag set when the buffer holds the entire blob.
+   * flag set when the buffer holds the entire blob. An MDX blob whose front
+   * matter runs past `headerBytes` is attached at least through its closing `---`.
    *
    * The header is enough to parse VXJSON manifest metadata and MDX
    * frontmatter without a second read, so the hydrator never has to call
@@ -42,6 +45,8 @@ export type BackendReadResult =
   | {
       ok: true;
       path: string;
+      /** Owner before the backend mapped the file to its logical content path. */
+      mdxPageSource?: MdxPageSource;
       size: number;
       header: Uint8Array; // length <= size; complete === true ⇒ length === size
       complete: boolean;

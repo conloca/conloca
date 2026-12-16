@@ -251,6 +251,7 @@ describe('CMS Integration Tests', () => {
       logTiming('Dialog opened and all elements found');
 
       // Fill in form
+      fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
       fireEvent.change(screen.getByTestId('page-title-input'), { target: { value: 'New Test Page' } });
       logTiming('Filled title input');
 

@@ -9,7 +9,7 @@ import {
   type FragmentManifestProp,
   isRecord,
 } from '@conloca/content-api/component-vocabulary';
-import type { FragmentVocabulary } from '@conloca/mdx/render';
+import { type FragmentPropSpec, type FragmentVocabulary, fragmentPropSpec } from '@conloca/mdx/render';
 import type { UserConfig } from 'vite';
 import { strategyOf } from '../components/FragmentIsland.js';
 import { fragmentVocabularyOf } from '../handlers/page-render-core.js';
@@ -137,6 +137,33 @@ export function fragmentManifestOf(input: {
     components[name] = entry;
   }
   return { manifest: { components, elements: Object.keys(vocabulary.elements) }, warnings };
+}
+
+/** What the editor's save check checks MDX against: component names, prop specs and nesting rules. */
+export interface FragmentCheckRules {
+  names: ReadonlySet<string>;
+  specs: Record<string, Record<string, FragmentPropSpec>>;
+  disallow: Record<string, readonly string[]>;
+}
+
+/** The check rules of a loaded vocabulary, read from the descriptors its component manifest lists. */
+export function fragmentCheckRules(input: {
+  vocabulary: FragmentVocabulary;
+  mdxComponents: unknown;
+  discovered: readonly unknown[];
+}): FragmentCheckRules {
+  const entries = Object.entries(fragmentManifestOf(input).manifest.components);
+  return {
+    names: new Set(Object.keys(input.vocabulary.components)),
+    specs: Object.fromEntries(
+      entries.flatMap(([name, { props }]) =>
+        props
+          ? [[name, Object.fromEntries(Object.entries(props).map(([prop, f]) => [prop, fragmentPropSpec(f)]))]]
+          : [],
+      ),
+    ),
+    disallow: Object.fromEntries(entries.flatMap(([name, { disallow }]) => (disallow ? [[name, disallow]] : []))),
+  };
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));

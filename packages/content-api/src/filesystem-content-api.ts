@@ -13,11 +13,10 @@ import {
   buildPathnameHistory,
   checkAddLocale,
   checkEntryName,
-  checkMdxPagesPathname,
   checkPagePathname,
   generateContentId,
   isContentPublished,
-  type PathnameRefusal,
+  pathnameRedirectRefusal,
   shouldUpdateModifiedTimestamp,
   UPDATE_SCOPE,
   updatePublishDates,
@@ -25,10 +24,15 @@ import {
   validateCreateContent,
 } from './content-operations.js';
 import { type ContentPathLayout, invalidLocaleMessage, isContentLocale } from './content-path.js';
-import { applyMetaPatch, localesOf, mapSiteNames, resolvePublishDate } from './content-utils.js';
+import { applyMetaPatch, localesOf, mapSiteNames, nativeMetaRefusal, resolvePublishDate } from './content-utils.js';
 import { Data } from './data.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition, parseDualEtag } from './etag-utils.js';
-import { FileSystemContentReader, messageOf, textDecoder } from './filesystem-content-reader.js';
+import {
+  type ExternalPageFolder,
+  FileSystemContentReader,
+  messageOf,
+  textDecoder,
+} from './filesystem-content-reader.js';
 import { Fragments } from './fragments.js';
 import { bodyGap, crlfLines, FRONT_MATTER, frontMatterText, keepFrontMatterLines } from './front-matter.js';
 import { createInstanceProvider } from './instance-provider.js';
@@ -49,7 +53,6 @@ import type {
   ContentManifest,
   ContentMeta,
   ContentProp,
-  ContentType,
   CreateContentInput,
   CreateResult,
   DeleteLocaleInput,
@@ -310,20 +313,8 @@ export class FileSystemContentAPI implements ContentAPI {
   readonly data: Data;
   private readonly sites: Record<string, Site>;
 
-  // mdx-page support: optional second filesystem root for kind:'page'+type:'mdx'.
-  // Canonical source is the resolved site's `mdxPages` in sites.json; the
-  // ContentAPIOptions.mdxPagesRoot option exists as a test/programmatic
-  // override. See ContentAPIOptions.mdxPagesRoot for the design rationale.
-  private absoluteMdxPagesRoot?: string;
-  private mdxPagesDefaultLocale = 'en';
-  private mdxPagesSite = 'default';
-  private mdxPagesCollection = 'pages';
-
-  // Resolved locale list used to decide whether a path segment that
-  // looks locale-shaped (e.g. `de`, `en-US`) is actually a configured
-  // locale. Source-of-truth resolution (option > sites.json) happens in
-  // the constructor; parsers read this set directly.
-  private readonly availableLocales: ReadonlySet<string>;
+  private readonly externalPages = new Map<string, ExternalPageFolder>();
+  private validateDocumentMdx?: ContentAPIOptions['validateDocumentMdx'];
 
   // Writes take a per-file lock shared with every process using the same lock dir (the CLI, the dev server).
   private lockDir = defaultLockDir();
@@ -369,62 +360,43 @@ export class FileSystemContentAPI implements ContentAPI {
     this.sitesConfig = sitesConfig;
     this.contentIndex = contentIndex;
 
-    // Resolve which site owns mdx-type pages. Resolution order:
-    //   1. Explicit `mdxPagesOptions.site` (test / programmatic override)
-    //   2. First site in sites.json that declares an `mdxPages` path
-    //   3. First configured site (any)
-    //   4. Literal 'default'
-    const siteNames = Object.keys(sitesConfig.sites);
-    const firstSiteName = siteNames[0];
-    const firstSiteWithMdxPages = siteNames.find((name) => sitesConfig.sites[name]?.mdxPages);
-    this.mdxPagesSite = mdxPagesOptions?.site ?? firstSiteWithMdxPages ?? firstSiteName ?? 'default';
-
-    // Resolve the mdx-pages path. Option wins over sites.json so tests and
-    // programmatic callers can supply a path without writing a sites.json
-    // file. When neither is set, .mdx files fall back to living alongside
-    // Puck pages under `{contentRoot}/{site}/pages/`.
-    const sitesJsonMdxPages = sitesConfig.sites[this.mdxPagesSite]?.mdxPages;
-    const resolvedMdxPages = mdxPagesOptions?.root ?? sitesJsonMdxPages;
-    if (resolvedMdxPages) {
-      const normalizedMdxPages = resolvedMdxPages.startsWith('./') ? resolvedMdxPages.slice(2) : resolvedMdxPages;
-      this.absoluteMdxPagesRoot = resolve(normalizedMdxPages);
-    }
-    // Default locale: top-level option > mdxPages option > resolved-site's
-    // defaultLocale > first global locale > 'en'. The top-level option wins
-    // because it represents an explicit framework-level declaration (e.g.
-    // forwarded from Astro's i18n block via localesFromAstroI18n).
-    const siteConfig = sitesConfig.sites[this.mdxPagesSite];
-    this.mdxPagesDefaultLocale =
-      localeOptions?.defaultLocale ??
-      mdxPagesOptions?.defaultLocale ??
-      siteConfig?.defaultLocale ??
-      sitesConfig.globalLocales[0] ??
-      'en';
-
-    // Resolve the available-locales set. The top-level option is
-    // authoritative when present; otherwise we merge sites.json's global
-    // locales with the resolved-site's per-site locales. The default
-    // locale is always added so getFilePath round-trips work.
-    const merged = new Set<string>();
-    if (localeOptions?.availableLocales && localeOptions.availableLocales.length > 0) {
-      for (const loc of localeOptions.availableLocales) merged.add(loc);
-    } else {
-      for (const loc of sitesConfig.globalLocales) merged.add(loc);
-      if (siteConfig?.locales) {
-        for (const loc of siteConfig.locales) merged.add(loc);
+    const names = Object.keys(sitesConfig.sites);
+    const optionSite =
+      mdxPagesOptions?.site ?? names.find((site) => sitesConfig.sites[site].mdxPages) ?? names[0] ?? 'default';
+    for (const site of new Set([...names, optionSite])) {
+      const config = sitesConfig.sites[site];
+      const override = site === optionSite;
+      const path = (override && mdxPagesOptions?.root) || config?.mdxPages;
+      if (!path) continue;
+      const defaultLocale =
+        (override && (localeOptions?.defaultLocale ?? mdxPagesOptions?.defaultLocale)) ||
+        config?.defaultLocale ||
+        sitesConfig.globalLocales[0] ||
+        'en';
+      const locales = new Set(
+        override && localeOptions?.availableLocales?.length
+          ? localeOptions.availableLocales
+          : [...sitesConfig.globalLocales, ...(config?.locales ?? [])],
+      );
+      locales.add(defaultLocale);
+      const root = resolve(path);
+      // The first site keeps a shared folder, as when only one site's mdxPages was read.
+      const owner = [...this.externalPages.values()].find(
+        (folder) => root === folder.root || root.startsWith(`${folder.root}/`) || folder.root.startsWith(`${root}/`),
+      );
+      if (owner) {
+        console.warn(
+          `Sites ${owner.site} and ${site} declare the same or a nested MDX pages folder (${root}): ${owner.site} keeps it and ${site}'s mdxPages is ignored.`,
+        );
+        continue;
       }
+      this.externalPages.set(site, { site, root, defaultLocale, locales });
     }
-    merged.add(this.mdxPagesDefaultLocale);
-    this.availableLocales = merged;
 
     const readLog = () => this.log;
     this.fileReader = new FileSystemContentReader({
       absoluteContentRoot: this.absoluteContentRoot,
-      absoluteMdxPagesRoot: this.absoluteMdxPagesRoot,
-      mdxPagesDefaultLocale: this.mdxPagesDefaultLocale,
-      mdxPagesSite: this.mdxPagesSite,
-      mdxPagesCollection: this.mdxPagesCollection,
-      availableLocales: this.availableLocales,
+      externalPages: this.externalPages,
       contentIndex: this.contentIndex,
       get log() {
         return readLog();
@@ -545,6 +517,7 @@ export class FileSystemContentAPI implements ContentAPI {
     }
     if (options.lockStaleMs) api.lockStaleMs = options.lockStaleMs;
     if (options.versionLog) api.log = options.versionLog;
+    api.validateDocumentMdx = options.validateDocumentMdx;
     api.testBeforeRepair = options.testBeforeRepair;
     const {
       testBeforeWrite,
@@ -831,17 +804,16 @@ export class FileSystemContentAPI implements ContentAPI {
     return own !== undefined && this.etagOf(filePath, bytes) === own;
   }
 
-  /**
-   * Why a page of `type` cannot have `pathname` in `locale` where `getFilePath` puts it: an mdx
-   * page lives in the MDX pages folder when one is configured, where a default-language path may
-   * not start with a language folder (see `checkMdxPagesPathname`).
-   */
-  private mdxPagesPathnameRefusal(type: ContentType, pathname: string, locale: string): PathnameRefusal | null {
-    if (type !== 'mdx' || !this.absoluteMdxPagesRoot) return null;
-    return checkMdxPagesPathname(pathname, locale, {
-      defaultLocale: this.mdxPagesDefaultLocale,
-      locales: this.availableLocales,
-    });
+  /** No publish date means live on disk; a future date must be safe before its scheduled publication. */
+  private async documentRefusal(site: string, mdx: string, unpublishAt?: string | null | false) {
+    if (!isContentPublished({ unpublishAt: unpublishAt || undefined })) return undefined;
+    const message = this.validateDocumentMdx
+      ? await this.validateDocumentMdx(mdx, site).catch(
+          (cause: unknown) => `Cannot validate the document for site ${site}: ${messageOf(cause)}`,
+        )
+      : `Cannot publish this document without the MDX validator for site ${site}. Configure validateDocumentMdx or save it unpublished.`;
+    if (message) return { success: false, reason: 'invalid_document' as const, error: new Error(message) };
+    return undefined;
   }
 
   /**
@@ -977,9 +949,33 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
+    const external = data.site && this.externalPages.has(data.site);
+    const mdxPageSource =
+      data.kind === 'page' && data.type === 'mdx'
+        ? (data.mdxPageSource ?? (external ? 'external' : 'native'))
+        : undefined;
+    if (mdxPageSource === 'native') {
+      const invalid = nativeMetaRefusal(data.meta);
+      if (invalid) return invalid;
+    }
+    if (mdxPageSource === 'external' && !external) {
+      return {
+        success: false,
+        reason: 'invalid_mdx_page_source',
+        field: 'mdxPageSource',
+        error: new Error(`Site ${data.site} has no external MDX pages folder.`),
+      };
+    }
     if (data.kind === 'page') {
       for (const [locale, localeData] of Object.entries(data.locales)) {
-        const refused = this.mdxPagesPathnameRefusal(data.type, localeData.pathname ?? '', locale);
+        if (mdxPageSource === 'native' && data.site) {
+          const reserved = nativeMetaRefusal(localeData.meta);
+          if (reserved) return reserved;
+          // oxlint-disable-next-line no-await-in-loop -- reject all bad languages before writing any.
+          const invalid = await this.documentRefusal(data.site, localeData.content.mdx ?? '', localeData.unpublishAt);
+          if (invalid) return invalid;
+        }
+        const refused = this.fileReader.pagePathnameRefusal(data, mdxPageSource, localeData.pathname ?? '', locale);
         if (refused) {
           return { success: false, reason: refused.reason, error: new Error(refused.error), field: 'pathname' };
         }
@@ -1023,7 +1019,7 @@ export class FileSystemContentAPI implements ContentAPI {
           ...localeData.meta,
         };
 
-        const at = { locale, name: data.name, pathname: localeData.pathname };
+        const at = { locale, name: data.name, pathname: localeData.pathname, mdxPageSource };
         // oxlint-disable-next-line no-await-in-loop -- locales are written one at a time so a failed write stops the rest.
         const localeVersion = await this.writeNewLocale(manifest, at, {
           meta,
@@ -1160,14 +1156,12 @@ export class FileSystemContentAPI implements ContentAPI {
 
     // Build locale manifest using shared function
     return buildLocaleVersion({
-      locale: at.locale,
+      ...at,
       etag,
       created: now,
       modified: now,
       meta,
       kind: manifest.kind,
-      pathname: at.pathname,
-      name: at.name,
       publishAt,
       unpublishAt,
     });
@@ -1180,10 +1174,18 @@ export class FileSystemContentAPI implements ContentAPI {
     const checked = checkAddLocale(manifest, input, this.sites);
     if (!checked.valid) return addLocaleRefusal(checked);
     const { meta, at } = checked;
-    // A page in the MDX pages folder must also fit there, as a create's must.
+    // A new language's file must stay in the page's own root and fit there, as a create's must.
     const misplaced =
-      at.pathname === undefined ? null : this.mdxPagesPathnameRefusal(manifest.type, at.pathname, locale);
+      at.pathname === undefined
+        ? null
+        : this.fileReader.pagePathnameRefusal(manifest, at.mdxPageSource, at.pathname, locale);
     if (misplaced) return addLocaleRefusal(misplaced);
+    if (at.mdxPageSource === 'native' && manifest.site) {
+      const reserved = nativeMetaRefusal(input.meta);
+      if (reserved) return reserved;
+      const invalid = await this.documentRefusal(manifest.site, content.mdx ?? '');
+      if (invalid) return invalid;
+    }
 
     try {
       const now = new Date().toISOString();
@@ -1220,6 +1222,10 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
+    if (localeVersion.mdxPageSource === 'native' && data.meta) {
+      const invalid = nativeMetaRefusal(data.meta);
+      if (invalid) return invalid;
+    }
     const filePath = this.fileReader.getFilePath(manifest, localeVersion);
 
     // A page's new path is tidied, and refused when it is malformed or another page has it, as a
@@ -1235,7 +1241,14 @@ export class FileSystemContentAPI implements ContentAPI {
       if (!checked.valid) {
         return { success: false, reason: checked.reason, error: new Error(checked.error) };
       }
-      const refused = this.mdxPagesPathnameRefusal(manifest.type, checked.pathname, locale);
+      const redirected = pathnameRedirectRefusal(site, checked.pathname, locale, id);
+      if (redirected) return redirected;
+      const refused = this.fileReader.pagePathnameRefusal(
+        manifest,
+        localeVersion.mdxPageSource,
+        checked.pathname,
+        locale,
+      );
       if (refused) {
         return { success: false, reason: refused.reason, error: new Error(refused.error) };
       }
@@ -1266,7 +1279,11 @@ export class FileSystemContentAPI implements ContentAPI {
     // The target file path differs when the pathname or name changes
     let targetFilePath = filePath;
     if (pathname && localeVersion.pathname && pathname !== localeVersion.pathname && manifest.site) {
-      targetFilePath = this.fileReader.getFilePath(manifest, { ...localeVersion, pathname });
+      targetFilePath = this.fileReader.getFilePath(manifest, {
+        locale,
+        mdxPageSource: localeVersion.mdxPageSource,
+        pathname,
+      });
     } else if (
       data.name &&
       localeVersion.name &&
@@ -1274,7 +1291,7 @@ export class FileSystemContentAPI implements ContentAPI {
       (manifest.kind === 'fragment' || manifest.kind === 'data')
     ) {
       // A fragment's or data entry's name is part of its file path, so a rename moves the file
-      targetFilePath = this.fileReader.getFilePath(manifest, { ...localeVersion, name: data.name });
+      targetFilePath = this.fileReader.getFilePath(manifest, { locale, name: data.name });
     }
 
     try {
@@ -1340,6 +1357,17 @@ export class FileSystemContentAPI implements ContentAPI {
       return { success: true, etag: currentEtag, modified: new Date() };
     }
 
+    if (
+      localeVersion.mdxPageSource === 'native' &&
+      manifest.site &&
+      (data.content !== undefined || 'publishAt' in data || 'unpublishAt' in data)
+    ) {
+      // Check the serialized result, including concurrent edits incorporated by the merge.
+      const candidate = matter(writtenText, FRONT_MATTER);
+      const invalid = await this.documentRefusal(manifest.site, candidate.content, candidate.data.unpublishAt);
+      if (invalid) return invalid;
+    }
+
     // Handle pathname changes - track history only for published content
     const pathnameHistory = buildPathnameHistory(
       localeVersion.pathname,
@@ -1388,6 +1416,7 @@ export class FileSystemContentAPI implements ContentAPI {
       // Build updated locale manifest with current publish data
       const updatedLocaleVersion: LocaleVersion = {
         ...localeVersion,
+        sourcePath: targetFilePath,
         etag: newEtag,
         modified,
         meta: newMeta,
@@ -1555,6 +1584,18 @@ export class FileSystemContentAPI implements ContentAPI {
       // Build frontmatter with special fields and metadata
       const publishAt = resolvePublishDate(data.publishAt, current.publishAt);
       const unpublishAt = resolvePublishDate(data.unpublishAt, current.unpublishAt);
+      const history =
+        localeVersion.mdxPageSource === 'native'
+          ? {
+              ...current.previousPathnames,
+              ...buildPathnameHistory(
+                localeVersion.pathname,
+                pathname,
+                isContentPublished({ publishAt, unpublishAt }),
+                modified,
+              ),
+            }
+          : undefined;
       const frontmatterData = {
         id: manifest.id,
         created: current.created,
@@ -1562,11 +1603,12 @@ export class FileSystemContentAPI implements ContentAPI {
         ...(publishAt && { publishAt }),
         ...(unpublishAt && { unpublishAt }),
         ...newMeta, // Spread metadata fields directly
+        ...(history && Object.keys(history).length > 0 && { previousPathnames: history }),
       };
 
       // Extract just the content part from MDX (remove frontmatter if present)
       let mdxContentPart = newContent.mdx || '';
-      if (mdxContentPart.startsWith('---')) {
+      if (localeVersion.mdxPageSource !== 'native' && mdxContentPart.startsWith('---')) {
         // Remove frontmatter if it exists
         const { content: contentOnly } = matter(mdxContentPart, FRONT_MATTER);
         mdxContentPart = contentOnly;
@@ -1974,7 +2016,7 @@ export class FileSystemContentAPI implements ContentAPI {
    * @returns Statistics about the reindexing operation
    */
   async reindex(paths?: string[], options?: { handleDeletions?: boolean }): Promise<ReindexResult> {
-    const filesToProcess = paths || (await this.fileReader.scanContentFiles());
+    const filesToProcess = paths?.map((path) => resolve(path)) ?? (await this.fileReader.scanContentFiles());
     await this.recoverLeftoverAsides(filesToProcess);
     let filesSkipped = 0;
     let filesProcessed = 0;
@@ -2006,9 +2048,8 @@ export class FileSystemContentAPI implements ContentAPI {
             // A name finds an entry when any of its locales has it. A save that renames one locale
             // writes its new file and then deletes the old one, whose name the other locales still
             // carry: only a locale whose own name is the deleted file's has lost its file.
-            if (parsed.kind !== 'page' && manifest?.locales[parsed.locale]?.name !== parsed.name) {
-              manifest = null;
-            }
+            const version = manifest?.locales[parsed.locale];
+            if (manifest && (!version || this.fileReader.getFilePath(manifest, version) !== filePath)) manifest = null;
 
             if (manifest) {
               // Track the deletion

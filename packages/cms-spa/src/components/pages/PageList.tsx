@@ -5,7 +5,7 @@ import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageNote } from '../../draft-tools.js';
 import { useErrorModal, usePageConversion, useSiteBaseUrl } from '../../hooks/index.js';
 import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
-import { CreatePageFlow } from '../dialogs/CreatePageFlow.js';
+import { CreatePageFlow, NewDocumentationPage } from '../dialogs/CreatePageFlow.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { type DialogFailure, resultFailure, staleWriteFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
@@ -119,7 +119,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   };
 
   // Use provided site or default
-  const currentSite = selectedSite || 'default';
+  const currentSite = selectedSite ?? getUIConfig().contentSite ?? 'default';
 
   // Fetch pages for the current site
   const {
@@ -235,6 +235,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
         <h1 className="text-2xl leading-8 font-semibold text-foreground">Pages</h1>
         <div className="flex items-center gap-2 flex-wrap">
           {offerInHeader && convertButton}
+          <NewDocumentationPage key={currentSite} site={currentSite} />
           {/* The empty state's own New page (and its test id) stands in for this one; `invisible` keeps its room, so
               the header does not move. */}
           <Button
@@ -365,7 +366,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
       {!offerInHeader && convertButton && <div className="mt-4">{convertButton}</div>}
 
       {/* Create Page Flow: the dialog plus its own create-error modal */}
-      <CreatePageFlow open={showCreateDialog} onOpenChange={setShowCreateDialog} site={currentSite} />
+      <CreatePageFlow key={currentSite} open={showCreateDialog} onOpenChange={setShowCreateDialog} site={currentSite} />
 
       {conversion && (
         <MakePagesEditableDialog open={showConvertDialog} onOpenChange={setShowConvertDialog} offer={conversion} />

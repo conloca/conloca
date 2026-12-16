@@ -28,6 +28,7 @@ async function openCreateDialogWithBlogTemplate() {
   // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
   await waitFor(() => expect(document.querySelector('[aria-busy="true"]') === null).toBe(true));
   fireEvent.click(screen.getByTestId('new-page-button'));
+  fireEvent.click(await screen.findByRole('radio', { name: 'Visual page (Puck)' }));
   fireEvent.change(await screen.findByLabelText('Template'), { target: { value: 'blog' } });
   fireEvent.change(screen.getByTestId('page-title-input'), { target: { value: 'Hello' } });
   fireEvent.change(screen.getByTestId('page-path-input'), { target: { value: '/hello' } });

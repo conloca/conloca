@@ -462,7 +462,7 @@ function insertSiteOf(fragment: boolean, descriptors: MdxComponents, vocabulary:
 
 /** The site for `insertTargetOf`, as the editor this is rendered in reads it. */
 export function useInsertSite(): InsertSite {
-  const fragment = useContext(FragmentModeContext);
+  const fragment = Boolean(useContext(FragmentModeContext));
   const descriptors = useMdxComponents();
   const { vocabulary } = useSiteRender();
   return useMemo(() => insertSiteOf(fragment, descriptors, vocabulary), [fragment, descriptors, vocabulary]);

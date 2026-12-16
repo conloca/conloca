@@ -162,6 +162,7 @@ export class ContentIndex {
 
       const parsed = parseContentHeader({
         path: result.path,
+        mdxPageSource: result.mdxPageSource,
         header: result.header,
         size: result.size,
         complete: result.complete,

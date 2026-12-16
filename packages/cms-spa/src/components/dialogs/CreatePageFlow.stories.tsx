@@ -62,6 +62,7 @@ type Story = StoryObj<typeof meta>;
 export const TitleUnlocksCreate: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'Team');
     await expect(dialog.getByTestId('page-path-input')).toHaveValue('/team');
     await waitFor(() => expect(dialog.getByTestId('create-page-submit')).toBeEnabled());
@@ -72,6 +73,7 @@ export const TitleUnlocksCreate: Story = {
 export const TakenPathKeepsCreateLocked: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'About');
     await expect(dialog.getByTestId('page-path-input')).toHaveValue(TAKEN_PATH);
     await expect(await dialog.findByText('This pathname is already in use')).toBeVisible();
@@ -96,6 +98,7 @@ export const CreatingIgnoresPresses: Story = {
   },
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'Team');
     const create = dialog.getByTestId('create-page-submit');
     await waitFor(() => expect(create).toBeEnabled());

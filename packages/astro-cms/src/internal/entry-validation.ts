@@ -54,7 +54,7 @@ export type EntryParser<T> = (data: Record<string, unknown>) => SchemaParseResul
 /**
  * A page collection entry as the loader delivers it: the validated `PageMeta`
  * fields, the loader-written record fields (`created`, `modified`, `name`,
- * `puckData`), and the host's meta fields through `ContentMeta`/`HostPageMeta`.
+ * `puckData` or `mdx`), and the host's meta fields through `ContentMeta`/`HostPageMeta`.
  */
 export type ConlocaPageEntry = ContentMeta &
   PageMeta & {
@@ -62,6 +62,7 @@ export type ConlocaPageEntry = ContentMeta &
     modified?: string | Date;
     name?: string;
     puckData?: unknown;
+    mdx?: string;
   };
 
 /** A data collection entry: the validated `DataMeta` fields with `data` typed by the collection's host schema. */

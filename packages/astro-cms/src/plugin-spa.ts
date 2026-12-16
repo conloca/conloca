@@ -23,6 +23,7 @@ import { normalizeRoutingConfig, resolveRouteConfig, toEditorDataBindings } from
 import { nonDefaultLocalesOf, type StaticPageRoutesInput } from './lib/static-page-routes.js';
 import { createStaticRoutesEndpoint } from './lib/static-routes-endpoint.js';
 import type { ConlocaLocales } from './locales-helpers.js';
+import { isPathWithinBase } from './path-validation.js';
 import { createComponentsEndpoint, endpointReaderOptions } from './puck-manifest/components-endpoint.js';
 import { createContentWrapperEndpoint } from './site-styles/content-wrapper-endpoint.js';
 import { createRenderEndpoint } from './site-styles/render-endpoint.js';
@@ -557,6 +558,24 @@ export function isRegistryInstall(packageDir: string): boolean {
   return packageDir.split(/[\\/]/).includes('node_modules');
 }
 
+/** The editor's config, served to the SPA through a virtual module. */
+interface SpaConfig {
+  basename: string;
+  apiBaseUrl: string;
+  siteBaseUrl?: string;
+  enableDevtools: boolean;
+  queryClientOptions: unknown;
+  schemasPath?: string;
+  projectRoot: string;
+  templates?: unknown;
+  contentSite?: string;
+  locales?: { list: string[]; defaultLocale: string };
+  assetsBasePath: string;
+  assetRefBase?: string;
+  dataBindings?: EditorDataBindings;
+  pageConversion?: UIConfig['pageConversion'];
+}
+
 export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
   const cmsRoute = options.route || '/__cms';
 
@@ -622,27 +641,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
 
   // SPA config passed to route handler via virtual module
   // This is only served in dev mode (CMS admin is dev-only), so enableDevtools defaults to true
-  // `mdxPagesEnabled` and `resolvedMdxPages` start uninitialized; the
-  // `astro:config:setup` hook reads sites.json (the canonical home for
-  // per-site `mdxPages` paths) and mutates them before any virtual
-  // module load fires — `load(id)` runs at request time, after the
-  // hook completes.
-  const spaConfig: {
-    basename: string;
-    apiBaseUrl: string;
-    siteBaseUrl?: string;
-    enableDevtools: boolean;
-    queryClientOptions: unknown;
-    schemasPath?: string;
-    projectRoot: string;
-    templates?: unknown;
-    mdxPagesEnabled: boolean;
-    locales?: { list: string[]; defaultLocale: string };
-    assetsBasePath: string;
-    assetRefBase?: string;
-    dataBindings?: EditorDataBindings;
-    pageConversion?: UIConfig['pageConversion'];
-  } = {
+  const spaConfig: SpaConfig = {
     basename: cmsRoute,
     apiBaseUrl: `${cmsRoute}/api`,
     // The media surfaces' thumbnails, served by the content API under the
@@ -654,10 +653,6 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
     schemasPath: options.schemasPath,
     projectRoot: process.cwd(),
     templates: options.templates,
-    // True when at least one site in sites.json declares an `mdxPages`
-    // path. Drives the "Document page" option in the create-page dialog.
-    // Initialized in the `astro:config:setup` hook below.
-    mdxPagesEnabled: false,
     // Forward the locale list so the SPA stops hardcoding en/nl/fr in
     // the create-page dialog. The integration receives this from the
     // top-level `locales` option, which can in turn be produced by
@@ -667,9 +662,8 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
   };
 
   // Resolved mdxPages path, populated from sites.json in the
-  // config:setup hook. Used by the registry endpoint and content
-  // watcher. `null` means no site declares an `mdxPages` path — .mdx
-  // files (if any) fall back to living alongside Puck pages.
+  // config:setup hook. Used by the registry endpoint. `null` means the
+  // routed site has no external documentation root.
   let resolvedMdxPages: string | null = null;
 
   // One root for every path this plugin resolves against, so a scan and an
@@ -741,13 +735,21 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
             defaultLocale: locale,
           };
         }
-        // Pick the first site that declares an `mdxPages` path. Today's
-        // integration supports a single `mdxPages` per project;
-        // multi-site `mdxPages` is a future expansion (would require
-        // fanning the watcher and registry scanner across all roots).
-        const firstSiteWithMdxPages = Object.values(sitesConfig.sites).find((s) => s?.mdxPages);
-        resolvedMdxPages = firstSiteWithMdxPages?.mdxPages ?? null;
-        spaConfig.mdxPagesEnabled = Boolean(resolvedMdxPages);
+        resolvedMdxPages = sitesConfig.sites[siteName]?.mdxPages ?? null;
+        // Every site's docs folder, as the content API indexes them: one the same as or nested with a folder an
+        // earlier site declares is ignored.
+        const docsRoots = new Map<string, string>();
+        for (const [site, { mdxPages }] of Object.entries(sitesConfig.sites)) {
+          if (!mdxPages) continue;
+          const root = resolve(mdxPages);
+          const kept = [...docsRoots].find(([other]) => isPathWithinBase(other, root) || isPathWithinBase(root, other));
+          if (kept) {
+            logger.warn(
+              `Ignoring mdxPages of site "${site}": ${root} overlaps ${kept[0]}, declared first by "${kept[1]}".`,
+            );
+          } else docsRoots.set(root, site);
+        }
+        spaConfig.contentSite = siteName;
         // The editor builds each page's data context in the browser from
         // these, the same bindings the published page resolves with.
         spaConfig.dataBindings = resolvedRoutingConfig?.enabled
@@ -814,11 +816,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
           ...(options.templates ? { templates: options.templates } : {}),
           ...(spaConfig.dataBindings ? { dataBindings: spaConfig.dataBindings } : {}),
           // Every folder the content API writes to, resolved as it resolves them (the build's working directory).
-          contentPaths: [
-            resolve(options.contentRoot),
-            ...(resolvedMdxPages ? [resolve(resolvedMdxPages)] : []),
-            mediaFolder,
-          ],
+          contentPaths: [resolve(options.contentRoot), ...docsRoots.keys(), mediaFolder],
           assetsPath: mediaFolder,
           assetRefBase,
         };
@@ -1358,14 +1356,12 @@ if (import.meta.hot) {
                 async configureServer(server) {
                   const { createContentAPI, createContentWatchHandlers } = await loadContentApiNode();
 
-                  // Initialize content API using the extracted function.
-                  // mdxPages / mdxPagesSite / mdxPagesDefaultLocale are
-                  // read from sites.json by the content-api itself; we
-                  // don't pass them here.
+                  // The API reads every docs folder from sites.json. Astro's locale overrides belong to this site only.
                   const contentApi = await createContentAPI({
                     contentRoot: options.contentRoot,
                     canvasDir: options.canvasDir || './canvas',
                     ...(options.locales && {
+                      mdxPagesSite: siteName,
                       availableLocales: options.locales.list,
                       defaultLocale: options.locales.defaultLocale,
                     }),
@@ -1408,55 +1404,52 @@ if (import.meta.hot) {
 
                   // Set up HMR for content changes using extracted handlers.
                   // The watcher uses `mdxPagesRoot` to flag events under
-                  // the mdx tree (so docs-loader can refresh). The value
-                  // comes from sites.json via `resolvedMdxPages`.
-                  const handlers = createContentWatchHandlers(
-                    contentApi,
-                    {
-                      contentRoot: options.contentRoot,
-                      canvasDir: options.canvasDir || './canvas',
-                      ...(resolvedMdxPages && { mdxPagesRoot: resolvedMdxPages }),
-                    },
-                    server.ws,
-                    async (event) => {
-                      await refreshConlocaContent?.();
+                  // the mdx tree (so docs-loader can refresh). It takes one
+                  // root, so each site's docs folder gets its own handlers.
+                  const handlersFor = (mdxPagesRoot?: string) =>
+                    createContentWatchHandlers(
+                      contentApi,
+                      {
+                        contentRoot: options.contentRoot,
+                        canvasDir: options.canvasDir || './canvas',
+                        ...(mdxPagesRoot && { mdxPagesRoot }),
+                      },
+                      server.ws,
+                      async (event) => {
+                        await refreshConlocaContent?.();
 
-                      // Astro 6's content-virtual-mod plugin registers an explicit
-                      // file watcher on `.astro/data-store.json` only (see
-                      // dist/content/vite-plugin-content-virtual-mod.js: `devServer.watcher.add(dataStoreFile)`).
-                      // It does NOT watch the sibling `content-modules.mjs` (file
-                      // path → render function map). When Starlight's docsLoader
-                      // adds a new MDX entry at runtime, that file IS rewritten on
-                      // disk, but Vite's SSR moduleGraph keeps the stale module
-                      // and `renderEntry` throws UnknownContentCollectionError.
-                      // Force-reload the file ourselves; `reloadModule` is the
-                      // Vite API that re-runs the load hook on next SSR import.
-                      if (event.inMdxRoot) {
-                        const dotAstroModulesFile = resolve(astroRoot, '.astro', 'content-modules.mjs');
-                        const dotAstroAssetsFile = resolve(astroRoot, '.astro', 'content-assets.mjs');
-                        for (const env of Object.values(server.environments ?? {})) {
-                          if (!env?.moduleGraph) continue;
-                          for (const filePath of [dotAstroModulesFile, dotAstroAssetsFile]) {
-                            const mod = env.moduleGraph.getModuleById(filePath);
-                            if (!mod) continue;
-                            const envWithReload = env as unknown as {
-                              reloadModule?: (m: unknown) => void | Promise<void>;
-                            };
-                            if (typeof envWithReload.reloadModule === 'function') {
-                              void Promise.resolve(envWithReload.reloadModule(mod)).catch(() => undefined);
-                            } else {
-                              env.moduleGraph.invalidateModule(mod, undefined, Date.now(), true);
+                        // Astro 6's content-virtual-mod plugin registers an explicit
+                        // file watcher on `.astro/data-store.json` only (see
+                        // dist/content/vite-plugin-content-virtual-mod.js: `devServer.watcher.add(dataStoreFile)`).
+                        // It does NOT watch the sibling `content-modules.mjs` (file
+                        // path → render function map). When Starlight's docsLoader
+                        // adds a new MDX entry at runtime, that file IS rewritten on
+                        // disk, but Vite's SSR moduleGraph keeps the stale module
+                        // and `renderEntry` throws UnknownContentCollectionError.
+                        // Force-reload the file ourselves; `reloadModule` is the
+                        // Vite API that re-runs the load hook on next SSR import.
+                        if (event.inMdxRoot) {
+                          const dotAstroModulesFile = resolve(astroRoot, '.astro', 'content-modules.mjs');
+                          const dotAstroAssetsFile = resolve(astroRoot, '.astro', 'content-assets.mjs');
+                          for (const env of Object.values(server.environments ?? {})) {
+                            if (!env?.moduleGraph) continue;
+                            for (const filePath of [dotAstroModulesFile, dotAstroAssetsFile]) {
+                              const mod = env.moduleGraph.getModuleById(filePath);
+                              if (mod) void env.reloadModule(mod).catch(() => undefined);
                             }
+                            env.hot?.send('astro:content-changed', {});
                           }
-                          env.hot?.send('astro:content-changed', {});
                         }
-                      }
-                    },
-                  );
+                      },
+                    );
+                  const plainHandlers = handlersFor();
+                  const docsHandlers = [...docsRoots.keys()].map((root) => [root, handlersFor(root)] as const);
+                  const handlersOf = (file: string) =>
+                    docsHandlers.find(([root]) => isPathWithinBase(root, file))?.[1] ?? plainHandlers;
 
-                  server.watcher.on('change', handlers.onChange);
-                  server.watcher.on('add', handlers.onAdd);
-                  server.watcher.on('unlink', handlers.onUnlink);
+                  server.watcher.on('change', (file) => handlersOf(file).onChange(file));
+                  server.watcher.on('add', (file) => handlersOf(file).onAdd(file));
+                  server.watcher.on('unlink', (file) => handlersOf(file).onUnlink(file));
                 },
               },
               {
@@ -1547,14 +1540,18 @@ if (import.meta.hot) {
         const { checkFragmentComponents } = await import('./build/check-fragment-components.js');
         const problems = await checkFragmentComponents({
           contentRoot: options.contentRoot,
+          site: spaConfig.contentSite,
           // projectRoot, not config.root: the plugin resolves contentRoot and fragmentComponentsPath against it.
           root: projectRoot,
           vite: siteConfig.vite,
           fragmentComponentsPath: options.fragmentComponentsPath,
+          onDemand: Object.values(resolvedRoutingConfig?.routes ?? {}).some((route) => !route.prerender),
+          ...(options.schemasPath ? { schemasPath: options.schemasPath } : {}),
+          registry: registryScan,
           logger,
         });
         if (problems.length > 0) {
-          throw new Error(`Fragments the site would fail to render:\n${problems.map((p) => `  ${p}`).join('\n')}`);
+          throw new Error(`Content the site would fail to render:\n${problems.map((p) => `  ${p}`).join('\n')}`);
         }
       },
 

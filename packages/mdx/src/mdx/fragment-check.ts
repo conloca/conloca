@@ -182,11 +182,34 @@ export function checkFragmentMdx(
   propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>>,
   disallow: Readonly<Record<string, readonly string[]>> = {},
 ): FragmentMdxProblem | undefined {
+  return checkMdx(mdx, componentNames, propSpecs, disallow, false);
+}
+
+/** Native pages allow Markdown and registered components only. An unavailable vocabulary cannot authorize JSX. */
+export function checkDocumentMdx(
+  mdx: string,
+  componentNames: ReadonlySet<string> | undefined,
+  propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>> = {},
+  disallow: Readonly<Record<string, readonly string[]>> = {},
+): FragmentMdxProblem | undefined {
+  return checkMdx(mdx, componentNames, propSpecs, disallow, true);
+}
+
+function checkMdx(
+  mdx: string,
+  componentNames: ReadonlySet<string> | undefined,
+  propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>>,
+  disallow: Readonly<Record<string, readonly string[]>>,
+  document: boolean,
+): FragmentMdxProblem | undefined {
+  const subject = document ? 'Document pages' : 'Fragments';
   let root: Root;
   try {
     root = parseFragmentMdx(mdx);
   } catch (error) {
-    return { message: `The fragment could not be read: ${error instanceof Error ? error.message : String(error)}.` };
+    return {
+      message: `The ${document ? 'document' : 'fragment'} could not be read: ${error instanceof Error ? error.message : String(error)}.`,
+    };
   }
   const all = nodes(root);
 
@@ -194,7 +217,7 @@ export function checkFragmentMdx(
   if (esm) {
     const line = lineOf(esm);
     return {
-      message: `Fragments can't contain import or export lines (line ${line}). Remove them: the site's components need no import.`,
+      message: `${subject} can't contain import or export lines (line ${line}). Remove them: the site's components need no import.`,
       line,
     };
   }
@@ -207,18 +230,28 @@ export function checkFragmentMdx(
   });
   if (expression) {
     const line = lineOf(expression);
-    return { message: `Fragments can't contain {…} expressions (line ${line}).`, line };
+    return { message: `${subject} can't contain {…} expressions (line ${line}).`, line };
   }
 
-  const unknown = componentNames ? findUnknownFragmentComponents(mdx, componentNames) : [];
-  if (unknown.length > 0) {
-    const names = [...new Set(unknown.map((u) => `<${u.name}>`))].join(', ');
-    const offered =
-      componentNames && componentNames.size > 0
-        ? `Components this site offers in fragments: ${[...componentNames].join(', ')}.`
-        : 'This site offers no components in fragments.';
-    const line = unknown[0]?.line ?? 1;
-    return { message: `Fragments can't use ${names} (line ${line}). ${offered}`, line };
+  if (document || componentNames) {
+    const unknown = new Set<string>();
+    let line: number | undefined;
+    for (const node of all) {
+      if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') continue;
+      if (node.name && isFragmentComponentName(node.name) && componentNames?.has(node.name)) continue;
+      if (!document && (!node.name || !isFragmentComponentName(node.name))) continue;
+      unknown.add(`<${node.name ?? ''}>`);
+      line ??= lineOf(node);
+    }
+    if (line !== undefined) {
+      const where = document ? 'document pages' : 'fragments';
+      const offered = !componentNames
+        ? "The site's component list could not be loaded."
+        : componentNames.size > 0
+          ? `Components this site offers in ${where}: ${[...componentNames].join(', ')}.`
+          : `This site offers no components in ${where}.`;
+      return { message: `${subject} can't use ${[...unknown].join(', ')} (line ${line}). ${offered}`, line };
+    }
   }
 
   for (const node of all) {
@@ -230,7 +263,10 @@ export function checkFragmentMdx(
       if (attr.type === 'mdxJsxExpressionAttribute') {
         return { message: `${name} can't spread {…} props: they would not be published (line ${line}).`, line };
       }
-      if (attr.name.toLowerCase() === 'style') continue; // dropped by design, not an author error
+      if (attr.name.toLowerCase() === 'style') {
+        if (document) return { message: `${name} can't use the style prop (line ${line}).`, line };
+        continue; // Fragment styles are dropped by design.
+      }
       if (/^on/i.test(attr.name)) {
         const what = component ? 'prop' : 'attribute';
         return {

@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ContentIndex } from '../src/content-index.js';
 import { FileSystemReaderBackend } from '../src/filesystem-reader-backend.js';
 
 describe('FileSystemReaderBackend', () => {
@@ -85,6 +86,41 @@ describe('FileSystemReaderBackend', () => {
         expect(result.header.byteLength).toBe(128);
         expect(result.complete).toBe(false);
         expect(result.size).toBe(Buffer.byteLength(bytes));
+      }
+    });
+
+    it('attaches an MDX file through its front matter when the front matter runs past headerBytes', async () => {
+      await mkdir(join(root, 'shop/pages'), { recursive: true });
+      const history = Array.from({ length: 120 }, (_, i) => `  /archive/a-longer-page-path-${i}: '2026-01-01'`);
+      const text = [
+        '---',
+        'id: long-history',
+        'title: Moved often',
+        'previousPathnames:',
+        ...history,
+        '---',
+        '',
+        'Body.',
+      ];
+      await writeFile(join(root, 'shop/pages/current.en.mdx'), text.join('\n'));
+      // A large body after a short front matter is still cut at headerBytes.
+      await writeFile(join(root, 'shop/pages/long-body.en.mdx'), `---\nid: long-body\n---\n\n${'x'.repeat(8000)}`);
+
+      const backend = new FileSystemReaderBackend({ contentRoot: root });
+      const index = ContentIndex.createUncached({
+        sites: { shop: { locales: ['en'], defaultLocale: 'en' } },
+        globalLocales: ['en'],
+      });
+      const problems: string[] = [];
+      await index.indexAll(backend, { onError: (path, reason) => problems.push(`${path}: ${reason}`) });
+      expect(problems).toEqual([]);
+      expect(index.getManifest('long-history')?.locales.en?.previousPathnames).toHaveProperty(
+        '/archive/a-longer-page-path-119',
+      );
+      expect(index.getManifest('long-body')).not.toBeNull();
+      for await (const result of backend.listContentPaths()) {
+        if (!result.ok) throw new Error(result.message);
+        expect(result.header.byteLength).toBe(result.path.endsWith('current.en.mdx') ? result.size : 4096);
       }
     });
 

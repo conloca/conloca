@@ -8,7 +8,10 @@ import {
   FileSystemContentAPI,
   validateCFAccessRequest,
 } from '@conloca/content-api/node';
+import { checkDocumentMdx, type FragmentVocabulary, isFragmentVocabulary } from '@conloca/mdx/render';
 import type { APIRoute } from 'astro';
+import type { FragmentCheckRules } from './build/fragment-manifest.js';
+import { readEditorDescriptors } from './editor-descriptors.js';
 import { SPA_MIME_TYPES } from './mime-types.js';
 import { isPathWithinBase } from './path-validation.js';
 import { safeJsonStringify } from './safe-json-stringify.js';
@@ -30,11 +33,6 @@ function localesFromEnv(): { availableLocales?: string[]; defaultLocale?: string
     ...(typeof defaultLocale === 'string' && defaultLocale ? { defaultLocale } : {}),
   };
 }
-
-// mdxPages config (root / site / defaultLocale) is no longer passed as
-// env vars — the content-api reads sites.json directly from disk under
-// `contentRoot`, so handlers below don't need to spread mdx-options at
-// all. See `readSitesConfig()` in @conloca/content-api/node.
 
 // Get the path to the cms-spa package by resolving its package.json
 const require = createRequire(import.meta.url);
@@ -212,6 +210,54 @@ async function handleSpa(params: { path?: string | string[] }): Promise<Response
 // Content API Handler (from content-api-handler.ts)
 // ============================================================================
 
+/** The routed site's check rules, from the descriptors its dev editor reads: the schemas module's and discovery's. */
+async function editorCheckRules(vocabulary: FragmentVocabulary): Promise<FragmentCheckRules> {
+  // Loaded here: they pull in the page renderer and the component scanner, which other CMS requests never need.
+  const [{ fragmentCheckRules }, { discoverMdxComponents }] = await Promise.all([
+    import('./build/fragment-manifest.js'),
+    import('./discovery/discover.js'),
+  ]);
+  // conlocaCMS publishes them in this process when the dev server starts.
+  const channel = readEditorDescriptors();
+  let mdxComponents: unknown;
+  let discovered: readonly unknown[] = [];
+  try {
+    if (channel?.schemasPath) {
+      const schemas: unknown = await import(/* @vite-ignore */ channel.schemasPath);
+      if (typeof schemas === 'object' && schemas !== null && 'mdxComponents' in schemas) {
+        mdxComponents = schemas.mdxComponents;
+      }
+    }
+    // shortcut: scans on every check of a document that uses components; reuse the registry endpoint's scan if
+    // saves get slow.
+    if (channel) discovered = await discoverMdxComponents(channel.registry);
+  } catch (error) {
+    console.warn('[Conloca] Checking the document without some component prop types and nesting rules:', error);
+  }
+  return fragmentCheckRules({ vocabulary, mdxComponents, discovered });
+}
+
+/**
+ * Local writes are published immediately. Only the routed site's render module can authorize a component, checked with
+ * the prop types and nesting rules the editor's save check uses.
+ */
+async function validateDocumentMdx(mdx: string, site: string): Promise<string | undefined> {
+  // Plain Markdown needs no component lookup.
+  const plain = checkDocumentMdx(mdx, undefined);
+  if (!plain || site !== spaConfig.contentSite) return plain?.message;
+  let rules: Partial<FragmentCheckRules> = {};
+  try {
+    // Only a running Astro site supplies this virtual module, not standalone API consumers.
+    const { loadFragmentComponents } = await import('virtual:conloca-fragment-components');
+    const { fragmentComponents } = await loadFragmentComponents();
+    if (fragmentComponents === undefined) rules = { names: new Set() };
+    else if (isFragmentVocabulary(fragmentComponents)) rules = await editorCheckRules(fragmentComponents);
+  } catch (error) {
+    console.warn('[Conloca] Cannot load the document component list:', error);
+  }
+  return checkDocumentMdx(mdx, rules.names, rules.specs, rules.disallow)?.message;
+}
+
 let contentApiProvider:
   | { configurationKey: string; get: ReturnType<typeof FileSystemContentAPI.createProvider> }
   | undefined;
@@ -225,6 +271,8 @@ async function handleContentApi(request: Request, cfResult: CFAccessResult): Pro
     contentRoot: import.meta.env.CONLOCA_CONTENT_ROOT || './content',
     canvasDir: import.meta.env.CONLOCA_CANVAS_DIR || './canvas',
     ...localesFromEnv(),
+    mdxPagesSite: spaConfig.contentSite,
+    validateDocumentMdx,
   };
   const configurationKey = JSON.stringify(contentOptions);
   if (!contentApiProvider || contentApiProvider.configurationKey !== configurationKey) {

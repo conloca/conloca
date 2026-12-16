@@ -190,6 +190,30 @@ describe("changing a page's path through the content-API router", () => {
       expect(api.getSite('shop')?.getByPathname('/about', 'en')?.id).toBe(aboutId);
     });
   }
+
+  test("refuses a visual page another page's old path as pathname_in_redirects, 409, but lets a page take back its own", async () => {
+    const moved = await api.updateLocalized({
+      id: teamId,
+      locale: 'en',
+      etag: await currentEtag(teamId),
+      data: { pathname: '/crew' },
+    });
+    expect(moved.success).toBe(true);
+
+    const { status, body } = await changePath('PATCH', '/team');
+
+    expect(status).toBe(409);
+    expect(body).toMatchObject({ success: false, reason: 'pathname_in_redirects' });
+    expect(api.getSite('shop')?.getByPathname('/about', 'en')?.id).toBe(aboutId);
+    expect(
+      await api.updateLocalized({
+        id: teamId,
+        locale: 'en',
+        etag: await currentEtag(teamId),
+        data: { pathname: '/team' },
+      }),
+    ).toMatchObject({ success: true });
+  });
 });
 
 /** The in-memory backend, which the editor's own tests run against, checks a new path the same way. */
@@ -230,5 +254,21 @@ describe("changing a page's path in the in-memory backend", () => {
 
     expect(await changePath('contact/')).toMatchObject({ success: true });
     expect((await api.getLocalized(aboutId, 'en'))?.localized.pathname).toBe('/contact');
+  });
+
+  test("refuses another page's old path as pathname_in_redirects, as the filesystem backend does", async () => {
+    const { api, aboutId, changePath } = await aboutPage();
+    expect(await changePath('/moved')).toMatchObject({ success: true });
+    const team = api.getSite('shop')?.getByPathname('/team', 'en');
+    assertDefined(team);
+    const teamEtag = team.locales.en?.etag ?? '';
+    expect(
+      await api.updateLocalized({ id: team.id, locale: 'en', data: { pathname: '/about' }, etag: teamEtag }),
+    ).toMatchObject({
+      success: false,
+      reason: 'pathname_in_redirects',
+    });
+    expect(await changePath('/about')).toMatchObject({ success: true });
+    expect((await api.getLocalized(aboutId, 'en'))?.localized.pathname).toBe('/about');
   });
 });

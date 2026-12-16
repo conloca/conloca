@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { FragmentManifestProp } from '@conloca/content-api/component-vocabulary';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { checkFragmentComponents } from '../src/build/check-fragment-components.js';
-import { fragmentManifestOf, readFragmentManifest } from '../src/build/fragment-manifest.js';
+import { fragmentCheckRules, fragmentManifestOf, readFragmentManifest } from '../src/build/fragment-manifest.js';
 import { withHydration } from '../src/lib/withHydration.js';
 
 const Callout = () => null;
@@ -154,6 +154,29 @@ declare global {
   var fragmentManifestLoads: number | undefined;
 }
 
+describe('fragmentCheckRules', () => {
+  test('reads names, prop specs and nesting rules from the descriptors the component manifest lists', () => {
+    const discovered = { name: 'TextTable', kind: 'flow', props: [{ name: 'rows', type: 'number', required: true }] };
+    expect(
+      fragmentCheckRules({
+        vocabulary,
+        mdxComponents: [{ ...calloutDescriptor, disallow: ['TextTable'] }],
+        discovered: [discovered],
+      }),
+    ).toEqual({
+      names: new Set(['Callout', 'Disclosure', 'TextTable']),
+      specs: {
+        Callout: {
+          tone: { type: 'string', options: ['info', 'warn'], required: true },
+          items: { type: 'list', of: { type: 'object', fields: { n: { type: 'number' } } } },
+        },
+        TextTable: { rows: { type: 'number', required: true } },
+      },
+      disallow: { Callout: ['TextTable'] },
+    });
+  });
+});
+
 describe('readFragmentManifest', () => {
   let root: string;
   // Each test gets its own root, so the per-process load memo never hands one test another's module.
@@ -231,6 +254,7 @@ describe('readFragmentManifest', () => {
       root,
       vite: {},
       fragmentComponentsPath: 'render.mjs',
+      onDemand: false,
       logger: { warn: () => {} },
     });
     await readFragmentManifest({

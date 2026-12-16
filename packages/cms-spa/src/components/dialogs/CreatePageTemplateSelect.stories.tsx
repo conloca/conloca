@@ -50,6 +50,7 @@ type Story = StoryObj<typeof meta>;
 export const TemplateSelectorClosed: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     const select = await dialog.findByRole('combobox', { name: 'Template' });
     await expect(select).toHaveDisplayValue('Blank');
     await expect(decodeURIComponent(getComputedStyle(select).backgroundImage)).toContain('<svg');
@@ -67,6 +68,7 @@ export const TemplateSelectorHoverAndFocus: Story = {
   tags: ['!dev', '!autodocs'],
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     const select = await dialog.findByRole('combobox', { name: 'Template' });
     const { userEvent: real } = await import('vitest/browser');
     await real.hover(dialog.getByRole('heading', { name: 'Create New Page' }));
@@ -83,6 +85,7 @@ export const TemplateSelectorHoverAndFocus: Story = {
 export const TemplateSelectorListsOptions: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     const select = await dialog.findByRole('combobox', { name: 'Template' });
     const labels = within(select)
       .getAllByRole('option')
@@ -95,6 +98,7 @@ export const TemplateSelectorListsOptions: Story = {
 export const SelectingTemplateChangesValueAndPath: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'Hello');
     await expect(dialog.getByTestId('page-path-input')).toHaveValue('/hello');
     const select = dialog.getByRole('combobox', { name: 'Template' });
@@ -108,6 +112,7 @@ export const SelectingTemplateChangesValueAndPath: Story = {
 export const TemplateSelectorKeyboardOrder: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     // Create takes focus only when enabled, so give the page a title and wait for the path check.
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'Hello');
     await waitFor(() => expect(dialog.getByTestId('create-page-submit')).toBeEnabled());
@@ -126,7 +131,11 @@ export const TemplateDialogFitsOnPhone: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
   play: async () => {
     await expect(window.innerWidth).toBe(320);
-    const dialog = await within(document.body).findByRole('dialog', { name: 'Create New Page' });
+    const body = within(document.body);
+    // The Template field shows for a visual page only.
+    await userEvent.click(await body.findByRole('radio', { name: 'Visual page (Puck)' }));
+    await body.findByRole('combobox', { name: 'Template' });
+    const dialog = body.getByRole('dialog', { name: 'Create New Page' });
     const rect = dialog.getBoundingClientRect();
     await expect(rect.left).toBeGreaterThanOrEqual(0);
     await expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
@@ -135,24 +144,22 @@ export const TemplateDialogFitsOnPhone: Story = {
 };
 
 /**
- * The keyboard focus ring on the selected Format row's radio shows in both themes: the focus role at 2px, and the
+ * The keyboard focus ring on the selected page type row's radio shows in both themes: the focus role at 2px, and the
  * filled radio stands out from the dialog's surface (WCAG 2.4.7, 1.4.11's 3:1).
  */
 export const SelectedFormatShowsItsFocusRing: Story = {
   tags: ['!dev', '!autodocs'],
   beforeEach: () => {
-    const previousConfig = getUIConfig();
-    configureUI({ ...previousConfig, mdxPagesEnabled: true });
     const root = document.documentElement;
     const wasDark = root.classList.contains('dark');
     return () => {
-      configureUI(previousConfig);
       root.classList.toggle('dark', wasDark);
     };
   },
   play: async () => {
     const body = within(document.body);
-    const radio = await body.findByRole('radio', { name: 'Visual page' });
+    const radio = await body.findByRole('radio', { name: 'Visual page (Puck)' });
+    await userEvent.click(radio);
     const row = radio.closest('label');
     if (!row) throw new Error('the format radio has no choice row');
     radio.focus();
@@ -180,6 +187,7 @@ export const SelectedFormatShowsItsFocusRing: Story = {
 export const TemplateFocusOutlineIsWhole: Story = {
   play: async () => {
     const dialog = within(document.body);
+    await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
     const select = await dialog.findByRole('combobox', { name: 'Template' });
     select.focus();
     await expect(select).toHaveFocus();

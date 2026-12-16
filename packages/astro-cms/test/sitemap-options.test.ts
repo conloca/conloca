@@ -110,7 +110,7 @@ describe('conlocaSitemapOptions', () => {
     // the time it first reads the page into its file. A date it cannot read
     // stays as written, and that is the one the sitemap must survive.
     writePage('blog/typo-date.de.vxjson', 'vx-typo-date', { modified: 'last tuesday' });
-    // Another renderer (Starlight, say) owns MDX pages; the CMS routes skip them.
+    // An MDX document in the site's pages directory has the same route as a visual page.
     writeFileSync(
       join(root, 'shop', 'pages', 'guide.de.mdx'),
       '---\nid: vx-guide\ncreated: 2024-01-01T00:00:00.000Z\nmodified: 2024-01-02T00:00:00.000Z\ntitle: Guide\n---\n\n# Guide\n',
@@ -137,6 +137,7 @@ describe('conlocaSitemapOptions', () => {
       '<loc>https://shop.example/blog/in-window/</loc><lastmod>2024-01-02T00:00:00.000Z</lastmod>',
       // Its stored date cannot be read, so it is listed without one rather than failing the build.
       '<loc>https://shop.example/blog/typo-date/</loc>',
+      '<loc>https://shop.example/guide/</loc><lastmod>2024-01-02T00:00:00.000Z</lastmod>',
     ]);
   });
 
@@ -183,6 +184,7 @@ describe('conlocaSitemapOptions', () => {
         `<loc>https://shop.example/shop/blog/first${slash}</loc><lastmod>2024-03-01T00:00:00.000Z</lastmod>`,
         `<loc>https://shop.example/shop/blog/in-window${slash}</loc><lastmod>2024-01-02T00:00:00.000Z</lastmod>`,
         `<loc>https://shop.example/shop/blog/typo-date${slash}</loc>`,
+        `<loc>https://shop.example/shop/guide${slash}</loc><lastmod>2024-01-02T00:00:00.000Z</lastmod>`,
       ]);
     }
   });

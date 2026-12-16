@@ -394,7 +394,10 @@ export interface PageData {
    *
    * Passed directly to <Render config={} data={puckData} />
    */
-  puckData: Data;
+  puckData?: Data;
+
+  /** The Markdown and registered component source for a document page, including an empty body. */
+  mdx?: string;
 
   /**
    * Content collection this page belongs to.

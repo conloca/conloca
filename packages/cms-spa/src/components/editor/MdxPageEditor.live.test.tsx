@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, spyOn } from 'bun:test';
+import { EditorView } from '@codemirror/view';
 import {
   APIClientError,
   type ContentManifest,
@@ -51,7 +52,7 @@ let docKey = '';
 beforeEach(() => {
   // The site stores Georgian, while the configured global choices still omit it.
   setupTestAPI(BASE_URL, {
-    sites: { default: { locales: ['en', 'nl', 'ka', 'fr'], defaultLocale: 'en' } },
+    sites: { default: { locales: ['en', 'nl', 'ka', 'fr'], defaultLocale: 'en', mdxPages: './docs' } },
     globalLocales: ['en', 'nl', 'fr'],
   });
   puts = 0;
@@ -72,6 +73,7 @@ afterEach(() => {
 
 /** Renders `mdx` as a live page in the MDX page editor, with the doc channel `fake` made with `options`. */
 interface PageOptions {
+  mdxPageSource?: 'native' | 'external';
   live?: boolean;
   existingLocales?: readonly string[];
   confirmVersions?: boolean;
@@ -80,13 +82,14 @@ interface PageOptions {
 async function mount(
   mdx: string,
   options?: FakeDocChannelOptions,
-  { live = true, existingLocales = [], confirmVersions = false }: PageOptions = {},
+  { live = true, existingLocales = [], confirmVersions = false, mdxPageSource = 'external' }: PageOptions = {},
 ) {
   const created = await testApi.createContent({
     kind: 'page',
     site: 'default',
     collection: 'pages',
     type: 'mdx',
+    mdxPageSource,
     meta: { title: 'Old' },
     locales: { en: { pathname: '/live', meta: { title: 'Old' }, content: { mdx } } },
   });
@@ -184,6 +187,60 @@ const unsynced: LiveStatus = {
   readOnly: null,
   deletedExport: null,
 };
+
+describe('document page Source view', () => {
+  it.each([false, true])('keeps imported source intact so the author can remove it (live: %s)', async (live) => {
+    const raw = "import Bad from './Bad.astro'\n\n# Old\n";
+    const { id } = await mount(raw, undefined, { live, mdxPageSource: 'native' });
+    if (live) {
+      const view = await waitFor(() => {
+        const node = document.querySelector<HTMLElement>('.cm-content');
+        const source = node && EditorView.findFromDOM(node);
+        if (!source || source.state.doc.toString() !== raw) throw new Error('Original source is not shown');
+        return source;
+      });
+      act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '# Fixed' } }));
+      await waitFor(() => expect(fake.parent(`mdx:web:${id}:en#1`).getText('body').toJSON().trim()).toBe('# Fixed'));
+    } else {
+      const source = await screen.findByLabelText<HTMLTextAreaElement>('Document source');
+      expect(source.value).toBe(raw);
+      fireEvent.change(source, { target: { value: '# Fixed' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(async () => expect((await testApi.getContent(id))?.locales.en?.content.mdx).toBe('# Fixed'));
+    }
+  });
+
+  it.each([false, true])(
+    'names an unregistered component and keeps it out of saved content (live: %s)',
+    async (live) => {
+      const { id } = await openPage('Hello\n', { live, mdxPageSource: 'native' });
+      fireEvent.click(screen.getByLabelText('Source mode'));
+      const view = await waitFor(() => {
+        const node = document.querySelector<HTMLElement>('.cm-content');
+        const editor = node && EditorView.findFromDOM(node);
+        if (!editor) throw new Error('Source editor not mounted');
+        return editor;
+      });
+      const replace = (insert: string) =>
+        act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } }));
+      replace('<OnlyInDocs />');
+      if (!live) fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole(live ? 'alert' : 'dialog').some((node) => node.textContent?.includes('OnlyInDocs')),
+        ).toBe(true),
+      );
+      expect(puts).toBe(0);
+      if (live) {
+        expect(body().toJSON()).toBe('Hello\n');
+        replace('# Safe');
+        await waitFor(() => expect(body().toJSON()).toContain('# Safe'));
+      } else {
+        expect((await testApi.getContent(id))?.locales.en?.content.mdx).toBe('Hello\n');
+      }
+    },
+  );
+});
 
 describe('MdxPageEditor bound to a shared doc', () => {
   it('shows no Save button when bound to a shared doc', async () => {

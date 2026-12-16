@@ -42,14 +42,12 @@ export interface PageMetadata {
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-export interface CreatePageData {
+export type CreatePageData = {
   title: string;
   /** The path the page is created at, as the dialog checked it: tidied and under the template's `pathPrefix`. */
   path: string;
-  template: string;
   locale: string;
-  /** Content format. Defaults to 'puck' (the visual editor). */
-  format: 'puck' | 'mdx';
-  /** Optional description, surfaced for MDX pages whose renderer uses one. */
-  description?: string;
-}
+} & (
+  | { format: 'puck'; template: string }
+  | { format: 'mdx'; mdxPageSource: 'native' | 'external'; description?: string }
+);

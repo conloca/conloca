@@ -87,11 +87,8 @@ export interface ContentPathLayout {
  *   - `<site>/<collection>/<path...>/<file>.<locale>.{vxjson,mdx}` (pages; `index`
  *     basename maps to the parent path).
  *
- * Reads accept .mdx pages even though the filesystem writer emits main-layout
- * pages as .vxjson only (its mdx pages live under the separate mdxPagesRoot):
- * another writer may derive the extension from the content type, so an
- * mdx-typed page can land here as <site>/pages/<f>.<l>.mdx and must re-parse —
- * dropping it made written pages unreadable.
+ * Document pages and visual pages share this layout. External documentation
+ * paths are mapped to it by their backend before parsing.
  */
 export function parseContentPathLayout(path: string): ContentPathLayout | null {
   const parts = path.split('/').filter(Boolean);

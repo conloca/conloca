@@ -25,7 +25,6 @@ import type {
   ContentEntry,
   ContentManifest,
   ContentMeta,
-  ContentType,
   CreateResult,
   DeleteResult,
   GlobalFilters,
@@ -41,8 +40,6 @@ import { ALL_FRAGMENTS_COLLECTION } from './collection-names.js';
 interface CollectionEntry {
   data: Record<string, unknown>;
 }
-
-type ContentKind = 'fragment' | 'page' | 'data';
 
 const WRITE_REJECTED = 'collection-backed ContentAPI is read-only';
 
@@ -94,11 +91,19 @@ function splitRecord(record: Record<string, unknown>): { version: LocaleVersion;
   return { version, content };
 }
 
-/** Infer the content kind + type from a record's shape (pathname → page, mdx → fragment, else data). */
-function classify(collection: string, record: Record<string, unknown>): { kind: ContentKind; type: ContentType } {
-  if (collection === ALL_FRAGMENTS_COLLECTION || record.mdx !== undefined) return { kind: 'fragment', type: 'mdx' };
-  if (record.pathname !== undefined || record.puckData !== undefined) return { kind: 'page', type: 'puck' };
-  return { kind: 'data', type: 'json' };
+/** The fields of a built record that set its kind and format; only their presence counts. */
+interface KindSignals {
+  pathname?: unknown;
+  mdx?: unknown;
+  puckData?: unknown;
+}
+
+/** The synthetic collection holds fragments; page records carry a pathname and either MDX or Puck data. */
+function classify(collection: string, record: KindSignals) {
+  if (collection === ALL_FRAGMENTS_COLLECTION) return { kind: 'fragment', type: 'mdx' } as const;
+  if (record.pathname !== undefined && record.mdx !== undefined) return { kind: 'page', type: 'mdx' } as const;
+  if (record.pathname !== undefined || record.puckData !== undefined) return { kind: 'page', type: 'puck' } as const;
+  return { kind: 'data', type: 'json' } as const;
 }
 
 export interface CollectionBackedContentAPIOptions {
@@ -140,6 +145,7 @@ export async function createCollectionBackedContentAPI(opts: CollectionBackedCon
         const locale = str(record.locale);
         if (locale === undefined) continue;
         const { version, content } = splitRecord(record);
+        if (kind === 'page' && type === 'mdx') version.mdxPageSource = 'native';
         locales[locale] = version;
         const entry: LocalizedEntry = { ...identity, localized: { ...version, content } };
         // The record is the build's parse output; a reader source hands it

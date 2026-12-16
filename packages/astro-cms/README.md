@@ -286,7 +286,18 @@ your own as well, put them in one object with these, as in
 `sitemap({ ...(await conlocaSitemapOptions(cmsOptions, urls)), changefreq: 'weekly' })`. A `serialize` of your own
 replaces this one, so call this one inside it.
 
-### Publish dates on MDX pages
+### Document pages and external documentation
+
+**New page → Document page** creates an MDX page beside visual pages. It uses the same route, layout, metadata and
+publish dates as a visual page; no docs loader is needed. Authors can use Markdown and the site's registered
+[fragment components](#fragment-components), not explicit HTML, imports, exports, arbitrary JavaScript or Puck blocks.
+With no fragment components registered, plain Markdown still works. A component used by a document must be declared
+before publishing, including when scheduling it to go live later.
+
+**New documentation page** is a separate action for sites configured with an external `mdxPages` folder. Existing
+external documents keep their location, URL rules, renderer and component set.
+
+### Publish dates on external MDX pages
 
 MDX pages in a site's `mdxPages` folder are rendered by the loader that reads that folder, such as Starlight's
 `docsLoader`, not by the CMS routes. Wrap that loader in `withPublishDates` and their publish and unpublish dates apply
@@ -379,9 +390,9 @@ In the fragment editor:
 
 - **Descriptors join by name.** The editor offers the vocabulary's components only, and uses the `mdxComponents`
   descriptor of the same name (from `schemasPath`, see below) for its label, insert hint and props. A descriptor with no
-  vocabulary component stays available on MDX pages only. A vocabulary component without a descriptor is still offered,
-  with no settings fields, and is inserted without a body; declare a descriptor with `hasChildren: true` to give it an
-  editable body.
+  vocabulary component stays available on external documentation pages only. A vocabulary component without a descriptor
+  is still offered, with no settings fields, and is inserted without a body; declare a descriptor with
+  `hasChildren: true` to give it an editable body.
 - **No custom editors.** A descriptor's custom `Editor` is not used in fragments: the editor renders the site's
   component itself, with the settings panel for props.
 - **List and object props.** A descriptor prop may be `{ type: 'list', of: … }` or `{ type: 'object', fields: … }`.

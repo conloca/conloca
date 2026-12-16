@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FileSystemContentAPI } from '@conloca/content-api/node';
 import packageJson from '../package.json' with { type: 'json' };
 import { EDITOR_DESCRIPTORS_ENV_VAR, readEditorDescriptors } from '../src/editor-descriptors.js';
 import { type ConlocaCMSOptions, conlocaCMS, isRegistryInstall } from '../src/plugin-spa.js';
@@ -129,6 +130,7 @@ async function collectConfigUpdates({
 
 /** Reads the config the dev editor boots with, as its virtual module serves it. */
 function editorConfigOf(updates: Record<string, unknown>[]): {
+  contentSite?: string;
   assetRefBase?: string;
   assetsBasePath?: string;
   dataBindings?: unknown;
@@ -218,6 +220,118 @@ describe('@conloca/astro-cms', () => {
         rmSync(root, { recursive: true, force: true });
       }
     }
+
+    it("gives the local editor the routed site and scans only that site's docs for components", async () => {
+      const root = dutchProject({
+        sites: {
+          docs: { locales: ['en'], defaultLocale: 'en', mdxPages: './src/content/docs' },
+          shop: { locales: ['en'], defaultLocale: 'en' },
+        },
+        globalLocales: ['en'],
+      });
+      process.chdir(root);
+      try {
+        const updates = await collectConfigUpdates({
+          command: 'dev',
+          contentRoot: './content',
+          routing: { siteName: 'shop', routes: { pages: { pattern: '/[...slug]' } } },
+        });
+        expect(editorConfigOf(updates).contentSite).toBe('shop');
+        expect(readEditorDescriptors(process.env)?.registry.contentRoot).toBe('./content');
+      } finally {
+        process.chdir(projectRoot);
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("lists every site's docs folder as editable, ignoring one that overlaps an earlier site's", async () => {
+      const root = dutchProject({
+        sites: {
+          docs: { locales: ['en'], defaultLocale: 'en', mdxPages: './src/content/docs' },
+          shop: { locales: ['en'], defaultLocale: 'en' },
+          guides: { locales: ['en'], defaultLocale: 'en', mdxPages: './src/content/docs/guides' },
+          copy: { locales: ['en'], defaultLocale: 'en', mdxPages: './src/content/docs/' },
+          handbook: { locales: ['en'], defaultLocale: 'en', mdxPages: './handbook' },
+        },
+        globalLocales: ['en'],
+      });
+      process.chdir(root);
+      try {
+        const warnings: string[] = [];
+        await collectConfigUpdates({
+          command: 'dev',
+          contentRoot: './content',
+          warnings,
+          routing: { siteName: 'shop', routes: { pages: { pattern: '/[...slug]' } } },
+        });
+        expect(readEditorDescriptors(process.env)?.contentPaths).toEqual([
+          resolve('content'),
+          resolve('src/content/docs'),
+          resolve('handbook'),
+          resolve('public/assets'),
+        ]);
+        const overlaps = warnings.filter((warning) => warning.includes('mdxPages'));
+        expect(overlaps).toHaveLength(2);
+        expect(overlaps[0]).toContain('site "guides"');
+        expect(overlaps[1]).toContain('site "copy"');
+        for (const warning of overlaps) expect(warning).toContain('declared first by "docs"');
+      } finally {
+        process.chdir(projectRoot);
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("reindexes a new file in another site's docs folder in dev", async () => {
+      const root = dutchProject({
+        sites: {
+          docs: { locales: ['en'], defaultLocale: 'en', mdxPages: './src/content/docs' },
+          shop: { locales: ['en'], defaultLocale: 'en' },
+        },
+        globalLocales: ['en'],
+      });
+      process.chdir(root);
+      mkdirSync('src/content/docs', { recursive: true });
+      FileSystemContentAPI.clearCaches();
+      try {
+        const updates = await collectConfigUpdates({
+          command: 'dev',
+          contentRoot: './content',
+          routing: { siteName: 'shop', routes: { pages: { pattern: '/[...slug]' } } },
+        });
+        const listeners = new Map<string, (file: string) => Promise<void>>();
+        const sent: { event: string }[] = [];
+        const server = {
+          watcher: {
+            add: () => {},
+            on: (event: string, listener: (file: string) => Promise<void>) => listeners.set(event, listener),
+          },
+          ws: { send: (payload: { event: string }) => sent.push(payload) },
+          environments: {},
+        };
+        const watcherPlugin = updates
+          .flatMap((update) => {
+            // SAFETY: the hook hands updateConfig a Vite config; this reads only its plugins' names and server hooks.
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+            const vite = update.vite as
+              | { plugins?: { name?: string; configureServer?: (stub: typeof server) => Promise<void> }[] }
+              | undefined;
+            return vite?.plugins ?? [];
+          })
+          .find((plugin) => plugin.name === 'conloca-content-watcher');
+        await watcherPlugin?.configureServer?.(server);
+        const file = resolve('src/content/docs/guide.mdx');
+        writeFileSync(
+          file,
+          '---\nid: guide\ncreated: 2026-01-01T00:00:00.000Z\nmodified: 2026-01-01T00:00:00.000Z\ntitle: Guide\n---\n\n# Guide\n',
+        );
+        await listeners.get('add')?.(file);
+        expect(sent.map((payload) => payload.event)).toContain('conloca:content-update');
+      } finally {
+        FileSystemContentAPI.clearCaches();
+        process.chdir(projectRoot);
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
 
     it("should render the site's own default locale, not a hardcoded 'en'", async () => {
       // getStaticPaths drops every page whose locale differs from this one, so

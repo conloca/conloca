@@ -190,7 +190,7 @@ export function remarkRestrictExpressions() {
         );
       }
       if (
-        (node.type === 'link' || node.type === 'image') &&
+        (node.type === 'link' || node.type === 'image' || node.type === 'definition') &&
         typeof node.url === 'string' &&
         hasDangerousScheme(node.url)
       ) {

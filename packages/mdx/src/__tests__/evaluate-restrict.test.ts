@@ -153,6 +153,12 @@ describe('evaluateMDXToComponent — HTML-injection neutralization (rendered out
     expect(html.toLowerCase()).not.toContain('data:text/html');
   });
 
+  test('a reference-style markdown link with a data:text/html URL is neutralized, keeping its text', async () => {
+    const html = await renderMdx('[Open][doc]\n\n[doc]: data:text/html,hello');
+    expect(html).toContain('>Open</a>');
+    expect(html).not.toContain('data:text/html');
+  });
+
   test('inline event handlers are dropped', async () => {
     const html = await renderMdx('<img src="/logo.png" onerror="alert(1)" />');
     expect(html.toLowerCase()).not.toContain('onerror');

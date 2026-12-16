@@ -2,7 +2,7 @@ import { mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import matter from 'gray-matter';
 import { type ContentIndex, duplicateIdMessage, unknownSiteMessage } from './content-index.js';
-import { generateContentId } from './content-operations.js';
+import { checkMdxPagesPathname, generateContentId, type PathnameRefusal } from './content-operations.js';
 import {
   type ContentPathLayout,
   invalidLocaleMessage,
@@ -11,6 +11,7 @@ import {
 } from './content-path.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition } from './etag-utils.js';
 import { FRONT_MATTER, frontMatterOver, frontMatterText, withFrontMatterEnds } from './front-matter.js';
+import { takeDocumentHistory } from './mdx-frontmatter.js';
 import type { VersionLog } from './served-versions.js';
 import type {
   ContentData,
@@ -26,14 +27,17 @@ import { atomicWriteFile } from './utils/atomic-write.js';
 import { FileLockLostError, type HeldLock } from './utils/file-lock.js';
 import { VXJSON } from './vxjson.js';
 
+export interface ExternalPageFolder {
+  site: string;
+  root: string;
+  defaultLocale: string;
+  locales: ReadonlySet<string>;
+}
+
 /** The owning API keeps the index, current version log and lock-protected writes. */
 interface FileReadContext {
   readonly absoluteContentRoot: string;
-  readonly absoluteMdxPagesRoot: string | undefined;
-  readonly mdxPagesDefaultLocale: string;
-  readonly mdxPagesSite: string;
-  readonly mdxPagesCollection: string;
-  readonly availableLocales: ReadonlySet<string>;
+  readonly externalPages: ReadonlyMap<string, ExternalPageFolder>;
   readonly contentIndex: ContentIndex;
   readonly log: Pick<VersionLog, 'remember'>;
   readonly recordIndexProblem: (path: string, reason: string, message: string) => void;
@@ -240,47 +244,50 @@ export class FileSystemContentReader {
     for (let i = 0; i < files.length; i += OPTIMAL_BATCH_SIZE) {
       const batch = files.slice(i, i + OPTIMAL_BATCH_SIZE);
       // oxlint-disable-next-line no-await-in-loop -- finish this batch before the next batch reuses its buffers.
-      await Promise.all(
-        batch.map(async (filePath, batchIndex) => {
-          try {
-            const result = await this.parseFileHeaderWithRepair(filePath, buffers[batchIndex]);
-            if (result) {
-              // Same reason as the shared indexAll loop: a page under a site
-              // sites.json does not declare would be filed nowhere and
-              // silently vanish from every lookup and build.
-              if (
-                result.manifest.kind === 'page' &&
-                result.manifest.site &&
-                !this.context.contentIndex.hasSite(result.manifest.site)
-              ) {
-                this.context.recordIndexProblem(filePath, 'unknown-site', unknownSiteMessage(result.manifest.site));
-                return;
-              }
-              const claim = `${result.manifest.id}::${result.localeVersion.locale}`;
-              const claimant = claimedBy.get(claim);
-              if (claimant !== undefined && claimant !== filePath) {
-                this.context.recordIndexProblem(
-                  filePath,
-                  'duplicate-id',
-                  duplicateIdMessage(result.manifest.id, result.localeVersion.locale, claimant),
-                );
-                return;
-              }
-              claimedBy.set(claim, filePath);
-              this.context.contentIndex.addContent(result.manifest, result.localeVersion, result.content);
-            }
-          } catch (error) {
-            console.error(`Failed to index ${filePath}: ${messageOf(error)}`);
-            this.context.recordIndexProblem(filePath, 'index-error', messageOf(error));
-          }
-        }),
+      const reads = await Promise.allSettled(
+        batch.map((filePath, batchIndex) => this.parseFileHeaderWithRepair(filePath, buffers[batchIndex])),
       );
+      // Files are read at once but filed in scan order, so the same file wins a contested id or path on every start.
+      for (const [batchIndex, filePath] of batch.entries()) {
+        const read = reads[batchIndex];
+        try {
+          if (read.status === 'rejected') throw read.reason;
+          const result = read.value;
+          if (!result) continue;
+          // Same reason as the shared indexAll loop: a page under a site
+          // sites.json does not declare would be filed nowhere and
+          // silently vanish from every lookup and build.
+          if (
+            result.manifest.kind === 'page' &&
+            result.manifest.site &&
+            !this.context.contentIndex.hasSite(result.manifest.site)
+          ) {
+            this.context.recordIndexProblem(filePath, 'unknown-site', unknownSiteMessage(result.manifest.site));
+            continue;
+          }
+          const claim = `${result.manifest.id}::${result.localeVersion.locale}`;
+          const claimant = claimedBy.get(claim);
+          if (claimant !== undefined && claimant !== filePath) {
+            this.context.recordIndexProblem(
+              filePath,
+              'duplicate-id',
+              duplicateIdMessage(result.manifest.id, result.localeVersion.locale, claimant),
+            );
+            continue;
+          }
+          claimedBy.set(claim, filePath);
+          this.context.contentIndex.addContent(result.manifest, result.localeVersion, result.content);
+        } catch (error) {
+          console.error(`Failed to index ${filePath}: ${messageOf(error)}`);
+          this.context.recordIndexProblem(filePath, 'index-error', messageOf(error));
+        }
+      }
     }
   }
 
   async parseFileHeaderWithRepair(
     originalFilePath: string,
-    buffer: Uint8Array,
+    prefix: Uint8Array,
   ): Promise<{
     manifest: ContentManifest;
     locale: string;
@@ -289,10 +296,17 @@ export class FileSystemContentReader {
     content?: ContentData;
   } | null> {
     let bytesRead = 0;
+    let buffer = prefix;
     const filePath = originalFilePath;
 
     try {
       bytesRead = await readFilePrefix(filePath, buffer);
+      // Front matter that runs past the prefix (a native page's redirect history grows with each move) is read whole:
+      // its cut YAML would fail to parse or lose the fields past the cut.
+      if (filePath.endsWith('.mdx') && bytesRead === buffer.byteLength && findMdxContentStartPosition(buffer) === -1) {
+        buffer = await readFile(filePath);
+        bytesRead = buffer.byteLength;
+      }
     } catch (error) {
       console.error(`Error reading ${filePath}:`, error);
       throw error;
@@ -313,13 +327,15 @@ export class FileSystemContentReader {
       // Determine site/collection structure
       let header: ParsedHeader | null;
 
-      // Files under the optional mdxPagesRoot are kind:'page' + type:'mdx',
-      // independent of the directory tree rooted at absoluteContentRoot. The
-      // leading prefix is stripped here; locale lives as a directory segment
-      // ({locale}/{slug}.mdx for non-default locales, {slug}.mdx at the root
-      // for the default locale).
-      if (this.context.absoluteMdxPagesRoot && read.filePath.startsWith(`${this.context.absoluteMdxPagesRoot}/`)) {
-        header = this.mdxPageHeader(read, buffer);
+      // Files under a site's docs folder (sites.json `mdxPages`) are that site's
+      // external kind:'page' + type:'mdx' pages, independent of the directory
+      // tree rooted at absoluteContentRoot. The folder prefix is stripped here;
+      // locale lives as a directory segment ({locale}/{slug}.mdx for
+      // non-default locales, {slug}.mdx at the root for the default locale).
+      const folder = this.externalFolderFor(read.filePath);
+      if (folder) {
+        const layout = this.externalPageLayout(read.filePath, folder);
+        header = layout && { read, layout, metadata: parse4KBMDX(buffer, bytesRead) };
       } else if (read.parts[0] === 'fragments') {
         header = await this.fragmentHeader(read, buffer);
       } else if (read.parts[0] === 'data') {
@@ -336,6 +352,13 @@ export class FileSystemContentReader {
       // Extract or generate ID
       const id = parsedData.id || generateContentId();
       const localeVersion = this.localeVersionForHeader(header);
+      if (header.layout.kind === 'page' && filePath.endsWith('.mdx')) {
+        localeVersion.mdxPageSource = folder ? 'external' : 'native';
+        if (!folder) {
+          const history = takeDocumentHistory(localeVersion.meta);
+          if (history) localeVersion.previousPathnames = history;
+        }
+      }
       const manifest = this.manifestForHeader(header, id, localeVersion);
 
       // Check if we need to repair the file first (missing required fields)
@@ -376,26 +399,29 @@ export class FileSystemContentReader {
     }
   }
 
+  /** The content root's files first, then each docs folder's in sites.json order: the first file to claim an id wins. */
   async scanContentFiles(): Promise<string[]> {
-    const files: string[] = [];
     const contentRoot = this.context.absoluteContentRoot;
 
-    async function scan(dir: string, inDataDir = false) {
+    const folders = new Set([...this.context.externalPages.values()].map(({ root }) => root));
+    const scanRoots = new Set([contentRoot, ...folders]);
+    async function scan(files: string[], dir: string, external: boolean, inDataDir = false) {
       try {
         const entries = await readdir(dir, { withFileTypes: true });
         for (const entry of entries) {
           const fullPath = join(dir, entry.name);
           if (entry.isDirectory()) {
+            if (scanRoots.has(fullPath)) continue; // Each nested root is scanned separately.
             // Check if we're entering the data/ directory
             const isDataDir = dir === contentRoot && entry.name === 'data';
             // oxlint-disable-next-line no-await-in-loop -- finish the current subtree before the next entry, preserving depth-first discovery.
-            await scan(fullPath, inDataDir || isDataDir);
+            await scan(files, fullPath, external, inDataDir || isDataDir);
           } else if (entry.isFile()) {
             // Include .vxjson and .mdx files everywhere
             // Include .json files only in the data/ directory
-            if (entry.name.endsWith('.vxjson') || entry.name.endsWith('.mdx')) {
+            if (entry.name.endsWith('.mdx') || (!external && entry.name.endsWith('.vxjson'))) {
               files.push(fullPath);
-            } else if (inDataDir && entry.name.endsWith('.json')) {
+            } else if (!external && inDataDir && entry.name.endsWith('.json')) {
               files.push(fullPath);
             }
           }
@@ -405,46 +431,20 @@ export class FileSystemContentReader {
       }
     }
 
-    await scan(this.context.absoluteContentRoot);
-
-    // Also scan mdxPagesRoot for .mdx files when the second root is configured.
-    // Supports projects that store mdx-type pages outside the main content
-    // tree (the rendering pipeline that consumes them is the project's choice).
-    //
-    // Skip the second scan when mdxPagesRoot is the same as contentRoot OR
-    // nested inside it — the first scan already walked those files, and a
-    // second pass would push every `.mdx` onto `files` twice. The nested case
-    // is the documented Starlight pattern (`contentRoot: './src/content'`,
-    // `mdxPagesRoot: './src/content/docs'`), so the prefix check matters in
-    // practice.
-    if (
-      this.context.absoluteMdxPagesRoot &&
-      this.context.absoluteMdxPagesRoot !== this.context.absoluteContentRoot &&
-      !this.context.absoluteMdxPagesRoot.startsWith(`${this.context.absoluteContentRoot}/`)
-    ) {
-      async function scanMdxPages(dir: string) {
-        try {
-          const entries = await readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const fullPath = join(dir, entry.name);
-            if (entry.isDirectory()) {
-              // oxlint-disable-next-line no-await-in-loop -- finish the current subtree before the next entry, preserving depth-first discovery.
-              await scanMdxPages(fullPath);
-            } else if (entry.isFile() && entry.name.endsWith('.mdx')) {
-              files.push(fullPath);
-            }
-          }
-        } catch {
-          // Directory doesn't exist yet
-        }
-      }
-      await scanMdxPages(this.context.absoluteMdxPagesRoot);
-    }
-
-    return files;
+    // Roots are walked at once, but their files are joined in root order.
+    const perRoot = await Promise.all(
+      [...scanRoots].map(async (root) => {
+        const files: string[] = [];
+        await scan(files, root, root !== contentRoot);
+        return files;
+      }),
+    );
+    return perRoot.flat();
   }
 
-  getFilePath(manifest: ContentIdentity, { locale, name, pathname }: LocalePathData): string {
+  getFilePath(manifest: ContentIdentity, at: LocalePathData & { sourcePath?: string }): string {
+    if (at.sourcePath) return at.sourcePath;
+    const { locale, name, pathname } = at;
     if (manifest.kind === 'fragment') {
       const ext = manifest.type === 'mdx' ? 'mdx' : 'vxjson';
       return join(this.context.absoluteContentRoot, 'fragments', manifest.collection, `${name}.${locale}.${ext}`);
@@ -453,7 +453,7 @@ export class FileSystemContentReader {
       return join(this.context.absoluteContentRoot, 'data', manifest.collection, `${name}.${locale}.json`);
     }
     if (manifest.kind === 'page' && pathname) {
-      const path = this.pageFilePath(manifest, locale, pathname);
+      const path = this.pageFilePath(manifest, locale, pathname, at.mdxPageSource);
       if (path !== null) return path;
     }
     throw new Error(`Invalid manifest: ${JSON.stringify(manifest, null, 2)}`);
@@ -464,51 +464,20 @@ export class FileSystemContentReader {
    * Returns null if the path doesn't match expected patterns
    */
   parseFilePath(filePath: string): ContentPathLayout | null {
-    // Files under mdxPagesRoot are kind:'page' + type:'mdx' regardless of
-    // their position relative to absoluteContentRoot. Mirror the parsing
+    // Files under a site's docs folder are its external kind:'page' + type:'mdx'
+    // pages regardless of their position relative to absoluteContentRoot. Mirror the parsing
     // performed in parseFileHeaderWithRepair so both code paths agree on
     // the derived (pathname, locale) tuple.
-    if (this.context.absoluteMdxPagesRoot && filePath.startsWith(`${this.context.absoluteMdxPagesRoot}/`)) {
-      const mdxRelativePath = filePath.replace(`${this.context.absoluteMdxPagesRoot}/`, '');
-      const mdxParts = mdxRelativePath.split('/');
-      const mdxFilename = mdxParts[mdxParts.length - 1];
-      let locale: string;
-      let pathname: string;
-
-      const noLocaleMatch = mdxFilename.match(/^(.+)\.mdx$/);
-      if (!noLocaleMatch) return null;
-      mdxParts[mdxParts.length - 1] = noLocaleMatch[1];
-
-      // Membership-based locale detection — mirrors parseFileHeaderWithRepair
-      // so both paths classify the same file identically.
-      if (mdxParts.length > 1 && this.context.availableLocales.has(mdxParts[0])) {
-        locale = mdxParts[0];
-        const slugParts = mdxParts.slice(1);
-        pathname =
-          slugParts[slugParts.length - 1] === 'index'
-            ? `/${slugParts.slice(0, -1).join('/')}`
-            : `/${slugParts.join('/')}`;
-      } else {
-        locale = this.context.mdxPagesDefaultLocale;
-        pathname =
-          mdxParts[mdxParts.length - 1] === 'index' ? `/${mdxParts.slice(0, -1).join('/')}` : `/${mdxParts.join('/')}`;
-      }
-
-      return {
-        kind: 'page',
-        site: this.context.mdxPagesSite,
-        collection: this.context.mdxPagesCollection,
-        pathname,
-        locale,
-      };
-    }
+    const folder = this.externalFolderFor(filePath);
+    if (folder) return this.externalPageLayout(filePath, folder);
 
     // Everything under the primary content root shares ONE grammar with the
     // header parser and every other reader (content-path.ts) — including the
     // `index` -> parent-pathname rule this method used to skip. Missing it made
     // reindex look up `/index`, never find the entry the indexer had filed under
     // `/`, and leave a deleted index page in the index forever.
-    return parseContentPathLayout(filePath.replace(`${this.context.absoluteContentRoot}/`, ''));
+    const prefix = `${this.context.absoluteContentRoot}/`;
+    return filePath.startsWith(prefix) ? parseContentPathLayout(filePath.slice(prefix.length)) : null;
   }
 
   /**
@@ -575,7 +544,12 @@ export class FileSystemContentReader {
     content: string,
   ): (LocaleFileData & { text: string; bytes: Uint8Array }) | null {
     if (filePath.endsWith('.mdx')) {
-      return this.mdxLocaleData(locale, buffer, content);
+      const data = this.mdxLocaleData(locale, buffer, content);
+      if (!this.externalFolderFor(filePath) && this.parseFilePath(filePath)?.kind === 'page') {
+        const history = takeDocumentHistory(data.meta);
+        if (history) data.previousPathnames = history;
+      }
+      return data;
     }
 
     // Parse JSON data first to determine type
@@ -679,23 +653,45 @@ export class FileSystemContentReader {
     return { ...result, text: content, bytes: buffer };
   }
 
-  private pageFilePath(manifest: ContentIdentity, locale: string, pathname: string): string | null {
+  /**
+   * Do not let a page's create or rename cross into another configured root or a reserved locale folder. Visual pages
+   * are checked too: one written into a docs folder nested in the content root would not be read back.
+   */
+  pagePathnameRefusal(
+    page: Pick<ContentIdentity, 'site' | 'collection' | 'type'>,
+    source: LocalePathData['mdxPageSource'],
+    pathname: string,
+    locale: string,
+  ): PathnameRefusal | null {
+    const path = this.pageFilePath(page, locale, pathname, source);
+    const owner = path ? this.externalFolderFor(path) : undefined;
+    if (owner?.site !== (source === 'external' ? page.site : undefined)) {
+      return {
+        valid: false,
+        reason: 'invalid_pathname',
+        error: `Pathname ${pathname} would move the page into another content root.`,
+      };
+    }
+    return owner ? checkMdxPagesPathname(pathname, locale, owner) : null;
+  }
+
+  private pageFilePath(
+    manifest: Pick<ContentIdentity, 'site' | 'collection' | 'type'>,
+    locale: string,
+    pathname: string,
+    source: LocalePathData['mdxPageSource'],
+  ): string | null {
     // For pages, derive path from pathname
     const basePath = pathname.replace(/^\//, '').replace(/\/$/, '') || 'index';
 
-    // mdx-type pages live under absoluteMdxPagesRoot when configured.
-    // The locale appears as a directory segment for non-default locales;
-    // the default locale's files live at the root with no locale prefix.
-    if (manifest.type === 'mdx' && this.context.absoluteMdxPagesRoot) {
-      return locale === this.context.mdxPagesDefaultLocale
-        ? join(this.context.absoluteMdxPagesRoot, `${basePath}.mdx`)
-        : join(this.context.absoluteMdxPagesRoot, locale, `${basePath}.mdx`);
+    if (source === 'external') {
+      const folder = manifest.site && this.context.externalPages.get(manifest.site);
+      if (!folder) throw new Error(`Site ${manifest.site} has no external MDX pages folder.`);
+      return locale === folder.defaultLocale
+        ? join(folder.root, `${basePath}.mdx`)
+        : join(folder.root, locale, `${basePath}.mdx`);
     }
 
-    // Pages live under contentRoot/{site}/{collection}. When type:'mdx'
-    // and no `mdxPages` path is configured for the site, the .mdx files
-    // sit here alongside the .vxjson Puck pages — the layout chosen
-    // when sites.json doesn't declare a separate `mdxPages` path.
     if (manifest.site) {
       const ext = manifest.type === 'mdx' ? 'mdx' : 'vxjson';
       return join(this.context.absoluteContentRoot, manifest.site, manifest.collection, `${basePath}.${locale}.${ext}`);
@@ -822,14 +818,24 @@ export class FileSystemContentReader {
     return null;
   }
 
-  private mdxPageHeader(read: HeaderRead, buffer: Uint8Array): ParsedHeader | null {
-    let locale = 'en';
-    let pathname: string | undefined;
-    let parsedData: ParsedMetadata = {};
-    const kind = 'page';
-    const site = this.context.mdxPagesSite;
-    const collection = this.context.mdxPagesCollection;
-    const mdxRelativePath = read.filePath.replace(`${this.context.absoluteMdxPagesRoot}/`, '');
+  private externalFolderFor(filePath: string): ExternalPageFolder | undefined {
+    let match: ExternalPageFolder | undefined;
+    const primary = this.context.absoluteContentRoot;
+    for (const folder of this.context.externalPages.values()) {
+      if (
+        filePath.startsWith(`${folder.root}/`) &&
+        !(primary.startsWith(`${folder.root}/`) && filePath.startsWith(`${primary}/`)) &&
+        (!match || folder.root.length > match.root.length)
+      )
+        match = folder;
+    }
+    return match;
+  }
+
+  private externalPageLayout(filePath: string, folder: ExternalPageFolder): ContentPathLayout | null {
+    let locale: string;
+    let pathname: string;
+    const mdxRelativePath = filePath.slice(folder.root.length + 1);
     const mdxParts = mdxRelativePath.split('/');
     const mdxFilename = mdxParts[mdxParts.length - 1];
 
@@ -840,7 +846,7 @@ export class FileSystemContentReader {
     // A leading folder counts as a locale only when it's a configured
     // locale. A two-letter folder like `qa/` or `id/` is therefore
     // left in the slug, not silently classified as a language.
-    if (mdxParts.length > 1 && this.context.availableLocales.has(mdxParts[0])) {
+    if (mdxParts.length > 1 && folder.locales.has(mdxParts[0])) {
       locale = mdxParts[0];
       const slugParts = mdxParts.slice(1);
       pathname =
@@ -848,13 +854,12 @@ export class FileSystemContentReader {
           ? `/${slugParts.slice(0, -1).join('/')}`
           : `/${slugParts.join('/')}`;
     } else {
-      locale = this.context.mdxPagesDefaultLocale;
+      locale = folder.defaultLocale;
       pathname =
         mdxParts[mdxParts.length - 1] === 'index' ? `/${mdxParts.slice(0, -1).join('/')}` : `/${mdxParts.join('/')}`;
     }
 
-    parsedData = parse4KBMDX(buffer, read.bytesRead);
-    return { read, layout: { kind, site, collection, locale, pathname }, metadata: parsedData };
+    return { kind: 'page', site: folder.site, collection: 'pages', locale, pathname };
   }
 
   private async placeDirectFragment(read: HeaderRead, buffer: Uint8Array): Promise<string> {
@@ -1029,13 +1034,7 @@ export class FileSystemContentReader {
     const site = read.parts[0];
     const collection = read.parts[1];
 
-    // Build pathname from file path. Accepts both .vxjson (Puck pages) and
-    // .mdx (mdx-type pages) so consumers without a separate `mdxPages`
-    // path can colocate .mdx docs alongside Puck pages under
-    // `{contentRoot}/{site}/{collection}/...`. When `mdxPages` IS set
-    // on a site in sites.json, .mdx files are served from that
-    // separate path (handled in the `absoluteMdxPagesRoot` branch
-    // above) and won't reach this branch.
+    // Native MDX and Puck pages share the same locale-suffixed pathname layout.
     const pathParts = read.parts.slice(2); // Remove site/collection
     const filename = pathParts[pathParts.length - 1];
     // One grammar with the header parser and every other reader (content-path.ts).

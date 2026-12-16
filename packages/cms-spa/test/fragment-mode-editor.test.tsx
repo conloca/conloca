@@ -40,7 +40,7 @@ import { createRef, type ReactNode, useEffect, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as Y from 'yjs';
 import { CMSMDXEditor } from '../src/components/editor/CMSMDXEditor.js';
-import { checkFragmentSave } from '../src/components/editor/fragment-save-check.js';
+import { checkDocumentSave, checkFragmentSave } from '../src/components/editor/fragment-save-check.js';
 import { insertTargetOf, placeForInsert } from '../src/components/editor/insert-menu/insert-placement.js';
 import { JsxPropsPanel } from '../src/components/editor/JsxPropsPanel.js';
 import { offeredMdxComponents } from '../src/components/editor/offered-mdx-components.js';
@@ -285,6 +285,40 @@ async function openInsertMenu(): Promise<string[]> {
   const items = await screen.findAllByRole('menuitem');
   return items.map((item) => item.textContent ?? '');
 }
+
+describe('document page editor', () => {
+  test('inserts registered site components and snippets built from them, without imports or documentation-only snippets', async () => {
+    setMdxComponents([
+      ...descriptors,
+      { name: 'DocsSteps', kind: 'snippet', insert: { label: 'Docs steps' }, content: '<Steps />' },
+      {
+        name: 'ImportedNote',
+        kind: 'snippet',
+        insert: { label: 'Imported note' },
+        content: "import Note from './Note.astro'\n\n<Note />",
+      },
+      { name: 'SiteNote', kind: 'snippet', insert: { label: 'Site note' }, content: '<Callout>Remember</Callout>' },
+    ]);
+    const ref = createRef<MDXEditorMethods>();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor nativeDocument ref={ref} value="Hello" onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    const items = await openInsertMenu();
+    expect(items).toContain('Badge');
+    expect(items).not.toContain('Steps');
+    expect(items).not.toContain('Docs steps');
+    expect(items).not.toContain('Imported note');
+    expect(items).toContain('Site note');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Callout' }));
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('<Callout'));
+    expect(ref.current?.getMarkdown()).not.toMatch(/^\s*import\s/m);
+    expect(checkDocumentSave(ref.current?.getMarkdown() ?? '')).toBeUndefined();
+    expect(checkDocumentSave('<Steps />')?.message).toContain('Steps');
+    expect(checkDocumentSave("import Steps from './Steps.astro'")).toBeDefined();
+  });
+});
 
 describe('fragment mode', () => {
   test('pastes Word web headings with inline formatting without promoting ordinary paragraphs or list items', async () => {

@@ -74,9 +74,8 @@ async function servedPages(
   const pages: { pathname: string; lastEdit: Date | undefined }[] = [];
   for (const collection of collections) {
     for (const manifest of api.listAllContent({ collection, kind: 'page', site })) {
-      // Another renderer owns MDX pages; the CMS page route skips them.
-      if (manifest.type === 'mdx') continue;
       const version = manifest.locales[locale];
+      if (manifest.type === 'mdx' && version?.mdxPageSource !== 'native') continue;
       if (version?.pathname !== undefined && isContentPublished(version)) {
         pages.push({ pathname: version.pathname, lastEdit: pageTimestampsOf(version).modified });
       }

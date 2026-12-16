@@ -3,6 +3,28 @@ import { parseLocaleFilename } from './content-path.js';
 import { readDate } from './read-date.js';
 import type { ContentMeta, ContentMetaPatch } from './types.js';
 
+const documentFileFields = [
+  'id',
+  'created',
+  'modified',
+  'publishAt',
+  'unpublishAt',
+  'previousPathnames',
+  'mdxPageSource',
+];
+
+/** A document page's flat frontmatter cannot accept author metadata that replaces its identity, schedule or ownership. */
+export function nativeMetaRefusal(meta: ContentMetaPatch | undefined) {
+  const reserved = meta && documentFileFields.find((key) => Object.hasOwn(meta, key));
+  return reserved
+    ? {
+        success: false as const,
+        reason: 'invalid_document' as const,
+        error: new Error(`The document metadata field ${reserved} is reserved.`),
+      }
+    : undefined;
+}
+
 export function* localesOf<T>(manifest: { locales: Record<string, T | undefined> }): Generator<T> {
   for (const value of Object.values(manifest.locales)) {
     if (value) yield value;

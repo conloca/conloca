@@ -1,5 +1,6 @@
 import {
   ContentAPIClient,
+  type ContentManifest,
   getContentAPIClient,
   type LocalizedEntry,
   setContentAPIClient,
@@ -32,6 +33,7 @@ import { CMSLayout } from '../CMSLayout.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
+import { PageBodyVersions } from './use-page-body.js';
 import { contrast } from './wcag-contrast.js';
 
 /** The MDX page editor as its route mounts it, saving through the content API: its header and formatting toolbar. */
@@ -51,6 +53,16 @@ const PAGE: LocalizedEntry = {
     meta: { title: 'Writing guidelines' },
     content: { mdx: '# Writing guidelines\n\nKeep sentences short.' },
   },
+};
+
+/** The page's versions, as the Pages list hands them to the page's route before its body is read. */
+const PAGE_VERSIONS: ContentManifest = {
+  id: PAGE.id,
+  type: PAGE.type,
+  kind: PAGE.kind,
+  site: PAGE.site,
+  collection: PAGE.collection,
+  locales: { en: PAGE.localized },
 };
 
 /** The page the API serves; a story swaps in one with a component block. */
@@ -91,11 +103,26 @@ class PageContentAPI extends ContentAPIClient {
   }
 }
 
-function MdxPageRoute({ framed = false, locale }: { framed?: boolean; locale?: string }) {
+function MdxPageRoute({
+  framed = false,
+  locale,
+  readHint,
+}: {
+  framed?: boolean;
+  locale?: string;
+  readHint?: ContentManifest;
+}) {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   const [router] = useState(() => {
     const routes = [
-      { path: '/pages/:id', element: <MdxPageEditor initialLocale={locale} existingLocales={['en', 'de']} /> },
+      {
+        path: '/pages/:id',
+        element: (
+          <PageBodyVersions.Provider value={{ readHint }}>
+            <MdxPageEditor initialLocale={locale} existingLocales={['en', 'de']} />
+          </PageBodyVersions.Provider>
+        ),
+      },
       { path: '/pages', element: <div /> },
     ];
     return createMemoryRouter(framed ? [{ element: <CMSLayout />, children: routes }] : routes, {
@@ -822,10 +849,11 @@ export const EmbeddedMdxWithoutAddressSaysWhy: Story = {
 };
 
 /**
- * A live page's body comes from the shared doc, which can open before the page's stored data is read: until then the
- * toolbar keeps its places, rather than name the page by its id or say it has no address.
+ * A live page's body comes from the shared doc, which can open before the page's stored data is read once its versions
+ * are known: until then the toolbar keeps its places, rather than name the page by its id or say it has no address.
  */
 export const EmbeddedLiveMdxWaitsForThePageRead: Story = {
+  render: () => <MdxPageRoute readHint={PAGE_VERSIONS} />,
   beforeEach: () => {
     const cleanup = installPage('light', true, true)();
     pageRead = Promise.withResolvers<void>();

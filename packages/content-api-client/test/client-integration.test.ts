@@ -18,6 +18,7 @@ describe('ContentAPIClient Integration Tests with InMemoryContentAPI', () => {
         corporate: {
           locales: ['en', 'fr'],
           defaultLocale: 'en',
+          mdxPages: './docs',
         },
       },
       globalLocales: ['en', 'nl', 'de', 'fr', 'es'],
@@ -104,6 +105,25 @@ describe('ContentAPIClient Integration Tests with InMemoryContentAPI', () => {
       expect(enContent!.localized.locale).toBe('en');
       expect(enContent!.localized.meta.title).toBe('About Us');
       expect(enContent!.localized.content.puckData.root.props.title).toBe('About Us');
+    });
+
+    it('keeps a document page native on a site that also serves external documentation', async () => {
+      const sources = ['native', 'external'] as const;
+      const stored = await Promise.all(
+        sources.map(async (source) => {
+          const result = await client.createContent({
+            kind: 'page',
+            type: 'mdx',
+            site: 'corporate',
+            collection: 'pages',
+            mdxPageSource: source,
+            locales: { en: { pathname: `/${source}`, meta: { title: source }, content: { mdx: '# Guide' } } },
+          });
+          if (!result.id) throw new Error(`Could not create ${source} document`);
+          return (await client.getLocalized(result.id, 'en'))?.localized.mdxPageSource;
+        }),
+      );
+      expect(stored).toEqual(['native', 'external']);
     });
 
     it('should create and retrieve fragment content', async () => {

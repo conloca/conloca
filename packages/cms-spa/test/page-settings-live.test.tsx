@@ -13,6 +13,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { MdxPageEditor } from '../src/components/editor/MdxPageEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { PAGE_SETTINGS_READ_WAIT_MS } from '../src/components/editor/use-live-page-settings.js';
+import { PageBodyVersions } from '../src/components/editor/use-page-body.js';
 import { Toaster, toast } from '../src/components/toast.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { definePageSchema } from '../src/page-schema-define.js';
@@ -38,11 +39,15 @@ afterEach(() => {
   toast.dismiss();
 });
 
-/** Opens a new page of `type` with `meta` (titled `Old`) in its editor, live through a doc channel when `live`. */
+/**
+ * Opens a new page of `type` with `meta` (titled `Old`) in its editor, live through a doc channel when `live`. With
+ * `withVersions` the MDX editor gets the page's versions first, as its route hands them over.
+ */
 async function openPage(
   live: boolean,
   type: 'puck' | 'mdx' = 'puck',
   meta: ContentMeta = { title: 'Old' },
+  withVersions = false,
 ): Promise<string> {
   // An MDX page's doc holds its body alone: its front matter is the page's settings.
   const content = type === 'puck' ? { puckData: PUCK_DATA } : { mdx: 'Hello\n' };
@@ -59,7 +64,15 @@ async function openPage(
     fake = createFakeDocChannel(content);
     configureUI({ docChannel: fake.channel });
   }
-  const editor = type === 'puck' ? <PageEditorWrapper puckConfig={{ components: {} }} /> : <MdxPageEditor />;
+  const confirmed = withVersions ? ((await testApi.getContent(id)) ?? undefined) : undefined;
+  const editor =
+    type === 'puck' ? (
+      <PageEditorWrapper puckConfig={{ components: {} }} />
+    ) : (
+      <PageBodyVersions.Provider value={{ confirmed }}>
+        <MdxPageEditor />
+      </PageBodyVersions.Provider>
+    );
   const router = createMemoryRouter([{ path: '/pages/:id', element: editor }], { initialEntries: [`/pages/${id}`] });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
@@ -469,7 +482,8 @@ it('live MDX Page settings says it could not load them when neither the page nor
     new APIClientError('offline', ErrorCodes.FETCH_ERROR, { kind: 'network' }),
   );
   onTestFinished(() => spy.mockRestore());
-  await openPage(true, 'mdx');
+  // The page's versions are known, as on its route: without them the editor cannot tell what kind of MDX page it is.
+  await openPage(true, 'mdx', undefined, true);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
 

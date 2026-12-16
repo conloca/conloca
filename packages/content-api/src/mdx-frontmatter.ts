@@ -1,5 +1,15 @@
 import yaml, { Document, isScalar } from 'yaml';
-import type { JsonValue } from './types.js';
+import type { ContentMeta, JsonValue } from './types.js';
+
+/** Separate a native page's stored redirects from the freshly parsed author metadata. */
+export function takeDocumentHistory(meta: ContentMeta): Record<string, string> | undefined {
+  const history = meta.previousPathnames;
+  delete meta.previousPathnames;
+  delete meta.mdxPageSource;
+  if (!history || typeof history !== 'object' || Array.isArray(history)) return undefined;
+  const entries = Object.entries(history).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
 
 /** A frontmatter value as callers hold it: JSON, or a `Date` a YAML reader parsed from a timestamp. */
 export type FrontmatterValue = JsonValue | Date;
