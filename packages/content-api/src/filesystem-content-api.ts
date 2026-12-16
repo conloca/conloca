@@ -329,6 +329,20 @@ export class FileSystemContentAPI implements ContentAPI {
   private lockDir = defaultLockDir();
   private lockStaleMs = 10_000;
   private writeHooks: WriteTestHooks = {};
+  private mutationQueue: Promise<void> = Promise.resolve();
+
+  /**
+   * Serializes mutations on this instance so index validation, file I/O, and index updates
+   * cannot interleave across concurrent calls (e.g. racing pathname claims or last-locale deletes).
+   */
+  private withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationQueue.then(fn, fn);
+    this.mutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
   private testBeforeRepair?: () => Promise<void>;
   private log: VersionLog = versionLog();
   private clobbers: ClobberStore;
@@ -965,6 +979,10 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async createContent(data: CreateContentInput): Promise<CreateResult> {
+    return this.withMutationLock(() => this.createContentSerialized(data));
+  }
+
+  private async createContentSerialized(data: CreateContentInput): Promise<CreateResult> {
     // Use shared validation
     const validation = validateCreateContent(data, this.sites, this.fragments, this.data);
     if (!validation.valid) {
@@ -1174,6 +1192,10 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async addLocale(input: AddLocaleInput): Promise<AddLocaleResult> {
+    return this.withMutationLock(() => this.addLocaleSerialized(input));
+  }
+
+  private async addLocaleSerialized(input: AddLocaleInput): Promise<AddLocaleResult> {
     const { id, locale, content } = input;
     const manifest = this.contentIndex.getManifest(id);
     if (!manifest) return { success: false, reason: 'not_found' };
@@ -1200,6 +1222,10 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async updateLocalized(input: UpdateLocaleInput): Promise<UpdateResult> {
+    return this.withMutationLock(() => this.updateLocalizedSerialized(input));
+  }
+
+  private async updateLocalizedSerialized(input: UpdateLocaleInput): Promise<UpdateResult> {
     const { id, locale, data } = input;
 
     // Get the manifest
@@ -1730,6 +1756,10 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async deleteContent(id: string, etag: string): Promise<DeleteResult> {
+    return this.withMutationLock(() => this.deleteContentSerialized(id, etag));
+  }
+
+  private async deleteContentSerialized(id: string, etag: string): Promise<DeleteResult> {
     const manifest = this.contentIndex.getManifest(id);
     const paths = manifest ? Array.from(localesOf(manifest), (lv) => this.fileReader.getFilePath(manifest, lv)) : [];
     try {
@@ -1847,6 +1877,10 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async deleteLocalized(input: DeleteLocaleInput): Promise<DeleteResult> {
+    return this.withMutationLock(() => this.deleteLocalizedSerialized(input));
+  }
+
+  private async deleteLocalizedSerialized(input: DeleteLocaleInput): Promise<DeleteResult> {
     const manifest = this.contentIndex.getManifest(input.id);
     const localeVersion = manifest?.locales[input.locale];
     const paths = manifest && localeVersion ? [this.fileReader.getFilePath(manifest, localeVersion)] : [];
