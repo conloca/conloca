@@ -246,6 +246,25 @@ describe('blocks moved across lists', () => {
     expect(r).toEqual({ kind: 'merged', value: page([block('A')], { 'A:z1': [block('B', { title: 'b2' })] }) });
   });
 
+  it('never duplicates a block id when concurrent moves invert parent-child nesting', () => {
+    const base = page([block('A', { title: 'a0', items: [] }), block('B', { title: 'b0', items: [] })], {
+      'z:slot': [],
+    });
+    const ours = page([block('A', { title: 'a1', items: [block('B', { title: 'b0', items: [] })] })], { 'z:slot': [] });
+    const theirs = page([], {
+      'z:slot': [block('B', { title: 'b0', items: [block('A', { title: 'a0', items: [] })] })],
+    });
+    const r = merge(base, ours, theirs);
+    const ids = allIds(r.value);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.sort()).toEqual(['A', 'B']);
+
+    const rev = merge(base, theirs, ours);
+    const revIds = allIds(rev.value);
+    expect(new Set(revIds).size).toBe(revIds.length);
+    expect(revIds.sort()).toEqual(['A', 'B']);
+  });
+
   it('refuses a pick that would put a block id in a second place', () => {
     const doc = page([block('A'), block('B')], { 'A:z1': [] });
     const anchor = 'zones.A:z1[id=B]';
