@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { MemoryRouter } from 'react-router-dom';
 import { expect, within } from 'storybook/test';
 import '../../main.css';
+import { configureUI, getUIConfig } from '../../ui-config.js';
 import { EditorBodySkeleton } from './EditorBodySkeleton.js';
 
 /**
@@ -32,10 +34,50 @@ export const AnnouncedOnce: Story = {
   },
 };
 
+/** Adjacent controls should not read as one solid bar while the editor opens. */
+async function expectSeparateControls(row: HTMLElement) {
+  const boxes = [...row.querySelectorAll('[data-slot="skeleton"]')]
+    .map((shape) => shape.getBoundingClientRect())
+    .filter((box) => box.width > 0);
+  await expect(boxes.length).toBeGreaterThan(1);
+  const touching = boxes.filter((box, index) => {
+    const next = boxes[index + 1];
+    return next && next.top < box.bottom && next.left <= box.right;
+  });
+  await expect(touching).toEqual([]);
+}
+
+export const PuckHeader: Story = {
+  args: { header: 'puck' },
+  decorators: [
+    (Story) => (
+      <MemoryRouter>
+        <Story />
+      </MemoryRouter>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    await expectSeparateControls(within(canvasElement).getByTestId('editor-skeleton-header'));
+  },
+};
+
+export const EmbeddedFormattingTools: Story = {
+  args: { header: 'mdx' },
+  beforeEach: () => {
+    const previous = getUIConfig();
+    configureUI({ ...previous, embeddedChrome: true });
+    return () => configureUI(previous);
+  },
+  play: async ({ canvasElement }) => {
+    await expectSeparateControls(within(canvasElement).getByTestId('editor-skeleton-tools'));
+  },
+};
+
 /** Embedded Puck pages have their header in the shell's toolbar, so the skeleton has no header row either. */
 export const NoHeaderRow: Story = {
   args: { header: 'none' },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).queryByTestId('editor-skeleton-header')).toBeNull();
+    await expectSeparateControls(within(canvasElement).getByTestId('editor-skeleton-canvas-controls'));
   },
 };

@@ -1,17 +1,5 @@
 import { useSitesConfig } from '@conloca/content-api-client';
-import {
-  ArrowLeftIcon,
-  Button,
-  DotsHorizontalIcon,
-  EyeIcon,
-  IconButton,
-  Plus01Icon,
-  Settings01Icon,
-  Skeleton,
-  SkeletonGroup,
-  Sun01Icon,
-  X01Icon,
-} from '@conloca/ui';
+import { Button, DotsHorizontalIcon, EyeIcon, IconButton, Plus01Icon, Skeleton, SkeletonGroup } from '@conloca/ui';
 import cn from 'clsx';
 import { createContext, type ReactNode, useContext, useLayoutEffect, useReducer, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -62,25 +50,27 @@ export function readPageOpenHint(state: unknown): PageOpenHint | null {
   const site = 'site' in page && typeof page.site === 'string' ? page.site : undefined;
   return { type: page.type, pathname, site };
 }
-/** A control at its real size, drawn as a skeleton shape. */
-function Ghost({ children }: { children: ReactNode }) {
+
+function block(className: string) {
+  return <Skeleton shape="block" className={className} />;
+}
+
+const pane = block('h-full');
+// The back, settings, canvas theme and exit buttons are fixed 34px squares at every text size.
+const icon = block('size-[34px] shrink-0');
+
+/** Measure the real content under the shape. Keep inline text in its line box, including its baseline. */
+function ghost(children: ReactNode, inline = false) {
   return (
-    <span className="relative inline-flex align-middle">
-      <span className="invisible inline-flex">{children}</span>
-      <Skeleton shape="block" className="absolute inset-0 h-auto" />
+    <span className={inline ? 'relative' : 'relative inline-flex align-middle'}>
+      <span className={inline ? 'invisible' : 'invisible inline-flex'}>{children}</span>
+      {block('absolute inset-0 h-auto')}
     </span>
   );
 }
 
-/** A line of text at its real size, drawn as a skeleton shape; inline, so its line is as tall as the loaded one. */
-function TextGhost({ children }: { children: ReactNode }) {
-  return (
-    <span className="relative">
-      <span className="invisible">{children}</span>
-      <Skeleton shape="block" className="absolute inset-0 h-auto" />
-    </span>
-  );
-}
+const save = ghost(<Button variant="secondary">Save</Button>);
+const draft = ghost(<IconButton icon={DotsHorizontalIcon} label="Page draft" size="sm" />);
 
 /**
  * The MDX editor's header with the controls it will show, known before the page loads: live or saved mode, the site's
@@ -98,45 +88,20 @@ function MdxHeaderSkeleton({ pathname, existingLocales = [] }: MdxHeaderHint) {
   return (
     <div aria-hidden="true" inert data-testid="editor-skeleton-header" className="shrink-0">
       <EditorHeader
-        back={
-          <Ghost>
-            <IconButton icon={ArrowLeftIcon} label="Back to pages" onClick={noop} />
-          </Ghost>
-        }
-        title={<Ghost>{`Edit: ${pathname || id || 'page'}`}</Ghost>}
+        back={icon}
+        title={ghost(`Edit: ${pathname || id || 'page'}`)}
         saveStatus={showSave && <SaveStatusSlot saveState="idle" />}
         actions={
           <>
-            {locales.length > 1 && (
-              <Ghost>
-                <LocaleSelector currentLocale={locale} availableLocales={locales} onChange={noop} />
-              </Ghost>
-            )}
-            <Ghost>
-              <DocsPreviewButton />
-            </Ghost>
+            {locales.length > 1 &&
+              ghost(<LocaleSelector currentLocale={locale} availableLocales={locales} onChange={noop} />)}
+            {ghost(<DocsPreviewButton />)}
             {/* shortcut: a page opened without a hint is taken to have a pathname, as nearly every page does. */}
-            <Ghost>
-              <PublishedPageLink href="#" />
-            </Ghost>
-            <Ghost>
-              <IconButton icon={Settings01Icon} label="Page settings" onClick={noop} />
-            </Ghost>
-            {draftToolsPage(id, locale) && (
-              <Ghost>
-                <IconButton icon={DotsHorizontalIcon} label="Page draft" size="sm" />
-              </Ghost>
-            )}
-            {!live && (
-              <Ghost>
-                <Button variant="secondary">Cancel</Button>
-              </Ghost>
-            )}
-            {showSave && (
-              <Ghost>
-                <Button variant="secondary">Save</Button>
-              </Ghost>
-            )}
+            {ghost(<PublishedPageLink href="#" />)}
+            {icon}
+            {draftToolsPage(id, locale) && draft}
+            {!live && ghost(<Button variant="secondary">Cancel</Button>)}
+            {showSave && save}
           </>
         }
       />
@@ -155,38 +120,16 @@ function FragmentHeaderSkeleton() {
   return (
     <div aria-hidden="true" inert data-testid="editor-skeleton-header" className="shrink-0">
       <EditorHeader
-        back={
-          <Ghost>
-            <IconButton icon={ArrowLeftIcon} label="Back to fragments" onClick={noop} />
-          </Ghost>
-        }
-        title={<TextGhost>Edit: fragment</TextGhost>}
-        status={
-          live ? undefined : (
-            <p className="truncate text-xs">
-              <TextGhost>No unsaved changes.</TextGhost>
-            </p>
-          )
-        }
+        back={icon}
+        title={ghost('Edit: fragment', true)}
+        status={live ? undefined : <p className="truncate text-xs">{ghost('No unsaved changes.', true)}</p>}
         saveStatus={showSave && <SaveStatusSlot saveState="idle" />}
         actions={
           <>
-            <Ghost>
-              <IconButton icon={EyeIcon} label="Show live preview" onClick={noop} />
-            </Ghost>
+            {ghost(<IconButton icon={EyeIcon} label="Show live preview" />)}
             {/* The page draft menu shows only while the fragment is edited live; whether it shows needs no locale. */}
-            {live && draftToolsPage(id, '') && (
-              <span className={cn('inline-flex', HEADER_WIDE_ONLY)}>
-                <Ghost>
-                  <IconButton icon={DotsHorizontalIcon} label="Page draft" size="sm" />
-                </Ghost>
-              </span>
-            )}
-            {showSave && (
-              <Ghost>
-                <Button variant="secondary">Save</Button>
-              </Ghost>
-            )}
+            {live && draftToolsPage(id, '') && <span className={cn('inline-flex', HEADER_WIDE_ONLY)}>{draft}</span>}
+            {showSave && save}
           </>
         }
       />
@@ -221,12 +164,12 @@ function PuckBodySkeleton({ header, page }: { header: 'puck' | 'none'; page?: Md
         </div>
       </div>
       <div data-testid="editor-skeleton-palette" className={PUCK_SKELETON_PANE_CLASS.palette}>
-        <Skeleton shape="block" className="h-full" />
+        {pane}
       </div>
       <div data-testid="editor-skeleton-editor" className={PUCK_SKELETON_PANE_CLASS.editor}>
         <PuckCanvasControlsSkeleton undo={header === 'none'} />
         <div data-testid="editor-skeleton-frame" className={PUCK_SKELETON_PANE_CLASS.editorFrame}>
-          <Skeleton shape="block" className="h-full" />
+          {pane}
         </div>
       </div>
       <div
@@ -235,16 +178,14 @@ function PuckBodySkeleton({ header, page }: { header: 'puck' | 'none'; page?: Md
           [PUCK_SKELETON_PANE_CLASS.propertiesShown]: header === 'puck',
         })}
       >
-        <Skeleton shape="block" className="h-full" />
+        {pane}
       </div>
     </div>
   );
 }
 
 /** A divider between Puck's canvas controls: its 1px line, 8px clear of the bar's top and bottom. */
-function PuckCanvasControlsDivider() {
-  return <div className="my-[8px] border-e border-line" />;
-}
+const divider = <div className="my-[8px] border-e border-line" />;
 
 /**
  * The bar Puck draws above the canvas frame, at every width: with `undo` (embedded, `PuckUndoRedo`) Undo and Redo and a
@@ -254,34 +195,29 @@ function PuckCanvasControlsDivider() {
  */
 // shortcut: copies Puck 0.23's ViewportControls CSS in px; re-measure on any Puck upgrade or viewport change (the Puck loading stories compare every control).
 function PuckCanvasControlsSkeleton({ undo }: { undo: boolean }) {
-  const button = <Skeleton shape="block" className="size-[40px] shrink-0" />;
+  // Leave 2px clear on each side inside Puck's fixed control widths so the row never grows.
+  const button = block('mx-[2px] h-[40px] w-[36px] shrink-0');
+  const history = undo && block('mx-[2px] h-[34px] w-[30px] shrink-0 self-center');
   return (
-    <div data-testid="editor-skeleton-canvas-controls" className="shrink-0 pb-[8px]">
-      <div className="flex">
-        {/* Embedded, the row scrolls when wider than the canvas, from its first control (main.css). */}
-        <div className={cn('mx-auto flex overflow-hidden', undo ? 'justify-center-safe' : 'justify-center')}>
-          {undo && (
-            <>
-              {/* The kit's 34px icon buttons, centred on the 40px bar. */}
-              <Skeleton shape="block" className="size-[34px] shrink-0 self-center" />
-              <Skeleton shape="block" className="size-[34px] shrink-0 self-center" />
-              <PuckCanvasControlsDivider />
-            </>
-          )}
-          {button}
-          {button}
-          {button}
-          <PuckCanvasControlsDivider />
-          {button}
-          {button}
-          <div className="min-[638px]:flex min-[638px]:justify-center">
-            <PuckCanvasControlsDivider />
-            {/* The zoom menu: 96px wide, its text Puck's 12px at the user's text size. */}
-            <span className="relative inline-block w-[96px] text-[calc(1rem*12/16)]">
-              <span className="invisible">100%</span>
-              <Skeleton shape="block" className="absolute inset-0 h-auto" />
-            </span>
-          </div>
+    <div data-testid="editor-skeleton-canvas-controls" className="flex shrink-0 pb-[8px]">
+      {/* Embedded, the row scrolls when wider than the canvas, from its first control (main.css). */}
+      <div className={cn('mx-auto flex overflow-hidden', undo ? 'justify-center-safe' : 'justify-center')}>
+        {history}
+        {history}
+        {undo && divider}
+        {button}
+        {button}
+        {button}
+        {divider}
+        {button}
+        {button}
+        <div className="min-[638px]:flex min-[638px]:justify-center">
+          {divider}
+          {/* The zoom menu: 96px wide, its text Puck's 12px at the user's text size. */}
+          <span className="relative inline-block w-[96px] text-[0.75rem]">
+            <span className="invisible">100%</span>
+            {block('absolute inset-0 mx-[2px] h-auto w-auto')}
+          </span>
         </div>
       </div>
     </div>
@@ -300,8 +236,8 @@ function PuckNavItemSkeleton({ label, className }: { label: string; className?: 
         className,
       )}
     >
-      <Skeleton shape="block" className="size-[2em]" />
-      <TextGhost>{label}</TextGhost>
+      {block('size-[2em]')}
+      {ghost(label, true)}
     </div>
   );
 }
@@ -318,6 +254,7 @@ function PuckHeaderSkeleton({ existingLocales = [] }: MdxHeaderHint) {
   const live = useDocChannel() !== null;
   const showSave = !live && getUIConfig().hideEditorSave !== true;
   const locale = searchParams.get('locale') ?? 'en';
+  const history = block('mx-[2px] h-[29px] w-[25px]');
   return (
     <div
       aria-hidden="true"
@@ -329,51 +266,34 @@ function PuckHeaderSkeleton({ existingLocales = [] }: MdxHeaderHint) {
       <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-[16px] p-[16px] min-[638px]:border-l min-[638px]:border-line">
         {/* The sidebar toggles: hidden on a phone, and floated below the header from 638px (main.css). */}
         <div />
-        <div className="self-center font-bold">
-          <TextGhost>Untitled Page</TextGhost>
-        </div>
+        <div className="self-center font-bold">{ghost('Untitled Page', true)}</div>
         <div className="flex justify-end gap-[16px]">
           {/* Puck's 24px chevron in main.css's 0.375rem padding. */}
-          <Skeleton shape="block" className="size-[calc(0.75rem+24px)] min-[638px]:hidden" />
+          {block('size-[calc(0.75rem+24px)] min-[638px]:hidden')}
           <div className="hidden items-center gap-[16px] min-[638px]:flex">
             <div className="flex">
               {/* Undo and redo: Puck's 21px icons in its 4px padding. */}
-              <Skeleton shape="block" className="size-[29px]" />
-              <Skeleton shape="block" className="size-[29px]" />
+              {history}
+              {history}
             </div>
             <div className="flex items-center gap-2">
               {showSave && <SaveStatusSlot saveState="idle" />}
               {/* Puck's picker lists the page's own locales, not the site's; none are known before its versions are. */}
-              {existingLocales.length > 1 && (
-                <Ghost>
-                  <LocaleSelector currentLocale={locale} availableLocales={[...existingLocales]} onChange={noop} />
-                </Ghost>
-              )}
-              <Ghost>
-                <IconButton icon={Sun01Icon} label="Canvas theme" onClick={noop} />
-              </Ghost>
-              <Ghost>
+              {existingLocales.length > 1 &&
+                ghost(
+                  <LocaleSelector currentLocale={locale} availableLocales={[...existingLocales]} onChange={noop} />,
+                )}
+              {icon}
+              {ghost(
                 <Button variant="secondary">
                   <EyeIcon />
                   Preview
-                </Button>
-              </Ghost>
-              {showSave && (
-                <Ghost>
-                  <Button variant="secondary">Save</Button>
-                </Ghost>
+                </Button>,
               )}
-              <Ghost>
-                <IconButton icon={Settings01Icon} label="Page settings" onClick={noop} />
-              </Ghost>
-              {draftToolsPage(id, locale) && (
-                <Ghost>
-                  <IconButton icon={DotsHorizontalIcon} label="Page draft" size="sm" />
-                </Ghost>
-              )}
-              <Ghost>
-                <IconButton icon={X01Icon} label="Exit editor" onClick={noop} />
-              </Ghost>
+              {showSave && save}
+              {icon}
+              {draftToolsPage(id, locale) && draft}
+              {icon}
             </div>
           </div>
         </div>
@@ -394,13 +314,12 @@ function TextToolsRowSkeleton() {
   return (
     <div data-testid="editor-skeleton-tools" className="@container shrink-0">
       <div className="flex flex-wrap items-center gap-x-[0.25rem] gap-y-[4px] p-[0.375rem] [@container(max-width:40em)]:flex-nowrap [@container(max-width:40em)]:overflow-hidden">
-        <div className="flex shrink-0 items-center">
-          <Skeleton shape="block" className="h-[2rem] w-[calc(354px+27.75rem)]" />
-          <Ghost>
-            <IconButton icon={Plus01Icon} label="Insert" size="sm" />
-          </Ghost>
+        <div className="flex shrink-0 items-center gap-[4px]">
+          {/* Take the gap before Insert from the group's width, not the room left for the switch. */}
+          {block('h-[2rem] w-[calc(350px+27.75rem)]')}
+          {ghost(<IconButton icon={Plus01Icon} label="Insert" size="sm" />)}
         </div>
-        <Skeleton shape="block" className="ms-auto h-[calc(24px+0.5rem)] w-[calc(72px+2rem)] shrink-0" />
+        {block('ms-auto h-[calc(24px+0.5rem)] w-[calc(72px+2rem)] shrink-0')}
       </div>
     </div>
   );
@@ -420,19 +339,17 @@ function TextEditorBodySkeleton({ preview = false, tools = false }: { preview?: 
         className="flex flex-1 flex-col min-w-0 overflow-hidden conloca-mdx-editor-surround"
       >
         {tools && <TextToolsRowSkeleton />}
-        <div className="min-h-0 flex-1 p-4">
-          <Skeleton shape="block" className="h-full" />
-        </div>
+        <div className="min-h-0 flex-1 p-4">{pane}</div>
       </div>
       <aside
         data-testid="editor-skeleton-properties"
         className="conloca-jsx-props-panel conloca-jsx-props-panel--empty"
       >
-        <Skeleton shape="block" className="h-full" />
+        {pane}
       </aside>
       {preview && (
         <div data-testid="editor-skeleton-preview" className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-hidden')}>
-          <Skeleton shape="block" className="h-full" />
+          {pane}
         </div>
       )}
     </div>
