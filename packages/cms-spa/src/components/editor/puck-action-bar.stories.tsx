@@ -78,7 +78,14 @@ function canvasBody(canvasElement: HTMLElement): HTMLElement {
   return body;
 }
 
-const bar = (canvasElement: HTMLElement) => canvasBody(canvasElement).querySelector('[class*="_ActionBar_"]');
+/** Puck also mounts a transparent action bar for a hovered block. Role queries still find its buttons. */
+function selectedOverlay(canvasElement: HTMLElement) {
+  const [selected, other] = canvasBody(canvasElement).querySelectorAll<HTMLElement>(
+    '[class*="_DraggableComponent--isSelected_"]',
+  );
+  if (!selected || other) throw new Error('expected exactly one selected block overlay');
+  return selected;
+}
 
 /** Selecting a block shows Puck's actions drawn with `@conloca/ui` icons, and they still act on the selected block. */
 export const ActionBarUsesConlocaIconsAndStillActs: Story = {
@@ -102,18 +109,22 @@ export const ActionBarUsesConlocaIconsAndStillActs: Story = {
       getPuck().dispatch({ type: 'setUi', ui: { itemSelector } });
       await rendered();
     };
-    const action = (name: string) => waitFor(() => within(canvasBody(canvasElement)).getByRole('button', { name }));
+    const action = (name: string) =>
+      waitFor(async () => {
+        const button = within(selectedOverlay(canvasElement)).getByRole('button', { name });
+        await expect(button).toBeVisible();
+        return button;
+      });
     const sectionItems = () => getPuck().appState.data.content[0]?.props.items ?? [];
 
     // A block at the page's root has no parent to select.
     await select(NOTE_AT_ROOT);
     await action('Duplicate');
-    await expect(within(canvasBody(canvasElement)).queryByRole('button', { name: 'Select parent' })).toBeNull();
+    await expect(within(selectedOverlay(canvasElement)).queryByRole('button', { name: 'Select parent' })).toBeNull();
 
     await select(NOTE_IN_SECTION);
-    await action('Select parent');
-    const shownBar = bar(canvasElement);
-    await expect(shownBar).not.toBeNull();
+    const shownBar = (await action('Select parent')).closest('[class*="_ActionBar_"]');
+    await expect(shownBar).toBeVisible();
     await expect(shownBar?.querySelectorAll('svg').length).toBe(3);
     await expect(shownBar?.querySelector('.lucide')).toBeNull();
 
@@ -122,8 +133,19 @@ export const ActionBarUsesConlocaIconsAndStillActs: Story = {
     await waitFor(() => expect(sectionItems()).toHaveLength(2));
     await waitFor(() => expect(getPuck().appState.ui.itemSelector).toEqual({ zone: 'Section-1:items', index: 1 }));
     await rendered();
+    const selectedId = getPuck().selectedItem?.props.id;
+    await expect(selectedId).not.toBe('Note-1');
+    await expect(sectionItems()).toMatchObject([{ props: { id: 'Note-1' } }, { props: { id: selectedId } }]);
+
+    // Hover the original while the copy is selected. Delete must still act on the copy.
+    const body = canvasBody(canvasElement);
+    const original = body.querySelector('[data-puck-component="Note-1"]');
+    if (!original) throw new Error('missing original Note');
+    original.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    await waitFor(() => expect(body.querySelector('[class*="_DraggableComponent--hover_"]')).not.toBeNull());
     (await action('Delete')).click();
     await waitFor(() => expect(sectionItems()).toHaveLength(1));
+    await expect(getPuck().getItemBySelector(NOTE_IN_SECTION)?.props.id).toBe('Note-1');
 
     await select(NOTE_IN_SECTION);
     (await action('Select parent')).click();
