@@ -10,9 +10,10 @@
  * work for a taken path; the MDX editor only showed the reason code. Both now
  * say why, as the page list does when a new page is refused.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { type ContentAPIClient, ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { editorModules } from '../src/components/editor/editor-modules.js';
 import { API_ROUTES, mockAPIError, renderAppWithDataRouter, setupTestAPI, testApi } from './test-utils.js';
 
 type UpdateResult = Awaited<ReturnType<ContentAPIClient['updateLocalized']>>;
@@ -21,6 +22,11 @@ const TAKEN = 'That pathname is already in use. Please choose a different one.';
 const REDIRECTS = 'That pathname redirects to another page. Please choose a different one.';
 
 let restoreUpdateLocalized: (() => void) | undefined;
+
+beforeAll(async () => {
+  // Keep the cold MDX import out of the first Page Settings lookup.
+  await editorModules.mdxEditor();
+});
 
 afterEach(() => {
   cleanup();
