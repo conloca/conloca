@@ -74,7 +74,7 @@ const PADDING_OPTIONS = Array.from({ length: 17 }, (_entry, index) => ({
 
 describe('readPuckConfig on the website-with-cms example config', () => {
   test('reads the components whose definitions can be followed', () => {
-    // All 9, five of them wrapper-built. A floor, not a ceiling.
+    // A floor, not a ceiling.
     expect(Object.keys(EXAMPLE.components).length).toBeGreaterThanOrEqual(9);
     expect(EXAMPLE.unreadable).toBeUndefined();
   });
@@ -92,6 +92,15 @@ describe('readPuckConfig on the website-with-cms example config', () => {
       expect(`${name}: ${typeof component.fields}`).toBe(`${name}: object`);
       expect(Array.isArray(component.fields)).toBe(false);
     }
+  });
+
+  test('offers Article body in the block drawer without preselecting a fragment', () => {
+    expect(EXAMPLE.categories?.other.components).toContain('ContentFragmentSection');
+    expect(EXAMPLE.components.ContentFragmentSection).toMatchObject({
+      label: 'Article body',
+      fields: { fragmentId: { type: 'text' } },
+      defaultProps: { fragmentId: '' },
+    });
   });
 
   test('reads a resolved component down to its field types', () => {
@@ -224,7 +233,7 @@ describe('readPuckConfig on the website-with-cms example config', () => {
 
   test('admits nothing: every label, default and annotation reads whole', () => {
     // Card's whole-object equality above already carries no admission; this
-    // holds the other eight to the same, and pins the absent page field set.
+    // holds the rest to the same, and pins the absent page field set.
     const admitted = Object.entries(EXAMPLE.components)
       .filter(([, component]) => component.unreadableKeys || component.fieldsUnreadable)
       .map(([name]) => name);

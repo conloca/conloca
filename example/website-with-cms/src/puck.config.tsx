@@ -1,3 +1,4 @@
+import type { ContentFragmentSectionProps } from '@conloca/astro-cms';
 import type { Config } from '@puckeditor/core';
 // Import types
 import type { AuthorsProps } from './components/puck/Authors';
@@ -6,6 +7,7 @@ import type { ButtonProps } from './components/puck/Button';
 import { Button } from './components/puck/Button';
 import type { CardProps } from './components/puck/Card';
 import { Card } from './components/puck/Card';
+import { ContentFragmentSection } from './components/puck/ContentFragmentSection';
 import type { FlexProps } from './components/puck/Flex';
 import { Flex } from './components/puck/Flex';
 import type { GridProps } from './components/puck/Grid';
@@ -28,6 +30,7 @@ type Components = {
   Authors: AuthorsProps;
   Button: ButtonProps;
   Card: CardProps;
+  ContentFragmentSection: ContentFragmentSectionProps;
   Grid: GridProps;
   Hero: HeroProps;
   Heading: HeadingProps;
@@ -53,13 +56,14 @@ const puckConfig: Config<Components> = {
     },
     other: {
       title: 'Other',
-      components: ['Authors', 'Card', 'Hero', 'Stats', 'Testimonials'],
+      components: ['Authors', 'Card', 'ContentFragmentSection', 'Hero', 'Stats', 'Testimonials'],
     },
   },
   components: {
     Authors,
     Button,
     Card,
+    ContentFragmentSection,
     Grid,
     Hero,
     Heading,

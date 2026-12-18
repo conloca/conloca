@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { defineFragmentComponents, evaluateMDXToComponent } from '@conloca/mdx/render';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { type ComponentType, memo, type ReactNode } from 'react';
@@ -80,6 +81,18 @@ function renderPage(config: Config, data: Data): string {
   const PageRenderer = createPageRendererWithFragments(config, data, [fragment], context);
   return renderToStaticMarkup(<PageRenderer />);
 }
+
+test('the example publishes the selected article body but no editor prompt for empty or missing fragments', async () => {
+  // Load the site as a consumer at runtime: the example itself depends on this package.
+  const path = join(import.meta.dir, '../../../example/website-with-cms/src/puck.config.tsx');
+  const { default: config }: { default: Config } = await import(path);
+
+  const html = renderPage(config, pageData(inlineFragmentFixture));
+  expect(html).toMatch(/^<article\b/);
+  expect(html).toContain('<h2>Heading</h2><p>Body</p>');
+  expect(renderPage(config, pageData(''))).toBe('');
+  expect(renderPage(config, pageData('vx-missing'))).toBe('');
+});
 
 describe('ContentFragmentSection renders through the host block', () => {
   test('calls the host render with the resolved fragment', () => {

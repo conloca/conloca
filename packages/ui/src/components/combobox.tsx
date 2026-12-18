@@ -36,13 +36,14 @@ function groupOptions(options: readonly ComboboxOption[]): OptionGroup[] {
   return [...groups].map(([value, items]) => ({ value, items }));
 }
 
-function Option({ option }: { option: ComboboxOption }) {
+function renderOption(option: ComboboxOption) {
   return (
     <ComboboxPrimitive.Item
+      key={option.value}
       value={option}
-      className={cn(menuItemClasses, option.description && 'h-auto min-h-8 items-start py-1.5')}
+      className={cn(menuItemClasses, 'h-auto min-h-8 items-start py-1.5')}
     >
-      <span className="inline-flex size-4 shrink-0 items-center justify-center">
+      <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center">
         <ComboboxPrimitive.ItemIndicator>
           <Check01Icon size={16} aria-hidden="true" />
         </ComboboxPrimitive.ItemIndicator>
@@ -98,7 +99,10 @@ export function Combobox({
       <ComboboxPrimitive.Portal>
         <ComboboxPrimitive.Positioner sideOffset={4} className="z-50">
           <ComboboxPrimitive.Popup
-            className={cn(menuContentClasses, 'max-h-72 w-[var(--anchor-width)] overflow-y-auto scrollbar-visible')}
+            className={cn(
+              menuContentClasses,
+              'max-h-[min(18rem,var(--available-height))] w-[var(--anchor-width)] min-w-0 overflow-y-auto scrollbar-visible [overflow-wrap:anywhere]',
+            )}
           >
             <ComboboxPrimitive.Empty className="px-2 py-1.5 text-[0.875rem] text-muted empty:hidden">
               {emptyText}
@@ -106,16 +110,12 @@ export function Combobox({
             <ComboboxPrimitive.List>
               {grouped
                 ? (group: OptionGroup) => (
-                    <ComboboxPrimitive.Group key={group.value} items={group.items}>
-                      <ComboboxPrimitive.GroupLabel className="px-2 py-1 font-mono-eyebrow text-muted">
-                        {group.value}
-                      </ComboboxPrimitive.GroupLabel>
-                      <ComboboxPrimitive.Collection>
-                        {(option: ComboboxOption) => <Option key={option.value} option={option} />}
-                      </ComboboxPrimitive.Collection>
-                    </ComboboxPrimitive.Group>
+                    <fieldset key={group.value} className="min-w-0">
+                      <legend className="px-2 py-1 font-mono-eyebrow text-muted">{group.value}</legend>
+                      {group.items.map(renderOption)}
+                    </fieldset>
                   )
-                : (option: ComboboxOption) => <Option key={option.value} option={option} />}
+                : renderOption}
             </ComboboxPrimitive.List>
           </ComboboxPrimitive.Popup>
         </ComboboxPrimitive.Positioner>
