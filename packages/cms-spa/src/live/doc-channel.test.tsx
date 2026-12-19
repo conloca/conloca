@@ -516,6 +516,153 @@ describe('frame doc channel', () => {
     expect(fragment.held).toBe(true);
   });
 
+  it('retries a capped open once an in-flight replica close frees a slot', async () => {
+    const openKeys = new Set<string>();
+    const pendingCloses: Array<() => void> = [];
+    let seq = 0;
+    const empty = Y.encodeStateAsUpdate(hydrateDoc({ data: {} }));
+    const ch = createDocChannel({
+      async call(name: string, args: unknown[]) {
+        if (name === 'doc.open') {
+          const req = args[0] as DocOpenRequest;
+          const existing = [...openKeys].find((k) => k.startsWith(`${req.id}#`));
+          if (existing) return { docKey: existing, update: empty, generation: 1, user: { id: 'u1', name: 'Ann' } };
+          if (openKeys.size >= 2) {
+            const err = Object.assign(new Error('rate_limited'), { code: 'rate_limited' });
+            throw err;
+          }
+          const docKey = `${req.id}#${++seq}`;
+          openKeys.add(docKey);
+          return { docKey, update: empty, generation: 1, user: { id: 'u1', name: 'Ann' } };
+        }
+        if (name === 'doc.close') {
+          const { docKey } = args[0] as { docKey: string };
+          await new Promise<void>((resolve) =>
+            pendingCloses.push(() => {
+              openKeys.delete(docKey);
+              resolve();
+            }),
+          );
+          return { ok: true };
+        }
+        return undefined;
+      },
+      emit() {},
+    });
+
+    await ch.open({ ...REQ, id: 'a' });
+    const b = await ch.open({ ...REQ, id: 'b' });
+    b.close();
+    const openingC = ch.open({ ...REQ, id: 'c' });
+    await delivered();
+    while (pendingCloses.length > 0) pendingCloses.shift()?.();
+    const c = await openingC;
+    expect(c.docKey).toBe('c#3');
+  });
+
+  it('closes a doc.replaced key that arrives while the replaced replica is already closing', async () => {
+    const openKeys = new Set<string>();
+    const pendingCloses: Array<() => void> = [];
+    const empty = Y.encodeStateAsUpdate(hydrateDoc({ data: {} }));
+    const ch = createDocChannel({
+      async call(name: string, args: unknown[]) {
+        if (name === 'doc.open') {
+          openKeys.add('a#1');
+          return { docKey: 'a#1', update: empty, generation: 1, user: { id: 'u1', name: 'Ann' } };
+        }
+        if (name === 'doc.close') {
+          const { docKey } = args[0] as { docKey: string };
+          await new Promise<void>((resolve) =>
+            pendingCloses.push(() => {
+              openKeys.delete(docKey);
+              resolve();
+            }),
+          );
+          return { ok: true };
+        }
+        return undefined;
+      },
+      emit() {},
+    });
+
+    const a = await ch.open({ ...REQ, id: 'a' });
+    const replaced: string[] = [];
+    ch.on('replaced', (e) => replaced.push(e.live.docKey));
+    a.close();
+    openKeys.add('a#2');
+    ch.receive('doc.replaced', {
+      docKey: 'a#1',
+      next: { docKey: 'a#2', update: empty, generation: 2, user: { id: 'u1', name: 'Ann' } },
+    });
+    while (pendingCloses.length > 0) pendingCloses.shift()?.();
+    await delivered();
+    while (pendingCloses.length > 0) pendingCloses.shift()?.();
+    expect(replaced).toEqual([]);
+    expect([...openKeys]).toEqual([]);
+  });
+
+  it('closes a key deferred by an aborted open if the surviving open of the same page fails', async () => {
+    const openKeys = new Set<string>();
+    let calls = 0;
+    const empty = Y.encodeStateAsUpdate(hydrateDoc({ data: {} }));
+    const ch = createDocChannel({
+      async call(name: string, args: unknown[]) {
+        if (name === 'doc.open') {
+          calls++;
+          if (calls === 1) {
+            openKeys.add('a#1');
+            return { docKey: 'a#1', update: empty, generation: 1, user: { id: 'u1', name: 'Ann' } };
+          }
+          await delivered();
+          throw new Error('Content not found');
+        }
+        if (name === 'doc.close') {
+          openKeys.delete((args[0] as { docKey: string }).docKey);
+          return { ok: true };
+        }
+        return undefined;
+      },
+      emit() {},
+    });
+
+    const cancel = new AbortController();
+    const first = ch.open({ ...REQ, id: 'a' }, cancel.signal).catch(() => {});
+    const second = ch.open({ ...REQ, id: 'a' }).catch(() => {});
+    cancel.abort();
+    await Promise.all([first, second]);
+    await delivered();
+    expect([...openKeys]).toEqual([]);
+  });
+
+  it('preserves a held replica when a concurrent open of the same page resolves after it was held', async () => {
+    const empty = Y.encodeStateAsUpdate(hydrateDoc({ data: {} }));
+    let releaseSecond: (() => void) | undefined;
+    let calls = 0;
+    const ch = createDocChannel({
+      async call(name: string) {
+        if (name === 'doc.open') {
+          calls++;
+          if (calls === 2) await new Promise<void>((r) => (releaseSecond = r));
+          return { docKey: 'a#1', update: empty, generation: 1, user: { id: 'u1', name: 'Ann' } };
+        }
+        return undefined;
+      },
+      emit() {},
+    });
+
+    const first = await ch.open({ ...REQ, id: 'a' });
+    const secondOpen = ch.open({ ...REQ, id: 'a' });
+    await delivered();
+    // Hold the live replica with unsaved work while the second open is still in flight.
+    first.doc.getMap('data').set('title', 'unsaved');
+    first.hold('write failed');
+    releaseSecond?.();
+    const second = await secondOpen;
+    expect(second).toBe(first);
+    expect(second.held).toBe(true);
+    expect(ch.heldContent('a#1')).toEqual({ data: { title: 'unsaved' } });
+  });
+
   it('reports held work to the host when a write throws', async () => {
     const fake = createFakeDocChannel({ data: {} });
     const live = await fake.channel.open(REQ);
