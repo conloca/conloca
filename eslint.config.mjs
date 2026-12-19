@@ -1,5 +1,10 @@
+import { readdirSync } from 'node:fs';
 import eslintPluginAstro from 'eslint-plugin-astro';
 import tseslint from 'typescript-eslint';
+
+const targets = readdirSync(`${import.meta.dirname}/targets`, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
 
 export default [
   {
@@ -53,20 +58,24 @@ export default [
   // Bun-run tests (`*.bun.test.ts(x)`) are excluded from tsconfig.test.json
   // (it carries Vitest globals) and typed by a `tsconfig.<name>-test.json`
   // program of their own, so those programs are listed too.
-  {
+  // One block per target: typescript-eslint builds every listed program until
+  // one holds the file, so with one cross-target list a `*.bun.test.tsx` also
+  // loaded every other target's test program. That pushed one target's lint
+  // to 3.3 GB RSS, and a busy CI host SIGKILLed it.
+  ...targets.map((target) => ({
     files: [
-      'targets/*/src/**/*.test.ts',
-      'targets/*/src/**/*.test.tsx',
-      'targets/*/src/**/*.spec.ts',
-      'targets/*/src/**/*.spec.tsx',
-      'targets/*/src/**/*.stories.tsx',
+      `targets/${target}/src/**/*.test.ts`,
+      `targets/${target}/src/**/*.test.tsx`,
+      `targets/${target}/src/**/*.spec.ts`,
+      `targets/${target}/src/**/*.spec.tsx`,
+      `targets/${target}/src/**/*.stories.tsx`,
     ],
     plugins: { '@typescript-eslint': tseslint.plugin },
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: {
         projectService: false,
-        project: ['targets/*/tsconfig.test.json', 'targets/*/tsconfig.*-test.json'],
+        project: [`targets/${target}/tsconfig.test.json`, `targets/${target}/tsconfig.*-test.json`],
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -74,5 +83,5 @@ export default [
       '@typescript-eslint/no-misused-promises': ['error', { checksConditionals: true, checksVoidReturn: false }],
       '@typescript-eslint/await-thenable': 'error',
     },
-  },
+  })),
 ];
