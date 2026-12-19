@@ -241,6 +241,39 @@ describe('layOntoItem', () => {
     expectReplaced(replaced, [{ path: ['m'], value: 'live' }], before);
   });
 
+  it('sees nested list items created by an earlier write in the same batch without duplicating or leaking orphans', () => {
+    const d1 = hydrateDoc(rows([{ t: 'A', sub: [] }]));
+    const id1 = only(d1);
+    layOntoItem(
+      d1,
+      id1,
+      [
+        { path: ['sub'], value: [{ n: 'first' }] },
+        { path: ['sub'], value: [{ n: 'second' }] },
+      ],
+      'server',
+    );
+    expect(listedRows(d1)).toEqual([{ t: 'A', sub: [{ n: 'second' }] }]);
+    expect(items(d1).size).toBe(2);
+
+    const d2 = hydrateDoc(rows([{ t: 'A' }]));
+    const id2 = only(d2);
+    const removed: RemovedUnit[] = [];
+    layOntoItem(
+      d2,
+      id2,
+      [
+        { path: ['sub'], value: [{ n: 'temp' }] },
+        { path: ['sub'], value: undefined },
+      ],
+      'server',
+      { onRemove: (u) => removed.push(u) },
+    );
+    expect(listedRows(d2)).toEqual([{ t: 'A' }]);
+    expect(items(d2).size).toBe(1);
+    expect(removed.map((u) => u.value)).toEqual([{ n: 'temp' }]);
+  });
+
   it('reports the items of a nested list a write deletes or runs through', () => {
     for (const path of [['sub'], ['sub', 'k']]) {
       const d = hydrateDoc(rows([{ t: 'A', sub: [{ n: 'x' }] }]));
