@@ -1,9 +1,0 @@
-{
-  "sites": {
-    "default": {
-      "locales": ["en", "nl", "de", "fr"],
-      "defaultLocale": "en"
-    }
-  },
-  "globalLocales": ["en", "nl", "de", "fr"]
-}

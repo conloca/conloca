@@ -1,3 +1,0 @@
-# `bun test` from this directory reads this file, not the workspace root's: load the same preload.
-[test]
-preload = ["../../tooling/test-setup.ts"]
