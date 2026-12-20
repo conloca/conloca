@@ -51,6 +51,22 @@ export function applyContentFilters(manifest: ContentManifest, filters: GlobalFi
   return true;
 }
 
+// Removing a translation leaves its key in the index with an undefined value.
+function countLocales({ locales }: ContentManifest): number {
+  let count = 0;
+  for (const locale in locales) {
+    if (Object.hasOwn(locales, locale) && locales[locale]) count++;
+  }
+  return count;
+}
+
+function hasAllLocales(manifest: ContentManifest, siteLocales: string[]): boolean {
+  for (const locale of siteLocales) {
+    if (!manifest.locales[locale]) return false;
+  }
+  return true;
+}
+
 /**
  * Filter a collection of content manifests based on localization status
  * Returns manifests that match the specified localization criteria
@@ -77,8 +93,7 @@ export function filterByLocalization(
     case 'one':
       // Find content with exactly one locale
       for (const manifest of allManifests) {
-        const localeCount = Object.keys(manifest.locales).length;
-        if (localeCount === 1 && applyContentFilters(manifest, filters)) {
+        if (countLocales(manifest) === 1 && applyContentFilters(manifest, filters)) {
           results.push(manifest);
         }
       }
@@ -87,8 +102,7 @@ export function filterByLocalization(
     case 'complete':
       // Find content with all expected locales
       for (const manifest of allManifests) {
-        const hasAllLocales = siteLocales.every((loc) => manifest.locales[loc]);
-        if (hasAllLocales && applyContentFilters(manifest, filters)) {
+        if (hasAllLocales(manifest, siteLocales) && applyContentFilters(manifest, filters)) {
           results.push(manifest);
         }
       }
@@ -97,7 +111,7 @@ export function filterByLocalization(
     case 'partial':
       // Find content with some but not all translations
       for (const manifest of allManifests) {
-        const localeCount = Object.keys(manifest.locales).length;
+        const localeCount = countLocales(manifest);
         const hasPartialLocales = localeCount > 0 && localeCount < siteLocales.length;
         if (hasPartialLocales && applyContentFilters(manifest, filters)) {
           results.push(manifest);
@@ -253,7 +267,9 @@ export function* filterContentWithIndexes(
     if (!applyContentFilters(manifest, filters)) continue;
 
     // Localization filter
-    if (filters.localization) {
+    if (filters.localization === 'one') {
+      if (countLocales(manifest) !== 1) continue;
+    } else if (filters.localization) {
       // Early exit optimization: if complete + missingLocales, no results possible
       if (filters.localization === 'complete' && filters.missingLocales?.length) {
         continue; // Complete means has all locales, can't be missing any
@@ -264,13 +280,9 @@ export function* filterContentWithIndexes(
           ? sitesConfig.sites[filters.site]?.locales || sitesConfig.globalLocales
           : sitesConfig.globalLocales;
 
-      const localeCount = Object.keys(manifest.locales).length;
-      const hasLocales = siteLocales.filter((l) => manifest.locales[l]).length;
-      const totalLocales = siteLocales.length;
-
-      if (filters.localization === 'complete' && hasLocales !== totalLocales) continue;
-      if (filters.localization === 'partial' && (localeCount <= 1 || hasLocales === totalLocales)) continue;
-      if (filters.localization === 'one' && localeCount !== 1) continue;
+      const complete = hasAllLocales(manifest, siteLocales);
+      if (filters.localization === 'complete' && !complete) continue;
+      if (filters.localization === 'partial' && (complete || countLocales(manifest) <= 1)) continue;
     }
 
     yield manifest;

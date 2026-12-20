@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { applyContentFilters, filterByLocalization } from '../src/content-filters.js';
+import { InMemoryContentAPI } from '../src/in-memory-content-api.js';
 import type { ContentManifest, GlobalFilters } from '../src/types.js';
+import { must } from './test-helpers.js';
 
 describe('Content Filters', () => {
   const mockEntry: ContentManifest = {
@@ -139,6 +141,43 @@ describe('Content Filters', () => {
         },
       },
     ];
+
+    it('lists the remaining translation like a freshly indexed single-language page', async () => {
+      const globalLocales = ['en', 'de'];
+      const config = { sites: { shop: { locales: globalLocales, defaultLocale: 'en' } }, globalLocales };
+      const api = new InMemoryContentAPI(config);
+      const en = { ...must(mockEntry.locales.en), content: { puckData: {} } };
+      const de = { ...en, locale: 'de', etag: 'de-etag' };
+      const { id } = mockEntry;
+      api.setContent({ ...mockEntry, locales: { en, de } });
+      const ids = (localization: GlobalFilters['localization']) =>
+        Array.from(api.listAllContent({ localization }), (page) => page.id);
+
+      expect(ids('complete')).toEqual([id]);
+      expect(ids('one')).toEqual([]);
+      expect(await api.deleteLocalized({ id, locale: 'en', etag: en.etag })).toEqual({ success: true });
+
+      const fresh = new InMemoryContentAPI(config);
+      fresh.setContent({ ...mockEntry, locales: { de } });
+      const expected = Array.from(fresh.listAllContent({ localization: 'one' }), (page) => page.id);
+      expect(expected).toEqual([id]);
+      expect(ids('one')).toEqual(expected);
+      expect(ids('partial')).toEqual([]);
+      expect(ids('complete')).toEqual([]);
+
+      const pages = [...api.listAllContent()];
+      expect(filterByLocalization(pages, { localization: 'one' }, globalLocales)).toEqual(pages);
+      expect(filterByLocalization(pages, { localization: 'partial' }, globalLocales)).toEqual(pages);
+
+      api.setContent({ ...mockEntry, locales: { en } });
+      expect(ids('complete')).toEqual([id]);
+      expect(ids('one')).toEqual([]);
+
+      expect(await api.deleteLocalized({ id, locale: 'de', etag: de.etag })).toEqual({ success: true });
+      expect(ids('one')).toEqual([id]);
+      expect(await api.deleteContent(id, en.etag)).toEqual({ success: true });
+      expect(ids('one')).toEqual([]);
+    });
 
     it('filters by localization=one to find untranslated content', () => {
       const filters: GlobalFilters = {
