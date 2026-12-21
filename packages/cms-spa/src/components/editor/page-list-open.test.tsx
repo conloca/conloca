@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test';
+import { beforeAll, expect, it } from 'bun:test';
 import {
   ContentAPIClient,
   type ContentManifest,
@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { ThemeProvider } from '../../hooks/useTheme.js';
+import { editorModules } from './editor-modules.js';
 import { PageEditorWrapper } from './PageEditorWrapper.js';
 
 const version = {
@@ -27,6 +28,11 @@ const manifest: ContentManifest = {
   collection: 'pages',
   locales: { en: version },
 };
+
+beforeAll(async () => {
+  // Keep the cold MDX import out of the first page body lookup.
+  await editorModules.mdxEditor();
+});
 
 it('opens the surviving translation when the snapshot removes the locale named by the list', async () => {
   const fr = { ...version, locale: 'fr', pathname: '/fr', etag: 'translation' };
