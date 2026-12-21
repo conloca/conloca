@@ -142,7 +142,17 @@ export const ActionBarUsesConlocaIconsAndStillActs: Story = {
     const original = body.querySelector('[data-puck-component="Note-1"]');
     if (!original) throw new Error('missing original Note');
     original.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    await waitFor(() => expect(body.querySelector('[class*="_DraggableComponent--hover_"]')).not.toBeNull());
+    await waitFor(async () => {
+      const hovered = body.querySelector<HTMLElement>(
+        '[class*="_DraggableComponent--hover_"]:not([class*="_DraggableComponent--isSelected_"])',
+      );
+      if (!hovered) throw new Error('expected a hovered, unselected block overlay');
+      const hoveredDelete = within(hovered).getByRole('button', { name: 'Delete' });
+      const selectedDelete = within(selectedOverlay(canvasElement)).getByRole('button', { name: 'Delete' });
+      await expect(getPuck().selectedItem?.props.id).toBe(selectedId);
+      await expect(hoveredDelete).not.toBe(selectedDelete);
+      await expect(selectedDelete).toBeVisible();
+    });
     (await action('Delete')).click();
     await waitFor(() => expect(sectionItems()).toHaveLength(1));
     await expect(getPuck().getItemBySelector(NOTE_IN_SECTION)?.props.id).toBe('Note-1');
