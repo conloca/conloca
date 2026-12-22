@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import matter from 'gray-matter';
@@ -115,6 +116,46 @@ async function readFilePrefix(filePath: string, buffer: Uint8Array): Promise<num
   } finally {
     await handle.close();
   }
+}
+
+type DataFile = Partial<Omit<VXJSONFile, 'content'>> & Pick<ContentData, 'data'>;
+
+/** Parses a data file; anything but a JSON object is refused, as it has no place for an id. */
+function parseDataFile(text: string): DataFile {
+  const file = JSON.parse(text);
+  if (typeof file !== 'object' || file === null || Array.isArray(file)) {
+    throw new TypeError('A data file must hold a JSON object.');
+  }
+  return file;
+}
+
+/** A string, and when it is a key its colon and scalar value; or a bracket. */
+const JSON_TOKEN = /("[^"\\]*(?:\\.[^"\\]*)*")(?:(\s*:\s*)("[^"\\]*(?:\\.[^"\\]*)*"|[^\s"{}[\],]+)?)?|[{}[\]]/g;
+
+/**
+ * The text of a JSON object with `fields` set at its root and all else as its author wrote it: parsing and
+ * serializing it instead would round long numbers and drop repeated keys.
+ */
+function withRootFields(text: string, fields: Record<string, string>): string {
+  const added = new Map(Object.entries(fields));
+  let depth = 0;
+  const replaced = text.replace(JSON_TOKEN, (token: string, key?: string, colon?: string, value?: string) => {
+    if (key === undefined) {
+      depth += token === '{' || token === '[' ? 1 : -1;
+      return token;
+    }
+    if (depth !== 1 || value === undefined) return token;
+    const name: string = JSON.parse(key);
+    if (!Object.hasOwn(fields, name)) return token;
+    added.delete(name);
+    return `${key}${colon}${JSON.stringify(fields[name])}`;
+  });
+  const start = replaced.indexOf('{') + 1;
+  const rest = replaced.slice(start);
+  const gap = rest.slice(0, rest.length - rest.trimStart().length);
+  const lines = Array.from(added, ([name, value]) => `${gap}${JSON.stringify(name)}: ${JSON.stringify(value)}`);
+  if (lines.length > 0 && !rest.trimStart().startsWith('}')) lines.push('');
+  return `${replaced.slice(0, start)}${lines.join(',')}${rest}`;
 }
 
 /** Whether this buffer window is the delimiter, without reading past its bytes. */
@@ -299,8 +340,21 @@ export class FileSystemContentReader {
     let buffer = prefix;
     const filePath = originalFilePath;
 
+    // Other JSON kept under data/, such as a schema, is not an entry: reading it as one would add an id and dates to it.
+    if (filePath.endsWith('.json') && !this.parseFilePath(filePath)) {
+      const message = 'Its path is not data/<collection>/<name>.<locale>.json, so it is not indexed.';
+      console.warn(`Skipping ${filePath}: ${message}`);
+      this.context.recordIndexProblem(filePath, 'unsupported-locale-path', message);
+      return null;
+    }
+
     try {
-      bytesRead = await readFilePrefix(filePath, buffer);
+      if (filePath.endsWith('.json')) {
+        buffer = await this.readDataFile(filePath);
+        bytesRead = buffer.byteLength;
+      } else {
+        bytesRead = await readFilePrefix(filePath, buffer);
+      }
       // Front matter that runs past the prefix (a native page's redirect history grows with each move) is read whole:
       // its cut YAML would fail to parse or lose the fields past the cut.
       if (filePath.endsWith('.mdx') && bytesRead === buffer.byteLength && findMdxContentStartPosition(buffer) === -1) {
@@ -346,8 +400,10 @@ export class FileSystemContentReader {
       if (!header) return null;
       const parsedData = header.metadata;
 
-      // Check if the file is missing required fields
-      const needsRepair = !parsedData.id || !parsedData.created || !parsedData.modified;
+      // Check if the file is missing required fields. A data file was already repaired as it was read; one that could
+      // not be is served from memory.
+      const needsRepair =
+        !filePath.endsWith('.json') && (!parsedData.id || !parsedData.created || !parsedData.modified);
 
       // Extract or generate ID
       const id = parsedData.id || generateContentId();
@@ -371,6 +427,32 @@ export class FileSystemContentReader {
       this.context.recordIndexProblem(originalFilePath, 'parse-failed', messageOf(error));
       return null;
     }
+  }
+
+  /**
+   * Reads a data file whole, as no part of its JSON can be read alone. One without an id or dates gets them on disk;
+   * the bytes returned are the file's after that, so a repair that was not written is never indexed as saved.
+   */
+  private async readDataFile(filePath: string): Promise<Uint8Array> {
+    const bytes = await readFile(filePath);
+    let data: DataFile;
+    try {
+      data = parseDataFile(textDecoder.decode(bytes));
+    } catch {
+      return bytes; // dataHeader reports it.
+    }
+    // Text decoded from other encodings has lost characters, so writing it back would lose them on disk.
+    if ((data.id && data.created && data.modified) || !isUtf8(bytes)) return bytes;
+
+    const now = new Date().toISOString();
+    const fields: Record<string, string> = {};
+    if (!data.id) fields.id = generateContentId();
+    if (data.type !== 'json') fields.type = 'json';
+    if (!data.created) fields.created = now;
+    if (!data.modified) fields.modified = now;
+    const text = bytes.toString('utf8');
+    await this.context.writeRepairIfUnchanged(filePath, text, withRootFields(text, fields));
+    return readFile(filePath);
   }
 
   /**
@@ -553,10 +635,11 @@ export class FileSystemContentReader {
     }
 
     // Parse JSON data first to determine type
-    const data = JSON.parse(content);
+    const isDataFile = filePath.endsWith('.json');
+    const data = isDataFile ? parseDataFile(content) : JSON.parse(content);
 
-    // Handle JSON data files (type: 'json') separately - they use simple etag
-    if (data.type === 'json') {
+    // Handle JSON data separately - it uses a simple etag. A data file is one by its path: its type may be missing.
+    if (isDataFile || data.type === 'json') {
       const etag = VXJSON.calculateSimpleEtag(buffer);
 
       const result: LocaleFileData = {
@@ -1007,7 +1090,7 @@ export class FileSystemContentReader {
     // Parse JSON to get ID, metadata, and data
     const content = textDecoder.decode(buffer.subarray(0, read.bytesRead));
     try {
-      const jsonData = JSON.parse(content);
+      const jsonData = parseDataFile(content);
       parsedData = {
         id: jsonData.id,
         type: 'json',
@@ -1182,7 +1265,7 @@ export class FileSystemContentReader {
     if (
       bytesRead < 4096 ||
       (filePath.endsWith('.vxjson') && buffer[bytesRead - 1] === 0x7d) ||
-      (filePath.endsWith('.json') && buffer[bytesRead - 1] === 0x7d)
+      filePath.endsWith('.json')
     ) {
       content = this.parseBufferedContent(filePath, buffer, bytesRead);
 

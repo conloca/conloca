@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { access, mkdir, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -748,7 +749,7 @@ export class FileSystemContentAPI implements ContentAPI {
         return { meta, content: { mdx: body.replace(/^\n+/, '') } };
       }
       const file = JSON.parse(text);
-      return file.type === 'json'
+      return filePath.endsWith('.json') || file.type === 'json'
         ? { meta: file.meta ?? {}, content: { data: file.data ?? {} } }
         : { meta: file.meta ?? {}, content: file.content ?? {} };
     } catch {
@@ -1330,6 +1331,11 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
+    if (filePath.endsWith('.json') && !isUtf8(current.bytes)) {
+      const error = new Error(`${filePath} is not UTF-8 text, so saving it would lose characters.`);
+      return { success: false, reason: 'write_error', error };
+    }
+
     // Use fresh etag from file, not stale manifest etag
     const currentEtag = current.etag;
 
@@ -1650,9 +1656,11 @@ export class FileSystemContentAPI implements ContentAPI {
       // Build updated data file structure; a publish date the update names replaces the file's, an empty one clears it
       // (JSON.stringify drops the undefined key).
       const updatedFile = {
-        id: fileContent.id,
+        ...fileContent, // Keys the author added
+        // Missing when the file could not be repaired
+        id: fileContent.id || manifest.id,
         type: 'json' as const,
-        created: fileContent.created,
+        created: fileContent.created || localeVersion.created,
         modified,
         publishAt: ('publishAt' in data ? data.publishAt : fileContent.publishAt) || undefined,
         unpublishAt: ('unpublishAt' in data ? data.unpublishAt : fileContent.unpublishAt) || undefined,
