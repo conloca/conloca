@@ -5,6 +5,7 @@ import { renderHook } from '@testing-library/react';
 import { StrictMode } from 'react';
 import * as Y from 'yjs';
 import { createFakeDocChannel } from '../../test/fake-doc-channel.js';
+import { shouldBlockLeave } from '../components/dialogs/unsaved-guard.js';
 import { configureUI } from '../ui-config.js';
 import {
   createDataBinding,
@@ -208,6 +209,34 @@ describe('createDataBinding', () => {
     expect(fake.channel.held()).not.toBeNull();
     binding.change({ name: 'a', price: 2 });
     expect(fake.channel.held()).toBeNull();
+  });
+
+  it.each([
+    ['fixed', 2, null],
+    ['still invalid', 'y', "Price isn't valid yet, so it hasn't been saved."],
+  ])('stops reporting a held value under a replaced key once it is retyped %s', async (_case, price, message) => {
+    const { fake, live } = await openData({ name: 'a', price: 1 });
+    createDataBinding(live, validate, 'd1:en').change({ name: 'a', price: 'x' });
+    const other = await fake.channel.open({ kind: 'data', id: 'd2', locale: 'en' });
+    const moved: (typeof live)[] = [];
+    fake.channel.on('replaced', (event) => moved.push(event.live));
+    fake.replace(live.docKey, { data: { name: 'a', price: 1 } });
+    const [next] = moved;
+    if (!next) throw new Error('not replaced');
+
+    createDataBinding(next, validate, 'd1:en').change({ name: 'a', price });
+
+    /** What the parent, whose Save button counts it, was last told of `docKey`. */
+    const told = (docKey: string) => fake.held().findLast((report) => report.docKey === docKey)?.message ?? null;
+    expect(told(live.docKey)).toBeNull();
+    expect(told(next.docKey)).toBe(message);
+    expect(fake.channel.held()).toBe(message);
+    expect(shouldBlockLeave(null, false, true)).toBe(message !== null);
+
+    // Another entry's change leaves a notice that is still true alone.
+    createDataBinding(other, validate, 'd2:en').change({ name: 'b', price: 1 });
+    expect(told(next.docKey)).toBe(message);
+    expect(fake.channel.held()).toBe(message);
   });
 
   it('holds the view when the doc write throws', async () => {

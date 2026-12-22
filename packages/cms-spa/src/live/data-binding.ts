@@ -133,6 +133,16 @@ export function dropHeldDataValues(entry?: string): void {
   }
 }
 
+/**
+ * Whether the values `entry` holds unwritten count as unsaved work in the doc channel. The form keeps them either way:
+ * they are never sent, so a delete of the entry does not wait for them.
+ */
+export function countHeldDataValues(entry: string, counted: boolean): void {
+  const held = heldByEntry.get(entry);
+  if (!held) return;
+  getUIConfig().docChannel?.setValuesHeld(held.docKey, counted ? heldValuesMessage(Object.keys(held.errors)) : null);
+}
+
 /** The entries of `ids` for the lists inside data keys `keys`, and the item lists nested in their items. */
 function listsUnder(ids: ItemIds, keys: string[]): ItemIds {
   const out: ItemIds = {};
@@ -211,6 +221,7 @@ export function createDataBinding(live: FrameLiveDoc, validate: ValidateData, en
       shadow = written.written;
       shadowIds = written.ids;
       const keys = Object.keys(written.held);
+      const heldUnder = heldByEntry.get(entry)?.docKey;
       if (keys.length === 0) heldByEntry.delete(entry);
       else
         heldByEntry.set(entry, {
@@ -218,6 +229,9 @@ export function createDataBinding(live: FrameLiveDoc, validate: ValidateData, en
           errors: written.held,
           docKey: live.docKey,
         });
+      // A replaced doc never reports again, so its notice would stay for good.
+      if (heldUnder !== undefined && heldUnder !== live.docKey)
+        getUIConfig().docChannel?.setValuesHeld(heldUnder, null);
       report();
     },
     reseed() {

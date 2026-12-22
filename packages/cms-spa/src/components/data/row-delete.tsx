@@ -1,12 +1,39 @@
 import { contentEtag, getContentAPIClient, localesOf, useDeleteContent } from '@conloca/content-api-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { countHeldDataValues } from '../../live/data-binding.js';
+import { type DocChannel, useDocChannel } from '../../live/doc-channel.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { type DialogFailure, resultFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import type { DataRow } from './data-page-model.js';
 import { useDataUrl } from './data-url.js';
 import { type DeleteChoices, deleteChoices, pageLanguages } from './languages.js';
 import { localeLabel } from './locale-label.js';
+
+/** Longer than a host takes to answer a flush (25 s), so its own reason shows when it has one. */
+const SAVE_WAIT_MS = 30_000;
+
+const CHANGED: DialogFailure = {
+  message: 'This entry changed just now. Confirm Delete again to delete it as it is now.',
+};
+
+/** Waits until the user's live edits are stored; resolves why nothing may be deleted when they are not. */
+async function saveFailure(channel: DocChannel): Promise<DialogFailure | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), SAVE_WAIT_MS);
+  });
+  const saved = await Promise.race([channel.flush(), timedOut]);
+  clearTimeout(timer);
+  if (saved?.ok) return undefined;
+  const status = channel.held() === null ? channel.status() : null;
+  // A host also answers not ok when no edit is owed, as for a page it made read-only. Its status arrives before its
+  // answer.
+  if (saved && status?.pending === false) return undefined;
+  const reason =
+    saved && status?.connection !== 'syncing' ? saved.message : 'It is still being saved. Try again in a moment.';
+  return { message: `Nothing was deleted: your last edit isn't saved. ${reason}` };
+}
 
 /**
  * The tag the server checks a delete against, read now: a list's tags lag behind live edits. `locale` reads that
@@ -26,9 +53,7 @@ async function currentEtag(id: string, locale: string | undefined): Promise<stri
  * takes in: nothing to reload, and nobody else to blame (it may be the user's own live edit).
  */
 function retryable(failure: DialogFailure): DialogFailure {
-  return failure.reload
-    ? { message: 'This entry changed just now. Confirm Delete again to delete it as it is now.' }
-    : failure;
+  return failure.reload ? CHANGED : failure;
 }
 
 /** An entry being asked about: its row, what it is called, and what the last try found or is doing. */
@@ -44,11 +69,13 @@ interface Deleting {
  * Deletes a table's entry after asking: `request` is the table's `onDelete`, `dialog` the question to render. An entry
  * with versions in several of the site's languages is deleted in all of them, or its page-language version alone when
  * it has one. What is already gone counts as deleted. `onDeleted` runs once something is deleted, with the language
- * when only that version went.
+ * when only that version went. Live, the delete first waits for the user's own edits to be stored, and refuses when
+ * someone else changed the open version meanwhile.
  */
 export function useRowDelete(onDeleted?: (locale?: string) => void) {
   const deleteContent = useDeleteContent();
   const queryClient = useQueryClient();
+  const channel = useDocChannel();
   const { pageLocale } = pageLanguages(useDataUrl().locale);
   const [deleting, setDeleting] = useState<Deleting>();
   const { allLanguages, version }: DeleteChoices = deleting
@@ -59,9 +86,24 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
   const confirmDelete = async (locale?: string) => {
     if (!deleting || deleting.running) return;
     const { id } = deleting.row;
+    const locales = Object.keys(deleting.row.locales);
+    let changed = false;
+    const stopWatching = channel?.on('changed', ({ pageId }) => {
+      if ((locale ? [locale] : locales).some((code) => pageId === `data:${id}:${code}`)) changed = true;
+    });
     setDeleting({ ...deleting, failure: undefined, running: { locale } });
+    for (const code of locales) countHeldDataValues(`${id}:${code}`, false);
     try {
+      const unsaved = channel && (await saveFailure(channel));
+      if (unsaved) {
+        setDeleting({ ...deleting, failure: unsaved });
+        return;
+      }
       const etag = await currentEtag(id, locale);
+      if (etag !== undefined && changed) {
+        setDeleting({ ...deleting, failure: CHANGED });
+        return;
+      }
       if (etag === undefined) {
         // Gone already, as asked: the lists catch up.
         void queryClient.invalidateQueries({ queryKey: ['data'] });
@@ -79,6 +121,9 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
       if (locale) queryClient.removeQueries({ queryKey: ['content', id, locale], exact: true });
     } catch (err) {
       setDeleting({ ...deleting, failure: retryable(thrownFailure(err, 'Failed to delete entry. Please try again.')) });
+    } finally {
+      stopWatching?.();
+      for (const code of locales) countHeldDataValues(`${id}:${code}`, true);
     }
   };
 

@@ -50,6 +50,8 @@ export type DocChannelEvents = {
   peers: { docKey: string; peers: PresencePeer[] };
   /** The parent replaced `docKey` with `live`; the binding moves, then closes the old one. */
   replaced: { docKey: string; live: FrameLiveDoc };
+  /** A change this user did not make reached an open doc; `pageId` is its `kind:id:locale`. */
+  changed: { pageId: string };
 };
 
 export interface DocChannel {
@@ -175,6 +177,7 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
     message: new Set(),
     peers: new Set(),
     replaced: new Set(),
+    changed: new Set(),
   };
   const emit = <K extends keyof DocChannelEvents>(type: K, event: DocChannelEvents[K]) => {
     for (const handler of handlers[type]) handler(event);
@@ -271,6 +274,7 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
         } catch (error) {
           console.error('[live] could not apply a parent update', error);
         }
+        emit('changed', { pageId: replica.pageId });
         return true;
       }
       case 'doc.replaced': {
@@ -294,7 +298,12 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
       }
       case 'live.message': {
         const message = readLiveMessage(payload);
-        if (message) emit('message', message);
+        if (!message) return true;
+        // Told before the replacement doc is ready, so a delete under way learns of the discard in time.
+        if (message.type === 'conloca:discarded')
+          for (const { pageId } of replicas.values())
+            if (pageId.endsWith(`:${message.id}:${message.locale}`)) emit('changed', { pageId });
+        emit('message', message);
         return true;
       }
       case 'live.status': {

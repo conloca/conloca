@@ -3,9 +3,10 @@
  * Delete, from a row's menu or the entry panel's: the question names the row, and an entry with a version in the page
  * language and another offers to delete that version alone or the entry in all languages. An entry in one language,
  * or any entry on a one-language site, goes whole after a plain confirm. (A single-entry collection's form and panel
- * offer no Delete, and its fallback table's rows keep theirs: data-collection-page and data-panel tests.)
+ * offer no Delete, and its fallback table's rows keep theirs: data-collection-page and data-panel tests.) In a live
+ * editor it waits for the save under way, and deletes nothing when that fails or someone else changed the version.
  */
-import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, onTestFinished, spyOn, test } from 'bun:test';
 import type { JsonObject } from '@conloca/content-api';
 import { getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -14,9 +15,11 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { DataCollectionPage } from '../src/components/data/DataCollectionPage.js';
 import { DataOverview } from '../src/components/data/DataOverview.js';
 import type { DataSchemas } from '../src/data-schemas.js';
+import type { EditorFlushResult } from '../src/editor-flush.js';
 import { dropHeldDataValues, hasHeldDataValues } from '../src/live/data-binding.js';
+import type { LiveMessage, LiveStatus } from '../src/live/messages.js';
 import { configureUI, type UIConfig } from '../src/ui-config.js';
-import { createFakeDocChannel } from './fake-doc-channel.js';
+import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
 import { requiredBio } from './fixtures/typia/host-schemas.js';
 import { setupTestAPI, testApi } from './test-utils.js';
 
@@ -378,5 +381,263 @@ describe('Delete in the panel menu', () => {
 
     await panelClosed();
     expect(Array.from(testApi.listAllContent({ kind: 'data' }))).toEqual([]);
+  });
+});
+
+const refusedWrites = 'This page is read-only.';
+const unsaved = (reason: string) => `Nothing was deleted: your last edit isn't saved. ${reason}`;
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+/** Anna's entry in the panel of a live editor, where a save ends as `flush` answers. */
+async function openLive(
+  flush: () => Promise<EditorFlushResult>,
+  versions: Record<string, JsonObject> = { en: { name: 'Anna' } },
+  locale = 'en',
+) {
+  const id = await seed('anna', versions);
+  const fake = createFakeDocChannel({ data: versions[locale] }, { flush });
+  site(['en', 'ka'], { docChannel: fake.channel, siteId: 'web' });
+  const { router } = openData(`/data/authors?entry=${id}&locale=${locale}`);
+  const panel = await openPanel('Saved as draft');
+  const name = within(panel).getByLabelText<HTMLInputElement>(/^Name/);
+  return { id, fake, router, panel, name, requests: deleteRequests() };
+}
+
+const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+
+/** The server stores the typed name, which gives the version a new tag. */
+async function store(id: string, locale = 'en') {
+  const etag = (await testApi.getLocalized(id, locale))?.localized.etag ?? '';
+  await testApi.updateLocalized({ id, locale, data: { content: { data: { name: 'Typed' } } }, etag });
+}
+
+const report = (fake: FakeDocChannel, status: Pick<LiveStatus, 'connection' | 'pending'>) =>
+  act(() => void fake.channel.receive('live.status', { ...status, persisted: true, readOnly: null }));
+
+const press = (dialog: HTMLElement, choice = 'Confirm Delete') =>
+  fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+
+const refusal = async (dialog: HTMLElement) => (await within(dialog).findByRole('alert')).textContent;
+
+/** What the server tells a page whose draft, `docKey`, a teammate discarded. */
+function discarded(docKey: string): LiveMessage {
+  const [, siteId = '', id = '', locale = ''] = docKey.split(/[:#]/);
+  return { type: 'conloca:discarded', site: siteId, id, locale, generation: 2, byName: 'Ben' };
+}
+
+describe('Delete while an edit is being saved', () => {
+  test.each([
+    ['Confirm Delete', 'en', { en: { name: 'Anna' } }, []],
+    ['Delete Georgian version', 'ka', { en: { name: 'Anna' }, ka: { name: 'ანა' } }, ['en']],
+    ['Delete in all languages', 'ka', { en: { name: 'Anna' }, ka: { name: 'ანა' } }, []],
+  ])('%s waits for the save, then deletes what it stored, once', async (choice, locale, versions, left) => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, panel, name, requests } = await openLive(() => saved.promise, versions, locale);
+    type(name, 'Typed');
+    const dialog = await deleteInPanel(panel);
+    const button = within(dialog).getByRole('button', { name: choice });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await settled();
+    expect(await localesOf(id)).toEqual(Object.keys(versions));
+
+    await store(id, locale);
+    saved.resolve({ ok: true });
+
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual(left);
+    expect(requests.whole.mock.calls.length + requests.version.mock.calls.length).toBe(1);
+  });
+
+  test.each<[string, LiveStatus['connection'], string, string]>([
+    ['is refused', 'read-only', refusedWrites, refusedWrites],
+    ['cannot reach the server', 'offline', 'You are offline.', 'You are offline.'],
+    ['is still running', 'syncing', 'Saving…', 'It is still being saved. Try again in a moment.'],
+  ])(
+    'deletes nothing when the save %s, until it is saved and confirmed again',
+    async (_case, connection, message, reason) => {
+      let answer: EditorFlushResult = { ok: false, message };
+      const { id, fake, panel, name } = await openLive(async () => answer);
+      type(name, 'Typed');
+      const dialog = await deleteInPanel(panel);
+      report(fake, { connection, pending: true });
+      press(dialog);
+      expect(await refusal(dialog)).toBe(unsaved(reason));
+
+      await store(id);
+      answer = { ok: true };
+      report(fake, { connection: 'connected', pending: false });
+      await settled();
+      expect(await localesOf(id)).toEqual(['en']);
+
+      press(dialog);
+      await dialogClosed();
+      expect(await localesOf(id)).toEqual([]);
+    },
+  );
+
+  test('gives up after 30 seconds on a save nobody answers, and deletes nothing when the answer comes late', async () => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, panel, name } = await openLive(() => saved.promise);
+    type(name, 'Typed');
+    const dialog = await deleteInPanel(panel);
+    jest.useFakeTimers();
+    try {
+      press(dialog);
+      await act(async () => jest.advanceTimersByTime(30_000));
+    } finally {
+      // Real timers drop what is still due, which would stall the tests after this one.
+      await act(async () => jest.runOnlyPendingTimers());
+      jest.useRealTimers();
+    }
+    expect(await refusal(dialog)).toBe(unsaved('It is still being saved. Try again in a moment.'));
+
+    saved.resolve({ ok: true });
+    await settled();
+    expect(await localesOf(id)).toEqual(['en']);
+  });
+
+  test.each<[string, (fake: FakeDocChannel, docKey: string) => void]>([
+    [
+      'edits the entry',
+      (fake, docKey) => fake.parentEdit(docKey, (doc) => doc.getMap('data').set('email', 'mate@example.com')),
+    ],
+    // The replacement doc comes later than this message, maybe after the delete read the version.
+    ['discards the draft', (fake, docKey) => fake.emit(discarded(docKey))],
+  ])('asks again when a teammate %s during the wait', async (_case, change) => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, fake, panel, name, requests } = await openLive(() => saved.promise);
+    type(name, 'Typed');
+    const dialog = await deleteInPanel(panel);
+    press(dialog);
+    act(() => {
+      change(fake, fake.updates()[0]?.docKey ?? '');
+    });
+    saved.resolve({ ok: true });
+
+    expect(await refusal(dialog)).toBe('This entry changed just now. Confirm Delete again to delete it as it is now.');
+    expect(requests.whole).not.toHaveBeenCalled();
+    press(dialog);
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+  });
+
+  test('closes quietly when a teammate discards a draft never published, which deletes the entry', async () => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { fake, panel, name, requests } = await openLive(() => saved.promise);
+    type(name, 'Typed');
+    press(await deleteInPanel(panel));
+    testApi.clear();
+    act(() => {
+      fake.emit(discarded(fake.updates()[0]?.docKey ?? ''));
+    });
+    saved.resolve({ ok: true });
+
+    await dialogClosed();
+    expect(requests.whole).not.toHaveBeenCalled();
+  });
+
+  test('waits for a valid edit beside an invalid one, and keeps the invalid value when the save fails', async () => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, fake, panel, name } = await openLive(() => saved.promise);
+    type(within(panel).getByLabelText(/^Email/), 'anna@example.com');
+    type(name, '');
+    await within(panel).findByText('Not saved: fix Name');
+    const dialog = await deleteInPanel(panel);
+    press(dialog);
+    await settled();
+    expect(within(dialog).queryByRole('alert') === null).toBe(true);
+    expect(await localesOf(id)).toEqual(['en']);
+    saved.resolve({ ok: false, message: refusedWrites });
+
+    expect(await refusal(dialog)).toBe(unsaved(refusedWrites));
+    expect(await localesOf(id)).toEqual(['en']);
+    expect(name.value).toBe('');
+    expect(hasHeldDataValues()).toBe(true);
+    expect(fake.channel.held()).toBe("Name isn't valid yet, so it hasn't been saved.");
+  });
+
+  test.each<[string, boolean, JsonObject]>([
+    ['Discard changes', false, { name: 'Anna' }],
+    ["a teammate's discard", true, { name: 'Anna' }],
+    ['a restored version', false, { name: 'Older Anna' }],
+  ])('deletes this entry and any other once a value left invalid by %s is fixed', async (_case, told, draft) => {
+    const bob = await seed('bob', { en: { name: 'Bob' } });
+    const { id, fake, panel, name } = await openLive(async () => ({ ok: true }));
+    type(name, '');
+    await within(panel).findByText('Not saved: fix Name');
+    const replaced = `data:web:${id}:en#1`;
+    let current = '';
+    await act(async () => {
+      if (told) fake.emit(discarded(replaced));
+      current = fake.replace(replaced, { data: draft });
+    });
+    const field = within(panel).getByLabelText<HTMLInputElement>(/^Name/);
+    expect(field.value).toBe('');
+    type(field, 'Typed');
+    expect(fake.parent(current).getMap('data').toJSON()).toEqual({ name: 'Typed' });
+    await store(id);
+
+    press(await deleteInPanel(panel));
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+    await panelClosed();
+    press(await deleteRow('Bob'));
+    await dialogClosed();
+    expect(await localesOf(bob)).toEqual([]);
+  });
+
+  test('deletes an entry whose value is retyped after its draft was replaced, but still invalid', async () => {
+    const { id, fake, panel } = await openLive(async () => ({ ok: true }));
+    type(within(panel).getByLabelText(/^Email/), 'anna');
+    await within(panel).findByText('Not saved: fix Email');
+    await act(async () => {
+      fake.replace(`data:web:${id}:en#1`, { data: { name: 'Anna' } });
+    });
+    type(within(panel).getByLabelText(/^Email/), 'anna@');
+    await within(panel).findByText('Not saved: fix Email');
+
+    press(await deleteInPanel(panel));
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+  });
+
+  test('deletes from a read-only page with nothing unsaved', async () => {
+    const { id, fake, panel } = await openLive(async () => ({ ok: false, message: refusedWrites }));
+    const dialog = await deleteInPanel(panel);
+    report(fake, { connection: 'read-only', pending: false });
+    press(dialog);
+
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+  });
+
+  test('waits in the row menu too, right after the panel closed', async () => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, router, name } = await openLive(() => saved.promise);
+    type(name, 'Typed');
+    await act(() => router.navigate('/data/authors?locale=en'));
+    await panelClosed();
+    press(await deleteRow('Anna'));
+    await settled();
+    expect(await localesOf(id)).toEqual(['en']);
+
+    await store(id);
+    saved.resolve({ ok: true });
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+  });
+
+  test('standalone, reads the version on the click itself', async () => {
+    site(['en']);
+    await seed('anna', { en: { name: 'Anna' } });
+    openData('/data/authors');
+    const dialog = await deleteRow('Anna');
+    const read = spyOn(getContentAPIClient(), 'getContent');
+    onTestFinished(() => read.mockRestore());
+
+    press(dialog);
+    expect(read).toHaveBeenCalledTimes(1);
+    await dialogClosed();
   });
 });
