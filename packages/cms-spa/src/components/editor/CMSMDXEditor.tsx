@@ -32,6 +32,7 @@ import { FragmentComponentBlock } from './FragmentComponentBlock.js';
 import { GenericBlock } from './GenericBlock.js';
 import { hostWrapperPlugin } from './host-wrapper-plugin.js';
 import { ImagePickerDialog } from './ImagePickerDialog.js';
+import { inlineStylePlugin } from './inline-style-plugin.js';
 import { InsertMdxComponentButton } from './insert-menu/InsertMdxComponentButton.js';
 import { mdxComponentsPlugin } from './insert-menu/mdx-components-plugin.js';
 import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
@@ -239,6 +240,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         jsxLayoutPlugin(),
         mdxComponentsPlugin({ fragment: siteComponents }),
         softBreakPlugin(),
+        inlineStylePlugin(),
         wordHeadingPlugin(),
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),

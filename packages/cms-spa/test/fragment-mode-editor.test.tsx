@@ -248,6 +248,13 @@ function caretOf(editor: LexicalEditor): BaseSelection | null {
   return editor.getEditorState().read(() => $getSelection());
 }
 
+const runs = (instance: LexicalEditor) =>
+  instance.getEditorState().read(() =>
+    $getRoot()
+      .getAllTextNodes()
+      .map((text) => [text.getTextContent(), text.hasFormat('bold'), text.hasFormat('italic')]),
+  );
+
 /** Tells every listener the page's caret moved, as the browser does after a click or a key. */
 function caretMoved(): void {
   document.dispatchEvent(new Event('selectionchange'));
@@ -340,6 +347,143 @@ describe('fragment mode', () => {
         '## Part **two**\n\nBody\n\nNo role\n\nInvalid level\n\n- Item',
       ),
     );
+  });
+
+  test.each([
+    [
+      'mixed weight reset',
+      '<p><span style="font-weight:bold"><span><em style="font-weight:normal">word</em></span></span></p>',
+      '_word_',
+    ],
+    [
+      'mixed style reset',
+      '<p><span style="font-style:italic"><span><strong style="font-style:normal">word</strong></span></span></p>',
+      '**word**',
+    ],
+    [
+      'mixed numeric reset',
+      '<p><span style="font-weight:700"><span><em style="font-weight:400">word</em></span></span></p>',
+      '_word_',
+    ],
+    [
+      'explicit numeric weights under bold without changing italic or siblings',
+      '<p><span style="font-weight:bold">left<span style="font-weight:300"> word </span>right</span></p>' +
+        '<p><span style="font-weight:700"><span><em style="font-weight:550">word</em></span></span></p>' +
+        '<p><strong style="font-weight:900">word</strong></p>',
+      '**left** word **right**\n\n_word_\n\n**word**',
+    ],
+    ...['strong', 'b'].flatMap((tag) =>
+      ['600', '800', '900'].map((weight) => [
+        `${tag} at ${weight}`,
+        `<p><${tag} style="font-weight:${weight}">word</${tag}></p>`,
+        '**word**',
+      ]),
+    ),
+    ...['strong', 'b'].map((tag) => [
+      `${tag} at 500 as plain text`,
+      `<p><${tag} style="font-weight:500">word</${tag}></p>`,
+      'word',
+    ]),
+    [
+      'both marks on every line of preformatted text',
+      '<p style="white-space:pre-wrap"><strong><em>one\ntwo\nthree</em></strong></p>',
+      '_**one**_\\\n_**two**_\\\n_**three**_',
+    ],
+    [
+      'heavy text inside a strong reset',
+      '<p><strong style="font-weight:400">plain <span style="font-weight:600">heavy</span></strong></p>',
+      'plain **heavy**',
+    ],
+    ['a lone span at 600', '<p>before <span style="font-weight:600">word</span> after</p>', 'before **word** after'],
+    ['a bolder span', '<p>before <span style="font-weight:bolder">word</span> after</p>', 'before **word** after'],
+    ['a heading with a 600 span', '<h2><span style="font-weight:600">Title</span></h2>', '## **Title**'],
+    [
+      'direct weight reset',
+      '<p><span style="font-weight:bold"><em style="font-weight:normal">word</em></span></p>',
+      '_word_',
+    ],
+    [
+      'direct style reset',
+      '<p><span style="font-style:italic"><strong style="font-style:normal">word</strong></span></p>',
+      '**word**',
+    ],
+    [
+      'inherit weight without reset',
+      '<p><span style="font-weight:bold"><span><em>word</em></span></span></p>',
+      '_**word**_',
+    ],
+    [
+      'inherit style without reset',
+      '<p><span style="font-style:italic"><span><strong>word</strong></span></span></p>',
+      '_**word**_',
+    ],
+    [
+      'direct weights and semantic bold',
+      '<p>before <span style="font-weight:bold">one</span> <span style="font-weight:700">two</span> ' +
+        '<strong>three</strong> after</p>',
+      'before **one** **two** **three** after',
+    ],
+    [
+      'explicit resets and their siblings',
+      '<p><span style="font-weight:bold">left<span style="font-weight:normal"> plain </span>right</span></p>' +
+        '<p><span style="font-weight:700"><span style="font-weight:400"><span>regular</span></span></span></p>' +
+        '<p><span style="font-style:italic"><span style="font-style:normal">upright</span></span></p>',
+      '**left** plain **right**\n\nregular\n\nupright',
+    ],
+    [
+      'direct styles in headings, links and lists',
+      '<h2><span style="font-weight:bold">Title</span></h2><h3><strong>Subtitle</strong></h3>' +
+        '<ul><li><a href="/guide"><span style="font-weight:700">Guide</span></a></li></ul>',
+      '## **Title**\n\n### **Subtitle**\n\n- [**Guide**](/guide)',
+    ],
+    [
+      'inherited bold between plain neighbors',
+      '<p>before <span style="font-weight:bold"><span>word bold</span></span> after</p>',
+      'before **word bold** after',
+    ],
+    [
+      'italic inside bold',
+      '<p><span style="font-weight:bold"><span style="font-style:italic">both</span></span></p>',
+      '_**both**_',
+    ],
+    [
+      'bold inside italic',
+      '<p><span style="font-style:italic"><span style="font-weight:700">both</span></span></p>',
+      '_**both**_',
+    ],
+    [
+      'the nearest weight and style independently',
+      '<p><span style="font-weight:bold;font-style:italic"><span style="font-weight:400">slant</span></span></p>' +
+        '<p><span style="font-weight:bold;font-style:italic"><span style="font-style:normal">bold</span></span></p>' +
+        '<p><span style="font-weight:normal"><span style="font-weight:700"><span>heavy</span></span></span></p>' +
+        '<p><span style="font-weight:700;font-style:italic"><span>both</span></span></p>',
+      '_slant_\n\n**bold**\n\n**heavy**\n\n_**both**_',
+    ],
+    [
+      'nested styles in headings, links and lists',
+      '<h2><span style="font-weight:bold"><span>Title</span></span></h2>' +
+        '<h3><span style="font-weight:700"><span>Subtitle</span></span></h3>' +
+        '<ul><li><span style="font-weight:bold"><a href="/guide"><span>Guide</span></a></span></li></ul>',
+      '## **Title**\n\n### **Subtitle**\n\n- [**Guide**](/guide)',
+    ],
+  ])('preserves %s through HTML paste, save and reopen', async (_, html, expected) => {
+    const { container, ref, unmount } = renderEditor('');
+    const editor = await editorIn(container);
+    place(editor, () => $getRoot().selectEnd());
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/html', html);
+    await act(async () => {
+      editor.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
+    });
+    const saved = ref.current?.getMarkdown() ?? '';
+    expect(saved.trimEnd()).toBe(expected);
+    expect(checkFragmentSave(saved, vocabulary, descriptors)).toBeUndefined();
+
+    const pasted = runs(editor);
+    unmount();
+    const reopened = renderEditor(saved);
+    expect(runs(await editorIn(reopened.container))).toEqual(pasted);
+    expect(reopened.ref.current?.getMarkdown()).toBe(saved);
   });
 
   test('offers only vocabulary components in fragment mode, with a synthesized one for a component without a descriptor', async () => {
