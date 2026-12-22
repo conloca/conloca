@@ -26,6 +26,7 @@ import {
   EMPTY_FRAGMENT_VOCABULARY,
   evaluateMDXToComponent as evaluateMdx,
   type FragmentOutlineComponent,
+  type FragmentOutlineEntry,
   type FragmentVocabulary,
   isFragmentVocabulary,
 } from '@conloca/mdx/render';
@@ -97,6 +98,7 @@ export interface MdxFragmentComponent {
   Component: ComponentType;
   outline: readonly MDXHeading[];
   componentOutline: readonly FragmentOutlineComponent[];
+  orderedOutline: readonly FragmentOutlineEntry[];
   /** Whether the fragment renders a `withHydration()` component, so the page needs the hydration script. */
   islands: boolean;
 }
@@ -400,14 +402,13 @@ export async function loadMdxComponents(
             Component: () => null,
             outline: [],
             componentOutline: [],
+            orderedOutline: [],
             islands: false,
           };
         }
 
-        const { Component, error, outline, componentOutline, componentNames } = await evaluateMDXToComponent(
-          mdx,
-          vocabulary,
-        );
+        const { Component, error, outline, componentOutline, orderedOutline, componentNames } =
+          await evaluateMDXToComponent(mdx, vocabulary);
 
         if (!Component || error) {
           const errorMessage = error?.message || 'MDX evaluation failed';
@@ -428,6 +429,7 @@ export async function loadMdxComponents(
               : () => null,
             outline: [],
             componentOutline: [],
+            orderedOutline: [],
             islands: false,
           };
         }
@@ -438,6 +440,7 @@ export async function loadMdxComponents(
           Component,
           outline,
           componentOutline,
+          orderedOutline,
           islands: componentNames.some((name) => isFragmentIsland(vocabulary.components[name])),
         };
       }),

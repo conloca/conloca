@@ -3,7 +3,7 @@ import type { ComponentType } from 'react';
 export type { MDXHeading } from '@conloca/content-api';
 
 import type { MDXHeading as Heading } from '@conloca/content-api';
-import type { FragmentOutlineComponent } from './mdx/heading-outline.js';
+import type { FragmentOutlineComponent, FragmentOutlineEntry } from './mdx/heading-outline.js';
 
 export interface EvaluatedMDXFragment {
   ok: true;
@@ -14,6 +14,8 @@ export interface EvaluatedMDXFragment {
   outline: readonly Heading[];
   /** The components the site's vocabulary declares contents entries, in document order. */
   componentOutline: readonly FragmentOutlineComponent[];
+  /** Headings and declared components together, with their enclosing tags. */
+  orderedOutline: readonly FragmentOutlineEntry[];
 }
 
 export interface FailedMDXFragmentEvaluation {

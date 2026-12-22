@@ -50,8 +50,8 @@ function hostSection(calls: ContentFragmentSectionProps[]): ComponentConfig<Cont
     label: 'Article body',
     fields: { fragmentId: { type: 'text' } },
     defaultProps: { fragmentId: '' },
-    render: ({ fragmentId, fragment, fragmentOutline, fragmentComponentOutline }) => {
-      calls.push({ fragmentId, fragment, fragmentOutline, fragmentComponentOutline });
+    render: (props) => {
+      calls.push(props);
       return <article className="article-content" />;
     },
   };
@@ -319,6 +319,11 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
         ]);
       });
       expect(calls.at(-1)?.fragmentOutline).toEqual([{ depth: 2, id: 'heading', text: 'Heading' }]);
+      expect(calls.at(-1)?.fragmentOrderedOutline).toEqual([
+        { kind: 'component', component: 'Section', id: 'intro', text: 'Intro’s part', at: 0, ancestors: [] },
+        { kind: 'heading', depth: 2, id: 'heading', text: 'Heading', at: 43, ancestors: [{ name: 'Section', at: 0 }] },
+        { kind: 'component', component: 'Section', id: 'next', text: 'Next', at: 67, ancestors: [] },
+      ]);
     } finally {
       setSiteRender({});
     }

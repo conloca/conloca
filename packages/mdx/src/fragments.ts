@@ -71,6 +71,7 @@ export async function evaluateMDXFragments(
           error,
           outline,
           componentOutline,
+          orderedOutline,
         } = await evaluateMDXToComponent(mdxContent, vocabulary);
 
         if (error || !EvaluatedComponent) {
@@ -89,6 +90,7 @@ export async function evaluateMDXFragments(
           Component: EvaluatedComponent,
           outline,
           componentOutline,
+          orderedOutline,
         };
       } catch (error) {
         return {

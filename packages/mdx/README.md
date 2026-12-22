@@ -210,6 +210,12 @@ The rules the renderer applies:
   gives an anchor id for an entry's text, slugged the way headings are, that is none of the `taken` ids. Pass it the
   document's component ids and `fragmentHeadingIds(mdx, vocabulary)`, the ids `outline` gives the headings, so a new
   anchor takes no heading's id either.
+- **Combined outline.** `orderedOutline` interleaves headings (`kind: 'heading'`) and declared components
+  (`kind: 'component'`) in authored order, with the anchors they render. Each entry has a zero-based source offset `at`
+  and an `ancestors` path of `{ name, at }` from outermost to innermost. Match a wrapper to its entry by name, offset
+  and enclosing path. An underlined heading and its first inline element can start at the same offset, and a section
+  without a label has no entry. Offsets apply only to this version of the fragment. Headings in referenced footnotes
+  stay at their definitions; the generated footer heading belongs only to the legacy heading list.
 - **Component names.** `componentNames` lists the vocabulary components the fragment renders, each once, in first-use
   order (`['Callout']` above); it is empty when the fragment is rejected.
 

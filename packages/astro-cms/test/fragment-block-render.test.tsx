@@ -46,9 +46,9 @@ function hostSection(calls: ContentFragmentSectionProps[]): ComponentConfig<Cont
     label: 'Article body',
     fields: { fragmentId: { type: 'text' } },
     defaultProps: { fragmentId: '' },
-    render: ({ fragmentId, fragment: resolved, fragmentOutline, fragmentComponentOutline }) => {
-      calls.push({ fragmentId, fragment: resolved, fragmentOutline, fragmentComponentOutline });
-      return <article className="article-content">{resolved ?? <p>Pick a fragment.</p>}</article>;
+    render: (props) => {
+      calls.push(props);
+      return <article className="article-content">{props.fragment ?? <p>Pick a fragment.</p>}</article>;
     },
   };
 }
@@ -114,6 +114,7 @@ describe('ContentFragmentSection renders through the host block', () => {
       { depth: 2, id: 'heading', text: 'Heading' },
       { depth: 3, id: 'detail', text: 'Detail' },
     ]);
+    expect(calls[0].fragmentOrderedOutline).toEqual([]);
   });
 
   /**
@@ -227,6 +228,11 @@ describe('the published page hands the host the declared component outline', () 
       { component: 'Section', id: 'next', text: 'Next' },
     ]);
     expect(calls[0].fragmentOutline).toEqual([{ depth: 2, id: 'heading', text: 'Heading' }]);
+    expect(calls[0].fragmentOrderedOutline).toEqual([
+      { kind: 'component', component: 'Section', id: 'intro', text: 'Intro’s part', at: 0, ancestors: [] },
+      { kind: 'heading', depth: 2, id: 'heading', text: 'Heading', at: 43, ancestors: [{ name: 'Section', at: 0 }] },
+      { kind: 'component', component: 'Section', id: 'next', text: 'Next', at: 67, ancestors: [] },
+    ]);
   });
 
   test('gives an empty component outline when the id resolves to nothing', () => {
@@ -235,5 +241,6 @@ describe('the published page hands the host the declared component outline', () 
     renderPage(configOf(hostSection(calls)), pageData('vx-n0suchid'));
 
     expect(calls[0].fragmentComponentOutline).toEqual([]);
+    expect(calls[0].fragmentOrderedOutline).toEqual([]);
   });
 });

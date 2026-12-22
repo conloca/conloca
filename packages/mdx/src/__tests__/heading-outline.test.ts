@@ -204,6 +204,232 @@ describe('component outline', () => {
   });
 });
 
+describe('ordered fragment outline', () => {
+  test('lists a heading saved in source mode once even when inline JSX shares its start or end', async () => {
+    for (const [mdx, depth] of [
+      ['<span>Alpha</span>\n===\n', 1],
+      ['<span>Alpha</span>\n---\n', 2],
+      ['## <span>Alpha</span>\n', 2],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one case at a time keeps a failure attributable.
+      const { Component, orderedOutline, outline } = await evaluated(mdx);
+      if (!Component) throw new Error('no component');
+
+      const heading = { depth, id: 'alpha', text: 'Alpha' };
+      expect(renderToStaticMarkup(createElement(Component))).toContain(`<h${depth} id="alpha"><span>Alpha</span>`);
+      expect(outline).toEqual([heading]);
+      expect(orderedOutline).toEqual([{ kind: 'heading', ...heading, at: 0, ancestors: [] }]);
+    }
+  });
+
+  test('keeps both targets when a Setext heading starts with an outlined JSX child', async () => {
+    const heading = { kind: 'heading', depth: 2, id: 'alpha', text: 'Alpha' } as const;
+    for (const [child, target] of [
+      ['<h2 id="inner">Alpha</h2>', { ...heading, id: 'inner' }],
+      [
+        '<Section\n id="part" label="Part"><span>Alpha</span></Section>',
+        { kind: 'component', component: 'Section', id: 'part', text: 'Part' },
+      ],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one case at a time keeps a failure attributable.
+      const { orderedOutline } = await evaluated(`${child}\n---\n`);
+
+      expect(orderedOutline).toEqual([
+        { ...heading, at: 0, ancestors: [] },
+        { ...target, at: 0, ancestors: [{ name: 'h2', at: 0 }] },
+      ]);
+    }
+  });
+
+  test('distinguishes a heading before, inside and after a section with identical legacy lists', async () => {
+    const heading = { depth: 2, id: 'alpha', text: 'Alpha' };
+    const section = { component: 'Section', id: 'old', text: 'Short' };
+    const root = { kind: 'heading', ...heading, at: 0, ancestors: [] } as const;
+    const entry = { kind: 'component', ...section, at: 0, ancestors: [] } as const;
+    const open = '<Section id="old" label="Short">';
+    const close = '</Section>';
+    for (const [blocks, expected] of [
+      [
+        ['## Alpha', open, 'Body', close],
+        [root, { ...entry, at: 10 }],
+      ],
+      [
+        [open, '## Alpha', close],
+        [entry, { ...root, at: 34, ancestors: [{ name: 'Section', at: 0 }] }],
+      ],
+      [
+        [open, 'Body', close, '## Alpha'],
+        [entry, { ...root, at: 52 }],
+      ],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one case at a time keeps a failure attributable.
+      const { outline, componentOutline, orderedOutline } = await evaluated(blocks.join('\n\n'));
+
+      expect(outline).toEqual([heading]);
+      expect(componentOutline).toEqual([section]);
+      expect(orderedOutline).toEqual(expected);
+    }
+  });
+
+  test('identifies each enclosing section even when siblings have no contents link', async () => {
+    const mdx = [
+      '<Section id="outer" label="Outer">',
+      '<Section id="first" label="First">',
+      '## Alpha',
+      '</Section>',
+      '<Section id="bare">',
+      '## Alpha',
+      '</Section>',
+      '<Section id="other">',
+      '## Alpha',
+      '</Section>',
+      '</Section>',
+    ].join('\n\n');
+    const { orderedOutline } = await evaluated(mdx);
+    const outer = { name: 'Section', at: 0 };
+    const first = mdx.indexOf('<Section id="first"');
+
+    expect(orderedOutline.map((entry) => entry.id)).toEqual(['outer', 'first', 'alpha', 'alpha-1', 'alpha-2']);
+    expect(orderedOutline[1]?.at).toBe(first);
+    expect(orderedOutline.slice(2).map((entry) => entry.ancestors)).toEqual([
+      [outer, { name: 'Section', at: first }],
+      [outer, { name: 'Section', at: mdx.indexOf('<Section id="bare"') }],
+      [outer, { name: 'Section', at: mdx.indexOf('<Section id="other"') }],
+    ]);
+  });
+
+  test('keeps authored footnote containment and order but uses the ids assigned in render order', async () => {
+    const mdx = [
+      'See[^n].',
+      '<Section id="old" label="Short">',
+      '[^n]: Note.\n\n    ## Alpha',
+      '</Section>',
+      '## Alpha',
+      '[^unused]: Note.\n\n    ## Hidden',
+    ].join('\n\n');
+    const { Component, orderedOutline, outline } = await evaluated(mdx);
+    if (!Component) throw new Error('no component');
+
+    expect(outline.map((entry) => entry.id)).toEqual(['alpha', 'footnote-label', 'alpha-1']);
+    expect(orderedOutline.map((entry) => entry.id)).toEqual(['old', 'alpha-1', 'alpha']);
+    expect(orderedOutline[1]?.at).toBe(61);
+    expect(orderedOutline[1]?.ancestors).toEqual([{ name: 'Section', at: 10 }]);
+    expect(orderedOutline[2]?.ancestors).toEqual([]);
+    expect(renderToStaticMarkup(createElement(Component))).toContain('<h2 id="alpha-1">Alpha</h2>');
+  });
+
+  test('keeps the authored path whether or not an enclosing definition renders', async () => {
+    const source = 'See[^inner].\n\n[^outer]: > [^inner]: ## Alpha\n\n## Beta';
+    for (const mdx of [source, `${source}\n\nAlso[^outer].`]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case at a time keeps a failure attributable.
+      const { orderedOutline, outline } = await evaluated(mdx);
+
+      expect(orderedOutline.map(({ id, at, ancestors }) => [id, at, ancestors])).toEqual([
+        ['alpha', 36, [{ name: 'blockquote', at: 24 }]],
+        ['beta', 46, []],
+      ]);
+      expect(outline.map(({ id }) => id)).toEqual(['beta', 'footnote-label', 'alpha']);
+    }
+  });
+
+  test('keeps a component inside its authored list and quote even when neither renders', async () => {
+    const mdx = 'See[^inner].\n\n[^outer]: 1. > [^inner]: <Section id="one" label="First" />';
+    const { orderedOutline } = await evaluated(mdx);
+
+    expect(orderedOutline.map(({ id, ancestors }) => [id, ancestors])).toEqual([
+      [
+        'one',
+        [
+          { name: 'ol', at: 24 },
+          { name: 'li', at: 24 },
+          { name: 'blockquote', at: 27 },
+        ],
+      ],
+    ]);
+  });
+
+  test('reads the last rendered JSX id without changing existing links or the legacy reader', async () => {
+    const { Component, orderedOutline, outline } = await evaluated(
+      '<h2 id="old" id="current">Alpha</h2>\n\n[Jump](#current)',
+    );
+    if (!Component) throw new Error('no component');
+
+    expect(outline[0]?.id).toBe('old');
+    expect(orderedOutline[0]?.id).toBe('current');
+    const html = renderToStaticMarkup(createElement(Component));
+    expect(html).toContain('<h2 id="current">Alpha</h2>');
+    expect(html).toContain('href="#current"');
+  });
+
+  test('keeps the path through nested components, quotes, lists and table cells', async () => {
+    const { orderedOutline } = await evaluated(
+      [
+        '<Note>',
+        '<Section id="one" label="First">',
+        '> - ## Nested',
+        '</Section>',
+        '</Note>',
+        '| Column |\n| --- |\n| <h3>Cell</h3> |',
+      ].join('\n\n'),
+    );
+
+    expect(orderedOutline.map((entry) => [entry.id, entry.at, entry.ancestors.map(({ name }) => name)])).toEqual([
+      ['one', 8, ['Note']],
+      ['nested', 46, ['Note', 'Section', 'blockquote', 'ul', 'li']],
+      ['cell', 99, ['table', 'tbody', 'tr', 'td']],
+    ]);
+  });
+
+  test('distinguishes the table header and body even when rows share a start with their wrapper', async () => {
+    const mdx = '| <h2>Title</h2> |\n| --- |\n| First |\n| <h3>Last</h3> |';
+    const { orderedOutline } = await evaluated(mdx);
+
+    expect(orderedOutline.map(({ ancestors }) => ancestors.map(({ name, at }) => [name, at]))).toEqual([
+      [
+        ['table', 0],
+        ['thead', 0],
+        ['tr', 0],
+        ['th', 0],
+      ],
+      [
+        ['table', 0],
+        ['tbody', mdx.indexOf('| First')],
+        ['tr', mdx.indexOf('| <h3>')],
+        ['td', mdx.indexOf('| <h3>')],
+      ],
+    ]);
+  });
+
+  test('keeps old links and reserves later component and JSX ids before slugging duplicate headings', async () => {
+    const mdx = [
+      '## Intro',
+      '<Section id="intro" label="First">',
+      '## Intro',
+      '</Section>',
+      '<h2 id="intro-1">Renamed</h2>',
+      '[Jump](#intro-1)',
+    ].join('\n\n');
+    const { Component, orderedOutline } = await evaluated(mdx);
+    if (!Component) throw new Error('no component');
+
+    expect(orderedOutline.map((entry) => entry.id)).toEqual(['intro-2', 'intro', 'intro-3', 'intro-1']);
+    expect(fragmentHeadingIds(mdx, outlined)).toEqual(['intro-2', 'intro-3', 'intro-1']);
+    const html = renderToStaticMarkup(createElement(Component));
+    expect(html).toContain('<h2 id="intro-2">Intro</h2>');
+    expect(html).toContain('<section id="intro">');
+    expect(html).toContain('<h2 id="intro-3">Intro</h2>');
+    expect(html).toContain('<h2 id="intro-1">Renamed</h2>');
+    expect(html).toContain('href="#intro-1"');
+  });
+
+  test('does not expose a partial outline for a rejected fragment', async () => {
+    const result = await evaluateMDXToComponent('## Intro\n\n<Unknown />', outlined);
+
+    expect(result.error).toBeDefined();
+    expect(result.orderedOutline).toEqual([]);
+  });
+});
+
 describe('outlineIdFor', () => {
   test('slugs the text the way headings are slugged', () => {
     expect(outlineIdFor('Git’s safety net', [])).toBe('gits-safety-net');

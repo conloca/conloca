@@ -1,5 +1,6 @@
 import type { MDXHeading } from '@conloca/content-api';
 import GithubSlugger from 'github-slugger';
+import type { Root, RootContent } from 'mdast';
 import { componentPropValue } from './component-props.js';
 import { idFor } from './outline-id.js';
 import type { FragmentOutlineProps } from './vocabulary.js';
@@ -16,6 +17,73 @@ export interface FragmentOutlineComponent {
   component: string;
   id: string;
   text: string;
+}
+
+interface OutlineFrame {
+  name: string;
+  at: number;
+}
+
+type OutlineTarget = ({ kind: 'heading' } & FragmentHeading) | ({ kind: 'component' } & FragmentOutlineComponent);
+
+/** Source offsets belong to this fragment only. Ancestors run from the outermost wrapper to the innermost. */
+export type FragmentOutlineEntry = OutlineTarget & { at: number; ancestors: readonly OutlineFrame[] };
+
+const wrappers = new Map<RootContent['type'], string>([
+  ['blockquote', 'blockquote'],
+  ['delete', 'del'],
+  ['emphasis', 'em'],
+  ['link', 'a'],
+  ['linkReference', 'a'],
+  ['listItem', 'li'],
+  ['paragraph', 'p'],
+  ['strong', 'strong'],
+  ['table', 'table'],
+  ['tableRow', 'tr'],
+]);
+
+// Inline JSX can share a Setext heading's start or an ATX heading's end.
+function sourceRange(position: Root['position']): string | undefined {
+  const start = position?.start.offset;
+  const end = position?.end.offset;
+  return start === undefined || end === undefined ? undefined : `${start}:${end}`;
+}
+
+/** Only rendered targets get entries, but even an omitted wrapper belongs to the source path. */
+function sourceOrder(root: Root, targets: Map<string, OutlineTarget>): FragmentOutlineEntry[] {
+  const entries: FragmentOutlineEntry[] = [];
+  const ancestors: OutlineFrame[] = [];
+  function visit(node: RootContent, header = false) {
+    if (!('children' in node)) return;
+    const at = node.position?.start.offset;
+    const depth = ancestors.length;
+    if (at !== undefined) {
+      let name: string | null | undefined;
+      if (node.type === 'heading' || node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement') {
+        const range = sourceRange(node.position);
+        const target = range && targets.get(range);
+        if (target) entries.push({ ...target, at, ancestors: [...ancestors] });
+        name = node.type === 'heading' ? `h${node.depth}` : node.name;
+      } else if (node.type === 'list') name = node.ordered ? 'ol' : 'ul';
+      else if (node.type === 'tableCell') name = header ? 'th' : 'td';
+      else name = wrappers.get(node.type);
+      if (name) ancestors.push({ name, at });
+    }
+    if (node.type === 'table') {
+      // The header and body start at their first authored row.
+      for (const [index, row] of node.children.entries()) {
+        const start = row.position?.start.offset;
+        if (index === 1) ancestors.pop();
+        if (index < 2 && start !== undefined) ancestors.push({ name: index ? 'tbody' : 'thead', at: start });
+        visit(row, index === 0);
+      }
+    } else {
+      for (const child of node.children) visit(child, header);
+    }
+    ancestors.length = depth;
+  }
+  for (const child of root.children) visit(child);
+  return entries;
 }
 
 /**
@@ -37,6 +105,7 @@ interface OutlineProperties {
 
 export interface OutlineTree {
   type: string;
+  position?: Root['position'];
   children?: OutlineTree[];
   value?: string;
   tagName?: string;
@@ -65,10 +134,7 @@ function headingOf(node: OutlineTree): HeadingNode | null {
 
 function walk(node: OutlineTree, visit: (node: OutlineTree) => void): void {
   visit(node);
-  const children = node.children;
-  if (Array.isArray(children)) {
-    for (const child of children) walk(child, visit);
-  }
+  if (node.children) for (const child of node.children) walk(child, visit);
 }
 
 /** Visible text of a heading, with `**bold**`, `` `code` `` and the like flattened away. */
@@ -108,72 +174,82 @@ function setIdOf(heading: HeadingNode, id: string): void {
   heading.node.attributes = attributes;
 }
 
-/**
- * Give every heading in the tree an id and report them in document order.
- *
- * The one pipeline calls this: `evaluate.ts`, which the published page and
- * every editing surface render through. One pass assigns
- * the id and records it, so the anchor in the markup and the anchor in the
- * outline cannot disagree — which is the whole reason the outline is produced
- * here rather than read back off rendered HTML.
- *
- * `unknown` rather than a hast `Root`: this package does not depend on
- * `@types/hast`, and the walk is structural anyway — it reads `type`, `name`,
- * `tagName` and `children`, and ignores anything that does not carry them.
- */
-export function applyHeadingIds(tree: OutlineTree, reservedIds: Iterable<string> = []): FragmentHeading[] {
-  const headings: HeadingNode[] = [];
-  walk(tree, (node) => {
-    const heading = headingOf(node);
-    if (heading) headings.push(heading);
-  });
-
-  // Author-chosen ids (on headings, or the caller's, such as outlined components') are reserved before any are
-  // generated, so a generated slug never silently takes an id the author already spelled out further down.
-  const reserved = new Set<string>(reservedIds);
-  for (const heading of headings) {
-    const existing = existingIdOf(heading);
-    if (existing !== undefined) reserved.add(existing);
+/** React keeps the last of two same-named JSX attributes. */
+function lastAttribute(node: OutlineTree, name: string): OutlineAttribute | undefined {
+  const attributes = node.attributes;
+  if (!attributes) return undefined;
+  for (let i = attributes.length - 1; i >= 0; i--) {
+    if (attributes[i].name === name) return attributes[i];
   }
-  const slugger = new GithubSlugger();
-
-  return headings.map((heading) => {
-    const text = textOf(heading.node);
-    const existing = existingIdOf(heading);
-    const id = existing ?? idFor(text, slugger, reserved);
-    if (existing === undefined) setIdOf(heading, id);
-    return { depth: heading.depth, id, text };
-  });
+  return undefined;
 }
 
-/**
- * The components `declared` names, in document order, with the id and text their props carry. Reads the tree
- * after the attribute gate, so an entry holds exactly the values the component renders with; one whose id or
- * text is not a non-empty string is left out rather than listed as a link to nothing.
- */
-export function componentOutlineOf(
+/** Read only declared entries with both props present after the attribute gate. */
+function componentOf(
+  node: OutlineTree,
+  declared: Readonly<Record<string, FragmentOutlineProps>>,
+): FragmentOutlineComponent | undefined {
+  if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') return undefined;
+  const component = node.name;
+  if (typeof component !== 'string' || !Object.prototype.hasOwnProperty.call(declared, component)) return undefined;
+  const props = declared[component];
+  const propValue = (name: string) => {
+    const attribute = lastAttribute(node, name);
+    return attribute ? componentPropValue({ ...attribute, name }) : undefined;
+  };
+  const id = propValue(props.id);
+  const text = propValue(props.text);
+  if (typeof id === 'string' && id !== '' && typeof text === 'string' && text !== '') {
+    return { component, id, text };
+  }
+  return undefined;
+}
+
+interface OutlineVisitor {
+  heading(entry: FragmentHeading): void;
+  component?(entry: FragmentOutlineComponent): void;
+}
+
+/** Reserve all explicit targets before slugging, then report entries in the order they appear in the render tree. */
+export function applyHeadingIds(
   tree: OutlineTree,
   declared: Readonly<Record<string, FragmentOutlineProps>>,
-): FragmentOutlineComponent[] {
-  const entries: FragmentOutlineComponent[] = [];
+  visitor: OutlineVisitor,
+  source?: Root,
+): FragmentOutlineEntry[] {
+  const targets = source && new Map<string, OutlineTarget>();
+  const headings: { heading: HeadingNode; id?: string }[] = [];
+  const reserved = new Set<string>();
   walk(tree, (node) => {
-    if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') return;
-    const component = node.name;
-    if (typeof component !== 'string' || !Object.prototype.hasOwnProperty.call(declared, component)) return;
-    const props = declared[component];
-    // React keeps the last of two same-named attributes, so the entry does too.
-    const propValue = (name: string) => {
-      const attribute = node.attributes?.reduce<OutlineAttribute | undefined>(
-        (last, candidate) => (candidate.name === name ? candidate : last),
-        undefined,
-      );
-      return attribute ? componentPropValue({ ...attribute, name }) : undefined;
-    };
-    const id = propValue(props.id);
-    const text = propValue(props.text);
-    if (typeof id === 'string' && id !== '' && typeof text === 'string' && text !== '') {
-      entries.push({ component, id, text });
+    const heading = headingOf(node);
+    if (heading) {
+      const id = existingIdOf(heading);
+      if (id !== undefined) reserved.add(id);
+      headings.push({ heading, id });
+    } else {
+      const component = componentOf(node, declared);
+      if (!component) return;
+      reserved.add(component.id);
+      visitor.component?.(component);
+      const range = targets && sourceRange(node.position);
+      if (targets && range) targets.set(range, { kind: 'component', ...component });
     }
   });
-  return entries;
+
+  const slugger = new GithubSlugger();
+  for (const { heading, id: existing } of headings) {
+    const text = textOf(heading.node);
+    const id = existing ?? idFor(text, slugger, reserved);
+    if (existing === undefined) setIdOf(heading, id);
+    visitor.heading({ depth: heading.depth, id, text });
+    const range = targets && sourceRange(heading.node.position);
+    if (targets && range) {
+      // Preserve the legacy reader's first-id rule without linking to a shadowed JSX attribute.
+      const anchor = heading.jsx && existing !== undefined ? lastAttribute(heading.node, 'id')?.value : id;
+      if (typeof anchor === 'string' && anchor !== '') {
+        targets.set(range, { kind: 'heading', depth: heading.depth, id: anchor, text });
+      }
+    }
+  }
+  return source && targets?.size ? sourceOrder(source, targets) : [];
 }

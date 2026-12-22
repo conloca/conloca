@@ -11,9 +11,9 @@ import { type Plugin, unified } from 'unified';
 import { componentPropValue } from './component-props.js';
 import {
   applyHeadingIds,
-  componentOutlineOf,
   type FragmentHeading,
   type FragmentOutlineComponent,
+  type FragmentOutlineEntry,
 } from './heading-outline.js';
 import { literalAttributeValue } from './literal-attributes.js';
 import { remarkRestrictExpressions } from './restrict-expressions.js';
@@ -154,8 +154,9 @@ export function parseFragmentMdx(mdx: string): Root {
 export function fragmentHeadingIds(mdx: string, vocabulary: FragmentVocabulary = EMPTY_FRAGMENT_VOCABULARY): string[] {
   try {
     const hast = processor.runSync(processor.parse(mdx));
-    const reserved = componentOutlineOf(hast, vocabulary.outline ?? {}).map((entry) => entry.id);
-    return applyHeadingIds(hast, reserved).map((heading) => heading.id);
+    const ids: string[] = [];
+    applyHeadingIds(hast, vocabulary.outline ?? {}, { heading: (entry) => ids.push(entry.id) });
+    return ids;
   } catch {
     return [];
   }
@@ -248,6 +249,7 @@ export async function evaluateMDXToComponent(
   error?: Error;
   outline: readonly FragmentHeading[];
   componentOutline: readonly FragmentOutlineComponent[];
+  orderedOutline: readonly FragmentOutlineEntry[];
   componentNames: readonly string[];
 }> {
   try {
@@ -255,10 +257,13 @@ export async function evaluateMDXToComponent(
     const hast = await processor.run(mdast);
     // Before the tree becomes React: assigning the ids and reading the outline
     // in one pass is what keeps a contents link and its heading in agreement.
-    const componentOutline = componentOutlineOf(hast, vocabulary.outline ?? {});
-    const outline = applyHeadingIds(
+    const outline: FragmentHeading[] = [];
+    const componentOutline: FragmentOutlineComponent[] = [];
+    const orderedOutline = applyHeadingIds(
       hast,
-      componentOutline.map((entry) => entry.id),
+      vocabulary.outline ?? {},
+      { heading: (entry) => outline.push(entry), component: (entry) => componentOutline.push(entry) },
+      mdast,
     );
     // Convert eagerly so bad content (e.g. an unknown component) surfaces as
     // the error result; the returned component just replays the static tree.
@@ -270,13 +275,14 @@ export async function evaluateMDXToComponent(
       components: { ...vocabulary.elements },
       createEvaluater: () => staticEvaluater(vocabulary, names),
     });
-    return { Component: () => element, outline, componentOutline, componentNames: [...names] };
+    return { Component: () => element, outline, componentOutline, orderedOutline, componentNames: [...names] };
   } catch (error) {
     return {
       Component: null,
       error: error instanceof Error ? error : new Error('MDX evaluation failed'),
       outline: [],
       componentOutline: [],
+      orderedOutline: [],
       componentNames: [],
     };
   }

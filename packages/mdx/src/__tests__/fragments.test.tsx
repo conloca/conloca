@@ -57,6 +57,9 @@ describe('evaluateMDXFragments', () => {
     expect(fragments[0]?.ok).toBe(true);
     if (fragments[0]?.ok) {
       expect(typeof fragments[0].Component).toBe('function');
+      expect(fragments[0].orderedOutline).toEqual([
+        { kind: 'heading', depth: 1, id: 'hello-fragment', text: 'Hello fragment', at: 0, ancestors: [] },
+      ]);
     }
   });
 

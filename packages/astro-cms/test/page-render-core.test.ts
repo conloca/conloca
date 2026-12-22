@@ -303,6 +303,7 @@ const failing = async () => ({
   error: new Error('Unknown component <Nope>'),
   outline: [],
   componentOutline: [],
+  orderedOutline: [],
   componentNames: [],
 });
 const brokenSource = () =>
@@ -318,7 +319,13 @@ describe('loadMdxComponents', () => {
     const fragments = await loadMdxComponents(
       source,
       'en',
-      async () => ({ Component: okComponent, outline: [], componentOutline: [], componentNames: [] }),
+      async () => ({
+        Component: okComponent,
+        outline: [],
+        componentOutline: [],
+        orderedOutline: [],
+        componentNames: [],
+      }),
       false,
     );
     expect(fragments).toHaveLength(1);
@@ -346,7 +353,7 @@ describe('loadMdxComponents', () => {
       'en',
       async (_mdx: string, v?: FragmentVocabulary) => {
         seen.push(v);
-        return { Component: okComponent, outline: [], componentOutline: [], componentNames: [] };
+        return { Component: okComponent, outline: [], componentOutline: [], orderedOutline: [], componentNames: [] };
       },
       false,
       vocabulary,
@@ -467,6 +474,7 @@ const fragmentWithIslands = (id: string, islands: boolean): MdxFragmentComponent
   Component: Callout,
   outline: [],
   componentOutline: [],
+  orderedOutline: [],
   islands,
 });
 
@@ -566,7 +574,7 @@ describe('fragment islands', () => {
         async (mdx: string) => {
           const componentNames = names.get(mdx);
           return componentNames
-            ? { Component: Callout, outline: [], componentOutline: [], componentNames }
+            ? { Component: Callout, outline: [], componentOutline: [], orderedOutline: [], componentNames }
             : await failing();
         },
         false,

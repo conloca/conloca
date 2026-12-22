@@ -1,5 +1,5 @@
 import type { MDXHeading as FragmentHeading } from '@conloca/content-api';
-import type { FragmentOutlineComponent } from '@conloca/mdx/render';
+import type { FragmentOutlineComponent, FragmentOutlineEntry } from '@conloca/mdx/render';
 import { EMPTY_FRAGMENT_VOCABULARY, type FragmentVocabulary, isFragmentVocabulary } from '@conloca/mdx/vocabulary';
 import { type ComponentType, type ReactNode, useEffect, useState } from 'react';
 
@@ -13,15 +13,13 @@ import { type ComponentType, type ReactNode, useEffect, useState } from 'react';
  * Uses window so virtual modules and bundled code share the same state.
  */
 
-/**
- * What a fragment renderer returns. `componentOutline` is optional because a
- * site's own renderer may be a copy of `@conloca/mdx` from before it existed.
- */
+/** A site's own renderer may predate the component or ordered outline. */
 export interface EvaluatedFragment {
   Component: ComponentType | null;
   error?: Error;
   outline: readonly FragmentHeading[];
   componentOutline?: readonly FragmentOutlineComponent[];
+  orderedOutline?: readonly FragmentOutlineEntry[];
 }
 
 export type FragmentEvaluate = (mdx: string, vocabulary?: FragmentVocabulary) => Promise<EvaluatedFragment>;

@@ -15,7 +15,7 @@ import {
   useLocalizedContent,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
-import type { FragmentOutlineComponent } from '@conloca/mdx/render';
+import type { FragmentOutlineComponent, FragmentOutlineEntry } from '@conloca/mdx/render';
 import { Button, EmptyState } from '@conloca/ui';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { resolveAllData } from '@puckeditor/core';
@@ -77,6 +77,8 @@ export interface ContentFragmentSectionProps {
    * text their props carry. Supplied on both surfaces like `fragmentOutline`.
    */
   fragmentComponentOutline?: readonly FragmentOutlineComponent[];
+  /** Headings and declared components in source order, with their enclosing tags. */
+  fragmentOrderedOutline?: readonly FragmentOutlineEntry[];
 }
 
 /**
@@ -84,15 +86,16 @@ export interface ContentFragmentSectionProps {
  * that shows a contents list: the outlines of the same inline render the
  * preview shows, so this costs no second render. Empty while that render is pending.
  */
-function useFragmentOutlines(
-  fragmentId: string,
-  locale: string,
-): Required<Pick<ContentFragmentSectionProps, 'fragmentOutline' | 'fragmentComponentOutline'>> {
+function useFragmentOutlines(fragmentId: string, locale: string) {
   const { data: entry } = useLocalizedContent(fragmentId, locale);
   const rendered = useFragmentRender(entry?.localized?.content?.mdx ?? '');
   return rendered.status === 'done'
-    ? { fragmentOutline: rendered.outline, fragmentComponentOutline: rendered.componentOutline ?? [] }
-    : { fragmentOutline: [], fragmentComponentOutline: [] };
+    ? {
+        fragmentOutline: rendered.outline,
+        fragmentComponentOutline: rendered.componentOutline ?? [],
+        fragmentOrderedOutline: rendered.orderedOutline ?? [],
+      }
+    : { fragmentOutline: [], fragmentComponentOutline: [], fragmentOrderedOutline: [] };
 }
 
 /**

@@ -441,6 +441,10 @@ In the fragment editor:
   `ContentFragmentSection` block as `fragmentComponentOutline` (`{ component, id, text }` in document order), next to
   the heading list in `fragmentOutline`. The published page, draft previews and the editor canvas hand the block the
   same lists, so a contents column built from either matches on every surface.
+- **Combined outline.** `fragmentOrderedOutline` gives the block both kinds of entry in source order. Read `kind`
+  (`'heading'` or `'component'`) and `ancestors` (enclosing `{ name, at }` pairs, outermost first) to choose which
+  entries belong in your contents list. Match a wrapper by name, source offset (`at`) and enclosing path: an underlined
+  heading and its first inline element can share an offset. Older renderers give the block an empty array.
 
 The build fails when a live fragment (published, or scheduled and not expired) fails to parse or uses a component the
 render module does not declare, naming the fragment, its file and line, and the component. When the module cannot be

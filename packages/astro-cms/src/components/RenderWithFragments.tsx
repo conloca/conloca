@@ -1,5 +1,5 @@
 import type { MDXHeading } from '@conloca/content-api';
-import type { FragmentOutlineComponent, MDXFragmentEvaluationResult } from '@conloca/mdx/node';
+import type { FragmentOutlineComponent, FragmentOutlineEntry, MDXFragmentEvaluationResult } from '@conloca/mdx/node';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { Render } from '@puckeditor/core/rsc';
 import type { ComponentType } from 'react';
@@ -15,6 +15,7 @@ interface MDXComponent {
   outline: readonly MDXHeading[];
   /** Absent from a fragment a caller built by hand; it then lists no components. */
   componentOutline?: readonly FragmentOutlineComponent[];
+  orderedOutline?: readonly FragmentOutlineEntry[];
 }
 
 function isRenderableFragment(fragment: MDXFragmentEvaluationResult | MDXComponent): fragment is MDXComponent {
@@ -82,6 +83,7 @@ function withResolvedFragment(
         {...props}
         fragmentOutline={selected?.outline ?? []}
         fragmentComponentOutline={selected?.componentOutline ?? []}
+        fragmentOrderedOutline={selected?.orderedOutline ?? []}
         fragment={
           SelectedFragmentComponent ? (
             <div className="mdx-content conloca-prose" data-conloca-content-root="">

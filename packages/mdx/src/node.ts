@@ -20,6 +20,7 @@ export {
   FRAGMENT_ELEMENT_NAMES,
   type FragmentElementName,
   type FragmentOutlineComponent,
+  type FragmentOutlineEntry,
   type FragmentOutlineProps,
   type FragmentVocabulary,
   findUnknownFragmentComponents,
