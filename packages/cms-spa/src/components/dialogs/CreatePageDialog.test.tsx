@@ -86,6 +86,10 @@ function createButton() {
   return screen.getByTestId('create-page-submit') as HTMLButtonElement;
 }
 
+function localeSelect() {
+  return screen.getByLabelText<HTMLSelectElement>('Primary Locale');
+}
+
 function openVisualPage(onCreatePage?: () => void) {
   render(<CreatePageDialog open site="default" onCreatePage={onCreatePage} />);
   fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
@@ -161,6 +165,54 @@ describe('page type', () => {
       format: 'mdx',
       mdxPageSource: 'external',
     });
+  });
+});
+
+describe('the languages of the site', () => {
+  const german = { locales: ['de', 'fr'], defaultLocale: 'de' };
+
+  test('a late answer moves an untouched default, and Create waits for the path check in the new language', async () => {
+    configureUI({});
+    const isPathnameAvailable = installClient(onePageAt('/guide', 'de'));
+    const { rerender } = render(<CreatePageDialog open documentation />);
+    typeTitle('Guide');
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'en');
+
+    rerender(<CreatePageDialog open documentation siteConfig={german} />);
+
+    expect(Array.from(localeSelect().options, (option) => option.value)).toEqual(['de', 'fr']);
+    expect(localeSelect().value).toBe('de');
+    expect(createButton().disabled).toBe(true);
+    expect(await screen.findByText(TAKEN_MESSAGE)).toBeTruthy();
+    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'de');
+    expect(screen.getByLabelText<HTMLInputElement>('Title').value).toBe('Guide');
+  });
+
+  test('an explicit choice survives a late answer that has it and gives way to the default when it does not', async () => {
+    configureUI({ locales: { list: ['en', 'fr'], defaultLocale: 'en' } });
+    const onCreatePage = mock(() => {});
+    const isPathnameAvailable = installClient(onePageAt('/taken'));
+    const page = (siteConfig?: { locales: string[]; defaultLocale: string }) => (
+      <CreatePageDialog open documentation onCreatePage={onCreatePage} siteConfig={siteConfig} />
+    );
+    const { rerender } = render(page());
+    typeTitle('Guide');
+    fireEvent.change(localeSelect(), { target: { value: 'fr' } });
+
+    rerender(page(german));
+    expect(localeSelect().value).toBe('fr');
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+
+    rerender(page({ locales: ['de', 'en'], defaultLocale: 'de' }));
+    expect(localeSelect().value).toBe('de');
+    expect(createButton().disabled).toBe(true);
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'de');
+    fireEvent.click(createButton());
+    expect(onCreatePage).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Guide', path: '/guide', locale: 'de' }),
+    );
   });
 });
 

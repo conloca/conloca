@@ -2,7 +2,7 @@ import { APIClientError, useCreateContent, useSitesConfig } from '@conloca/conte
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { CreatePageData } from '../../types.js';
-import { getUIConfig } from '../../ui-config.js';
+import { getUIConfig, inEditorFrame } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { editorWriteAccess } from '../../write-access.js';
 import type { PageOpenHint } from '../editor/EditorBodySkeleton.js';
@@ -20,12 +20,16 @@ interface CreatePageFlowProps {
 export function NewDocumentationPage({ site }: { site: string }) {
   const { data } = useSitesConfig();
   const [open, setOpen] = useState(false);
-  if (!editorWriteAccess().writable || !data?.sites?.[site]?.mdxPages) return null;
+  const offered = !!data?.sites?.[site]?.mdxPages;
+  // A failed reread withdraws the offer, never a draft already open.
+  if (!editorWriteAccess().writable || (!offered && !open)) return null;
   return (
     <>
-      <Button variant="secondary" onClick={() => setOpen(true)}>
-        New documentation page
-      </Button>
+      {offered && (
+        <Button variant="secondary" onClick={() => setOpen(true)}>
+          New documentation page
+        </Button>
+      )}
       <CreatePageFlow documentation open={open} onOpenChange={setOpen} site={site} />
     </>
   );
@@ -48,6 +52,12 @@ const createTemplateContent = (componentName: string) => [
 export function CreatePageFlow({ open, onOpenChange, site, documentation }: CreatePageFlowProps) {
   const navigate = useNavigate();
   const createContent = useCreateContent();
+  const { data: sites } = useSitesConfig();
+  // Locally the integration's `locales` option wins over sites.json; in a frame the branch's own answer does.
+  const answered = inEditorFrame() ? sites?.sites?.[site] : undefined;
+  // A failed reread arrives as an answer without sites: the last languages stay, so the shown one does not change.
+  const [siteConfig, setSiteConfig] = useState(answered);
+  if (answered && answered !== siteConfig) setSiteConfig(answered);
 
   const handleCreatePage = async (data: CreatePageData) => {
     let failure: string;
@@ -134,6 +144,7 @@ export function CreatePageFlow({ open, onOpenChange, site, documentation }: Crea
       onOpenChange={onOpenChange}
       onCreatePage={handleCreatePage}
       site={site}
+      siteConfig={siteConfig}
     />
   );
 }

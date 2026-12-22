@@ -7,6 +7,7 @@ import {
   contentEtag,
   type DeleteResult,
   getContentAPIClient,
+  type SitesConfig,
   setContentAPIClient,
 } from '@conloca/content-api-client';
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -241,6 +242,93 @@ describe('Pages list load failure', () => {
     expect(listReads).toBe(reads + 1);
     gate.resolve();
     await screen.findByTestId('page-title-live');
+  });
+});
+
+/** Serves these site settings to page creation; `reread` asks for them again, answered with `next`. */
+function serveSites(first: SitesConfig) {
+  let answer = first;
+  const client = new ContentAPIClient();
+  client.getSitesConfig = async () => answer;
+  client.isPathnameAvailable = async () => true;
+  const created = spyOn(client, 'createContent').mockResolvedValue({ success: true, id: 'new' });
+  setContentAPIClient(client);
+  const reread = async (queryClient: QueryClient, next: SitesConfig) => {
+    answer = next;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['sites', 'config'] }));
+  };
+  return { created, reread };
+}
+
+function localeSelect() {
+  return screen.getByLabelText<HTMLSelectElement>('Primary Locale');
+}
+
+function offeredLocales() {
+  return Array.from(localeSelect().options, (option) => option.value);
+}
+
+function documentationOffered() {
+  return screen.queryByRole('button', { name: 'New documentation page', hidden: true }) !== null;
+}
+
+async function submitNewPage() {
+  const submit = screen.getByTestId<HTMLButtonElement>('create-page-submit');
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.getByTestId('current-location').textContent).toBe('/pages/new'));
+}
+
+describe('Pages list page creation languages', () => {
+  const memoryRouter = { initialPath: '/pages', onNavigate() {}, subscribe: () => () => {} };
+  const branch: SitesConfig = {
+    sites: { default: { locales: ['de', 'fr'], defaultLocale: 'de', mdxPages: './docs' } },
+    globalLocales: ['de', 'fr'],
+  };
+  /** What the content client answers when the read fails. */
+  const failedRead: SitesConfig = { sites: {}, globalLocales: ['en'] };
+
+  test.each([
+    { kind: 'native', chosen: 'fr', created: 'fr' },
+    { kind: 'native', chosen: undefined, created: 'de' },
+    { kind: 'external', chosen: 'fr', created: 'fr' },
+  ])('a failed reread keeps an open $kind draft and its language: $created', async ({ kind, chosen, created }) => {
+    configureUI({ memoryRouter });
+    const sites = serveSites(branch);
+    const queryClient = await renderPageList();
+    await waitFor(() => expect(documentationOffered()).toBe(true));
+    if (kind === 'external') fireEvent.click(screen.getByRole('button', { name: 'New documentation page' }));
+    else {
+      fireEvent.click(screen.getByTestId('new-page-button'));
+      fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
+    }
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Guide' } });
+    if (chosen) fireEvent.change(localeSelect(), { target: { value: chosen } });
+
+    await sites.reread(queryClient, failedRead);
+
+    await waitFor(() => expect(documentationOffered()).toBe(false));
+    expect(offeredLocales()).toEqual(['de', 'fr']);
+    expect(localeSelect().value).toBe(created);
+    expect(screen.getByLabelText<HTMLInputElement>('Title').value).toBe('Guide');
+    await submitNewPage();
+    expect(sites.created).toHaveBeenCalledTimes(1);
+    expect(sites.created).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mdxPageSource: kind,
+        locales: { [created]: expect.objectContaining({ pathname: '/guide' }) },
+      }),
+    );
+  });
+
+  test('outside a frame the configured languages stay, whatever sites.json lists', async () => {
+    configureUI({ locales: { list: ['en', 'it'], defaultLocale: 'it' } });
+    serveSites(branch);
+    await renderPageList();
+    await waitFor(() => expect(documentationOffered()).toBe(true));
+    fireEvent.click(screen.getByTestId('new-page-button'));
+    expect(offeredLocales()).toEqual(['en', 'it']);
+    expect(localeSelect().value).toBe('it');
   });
 });
 

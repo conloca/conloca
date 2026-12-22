@@ -2,10 +2,11 @@ import {
   getContentAPIClient,
   normalizeAndValidatePathname,
   type PathnameValidationResult,
+  type SitesConfig,
 } from '@conloca/content-api-client';
 import { Alert01Icon } from '@conloca/ui';
 import type React from 'react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { usePuckConfig } from '../../puck-config.js';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
@@ -20,6 +21,8 @@ interface CreatePageDialogProps {
   /** Rejects with why the page was not created; the dialog stays open, shows it, and closes once it resolves. */
   onCreatePage?: (data: CreatePageData) => void | Promise<void>;
   site?: string; // Site identifier for pathname validation
+  /** The branch's answer for `site`; until it arrives the startup languages stand in. */
+  siteConfig?: SitesConfig['sites'][string];
   /** Creates a page in the site's external documentation folder: always MDX, so no page type or template is asked. */
   documentation?: boolean;
 }
@@ -86,6 +89,7 @@ function CreatePageForm({
   onOpenChange,
   onCreatePage,
   site = 'default',
+  siteConfig,
   documentation = false,
   onClosed,
 }: CreatePageDialogProps & { onClosed: () => void }) {
@@ -105,8 +109,8 @@ function CreatePageForm({
     warnUnknownTemplateComponentOnce(key, template.component, Object.keys(registeredComponents));
     return false;
   });
-  const configuredLocales = config.locales?.list ?? ['en'];
-  const defaultLocale = config.locales?.defaultLocale ?? configuredLocales[0] ?? 'en';
+  const configuredLocales = siteConfig?.locales ?? config.locales?.list ?? ['en'];
+  const defaultLocale = (siteConfig ?? config.locales)?.defaultLocale ?? configuredLocales[0] ?? 'en';
 
   const [title, setTitle] = useState('');
   const titleRef = useRef<HTMLInputElement>(null);
@@ -115,7 +119,9 @@ function CreatePageForm({
   // not replace it. Clearing the field hands the path back to the title.
   const pathTyped = useRef(false);
   const [template, setTemplate] = useState<string>('blank');
-  const [locale, setLocale] = useState(defaultLocale);
+  // Only an explicit choice is held, so a late answer moves an untouched default and never a valid choice.
+  const [chosenLocale, setChosenLocale] = useState<string>();
+  const locale = chosenLocale && configuredLocales.includes(chosenLocale) ? chosenLocale : defaultLocale;
   const [format, setFormat] = useState<'' | 'puck' | 'mdx'>(documentation ? 'mdx' : '');
   const formatLabelId = useId();
   const formatErrorId = useId();
@@ -138,7 +144,7 @@ function CreatePageForm({
   const { valid: newPathValid, value: newPathValue, message: newPathMessage } = newPagePath(typedPath, pathPrefix);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: A "Try again" click is the event; it repeats the check for the same path.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!path) {
       setPathnameCheck('available');
       setPathnameLoading(false);
@@ -425,7 +431,7 @@ function CreatePageForm({
                 <label htmlFor="locale" className="block text-sm font-medium mb-1 text-grey-01 dark:text-grey-12">
                   Primary Locale
                 </label>
-                <Select id="locale" value={locale} onChange={(e) => setLocale(e.target.value)}>
+                <Select id="locale" value={locale} onChange={(e) => setChosenLocale(e.target.value)}>
                   {configuredLocales.map((code) => (
                     <option key={code} value={code}>
                       {localeLabel(code)}
