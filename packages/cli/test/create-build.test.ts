@@ -1,4 +1,6 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { rejects } from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { $, type Subprocess } from 'bun';
@@ -22,7 +24,7 @@ const EXAMPLE_NODE_MODULES = join(REPO_ROOT, 'example', 'website-with-cms', 'nod
  */
 const SCRATCH = join(REPO_ROOT, 'tmp');
 
-type Server = Subprocess<'ignore', 'pipe', 'pipe'>;
+type Server = Subprocess<'ignore', 'inherit', 'inherit'>;
 
 function freePort(): number {
   const server = Bun.serve({ port: 0, fetch: () => new Response('') });
@@ -36,26 +38,65 @@ function freePort(): number {
 /** How long one request may go unanswered before it is dropped for a fresh one. */
 const ATTEMPT_MS = 5_000;
 
-/** Polls until the server answers, surfacing its own output when it never does. */
-async function waitForServer(server: Server, url: string, timeoutMs: number): Promise<Response> {
-  const deadline = Date.now() + timeoutMs;
-  let last: unknown;
-  while (Date.now() < deadline && server.exitCode === null) {
-    try {
-      // Each attempt is bounded on its own: one request that hangs must not use up the whole deadline unretried.
-      const timeout = Math.max(1, Math.min(ATTEMPT_MS, deadline - Date.now()));
-      // oxlint-disable-next-line no-await-in-loop -- polling: each attempt starts only after the one before failed.
-      return await fetch(url, { signal: AbortSignal.timeout(timeout) });
-    } catch (error) {
-      last = error;
-      await Bun.sleep(250);
-    }
-  }
+async function stopServer(server: Server): Promise<void> {
+  if (server.exitCode !== null || server.signalCode !== null) return;
+  // Forcing Node to exit mid-build would leave the compiler running in the fixture.
   server.kill();
   await server.exited;
-  const output = await new Response(server.stdout).text();
-  const errors = await new Response(server.stderr).text();
-  throw new Error(`${url} never answered: ${String(last)}\n${output}\n${errors}`);
+}
+
+function checkRunning(server: Server, phase: string): void {
+  const exit = server.exitCode ?? server.signalCode;
+  if (exit !== null) throw new Error(`Server exited during ${phase}: ${exit}`);
+}
+
+/** Retry transport failures only. The first HTTP result belongs to the caller, even on error. */
+async function waitForServer(server: Server, url: string, deadline: number): Promise<Response> {
+  const started = Date.now();
+  const timedOut = (reason: string) => new Error(`${url} never answered within ${Date.now() - started}ms: ${reason}`);
+  const poll = async (last = 'no time for a request'): Promise<Response> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw timedOut(last);
+    checkRunning(server, url);
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(Math.min(ATTEMPT_MS, remaining)) });
+    } catch (error) {
+      await Bun.sleep(Math.min(250, Math.max(0, deadline - Date.now())));
+      return poll(String(error));
+    }
+    if (Date.now() >= deadline) throw timedOut('response arrived after deadline');
+    return response;
+  };
+  return poll();
+}
+
+/** Astro writes its dev lock after listening, including the actual port if our requested one was busy. */
+async function waitForEditor(server: Server, dir: string, deadline: number): Promise<Response> {
+  const started = Date.now();
+  // The generated config prepares the compiler before listen. Leave room for a response even on a cold build.
+  const startupDeadline = Math.min(started + 150_000, deadline);
+  const lock = join(dir, '.astro', 'dev.json');
+  const poll = async (): Promise<Response> => {
+    if (Date.now() >= startupDeadline) throw new Error(`Astro startup timed out after ${Date.now() - started}ms`);
+    checkRunning(server, 'Astro startup');
+    try {
+      const { pid, port } = JSON.parse(readFileSync(lock, 'utf8'));
+      if (pid !== server.pid || !Number.isInteger(port) || port <= 0 || port > 65535) {
+        throw new Error('Expected the PID and port of the spawned Astro server');
+      }
+      const listening = Date.now();
+      console.info(`Astro listening after ${listening - started}ms on port ${port}`);
+      return waitForServer(server, `http://127.0.0.1:${port}/__cms`, Math.min(listening + 60_000, deadline));
+    } catch (error) {
+      // Poll the real child: its lock can be absent or still being written.
+      const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
+      if (!missing && !(error instanceof SyntaxError)) throw error;
+      await Bun.sleep(Math.min(250, Math.max(0, startupDeadline - Date.now())));
+      return poll();
+    }
+  };
+  return poll();
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -85,10 +126,7 @@ describe('a created project', () => {
   const parents: string[] = [];
   afterAll(async () => {
     // Every server dies before any directory goes, so no live process can recreate one.
-    for (const server of servers) {
-      server.kill();
-      await server.exited;
-    }
+    await Promise.all(servers.map(stopServer));
     for (const parent of parents) {
       // One stuck removal must not strand the others.
       try {
@@ -132,8 +170,8 @@ describe('a created project', () => {
     const server = Bun.spawn(command, {
       cwd: dir,
       env: { ...process.env, ...env },
-      stdout: 'pipe',
-      stderr: 'pipe',
+      stdout: 'inherit',
+      stderr: 'inherit',
     });
     servers.push(server);
     return server;
@@ -155,7 +193,7 @@ describe('a created project', () => {
       PORT: String(port),
     });
 
-    const home = await waitForServer(server, `http://127.0.0.1:${port}/`, 30_000);
+    const home = await waitForServer(server, `http://127.0.0.1:${port}/`, Date.now() + 30_000);
     expect(home.status).toBe(200);
     expect(await home.text()).toContain('Welcome to demo');
 
@@ -167,6 +205,8 @@ describe('a created project', () => {
   }, 180_000);
 
   test('serves the editor on the dev server with only scaffolded content', async () => {
+    const started = Date.now();
+    const deadline = started + 170_000; // Reserve the last 10s for shutdown.
     const dir = await createProject('conloca-create-dev-');
 
     const port = freePort();
@@ -185,13 +225,102 @@ describe('a created project', () => {
     // the detection and keeps the dev server attached to this spawn on every machine.
     const server = startServer(dir, command, { ASTRO_DEV_BACKGROUND: '1' });
 
-    const editor = await waitForServer(server, `http://127.0.0.1:${port}/__cms`, 60_000);
+    const editor = await waitForEditor(server, dir, deadline);
     expect(editor.status).toBe(200);
     expect(await editor.text()).toContain('<title>Conloca CMS</title>');
+    console.info(`Scaffold served the editor after ${Date.now() - started}ms`);
   }, 180_000);
 });
 
 describe('waitForServer', () => {
+  let server: Server;
+  beforeEach(() => {
+    server = Bun.spawn(['sleep', '60'], { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' });
+  });
+  afterEach(async () => {
+    setSystemTime();
+    await stopServer(server);
+  });
+
+  test.each([
+    [99_000, 99_000, true],
+    [36_500, 65_000, true],
+    [36_500, 97_000, false],
+    [145_000, 171_000, false],
+  ])('checks startup at %ims and an editor response at %ims against both deadlines', async (listen, answer, onTime) => {
+    await mkdir(SCRATCH, { recursive: true });
+    const dir = await mkdtemp(join(SCRATCH, 'conloca-create-probe-'));
+    const start = Date.now();
+    const editor = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        setSystemTime(start + answer);
+        return new Response(new URL(request.url).pathname === '/__cms' ? '<title>Conloca CMS</title>' : 'wrong route');
+      },
+    });
+    try {
+      await mkdir(join(dir, '.astro'));
+      const pending = waitForEditor(server, dir, start + 170_000);
+      setSystemTime(start + listen);
+      writeFileSync(join(dir, '.astro', 'dev.json'), JSON.stringify({ pid: server.pid, port: editor.port }));
+      if (onTime) {
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain('<title>Conloca CMS</title>');
+      } else {
+        await rejects(pending, /never answered/);
+      }
+    } finally {
+      await editor.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('bounds startup without a listener', async () => {
+    const start = Date.now();
+    const pending = waitForEditor(server, SCRATCH, start + 170_000);
+    setSystemTime(start + 151_000);
+    await rejects(pending, /Astro startup timed out/);
+  }, 2_000);
+
+  test('reports a child exit instead of polling until the deadline', async () => {
+    await stopServer(server);
+    await rejects(waitForEditor(server, SCRATCH, Date.now() + 170_000), /exited during Astro startup/);
+    await rejects(waitForServer(server, 'http://127.0.0.1/', Date.now() + 60_000), /exited during http:/);
+  }, 2_000);
+
+  test.each([404, 500, 200])('returns the first HTTP %i with the wrong body without retrying', async (status) => {
+    let requests = 0;
+    const editor = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => (++requests === 1 ? new Response('wrong', { status }) : new Response('<title>Conloca CMS</title>')),
+    });
+    try {
+      const response = await waitForServer(server, `http://127.0.0.1:${editor.port}/__cms`, Date.now() + 5_000);
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe('wrong');
+      expect(requests).toBe(1);
+    } finally {
+      await editor.stop(true);
+    }
+  });
+
+  test('bounds a listener that never answers', async () => {
+    const hanging = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    try {
+      const url = `http://127.0.0.1:${hanging.port}/__cms`;
+      await rejects(waitForServer(server, url, Date.now() + 250), /never answered/);
+    } finally {
+      await hanging.stop(true);
+    }
+  }, 2_000);
+
   test('retries a request that hangs instead of waiting it out to the deadline', async () => {
     let requests = 0;
     // The first request is accepted and never answered; every later one is.
@@ -201,13 +330,11 @@ describe('waitForServer', () => {
       idleTimeout: 0,
       fetch: () => (++requests === 1 ? new Promise<Response>(() => {}) : new Response('up')),
     });
-    const server: Server = Bun.spawn(['sleep', '60'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     try {
-      const response = await waitForServer(server, `http://127.0.0.1:${hanging.port}/`, 3 * ATTEMPT_MS);
+      const response = await waitForServer(server, `http://127.0.0.1:${hanging.port}/`, Date.now() + 3 * ATTEMPT_MS);
       expect(await response.text()).toBe('up');
       expect(requests).toBe(2);
     } finally {
-      server.kill();
       await hanging.stop(true);
     }
   }, 30_000);
