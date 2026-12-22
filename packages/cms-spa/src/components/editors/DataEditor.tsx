@@ -181,11 +181,19 @@ function EntryEditor({
   // Typed during the create of an entry made here, not stored yet: the form keeps it, with Save, until the entry's
   // doc opens and takes it, once; a doc that fails to open leaves it to Save.
   const carryingRef = useRef(false);
-  const takeCarried = () => {
+  const takeCarried = (shared: LiveDataValues['values']) => {
     if (!carryingRef.current) return null;
     carryingRef.current = false;
     onCarried();
-    return latestValuesRef.current === savedValuesRef.current ? null : latestValuesRef.current;
+    const created = savedValuesRef.current;
+    const typed = latestValuesRef.current;
+    // Only the fields typed since the create: the doc may hold a teammate's change to any other.
+    const changed = [...new Set([...Object.keys(created), ...Object.keys(typed)])].filter(
+      (key) => created[key] !== typed[key],
+    );
+    if (changed.length === 0) return null;
+    const kept = Object.entries(shared).filter(([key]) => !changed.includes(key));
+    return Object.fromEntries([...kept, ...Object.entries(typed).filter(([key]) => changed.includes(key))]);
   };
 
   const { data: entry, isLoading, error: loadError, refetch } = useLocalizedContent(id, currentLocale);
@@ -225,7 +233,8 @@ function EntryEditor({
   const channel = useDocChannel();
   const docWanted = channel !== null && id !== '' && isHostSchema(schema);
   const liveDoc = useLiveDoc(docWanted ? { kind: 'data', id, locale: currentLocale } : null);
-  const bound = docWanted && (!carrying || liveDoc.state === 'ready');
+  // Opening the live form writes what is carried, which waits for write access.
+  const bound = docWanted && (!carrying || (writable && liveDoc.state === 'ready'));
 
   // Initialize form values and etag when entry loads. A save's cache update or a refetch also emits a
   // new entry; an edit not yet stored is kept, and so is the etag it was based on, so its save conflicts
@@ -256,6 +265,12 @@ function EntryEditor({
    */
   const handleSave = async (): Promise<boolean> => {
     if (saving || gone || !isHostSchema(schema)) return false;
+    // The host's flush and the leave dialog save without the button, which is off while the editor may not write.
+    const access = editorWriteAccess();
+    if (!access.writable) {
+      setSaveError(access.refusal.reason);
+      return false;
+    }
     const invalid = validateEntryData(schema, values);
     setSaveError(invalid);
     if (invalid) {
@@ -394,8 +409,8 @@ function EntryEditor({
     return <DataEditorSkeleton toolbar />;
   }
 
-  // Error state - show if we have an error and no entry loaded
-  if (loadError && !entry) {
+  // Error state - show if we have an error and no entry loaded; what was typed during Create stays, with Save
+  if (loadError && !entry && !hasChanges) {
     return (
       <div className="text-center py-8 text-red-04 dark:text-red-08">
         <p>Failed to load entry: {loadError.message}</p>
@@ -488,7 +503,7 @@ function EntryEditor({
           <div className="ml-auto flex items-center gap-2">
             {/* Create until the entry exists, then Save; never renamed mid-save: the spinner and aria-busy say it is
                 working, and the footer says whether anything is left to save. */}
-            <Button onClick={save} disabled={(!hasChanges && !isNew) || saving || gone} aria-busy={saving}>
+            <Button onClick={save} disabled={!writable || (!hasChanges && !isNew) || saving || gone} aria-busy={saving}>
               {saving ? <Spinner decorative /> : <SaveIcon />}
               {isNew ? 'Create' : 'Save'}
             </Button>
@@ -634,7 +649,7 @@ function LiveDataForm({
   entry: string;
   /** The language the form shows, reported with its values. */
   locale: string;
-  takeCarried: () => LiveDataValues['values'] | null;
+  takeCarried: (shared: LiveDataValues['values']) => LiveDataValues['values'] | null;
   /** The entry went away: its values show to read only, and nothing writes them. */
   gone: boolean;
 } & Pick<DataEditorProps, 'onStatus' | 'onValues' | 'onInput'>) {
@@ -663,7 +678,7 @@ function LiveDataForm({
   }, [values, locale, onValues]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: written once, into the doc of the entry just created.
   useEffect(() => {
-    const carried = takeCarried();
+    const carried = takeCarried(values);
     if (carried) change(carried);
   }, []);
   return gone ? (

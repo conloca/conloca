@@ -2,12 +2,13 @@ import type { JsonObject } from '@conloca/content-api';
 import { type ContentManifest, type DataCollectionEntry, useLocalizedContent } from '@conloca/content-api-client';
 import { DotsHorizontalIcon, IconButton, MenuContent, MenuItem, MenuRoot, MenuTrigger } from '@conloca/ui';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import type { DataSchemas } from '../../data-schemas.js';
 import { dataCollectionHints, isHostSchema } from '../../host-schema.js';
 import { dropHeldDataValues } from '../../live/data-binding.js';
 import { useDocChannel } from '../../live/doc-channel.js';
+import { EDITOR_CONFIG_CHANGED_EVENT } from '../../ui-config.js';
 import { editorWriteAccess } from '../../write-access.js';
 import { usePageDraftActions } from '../conflicts/PageDraftMenu.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
@@ -58,6 +59,23 @@ export function useListedRow(listed: DataRow | undefined): [row: DataRow | undef
   return [listed ?? row, () => setRow(undefined)];
 }
 
+function subscribeToAccess(changed: () => void) {
+  window.addEventListener(EDITOR_CONFIG_CHANGED_EVENT, changed);
+  return () => window.removeEventListener(EDITOR_CONFIG_CHANGED_EVENT, changed);
+}
+
+/**
+ * `target`, a new entry's form the address opens, while it may be open: write access opens it, and losing that access
+ * keeps one already open, which owns its pending Create and what was typed since.
+ */
+export function useOpenForm(target: string | undefined): string | undefined {
+  const [open, setOpen] = useState<string>();
+  const writable = useSyncExternalStore(subscribeToAccess, () => editorWriteAccess().writable);
+  const now = target === open || writable ? target : undefined;
+  if (now !== open) setOpen(now);
+  return now;
+}
+
 /**
  * A Data page's entry panel, open while the address has `?entry=`, and the page's row values with the open entry's as
  * typed in it: the page passes `values` to its tables, so the open row follows the form. `?new=` opens it on a new
@@ -77,12 +95,12 @@ export function useDataPanel({ items, values, ...source }: PanelSource) {
       ? new Map(values).set(typed.id, typed.values)
       : values;
   const newSchema = newIn === undefined ? undefined : declaredSchema(source.dataSchemas, newIn);
-  const making =
+  const makes =
     entry === undefined &&
     isHostSchema(newSchema) &&
     dataCollectionHints(newSchema).single !== true &&
-    editorWriteAccess().writable &&
     offSiteReason(source.pageLocale) === undefined;
+  const making = useOpenForm(makes ? newIn : undefined) !== undefined;
   return {
     values: shown,
     panel: items && (entry !== undefined || making) && (

@@ -14,9 +14,10 @@ import { DataCollectionPage } from '../src/components/data/DataCollectionPage.js
 import { DataOverview } from '../src/components/data/DataOverview.js';
 import { DataEditor, type PanelStatus } from '../src/components/editors/DataEditor.js';
 import type { DataSchemas } from '../src/data-schemas.js';
+import { flushOpenEditor } from '../src/editor-flush.js';
 import { defineDataSchema } from '../src/host-schema.js';
 import { dropHeldDataValues } from '../src/live/data-binding.js';
-import { configureUI } from '../src/ui-config.js';
+import { configureUI, setEditorReadOnly } from '../src/ui-config.js';
 import { createFakeDocChannel } from './fake-doc-channel.js';
 import { bioFields, requiredBio, siteSettingsFields } from './fixtures/typia/host-schemas.js';
 import { setupTestAPI, testApi } from './test-utils.js';
@@ -29,10 +30,12 @@ afterEach(() => {
   cleanup();
   dropHeldDataValues();
   testApi?.clear();
-  configureUI({ docChannel: undefined, siteId: undefined });
+  configureUI({ docChannel: undefined, siteId: undefined, readOnly: undefined });
 });
 
 const authors: DataSchemas = { authors: requiredBio };
+/** The query client of the page `openData` rendered last. */
+let queryClient: QueryClient;
 
 /** Writes an author entry in English; returns its id. */
 async function seed(name: string, data: JsonObject, title = name) {
@@ -57,7 +60,7 @@ function openData(path: string, dataSchemas = authors) {
     ],
     { initialEntries: [path] },
   );
-  const queryClient = new QueryClient({
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY, gcTime: 0 } },
   });
   render(
@@ -429,6 +432,123 @@ describe('Create', () => {
     expect(await within(panel).findByText('john-doe-2 is taken too. Change the ID and try again.')).toBeTruthy();
     expect(createContent).toHaveBeenCalledTimes(2);
     expect(router.state.location.search).toBe('?new=authors');
+  });
+});
+
+/** The name field of the one form on screen, in a panel or on the page. */
+const nameInput = () => screen.getByLabelText(/^Name/);
+const typeName = (value: string) => fireEvent.change(nameInput(), { target: { value } });
+
+describe.each([
+  ['the panel over Data', '/data?new=authors', false],
+  ["the panel over a collection's page", '/data/authors?new=authors', false],
+  ['Set up', '/data/authors?new=authors', true],
+] as const)('typing on after Create in %s', (_form, path, single) => {
+  const madeId = () => idNamed(single ? 'authors' : 'ann');
+  const storedData = async () => (await testApi.getLocalized(madeId(), 'en'))?.localized.content.data;
+
+  /** The form with Ann typed in it; Create, once pressed, is answered when `answer` resolves. */
+  async function typeAnn() {
+    const client = getContentAPIClient();
+    const create = client.createContent.bind(client);
+    const answer = Promise.withResolvers<void>();
+    const createContent = spyOn(client, 'createContent').mockImplementation(async (input) => {
+      await answer.promise;
+      return create(input);
+    });
+    onTestFinished(() => createContent.mockRestore());
+    openData(path, { authors: defineDataSchema({ ...requiredBio, single }) });
+    await screen.findByLabelText(/^Name/);
+    typeName('Ann');
+    return { answer, createContent };
+  }
+
+  /** Create pressed for Ann and not answered yet, with Anna typed since. */
+  async function typeOn() {
+    const started = await typeAnn();
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(started.createContent).toHaveBeenCalledTimes(1));
+    typeName('Anna');
+    return started;
+  }
+
+  test.each(['before', 'after'])('keeps it when write access is lost and returns %s the answer', async (returns) => {
+    const { answer, createContent } = await typeOn();
+    act(() => setEditorReadOnly({ reason: 'Billing is paused' }));
+    // A teammate adds an entry elsewhere, and the page reads its list again.
+    const meta = { title: 'Tag' };
+    const locales = { en: { meta, content: { data: {} } } };
+    await testApi.createContent({ kind: 'data', collection: 'tags', type: 'json', name: 'tag', meta, locales });
+    await act(() => queryClient.refetchQueries({ queryKey: ['data'] }));
+    // The page renders the new list a tick after it is read.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(nameInput()).toHaveValue('Anna');
+    expect(nameInput()).toBeDisabled();
+    if (returns === 'before') act(() => setEditorReadOnly(null));
+
+    await act(async () => answer.resolve());
+    const save = await screen.findByRole('button', { name: 'Save' });
+    if (returns === 'after') {
+      expect(save).toBeDisabled();
+      expect((await act(() => flushOpenEditor())).ok).toBe(false);
+      expect(await storedData()).toEqual({ name: 'Ann' });
+      act(() => setEditorReadOnly(null));
+    }
+
+    expect(nameInput()).toHaveValue('Anna');
+    expect(nameInput()).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect(await storedData()).toEqual({ name: 'Anna' }));
+    expect(createContent).toHaveBeenCalledTimes(1);
+    expect(authorEntries()).toHaveLength(1);
+  });
+
+  test("keeps it, with Save, when the created entry's first read fails", async () => {
+    const { answer } = await typeOn();
+    const getLocalized = spyOn(getContentAPIClient(), 'getLocalized').mockRejectedValue(new Error('Unavailable'));
+    onTestFinished(() => getLocalized.mockRestore());
+
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(getLocalized).toHaveBeenCalled());
+    const save = await screen.findByRole('button', { name: 'Save' });
+    expect(nameInput()).toHaveValue('Anna');
+    getLocalized.mockRestore();
+    fireEvent.click(save);
+
+    await waitFor(async () => expect(await storedData()).toEqual({ name: 'Anna' }));
+    expect(authorEntries()).toHaveLength(1);
+  });
+
+  test("in a live editor, writes it once access returns and keeps a teammate's other fields", async () => {
+    const fake = createFakeDocChannel({ data: { name: 'Ann', email: 'mate@example.com' } }, { oneKeyPerPage: true });
+    configureUI({ docChannel: fake.channel, siteId: 'web' });
+    const { answer } = await typeOn();
+    act(() => setEditorReadOnly({ reason: 'Billing is paused' }));
+
+    await act(async () => answer.resolve());
+    const sharedData = () => serializeDoc(fake.parent(`data:web:${madeId()}:en`)).data;
+    await waitFor(() => expect(sharedData()).toEqual({ name: 'Ann', email: 'mate@example.com' }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(fake.updates()).toHaveLength(0);
+    act(() => setEditorReadOnly(null));
+
+    await waitFor(() => expect(sharedData()).toEqual({ name: 'Anna', email: 'mate@example.com' }));
+  });
+
+  test('is still refused when write access was lost before Create', async () => {
+    const { answer, createContent } = await typeAnn();
+    answer.resolve();
+    act(() => setEditorReadOnly({ reason: 'Billing is paused' }));
+
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    expect((await act(() => flushOpenEditor())).ok).toBe(false);
+    expect(createContent).not.toHaveBeenCalled();
+    act(() => setEditorReadOnly(null));
+
+    expect(nameInput()).toHaveValue('Ann');
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(async () => expect(await storedData()).toEqual({ name: 'Ann' }));
   });
 });
 

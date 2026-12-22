@@ -17,7 +17,7 @@ import { editorWriteAccess } from '../../write-access.js';
 import { DataEditor, DataEditorSkeleton } from '../editors/DataEditor.js';
 import { OutdatedSchemaNotice } from '../forms/SchemaForm.js';
 import { Button } from '../ui/index.js';
-import { useDataPanel, useListedRow } from './DataPanel.js';
+import { useDataPanel, useListedRow, useOpenForm } from './DataPanel.js';
 import { DataTable, DataTableSkeleton, type TableSort } from './DataTable.js';
 import {
   collectionLabel,
@@ -157,7 +157,7 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
   const [listedEntry, forgetEntry] = useListedRow(formView ? rows[0] : undefined);
   const entry = listedEntry?.collection === collection ? listedEntry : undefined;
   // Set up's empty form is open at `?new=<collection>`, so the overview's Set up opens it in one click.
-  const settingUp = writable && !offSite && newIn === collection;
+  const settingUp = useOpenForm(!offSite && newIn === collection ? collection : undefined) !== undefined;
   // The form edits the page language; Set up's goes on in the language it made the entry in.
   const formLocale = entry ? rowLocale(entry, pageLocale, defaultLocale) : defaultLocale;
   const missing = entry !== undefined && !settingUp && untranslated(entry, pageLocale);
