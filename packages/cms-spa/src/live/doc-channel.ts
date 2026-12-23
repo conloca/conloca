@@ -172,6 +172,41 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
    * any, closed.
    */
   const opening = new Map<Promise<FrameLiveDoc>, { pageId: string; signal: AbortSignal | undefined }>();
+  /** In-flight doc.close calls so a capped open waits for freeing slots before retrying. */
+  const closing = new Set<Promise<void>>();
+  /** Keys whose doc.close is in flight, mapped to their pageId so a racing doc.replaced can release its replacement. */
+  const closingKeys = new Map<string, string>();
+  const closeKey = (docKey: string, pageId: string): Promise<void> => {
+    closingKeys.set(docKey, pageId);
+    const done = channel
+      .call('doc.close', [{ docKey }])
+      .catch(() => {})
+      .then(() => undefined);
+    closing.add(done);
+    void done.finally(() => {
+      closing.delete(done);
+      closingKeys.delete(docKey);
+    });
+    return done;
+  };
+  const activeOpensOf = (pageId: string) =>
+    [...opening].filter(([, other]) => other.pageId === pageId && !other.signal?.aborted).map(([p]) => p);
+  const releaseIfUnheld = async (docKey: string, pageId: string): Promise<void> => {
+    if (replicas.get(docKey)?.closing === false) return;
+    const peersOpening = activeOpensOf(pageId);
+    if (peersOpening.length === 0) {
+      await closeKey(docKey, pageId);
+      return;
+    }
+    closingKeys.set(docKey, pageId);
+    void Promise.allSettled(peersOpening).then(() => {
+      if (replicas.get(docKey)?.closing === false) {
+        closingKeys.delete(docKey);
+        return;
+      }
+      void releaseIfUnheld(docKey, pageId);
+    });
+  };
   const handlers: DocChannelHandlers = {
     status: new Set(),
     message: new Set(),
@@ -215,15 +250,12 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
         // Silent from here: the port delivers in order, so no edit under this key can follow the close.
         replica.closing = true;
         // Kept until the parent answers: a refusal of its last edits arrives first and holds it instead.
-        void channel
-          .call('doc.close', [{ docKey: replica.docKey }])
-          .catch(() => {})
-          .then(() => {
-            if (replica.heldMessage !== null || replicas.get(replica.docKey) !== replica) return;
-            replicas.delete(replica.docKey);
-            peers.delete(replica.docKey);
-            doc.destroy();
-          });
+        void closeKey(replica.docKey, replica.pageId).then(() => {
+          if (replica.heldMessage !== null || replicas.get(replica.docKey) !== replica) return;
+          replicas.delete(replica.docKey);
+          peers.delete(replica.docKey);
+          doc.destroy();
+        });
       },
     };
     doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -244,11 +276,13 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
     try {
       return readOpenResult(await channel.call('doc.open', [req]));
     } catch (error) {
-      const cancelled = [...opening]
-        .filter(([, prior]) => prior.signal?.aborted)
-        .map(([settled]) => settled.catch(() => {}));
-      if (!isOpenCapped(error) || signal?.aborted || cancelled.length === 0) throw error;
-      await Promise.all(cancelled);
+      const pending = [
+        ...[...opening].filter(([, prior]) => prior.signal?.aborted).map(([settled]) => settled.catch(() => {})),
+        ...closing,
+      ];
+      if (!isOpenCapped(error) || signal?.aborted || pending.length === 0) throw error;
+      await Promise.all(pending);
+      while (closing.size > 0 && !signal?.aborted) await Promise.all(closing);
       if (signal?.aborted) throw openAborted();
       return readOpenResult(await channel.call('doc.open', [req]));
     }
@@ -278,12 +312,23 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
         return true;
       }
       case 'doc.replaced': {
-        const replica = replicas.get(docKeyOf(payload) ?? '');
+        const oldKey = docKeyOf(payload) ?? '';
+        const replica = replicas.get(oldKey);
         const next = typeof payload === 'object' && payload !== null && 'next' in payload ? payload.next : null;
         const result = readOpenResult(next);
-        if (!replica || !result) return true;
+        if (!result) return true;
+        if (!replica) {
+          const closingPage = closingKeys.get(oldKey);
+          if (closingPage) void releaseIfUnheld(result.docKey, closingPage);
+          return true;
+        }
         // The binding stays on the held replica; the new key stays open so the parent keeps the page owed.
         if (replica.heldMessage !== null) return true;
+        // If the replaced replica is already closing, no binding will adopt the replacement key.
+        if (replica.closing) {
+          void releaseIfUnheld(result.docKey, replica.pageId);
+          return true;
+        }
         emit('replaced', { docKey: replica.docKey, live: build(result, replica.pageId) });
         return true;
       }
@@ -333,12 +378,11 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
           // The parent answers every open of a page with its one key: a live replica of the page, or a later open of it
           // still on its way, holds it. Otherwise nobody does: the key closes before a refused open goes again, so it
           // takes no open slot. A closing replica already sent its own close, so the key this open reopened goes.
-          const held =
-            replicas.get(result.docKey)?.closing === false ||
-            [...opening.values()].some((other) => other.pageId === pageId && !other.signal?.aborted);
-          if (!held) await channel.call('doc.close', [{ docKey: result.docKey }]).catch(() => {});
+          await releaseIfUnheld(result.docKey, pageId);
           throw openAborted();
         }
+        const heldAfter = heldReplicaOf(pageId);
+        if (heldAfter) return heldAfter;
         return build(result, pageId);
       })();
       opening.set(opened, { pageId, signal });
