@@ -132,6 +132,33 @@ export function alignMovedBlocks(base: Field, ours: JsonObject, theirs: JsonObje
  * once, at ours' place, with its fields merged from all three versions, and the move is reported as one conflict at
  * `[id=X]#place` whose values are placements.
  */
+/** A block subtree with every descendant block whose id is in `excluded` removed from its slots. */
+function withoutBlocks(block: Field, excluded: ReadonlySet<string>): Field {
+  if (excluded.size === 0 || !isRecord(block) || !isRecord(block.props)) return block;
+  let props: JsonObject | undefined;
+  for (const key of Object.keys(block.props)) {
+    const slot = block.props[key];
+    if (!Array.isArray(slot) || slot.length === 0 || !slot.every((item) => blockId(item) !== undefined)) continue;
+    const next: JsonValue[] = [];
+    let changed = false;
+    for (const item of slot) {
+      const childId = blockId(item);
+      if (childId !== undefined && excluded.has(childId)) {
+        changed = true;
+        continue;
+      }
+      const cleaned = withoutBlocks(item, excluded);
+      if (cleaned !== item) changed = true;
+      if (cleaned !== undefined) next.push(cleaned);
+    }
+    if (changed) {
+      props ??= { ...block.props };
+      props[key] = next;
+    }
+  }
+  return props ? { ...block, props } : block;
+}
+
 export function settleMovedBlocks(
   base: Field,
   ours: JsonObject,
@@ -171,7 +198,25 @@ export function settleMovedBlocks(
       const baseBlocks = b.get(id);
       const baseBlock = baseBlocks?.length === 1 ? baseBlocks[0]?.block : undefined;
       const steps = [...keep.list, { id }];
-      value = writeAt(value, steps, mergeJson(steps, baseBlock, oursPlace.block, theirsPlace.block, ctx), []);
+      // Ancestors of `keep` and blocks already settled outside `keep` must not be re-introduced from pre-settlement
+      // snapshots (e.g. a concurrent move that inverted parent-child nesting would otherwise duplicate an ancestor inside
+      // its own descendant).
+      const outside = collectPlaces(writeAt(value, steps, undefined, []));
+      const excluded = new Set<string>([id]);
+      for (const step of keep.list) if ('id' in step) excluded.add(step.id);
+      for (const { id: settledId } of moved) if (outside.has(settledId)) excluded.add(settledId);
+      value = writeAt(
+        value,
+        steps,
+        mergeJson(
+          steps,
+          withoutBlocks(baseBlock, excluded),
+          withoutBlocks(oursPlace.block, excluded),
+          withoutBlocks(theirsPlace.block, excluded),
+          ctx,
+        ),
+        [],
+      );
     }
   }
   const final = collectPlaces(value);
