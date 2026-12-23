@@ -92,7 +92,7 @@
     "@conloca/content-api": "workspace:*",
     "@conloca/mdx": "workspace:*",
     "hast-util-from-html": "^2.0.3",
-    "htmlparser2": "^10.1.0",
+    "htmlparser2": "^11.0.0",
     "jose": "^6.2.10",
     "jsonc-parser": "^3.3.1",
     "sass": "^1.103.1",

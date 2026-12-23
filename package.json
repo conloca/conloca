@@ -147,7 +147,10 @@
     "@netlify/edge-bundler@16.2.0>tar": "8.0.5",
     "jsdom>parse5": "8.1.1",
     "hast-util-from-html>parse5": "8.1.1",
-    "@formepdf/shared>parse5": "8.1.1"
+    "@formepdf/shared>parse5": "8.1.1",
+    "htmlparser2@8>domutils": "4.1.0",
+    "htmlparser2@10>domutils": "4.1.0",
+    "svgo>css-select": "7.0.0"
   },
   "patchedDependencies": {
     "@smoothbricks/nx-plugin@0.7.7": "patches/@smoothbricks%2Fnx-plugin@0.7.7.patch",
