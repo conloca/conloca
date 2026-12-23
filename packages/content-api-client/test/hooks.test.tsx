@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import type {
   ContentData,
   ContentListResult,
   ContentManifest,
+  CreateContentInput,
   FolderTreeNode,
   LocaleUpdateData,
   LocaleVersion,
@@ -16,7 +17,7 @@ import type {
   PageReference,
 } from '@conloca/content-api';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { APIClientError, ContentAPIClient } from '../src/client.js';
@@ -50,8 +51,14 @@ function unpublishedOfFresh(data: ContentListResult | undefined) {
   return data?.items[0]?.locales.en?.unpublished;
 }
 
+/** A list read that failed with HTTP `status`. */
+const failed = (status: number) => new APIClientError(`list ${status}`, 'FETCH_ERROR', { status });
+/** A good list read. */
+const answered = async (): Promise<ContentListResult> => ({ items: [], total: 0 });
+
 // Cleanup after each test
 afterEach(() => {
+  onlineManager.setOnline(true);
   cleanup();
 });
 
@@ -242,6 +249,120 @@ describe('Content API Hooks', () => {
 
       expect(result.current.error).toEqual(error);
     });
+
+    describe('a data entry', () => {
+      const meta = { title: 'Ann' };
+      const ann: CreateContentInput = {
+        kind: 'data',
+        collection: 'authors',
+        type: 'json',
+        name: 'ann',
+        locales: { en: { meta, content: { data: {} } } },
+      };
+      const createContent = mock(async () => ({ success: true, id: 'vx-ann' }));
+      beforeEach(() => {
+        createContent.mockClear();
+        mockClient.createContent = createContent;
+      });
+
+      /** Presses Create offline while the list is being read, lets that read end in `answer`, and reconnects. */
+      async function createWhileReading(answer: () => Promise<ContentListResult>) {
+        const { result } = renderHook(() => ({ list: useData(), create: useCreateContent() }), { wrapper });
+        await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+        const held = Promise.withResolvers<void>();
+        mockClient.getData = mock(() => held.promise.then(answer));
+        const reading = result.current.list.refetch();
+        act(() => {
+          onlineManager.setOnline(false);
+          result.current.create.mutate(ann);
+        });
+        await waitFor(() => expect(result.current.create.isPaused).toBe(true));
+        held.resolve();
+        await act(() => reading);
+        act(() => onlineManager.setOnline(true));
+        await waitFor(() => expect(result.current.create.isPending).toBe(false));
+        return result;
+      }
+
+      it.each([401, 403])(
+        'is not sent once its list was refused with %s, until the list is read again',
+        async (status) => {
+          const result = await createWhileReading(() => Promise.reject(failed(status)));
+          expect(result.current.create.error?.message).toBe(`list ${status}`);
+
+          mockClient.getData = mock(() => Promise.reject(failed(503)));
+          await act(() => result.current.list.refetch());
+          await expect(result.current.create.mutateAsync(ann)).rejects.toThrow(`list ${status}`);
+          expect(createContent).not.toHaveBeenCalled();
+
+          mockClient.getData = mock(answered);
+          await act(() => result.current.list.refetch());
+          await act(() => result.current.create.mutateAsync(ann));
+          expect(createContent).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each([
+        ['answers 503', () => Promise.reject(failed(503))],
+        ['is dropped', () => Promise.reject(new TypeError('Failed to fetch'))],
+        ['is good', answered],
+      ])('is sent once when its list read %s', async (_answer, answer) => {
+        const result = await createWhileReading(answer);
+        expect(result.current.create.isSuccess).toBe(true);
+        expect(createContent).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['its collection', ['authors']],
+        ['its collection in its language', ['authors', 'en']],
+        ['another collection', ['tags']],
+      ])('is sent when the list of everything is good and only that of %s is refused', async (_list, narrower) => {
+        mockClient.getData = mock((asked?: string) => (asked ? Promise.reject(failed(403)) : answered()));
+        const { result } = renderHook(
+          () => ({ all: useData(), list: useData(...narrower), create: useCreateContent() }),
+          { wrapper },
+        );
+        await waitFor(() => expect(result.current.all.isSuccess && result.current.list.isError).toBe(true));
+        await act(() => result.current.create.mutateAsync(ann));
+        expect(createContent).toHaveBeenCalledTimes(1);
+      });
+
+      it('is sent when the refused list is no longer on screen and its own list is good', async () => {
+        mockClient.getData = mock((asked?: string) => (asked ? answered() : Promise.reject(failed(403))));
+        const left = renderHook(() => useData(), { wrapper });
+        await waitFor(() => expect(left.result.current.isError).toBe(true));
+        left.unmount();
+        const { result } = renderHook(() => ({ list: useData('authors'), create: useCreateContent() }), { wrapper });
+        await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+        await act(() => result.current.create.mutateAsync(ann));
+        expect(createContent).toHaveBeenCalledTimes(1);
+      });
+
+      it('has a refused list that stops no page or fragment', async () => {
+        mockClient.getData = mock(() => Promise.reject(failed(403)));
+        const { result } = renderHook(() => ({ list: useData(), create: useCreateContent() }), { wrapper });
+        await waitFor(() => expect(result.current.list.isError).toBe(true));
+        const page = { site: 'test-site', collection: 'pages', type: 'puck' } as const;
+        const content = { puckData: {} };
+        await act(() =>
+          result.current.create.mutateAsync({
+            kind: 'page',
+            ...page,
+            locales: { en: { pathname: '/a', meta, content } },
+          }),
+        );
+        await act(() =>
+          result.current.create.mutateAsync({
+            kind: 'fragment',
+            collection: 'authors',
+            type: 'puck',
+            name: 'ann',
+            locales: { en: { meta, content } },
+          }),
+        );
+        expect(createContent).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   describe('useUpdateLocalized', () => {
@@ -426,6 +547,29 @@ describe('Content API Hooks', () => {
         });
       }
     }
+
+    it('keeps a save made while the data list is refused, and still sends no new entry until the list is read', async () => {
+      const held = await openEntry('a data entry');
+      const { result } = renderHook(() => ({ list: useData(), create: useCreateContent() }), { wrapper });
+      await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+      const createContent = spyOn(client, 'createContent');
+      const getData = spyOn(client, 'getData').mockRejectedValue(failed(403));
+      await act(() => result.current.list.refetch());
+      const { create, content, saved } = KINDS['a data entry'];
+      const bea = { ...create, name: 'bea', locales: { en: { meta: { title: 'Bea' }, content } } };
+
+      const kept = await saveUnread(held, { content: saved });
+
+      expect(writes).toEqual([200]);
+      expect(kept).toEqual(await client.getLocalized(held.id, 'en'));
+      await expect(result.current.create.mutateAsync(bea)).rejects.toThrow('list 403');
+      expect(createContent).not.toHaveBeenCalled();
+
+      getData.mockRestore();
+      await act(() => result.current.list.refetch());
+      await act(() => result.current.create.mutateAsync(bea));
+      expect(createContent).toHaveBeenCalledTimes(1);
+    });
 
     /** Saves whose stored result only the server knows. */
     const unknown = Object.entries({

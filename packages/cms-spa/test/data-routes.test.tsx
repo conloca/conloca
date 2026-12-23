@@ -3,7 +3,9 @@
  * The Data page's addresses: a collection has its own page, and the entry panel follows `?entry=`, `?new=` and
  * `?locale=`, so a link opens the same view and leaving an entry with unsaved edits asks first.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
+import { ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
+import { onlineManager } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -11,14 +13,15 @@ import { type DataUrl, useDataUrl } from '../src/components/data/data-url.js';
 import { setDataSchemas } from '../src/data-schemas.js';
 import { useUnsavedChangesGuard } from '../src/hooks/useUnsavedChangesGuard.js';
 import { defineDataSchema } from '../src/host-schema.js';
-import { bioFields } from './fixtures/typia/host-schemas.js';
-import { mockAPIError, renderAppWithDataRouter, setupTestAPI, testApi } from './test-utils.js';
+import { bioFields, requiredBio } from './fixtures/typia/host-schemas.js';
+import { clearAPIErrors, mockAPIError, renderAppWithDataRouter, setupTestAPI, testApi } from './test-utils.js';
 
 beforeEach(() => {
   setupTestAPI();
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   cleanup();
   testApi?.clear();
   setDataSchemas({});
@@ -67,6 +70,52 @@ describe('the collection page', () => {
       expect(screen.getByRole('link', { name: '← Data' }).getAttribute('href')).toBe('/data');
     },
   );
+});
+
+const submitNewEntry = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Create' })));
+
+describe.each([
+  ['the panel over Data', '/data?new=authors', false],
+  ['the panel over its collection', '/data/authors?new=authors', false],
+  ['Set up', '/data/authors?new=authors', true],
+])('a new entry in %s', (_form, path, single) => {
+  test('waiting offline is not sent once the list is refused, and is made once the list is read again', async () => {
+    setDataSchemas({ authors: defineDataSchema({ ...requiredBio, single }) });
+    const client = getContentAPIClient();
+    const createContent = spyOn(client, 'createContent');
+    const { queryClient } = renderAppWithDataRouter([path], undefined, false);
+    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Ann' } });
+
+    // The list is being read again as the connection drops, and is refused only once Create waits.
+    const answered = Promise.withResolvers<void>();
+    const readList = client.getData.bind(client);
+    const getData = spyOn(client, 'getData').mockImplementationOnce(() => answered.promise.then(() => readList()));
+    onTestFinished(() => {
+      createContent.mockRestore();
+      getData.mockRestore();
+    });
+    mockAPIError('/data', 403, ErrorCodes.FORBIDDEN, 'No access to this site');
+    const reading = queryClient.invalidateQueries({ queryKey: ['data', undefined] });
+    act(() => onlineManager.setOnline(false));
+    await submitNewEntry();
+    answered.resolve();
+    await act(() => reading);
+    await act(async () => onlineManager.setOnline(true));
+
+    expect(createContent).not.toHaveBeenCalled();
+    expect(await screen.findByText('No access to this site')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann');
+
+    clearAPIErrors();
+    await act(() => queryClient.invalidateQueries({ queryKey: ['data', undefined] }));
+    // The create this good read allows is accepted; the list read that follows it is refused.
+    mockAPIError('/data', 403, ErrorCodes.FORBIDDEN, 'No access to this site');
+    await submitNewEntry();
+
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create' }) === null).toBe(true);
+    expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }))).toHaveLength(1);
+  });
 });
 
 /** Shows what `useDataUrl` reads and offers its moves as buttons. */

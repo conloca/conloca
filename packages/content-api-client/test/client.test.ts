@@ -276,6 +276,17 @@ describe('ContentAPIClient', () => {
       expect(result.etag).toBe('newMetaHash.newContentHash');
       expect(result.created).toBeDefined();
     });
+
+    it.each([
+      ['no JSON', () => new Response('Forbidden', { status: 403, statusText: 'Forbidden' })],
+      ['JSON of another shape', () => Response.json({}, { status: 403, statusText: 'Forbidden' })],
+    ])('throws a plain Error for a refusal with %s, which callers word themselves', async (_body, answer) => {
+      fetchMock.mockResolvedValueOnce(answer());
+      const input: CreateContentInput = { kind: 'page', site: 's', collection: 'pages', type: 'puck', locales: {} };
+      const failure = await client.createContent(input).catch((error: unknown) => error);
+      expect(failure).not.toBeInstanceOf(APIClientError);
+      expect(failure).toMatchObject({ message: 'API error: 403 Forbidden' });
+    });
   });
 
   describe('updateLocalized', () => {
@@ -532,6 +543,18 @@ describe('ContentAPIClient', () => {
   });
 
   describe('data operations', () => {
+    it.each([
+      ['no JSON', 'API error: 403 Forbidden', () => new Response('no', { status: 403, statusText: 'Forbidden' })],
+      ['JSON of another shape', 'API error: 401 ', () => Response.json({}, { status: 401 })],
+      ['a coded error', 'refused', () => refusal(403, { limit: 'page' })],
+    ])('keeps the HTTP status of a list refused with %s', async (_body, message, answer) => {
+      const response = answer();
+      fetchMock.mockResolvedValueOnce(response);
+      const failure = await client.getData().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(APIClientError);
+      expect(failure).toMatchObject({ message, details: { status: response.status } });
+    });
+
     it('should get data with filters', async () => {
       const mockResult = { items: [], total: 0 };
 

@@ -251,7 +251,7 @@ export function renderAppWithDataRouter(
     return <RouterProvider router={router} />;
   }
 
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <Harness />
@@ -259,4 +259,5 @@ export function renderAppWithDataRouter(
     </QueryClientProvider>,
     options,
   );
+  return { ...rendered, queryClient };
 }

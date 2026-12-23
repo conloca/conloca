@@ -22,7 +22,7 @@ import type {
   UpdateLocaleInput,
   UpdateResult,
 } from '@conloca/content-api';
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, type QueryState, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
 import { buildRouteData, type RouteData } from './data-bindings.js';
@@ -131,12 +131,25 @@ export function useLocalizedContent(
 
 // ===== Mutation Hooks =====
 
+/** Throws the 401 or 403 the list stands refused with: what its running read met, else what its last read ended on. */
+function throwIfRefused(list: QueryState | undefined): void {
+  const error = list?.fetchFailureReason ?? list?.error;
+  if (error instanceof APIClientError && [401, 403].includes(error.details?.status)) throw error;
+}
+
 export function useCreateContent() {
   const client = getContentAPIClient();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: CreateContentInput) => client.createContent(data),
+    mutationFn: (data: CreateContentInput) => {
+      if (data.kind === 'data') {
+        // Asked as the request goes out: a create made offline waits, and the list the form opened from may be refused
+        // meanwhile. Only the list on screen counts, so one left behind never stops a create.
+        throwIfRefused(queryClient.getQueryCache().find({ queryKey: queryKeys.data(), type: 'active' })?.state);
+      }
+      return client.createContent(data);
+    },
     onSuccess: (result, variables) => {
       if (result.success && result.id) {
         if (variables.kind === 'page' && variables.site) {
@@ -519,7 +532,12 @@ export function useData(collection?: string, locale?: string) {
 
   return useQuery<ContentListResult>({
     queryKey: queryKeys.data(collection, locale),
-    queryFn: () => client.getData(collection, locale),
+    queryFn: ({ client: queryClient, queryKey }) =>
+      client.getData(collection, locale).catch((error: unknown) => {
+        // Only a good read lifts a refusal: one that got no answer does not.
+        throwIfRefused(queryClient.getQueryState(queryKey));
+        throw error;
+      }),
   });
 }
 

@@ -152,12 +152,17 @@ export class ContentAPIClient {
     });
 
     if (!response.ok) {
+      const message = `API error: ${response.status} ${response.statusText}`;
+      // A failed read keeps its HTTP status, as `readEntry` does; callers of a write word a plain Error themselves.
+      const failure = options
+        ? new Error(message)
+        : new APIClientError(message, ErrorCodes.FETCH_ERROR, { status: response.status });
       let errorData: any;
       try {
         errorData = await response.json();
       } catch {
         // If JSON parsing fails, throw generic error
-        throw new Error(`API error: ${response.status} ${response.statusText}`);
+        throw failure;
       }
 
       const answer = refused?.(response, errorData);
@@ -177,16 +182,17 @@ export class ContentAPIClient {
         }
 
         // Create a proper error with code and details
-        const error = new APIClientError(
-          apiError.error.message,
-          apiError.error.code as ErrorCode,
-          apiError.error.details,
-        );
+        // SAFETY: a code this package does not know stays as the server sent it; callers only compare codes.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+        const error = new APIClientError(apiError.error.message, apiError.error.code as ErrorCode, {
+          ...apiError.error.details,
+          status: response.status,
+        });
         throw error;
       }
 
       // Fallback for non-standard error responses
-      throw new Error(`API error: ${response.status} ${response.statusText}`);
+      throw failure;
     }
 
     return (await response.json()) as Promise<T>;
