@@ -27,6 +27,8 @@ export class FileLockLostError extends Error {
 export interface HeldLock {
   /** Throws {@link FileLockLostError} unless this holder still owns every lock it took. */
   assertHeld(): Promise<void>;
+  /** Whether nobody has taken any of its locks over so far, however long this holder stalled. */
+  stillOwned(): Promise<boolean>;
 }
 
 export interface FileLockOptions {
@@ -103,6 +105,60 @@ export function lockPathFor(filePath: string, lockDir = defaultLockDir()): strin
 /** The lock record each file's current holder in this process took, so a takeover can stop the one it replaced. */
 const liveRecords = new Map<string, LockRecord>();
 
+async function looksStale(lockPath: string, staleMs: number): Promise<boolean> {
+  const seen = await stat(lockPath).catch(() => null);
+  return seen !== null && Date.now() - seen.mtimeMs >= staleMs;
+}
+
+/**
+ * Takes the lock at `lockPath`, waiting while someone holds it. The library judges a stale lock and removes it in two
+ * steps, so of two waiters the slower one could remove the lock the faster one had taken since, and both would write.
+ * A takeover therefore holds a lock of its own around both steps, and no other attempt removes anything.
+ *
+ * shortcut: the takeover's own lock is left to the library, so the same race needs a second crash, within the few
+ * milliseconds of a takeover
+ */
+async function acquireLock(
+  filePath: string,
+  lockPath: string,
+  opts: { timeoutMs: number; staleMs: number; heartbeatMs: number; wait: boolean; onCompromised: () => void },
+): Promise<() => Promise<void>> {
+  const { timeoutMs, staleMs, heartbeatMs, wait, onCompromised } = opts;
+  const options = { realpath: false, lockfilePath: lockPath, update: heartbeatMs, onCompromised };
+  const attempt = async () => {
+    try {
+      return await acquire(filePath, { ...options, stale: Number.POSITIVE_INFINITY });
+    } catch (error) {
+      if (codeOf(error) !== 'ELOCKED' || !(await looksStale(lockPath, staleMs))) throw error;
+    }
+    const takeoverPath = `${lockPath}.takeover`;
+    const releaseTakeover = await acquire(takeoverPath, {
+      realpath: false,
+      lockfilePath: takeoverPath,
+      stale: staleMs,
+      onCompromised: () => {},
+    });
+    try {
+      return await acquire(filePath, { ...options, stale: staleMs });
+    } finally {
+      await releaseTakeover().catch(() => {});
+    }
+  };
+  const deadline = Date.now() + timeoutMs;
+  for (let delay = 25; ; delay = Math.min(delay * 2, 250)) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one attempt after another until the lock is free.
+      return await attempt();
+    } catch (error) {
+      if (!wait || Date.now() >= deadline) {
+        throw codeOf(error) === 'ELOCKED' ? new FileLockTimeoutError(filePath) : error;
+      }
+    }
+    // oxlint-disable-next-line no-await-in-loop -- as above.
+    await sleep(delay);
+  }
+}
+
 /** Runs `fn` while holding the lock on `filePath`, shared with every process that uses the same lock dir. */
 export async function withFileLock<T>(
   filePath: string,
@@ -116,23 +172,16 @@ export async function withFileLock<T>(
   await mkdir(lockDir, { recursive: true });
   if (wait) await waitOutStaleLock(lockPath, staleMs, heartbeatMs);
   let compromised = false;
-  let release: () => Promise<void>;
-  try {
-    release = await acquire(filePath, {
-      realpath: false,
-      lockfilePath: lockPath,
-      stale: staleMs,
-      update: heartbeatMs,
-      retries: wait ? { retries: 1_000, minTimeout: 25, maxTimeout: 250, maxRetryTime: timeoutMs } : 0,
-      // The library's default throws, an uncaught error in the dev server or the CLI.
-      onCompromised: () => {
-        compromised = true;
-      },
-    });
-  } catch (error) {
-    if (codeOf(error) === 'ELOCKED') throw new FileLockTimeoutError(filePath);
-    throw error;
-  }
+  const release = await acquireLock(filePath, lockPath, {
+    timeoutMs,
+    staleMs,
+    heartbeatMs,
+    wait,
+    // The library's default throws, an uncaught error in the dev server or the CLI.
+    onCompromised: () => {
+      compromised = true;
+    },
+  });
   const key = resolve(filePath);
   const captured = getLocks()[key];
   // Taken over within this process (a holder stalled past staleMs): the old record's refresh timer would look up the
@@ -158,6 +207,7 @@ export async function withFileLock<T>(
     (await readFile(ownerPath, 'utf8')) === token;
   /** Ours on disk, looking once more after a refresh that has touched the lock but not yet stored its mtime settles. */
   const stillOwned = async () => {
+    if (compromised || !captured || getLocks()[key] !== captured) return false;
     try {
       if (await ownsLock()) return true;
       await refreshSettled(captured, staleMs);
@@ -168,19 +218,18 @@ export async function withFileLock<T>(
   };
   const held: HeldLock = {
     assertHeld: async () => {
-      if (compromised || !captured || getLocks()[key] !== captured || Date.now() - captured.lastUpdate >= staleMs) {
+      if (!captured || Date.now() - captured.lastUpdate >= staleMs || !(await stillOwned())) {
         throw new FileLockLostError(filePath);
       }
-      if (!(await stillOwned())) throw new FileLockLostError(filePath);
     },
+    stillOwned,
   };
   try {
     return await fn(held);
   } finally {
     // Releasing a lock someone took over would remove theirs; a lock still ours is released however long we stalled,
     // or nobody could write the file until a restart.
-    const ours = !compromised && captured !== undefined && getLocks()[key] === captured && (await stillOwned());
-    if (ours) {
+    if (await stillOwned()) {
       await unlinkQuiet(ownerPath);
       await release().catch(() => {});
     }
@@ -193,8 +242,7 @@ export async function withFileLock<T>(
  * the library's own stale check, run next, then finds it fresh and waits instead of claiming.
  */
 async function waitOutStaleLock(lockPath: string, staleMs: number, heartbeatMs: number): Promise<void> {
-  const seen = await stat(lockPath).catch(() => null);
-  if (seen && Date.now() - seen.mtimeMs >= staleMs) await sleep(heartbeatMs);
+  if (await looksStale(lockPath, staleMs)) await sleep(heartbeatMs);
 }
 
 /**
@@ -223,7 +271,10 @@ export async function withFileLocks<T>(
   const ordered = [...byLock.keys()].sort().map((lockPath) => byLock.get(lockPath) ?? lockPath);
   const take = (index: number, held: HeldLock[]): Promise<T> =>
     index === ordered.length
-      ? fn({ assertHeld: async () => void (await Promise.all(held.map((h) => h.assertHeld()))) })
+      ? fn({
+          assertHeld: async () => void (await Promise.all(held.map((h) => h.assertHeld()))),
+          stillOwned: async () => (await Promise.all(held.map((h) => h.stillOwned()))).every(Boolean),
+        })
       : withFileLock(ordered[index], (h) => take(index + 1, [...held, h]), { ...opts, lockDir });
   return take(0, []);
 }
@@ -262,7 +313,13 @@ async function unlinkQuiet(filePath: string): Promise<void> {
   await unlink(filePath).catch(() => {});
 }
 
-export type GuardedWriteResult = { kind: 'written' } | { kind: 'changed'; bytes: Uint8Array | null };
+/**
+ * `takenOver`: the text was written, but another writer took the lock over before that was certain and may have merged
+ * or replaced it.
+ */
+export type GuardedWriteResult =
+  | { kind: 'written'; takenOver?: boolean }
+  | { kind: 'changed'; bytes: Uint8Array | null };
 
 /** Where `target` is set aside while a write or remove settles; the name carries the start bytes' hash for recovery. */
 function asidePath(target: string, startBytes: Uint8Array | null): string {
@@ -326,18 +383,15 @@ async function publishGuardedReplacement(
   const { lock, target, text, startBytes, hooks, onClobber, seen, replaced, replacedLinked, replacedInMemory } = args;
   try {
     await atomicWriteFile(target, text);
-    const lost = await lock.assertHeld().then(
-      () => false,
-      () => true,
-    );
+    // The rename is done, so a stall during it matters only if someone took the lock over meanwhile.
+    const takenOver = !(await lock.stillOwned());
     // A null re-read: another holder's recovery removed the aside, which then held the start bytes.
     const reread = replacedLinked ? await readOrNull(replaced) : replacedInMemory;
     if (hooks?.testAfterReplacedRead) await hooks.testAfterReplacedRead(reread);
     const overwritten =
       reread === null ? seen : sameBytes(reread, startBytes) || !replacedLinked ? reread : await settledRead(replaced);
-    if (overwritten !== null && (lost || !sameBytes(overwritten, startBytes))) await onClobber(overwritten);
-    if (lost) throw new FileLockLostError(target);
-    return { kind: 'written' };
+    if (overwritten !== null && !sameBytes(overwritten, startBytes)) await onClobber(overwritten);
+    return { kind: 'written', takenOver };
   } finally {
     if (replacedLinked) await unlinkQuiet(replaced);
   }

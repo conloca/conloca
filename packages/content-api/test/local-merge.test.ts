@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, utimesSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { getLocks } from 'proper-lockfile/lib/lockfile.js';
 import { FileSystemContentAPI, type FileSystemContentAPIOptions } from '../src/filesystem-content-api.js';
@@ -23,6 +25,7 @@ let lockDir: string;
 let opts: FileSystemContentAPIOptions;
 let dev: FileSystemContentAPI;
 let cli: FileSystemContentAPI;
+let cliLog: VersionLog;
 let id: string;
 let pagePath: string;
 let mdxId: string;
@@ -114,8 +117,9 @@ beforeEach(async () => {
   mdxPath = join(dir, 'example', 'pages', 'doc.en.mdx');
   lockViolations = [];
   missingLock.clear();
-  dev = await instance({ testBeforeFinalRename: () => lockExistsBeforeRename('dev') });
-  cli = await instance({ testBeforeFinalRename: () => lockExistsBeforeRename('cli') });
+  dev = await instance({ testBeforeFinalRename: () => beforeFinalRename('dev') });
+  cliLog = new VersionLog();
+  cli = await instance({ versionLog: cliLog, testBeforeFinalRename: () => beforeFinalRename('cli') });
 });
 
 afterEach(async () => {
@@ -387,6 +391,250 @@ describe('lost writes', () => {
   });
 });
 
+/** graceful-fs, through which proper-lockfile makes, reads and removes the lock directories. */
+type LockFs = Record<
+  'mkdir' | 'stat' | 'rmdir',
+  (path: string, callback: (error: Error | null, ...rest: unknown[]) => void) => void
+>;
+const lockFs: LockFs = createRequire(import.meta.resolve('proper-lockfile'))('graceful-fs');
+
+/** What a save waits for between its last lock check and its rename, while a slow step is forced. */
+let meanwhile: (() => Promise<void>) | null = null;
+
+async function beforeFinalRename(writer: string): Promise<void> {
+  await lockExistsBeforeRename(writer);
+  await meanwhile?.();
+}
+
+interface SlowStep {
+  /** The disk call on the lock's files that is slow, counted from 1, or the first removal of the crashed holder's lock. */
+  slow: number | 'removal';
+  /** Whether the call itself comes late, or only its answer. */
+  late: 'call' | 'answer';
+  /** What the other save lets happen before its rename: the slow step only, or all the slow save can then do. */
+  until: 'step' | 'save';
+}
+
+/**
+ * Runs both saves at once against the lock of a crashed holder, which both find on their first try, with the disk slow
+ * at one step. The slow step lands only when the other save is about to rename, has ended, or keeps finding the lock
+ * taken, so no clock decides the order.
+ */
+async function saveBoth<T>({ slow, late, until }: SlowStep, saves: Array<() => Promise<T>>): Promise<T[]> {
+  const lockPath = lockPathFor(pagePath, lockDir);
+  const real = { ...lockFs };
+  const bothTrying = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  const landed = Promise.withResolvers<void>();
+  const overtaken = Promise.withResolvers<void>();
+  let [calls, refusals] = [0, 0];
+  let [held, released, waited] = [false, false, false];
+  const release = () => {
+    released = true;
+    go.resolve();
+  };
+  const refused = () => {
+    if (released) overtaken.resolve();
+    else if (held && ++refusals === 2) release();
+  };
+  for (const op of ['mkdir', 'stat', 'rmdir'] as const) {
+    lockFs[op] = (path, callback) => {
+      if (!path.startsWith(lockPath)) return real[op](path, callback);
+      const call = ++calls;
+      if (call === 2) {
+        const old = new Date(Date.now() - 5_000);
+        mkdirSync(lockPath, { recursive: true });
+        utimesSync(lockPath, old, old);
+        bothTrying.resolve();
+      }
+      const slowCall = !held && (slow === 'removal' ? op === 'rmdir' : call === slow);
+      if (slowCall) held = true;
+      void (async () => {
+        if (call === 1) await bothTrying.promise;
+        if (slowCall && late === 'call') await go.promise;
+        real[op](path, async (error, ...rest) => {
+          if (slowCall && late === 'answer') await go.promise;
+          if (slowCall) landed.resolve();
+          if (op === 'mkdir' && error) refused();
+          callback(error, ...rest);
+        });
+      })();
+    };
+  }
+  meanwhile = async () => {
+    if (!held || waited) return;
+    waited = true;
+    release();
+    await landed.promise;
+    if (until === 'save') await overtaken.promise;
+  };
+  try {
+    return await Promise.all(
+      saves.map((save) =>
+        save().finally(() => {
+          release();
+          overtaken.resolve();
+        }),
+      ),
+    );
+  } finally {
+    meanwhile = null;
+    Object.assign(lockFs, { mkdir: real.mkdir, stat: real.stat, rmdir: real.rmdir });
+  }
+}
+
+/** Both savers built on the same version; each changes its own block. */
+async function saveAandC(step: SlowStep) {
+  const read = await dev.getLocalized(id, 'en');
+  await cli.getLocalized(id, 'en');
+  const save = (w: FileSystemContentAPI, block: string, value: string) =>
+    w.updateLocalized({
+      id,
+      locale: 'en',
+      etag: must(read).localized.etag,
+      data: { content: withProp(read, block, 'title', value) },
+    });
+  const [a, c] = await saveBoth(step, [() => save(dev, 'a', 'A'), () => save(cli, 'c', 'C')]);
+  return { a: a.success, c: c.success, onDisk: titles(await dev.getLocalized(id, 'en')) };
+}
+
+describe('two saves of one page that both find a crashed holder', () => {
+  it.each(['step', 'save'] as const)(
+    "a slow removal of the crashed holder's lock never removes the lock the other save took since (%s)",
+    async (until) => {
+      expect(await saveAandC({ slow: 'removal', late: 'call', until })).toEqual({
+        a: true,
+        c: true,
+        onDisk: { a: 'A', c: 'C' },
+      });
+    },
+  );
+
+  // More than both saves make together, so every call has its turn.
+  const steps = Array.from({ length: 24 }, (_, index) => index + 1);
+  it.each(steps)('a confirmed save is on the page and a refused one is not, with disk call %i slow', async (slow) => {
+    for (const late of ['call', 'answer'] as const) {
+      for (const until of ['step', 'save'] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- sequential by design: each run owns the page in turn.
+        const { a, c, onDisk } = await saveAandC({ slow, late, until });
+        expect({ late, until, onDisk }).toEqual({
+          late,
+          until,
+          onDisk: { ...(a && { a: 'A' }), ...(c && { c: 'C' }) },
+        });
+        // oxlint-disable-next-line no-await-in-loop -- as above.
+        await rawReset();
+      }
+    }
+  });
+});
+
+/** Lets another writer take the page's lock from its holder. */
+function removeLock(): Promise<void> {
+  return rm(lockPathFor(pagePath, lockDir), { recursive: true });
+}
+
+describe.each([
+  ['another process', false],
+  ['the same process', true],
+])('a save overtaken while it holds the lock, by %s', (_, sameLog) => {
+  /** Saves `a` as A and `b` as B, both built on a page whose `d` was saved before; `run` decides their order. */
+  async function overtake(
+    run: (saveB: (b: FileSystemContentAPI) => Promise<UpdateResult>) => Promise<{
+      hooks: Partial<FileSystemContentAPIOptions>;
+      saved: () => Promise<UpdateResult | undefined>;
+    }>,
+  ): Promise<void> {
+    const start = await dev.getLocalized(id, 'en');
+    const save = (w: FileSystemContentAPI, read: LocalizedEntry | null, block: string, value: string) =>
+      w.updateLocalized({
+        id,
+        locale: 'en',
+        etag: must(read).localized.etag,
+        data: { content: withProp(read, block, 'title', value) },
+      });
+    const before = await save(dev, start, 'd', 'D');
+    const read = await dev.getLocalized(id, 'en');
+    const { hooks, saved } = await run((b) => save(b, read, 'b', 'B'));
+    const a = await save(await instance({ ...(sameLog && { versionLog: cliLog }), ...hooks }), read, 'a', 'A');
+    const b = must(await saved());
+    const onDisk = titles(await dev.getLocalized(id, 'en'));
+    // Told saved: on the page. Told refused: not on it.
+    expect({ a: a.success, onPage: onDisk.a === 'A' }).toEqual({ a: a.success, onPage: a.success });
+    const bLost = must(await cli.getLocalized(id, 'en', { ownWrite: b.etag })).lostWrite !== undefined;
+    expect({ b: b.success, bLost, onPage: onDisk.b === 'B' }).toEqual({
+      b: b.success,
+      bLost,
+      onPage: b.success && !bLost,
+    });
+    // The save both built on is still there, so its writer hears of no loss.
+    expect(onDisk.d).toBe('D');
+    expect(must(await dev.getLocalized(id, 'en', { ownWrite: before.etag })).lostWrite).toBeUndefined();
+  }
+
+  it.each([
+    'testBeforeWrite',
+    'testBeforeRename',
+    'testAfterLink',
+    'testBeforeFinalLink',
+    'testBeforeFinalRename',
+  ] as const)('is told the truth when the other save is done at its %s', async (hook) => {
+    let b: UpdateResult | undefined;
+    await overtake(async (saveB) => {
+      await cli.getLocalized(id, 'en');
+      return {
+        hooks: {
+          [hook]: async () => {
+            await removeLock();
+            b = await saveB(cli);
+          },
+        },
+        saved: async () => b,
+      };
+    });
+  });
+
+  it.each([
+    'testBeforeWrite',
+    'testBeforeRename',
+    'testAfterLink',
+    'testBeforeFinalLink',
+    'testBeforeFinalRename',
+  ] as const)('is told the truth when it lands while the other save is at its %s', async (hook) => {
+    const reached = Promise.withResolvers<void>();
+    const landed = Promise.withResolvers<void>();
+    let b: Promise<UpdateResult> | undefined;
+    await overtake(async (saveB) => {
+      const other = await instance({
+        versionLog: cliLog,
+        [hook]: async () => {
+          reached.resolve();
+          await landed.promise;
+        },
+      });
+      await other.getLocalized(id, 'en');
+      return {
+        hooks: {
+          testBeforeFinalRename: async () => {
+            await removeLock();
+            b = saveB(other);
+            await reached.promise;
+          },
+          testAfterReplacedRead: async () => landed.resolve(),
+        },
+        saved: async () => b,
+      };
+    });
+  });
+});
+
+/** Puts the page back to blocks without titles, for the next run on it. */
+async function rawReset(): Promise<void> {
+  const file = JSON.parse(await readFile(pagePath, 'utf8'));
+  for (const b of file.content.puckData.content) delete b.props.title;
+  await writeFile(pagePath, JSON.stringify(file, null, 2));
+}
+
 /** A small seeded PRNG, so a failing run is reproducible from its printed seed. */
 function rng(seed: number): () => number {
   let state = seed >>> 0 || 1;
@@ -418,13 +666,20 @@ if (!SEED_RANGE || FIRST_SEED < 1 || FIRST_SEED > LAST_SEED) {
 
 describe('the safety rule, at random', () => {
   // Real disk and real locks; a stalled holder needs whole seconds and has its own tests above and in file-lock.test.ts.
-  it('never loses a confirmed or foreign field and never writes on a refusal', async () => {
-    for (let seed = FIRST_SEED; seed <= LAST_SEED; seed++) {
-      // oxlint-disable-next-line no-await-in-loop -- sequential by design: each seeded run owns the page in turn.
-      const failure = await randomRun(seed).catch((error: Error) => error.message);
-      if (failure) throw new Error(`seed ${seed}: ${failure}`);
-    }
-  }, 600_000);
+  it.each([
+    ['', false],
+    [', with a slow lock takeover in every pair of saves', true],
+  ])(
+    'never loses a confirmed or foreign field and never writes on a refusal%s',
+    async (_, slowTakeover) => {
+      for (let seed = FIRST_SEED; seed <= LAST_SEED; seed++) {
+        // oxlint-disable-next-line no-await-in-loop -- sequential by design: each seeded run owns the page in turn.
+        const failure = await randomRun(seed, slowTakeover).catch((error: Error) => error.message);
+        if (failure) throw new Error(`seed ${seed}: ${failure}`);
+      }
+    },
+    600_000,
+  );
 });
 
 let lockViolations: string[] = [];
@@ -464,7 +719,7 @@ async function rawWrite(field: string, value: string): Promise<void> {
 }
 
 // oxlint-disable no-await-in-loop -- sequential by design: each step acts on the file the step before left.
-async function randomRun(seed: number): Promise<string | null> {
+async function randomRun(seed: number, slowTakeover: boolean): Promise<string | null> {
   const next = rng(seed);
   const pick = <T>(items: T[]): T => items[Math.floor(next() * items.length)];
   const writers = [dev, cli];
@@ -505,7 +760,8 @@ async function randomRun(seed: number): Promise<string | null> {
 
   for (let step = 0; step < 12; step++) {
     const actions = ['read', 'write', 'write', 'raw', 'pair', 'repair'];
-    const action = pick(seed <= TAKEOVER_SEEDS ? [...actions, 'crash', 'stall'] : actions);
+    // With a slow takeover every pair of saves meets a crashed holder already.
+    const action = pick(seed <= TAKEOVER_SEEDS && !slowTakeover ? [...actions, 'crash', 'stall'] : actions);
     const value = `v${seed}-${counter++}`;
     const label = `step ${step} ${action}`;
     if (action === 'read') {
@@ -559,7 +815,10 @@ async function randomRun(seed: number): Promise<string | null> {
       }
     } else if (action === 'pair') {
       const [f1, f2] = [pick(BLOCKS.slice(0, 2)), pick(BLOCKS.slice(2))];
-      const [r1, r2] = await Promise.all([apiWrite(dev, f1, value), apiWrite(cli, f2, `${value}x`)]);
+      const saves = [() => apiWrite(dev, f1, value), () => apiWrite(cli, f2, `${value}x`)];
+      const [r1, r2] = slowTakeover
+        ? await saveBoth({ slow: 'removal', late: 'call', until: step % 2 ? 'step' : 'save' }, saves)
+        : await Promise.all(saves.map((save) => save()));
       if (r1.success) expected.set(f1, value);
       if (r2.success) expected.set(f2, `${value}x`);
       lastOwner = null; // which landed last is a race

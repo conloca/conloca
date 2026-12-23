@@ -636,9 +636,9 @@ describe('a holder whose lock another process took over', () => {
     expect(await readFile(pagePath, 'utf8')).toBe(B_TEXT());
   });
 
-  it('keeps the write a takeover landed after its last check as a clobber, and answers write_error', async () => {
-    const res = await stalledWrite('testBeforeFinalLink');
-    expect(res).toMatchObject({ success: false, reason: 'write_error' });
+  it('keeps the write a takeover landed after its last check as a clobber, and confirms its own, which is on disk', async () => {
+    expect(await stalledWrite('testBeforeFinalLink')).toMatchObject({ success: true });
+    expect(await titleOnDisk()).toBe('A');
     const clobbered = must(must(await api.getLocalized(id, 'en', { editor: true })).clobbered);
     expect(clobbered.map((c) => c.etag)).toContain(etagOfText(B_TEXT()));
   });
@@ -659,10 +659,28 @@ describe('a holder whose lock another process took over', () => {
       },
     });
     const res = await a.updateLocalized({ id, locale: 'en', etag, data: { meta: { title: 'A' } } });
-    expect(res).toMatchObject({ success: false, reason: 'write_error' });
+    expect(res).toMatchObject({ success: true });
+    expect(await titleOnDisk()).toBe('A');
     expect(JSON.parse(await readFile(pagePath, 'utf8')).meta.description).toBeUndefined(); // B's change is gone
     const bEntry = await b.getLocalized(id, 'en', { ownWrite: must(bEtag) });
     expect(must(bEntry).lostWrite).toMatchObject({ etag: bEtag });
+  });
+
+  it('confirms a write that slept past the stale limit during its rename when nobody took the lock over', async () => {
+    const a = await FileSystemContentAPI.create({
+      ...opts,
+      lockStaleMs: 2_000,
+      testBeforeFinalRename: async () => {
+        setSystemTime(new Date(Date.now() + 5_000)); // a laptop sleep
+      },
+    });
+    try {
+      const res = await a.updateLocalized({ id, locale: 'en', etag, data: { meta: { title: 'A' } } });
+      expect(res).toMatchObject({ success: true });
+    } finally {
+      setSystemTime();
+    }
+    expect(await titleOnDisk()).toBe('A');
   });
 
   it('a lock directory recreated with its mtime but another owner is not held', async () => {

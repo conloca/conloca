@@ -41,7 +41,7 @@ import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { valueAtAnchor } from './merge/apply.js';
 import { changedAnchors, mergeContent } from './merge/merge-content.js';
 import type { Field, MergeKind } from './merge/types.js';
-import { mergeInputOf, type VersionLog, versionLog } from './served-versions.js';
+import { mergeInputOf, VersionLog, versionLog } from './served-versions.js';
 import { Site } from './site.js';
 import type {
   AddLocaleInput,
@@ -78,6 +78,7 @@ import { ClobberStore } from './utils/clobber-store.js';
 import {
   asideTargets,
   defaultLockDir,
+  FileLockLostError,
   type FileLockOptions,
   guardedRemove,
   guardedWrite,
@@ -720,6 +721,7 @@ export class FileSystemContentAPI implements ContentAPI {
     base: { etag: string; text: string },
     writtenText: string,
     etag: string,
+    log = this.log,
   ): void {
     const kind = mergeKindOf(filePath);
     let values: Record<string, Field> = {};
@@ -735,9 +737,25 @@ export class FileSystemContentAPI implements ContentAPI {
     } catch {
       // A file the merge engine cannot read is checked by its bytes alone.
     }
-    this.log.remember(filePath, base.etag, base.text);
-    this.log.remember(filePath, etag, writtenText);
-    this.log.markOwnWrite(filePath, { etag, hash: sha1Hex(writtenText), baseEtag: base.etag, values });
+    log.remember(filePath, base.etag, base.text);
+    log.remember(filePath, etag, writtenText);
+    log.markOwnWrite(filePath, { etag, hash: sha1Hex(writtenText), baseEtag: base.etag, values });
+  }
+
+  /**
+   * Whether a write whose lock was taken over is in the file, once the writer that took it is done: it may have merged
+   * the write in or replaced it. Judged with a log of its own, as ours may hold that writer's last write.
+   */
+  private async survivedTakeover(
+    filePath: string,
+    base: { etag: string; text: string },
+    writtenText: string,
+    etag: string,
+  ): Promise<boolean> {
+    const log = new VersionLog();
+    this.markOwnWrite(filePath, base, writtenText, etag, log);
+    const text = await withFileLock(filePath, () => readFile(filePath, 'utf8'), this.lockOptions());
+    return !log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath)).lost;
   }
 
   /** A locale file's text as a write sends it: metadata plus content, without the server-owned fields. */
@@ -1417,7 +1435,9 @@ export class FileSystemContentAPI implements ContentAPI {
 
       // The etag a read of the written file serves
       const newEtag = this.etagOf(targetFilePath, new TextEncoder().encode(writtenText));
-      this.markOwnWrite(targetFilePath, current, writtenText, newEtag);
+      // The writer that took our lock over may share this log; its own write stays marked, so it still learns of a loss.
+      if (written.takenOver) this.log.remember(targetFilePath, newEtag, writtenText);
+      else this.markOwnWrite(targetFilePath, current, writtenText, newEtag);
 
       // Build updated locale manifest with current publish data
       const updatedLocaleVersion: LocaleVersion = {
@@ -1510,6 +1530,10 @@ export class FileSystemContentAPI implements ContentAPI {
         }
 
         throw error;
+      }
+
+      if (written.takenOver && !(await this.survivedTakeover(targetFilePath, current, writtenText, newEtag))) {
+        throw new FileLockLostError(targetFilePath);
       }
 
       return {
