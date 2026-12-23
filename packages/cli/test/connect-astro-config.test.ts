@@ -70,6 +70,27 @@ export default defineConfig({
     );
   });
 
+  test('keeps the tabs of a config it adds one call to, and of one it adds every call to', () => {
+    const own =
+      "import { defineConfig } from 'astro/config';\nexport default defineConfig({\n\tfonts: [\n\t\t{\n\t\t\tname: 'A',\n\t\t},\n\t],\n";
+    const call = "conlocaCloud({ repoUri: 'o/r' })";
+    const wired = `import react from '@astrojs/react';\nimport { conlocaCMS } from '@conloca/astro-cms/node';\n${own}\tintegrations: [\n\t\treact(),\n\t\tconlocaCMS({}),\n\t],\n});\n`;
+    expect(output(wired)).toBe(
+      wired
+        .replace("astro/config';\n", "astro/config';\nimport { conlocaCloud } from '@conloca/cloud-astro';\n")
+        .replace('\t\tconlocaCMS({}),\n', `\t\tconlocaCMS({}),\n\t\t${call},\n`),
+    );
+    expect(output(`${own}\tintegrations: [],\n});\n`)).toContain(
+      "\n\tfonts: [\n\t\t{\n\t\t\tname: 'A',\n\t\t},\n\t],\n",
+    );
+  });
+
+  test('adds conlocaCloud to a config with Windows line ends without cutting into its code', () => {
+    const text =
+      "import react from '@astrojs/react';\r\nimport { conlocaCMS } from '@conloca/astro-cms/node';\r\nexport default {\r\n  integrations: [react(), conlocaCMS({})],\r\n};\r\n";
+    expect(output(text).replace(/\s+/g, '')).toContain("[react(),conlocaCMS({}),conlocaCloud({repoUri:'o/r'})");
+  });
+
   test('adds the import after a last import that follows the integrations list', () => {
     const text =
       "import react from '@astrojs/react';\nimport { conlocaCMS } from '@conloca/astro-cms/node';\nexport default defineConfig({ integrations: [react(), conlocaCMS({})] });\nimport { defineConfig } from 'astro/config';\n";

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { type ASTNode, type ProxifiedModule, parseModule } from 'magicast';
+import type { ASTNode, ProxifiedModule } from 'magicast';
 import {
   CONTENT_CONFIG_TEMPLATE,
   DATA_SCHEMAS_TEMPLATE,
@@ -16,9 +16,11 @@ import {
   ASTRO_CONFIG_FILES,
   DEFAULT_SCHEMAS_PATH,
   objectProperties,
+  parseConfig,
   printModule,
   wireDataSchemaOptions,
 } from './astro-config.js';
+import { CONTENT_SOURCE, collectionsObject } from './content-config.js';
 import type { FileEdit, StepResult } from './step.js';
 
 /** The wiring's edits plus the packages to add to `dependencies`; nothing is written or installed. */
@@ -87,8 +89,6 @@ async function typescriptPackages(
   return major < 6 ? [LEGACY_TYPESCRIPT, NATIVE_TYPESCRIPT] : [NATIVE_TYPESCRIPT];
 }
 
-const CONTENT_SOURCE = '@conloca/astro-cms/node/content';
-
 /** Declare the data collections in the content config Astro loads, importing `dataSchemas` from `schemasPath`. */
 async function contentConfigStep(projectDir: string, schemasPath: string): Promise<StepResult> {
   // Lazy, as in doctor: only the commands that read a site's config load @conloca/astro-cms.
@@ -112,21 +112,13 @@ async function contentConfigStep(projectDir: string, schemasPath: string): Promi
   }
   let mod: ProxifiedModule | undefined;
   try {
-    mod = parseModule(text);
+    mod = parseConfig(text);
   } catch {
     mod = undefined;
   }
   const program: ASTNode | undefined = mod?.$ast;
-  const declarations =
-    program?.type === 'Program'
-      ? program.body.flatMap((statement) =>
-          statement.type === 'ExportNamedDeclaration' && statement.declaration?.type === 'VariableDeclaration'
-            ? statement.declaration.declarations
-            : [],
-        )
-      : [];
-  const init = declarations.find((d) => d.id.type === 'Identifier' && d.id.name === 'collections')?.init;
-  if (mod === undefined || init?.type !== 'ObjectExpression') {
+  const collections = program?.type === 'Program' ? collectionsObject(program) : null;
+  if (mod === undefined || collections === null) {
     return {
       state: 'needs-you',
       message: `${name} has no plain \`export const collections = { ... }\` to declare the data collections in: add these lines`,
@@ -140,7 +132,7 @@ async function contentConfigStep(projectDir: string, schemasPath: string): Promi
       edits: [],
     };
   }
-  init.properties.push(...objectProperties('...conlocaData({ dataSchemas })'));
+  collections.properties.push(...objectProperties('...conlocaData({ dataSchemas })'));
   mod.imports.$append({ from: CONTENT_SOURCE, imported: 'conlocaData', local: 'conlocaData' });
   mod.imports.$append({ from: specifier, imported: 'dataSchemas', local: 'dataSchemas' });
   return {

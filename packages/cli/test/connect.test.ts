@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join, relative } from 'node:path';
 import { $ } from 'bun';
 import {
   type ConnectIo,
   type ConnectOptions,
   type ConnectReport,
+  type ConnectStepId,
   exitCodeOf,
   olderPackages,
   runConnect,
 } from '../src/commands/connect.js';
 import { wireDataSchemas } from '../src/lib/connect/data-schemas.js';
+import * as projectModule from '../src/lib/project-module.js';
 import { readCliManifest } from '../src/lib/project-template.js';
 import { makeRepo as newRepo, OLD_WORKFLOW, treeHashes } from './fixture-repo.js';
 import { unsatisfiablePeers } from './peer-ranges.js';
@@ -50,6 +54,11 @@ function sitesJson(site: { domains?: Record<string, string> } = {}): string {
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
+const WIRED_CONTENT = `import { conlocaFragments, conlocaPages } from '@conloca/astro-cms/node/content';
+
+export const collections = { pages: conlocaPages(), ...conlocaFragments() };
+`;
+
 const FRESH_NPM = {
   'package.json': packageJson({ astro: '^7.3.1' }),
   'package-lock.json': '{}\n',
@@ -62,7 +71,7 @@ const PNPM_WITH_CMS = {
   'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'astro.config.mjs': CMS_CONFIG,
   'content/sites.json': sitesJson(),
-  'src/content.config.ts': 'export const collections = {};\n',
+  'src/content.config.ts': WIRED_CONTENT,
 };
 
 const BUN_MONOREPO = {
@@ -71,7 +80,7 @@ const BUN_MONOREPO = {
   'sites/a/package.json': packageJson(ALL_PACKAGES),
   'sites/a/astro.config.mjs': CMS_CONFIG,
   'sites/a/content/sites.json': sitesJson(),
-  'sites/a/src/content.config.ts': 'export const collections = {};\n',
+  'sites/a/src/content.config.ts': WIRED_CONTENT,
   'sites/b/package.json': packageJson({ astro: '^7.3.1' }),
   'sites/b/astro.config.mjs': STATIC_CONFIG,
 };
@@ -198,6 +207,68 @@ function fakeIo(isTTY = false, answers: boolean[] = [], routes?: string[], repli
   return { io, calls, questions };
 }
 
+/** A terminal that says yes, and a site owner who saves `text` to `path` during the write question or the install. */
+function ownerSaves(path: string, text: string, during: 'question' | 'install') {
+  const fake = fakeIo(true);
+  const io: ConnectIo = {
+    ...fake.io,
+    confirm: async (question) => {
+      if (during === 'question' && question === 'Write these changes?') await writeFile(path, text);
+      return true;
+    },
+    run: async (cmd, cwd, env) => {
+      if (during === 'install' && !cmd.endsWith(' build')) {
+        await writeFile(path, text);
+        await writeFile(join(cwd, 'package-lock.json'), '{"installed":true}\n');
+      }
+      return fake.io.run(cmd, cwd, env);
+    },
+  };
+  return { io, calls: fake.calls };
+}
+
+/** A question connect asks after it wrote its first files, and the file a yes writes. */
+interface LaterQuestion {
+  question: string;
+  files: Record<string, string>;
+  options?: Partial<ConnectOptions>;
+  file: string;
+  step: ConnectStepId;
+  /** What the yes adds to `file`. */
+  adds: string;
+  /** The text saved meanwhile: `file` with `mark` in it. */
+  save: (text: string) => string;
+  mark: string;
+  /** The step's state after a no. */
+  declined: string;
+}
+
+const withComment = (text: string) => `// saved meanwhile\n${text}`;
+
+const { importFromProject } = projectModule;
+
+/** A terminal that says yes, but `answer` to `later.question`, during which `onQuestion` runs. */
+function laterIo(later: LaterQuestion, answer = true, onQuestion: () => Promise<void> = async () => {}) {
+  const fake = fakeIo(true, [], [...PREFIX_ROUTES, '/api/*']);
+  // The packages load once the install has declared them. Bun remembers a failed lookup, so the fixture has them from
+  // the start and this hides them.
+  spyOn(projectModule, 'importFromProject').mockImplementation(async (dir, specifier) =>
+    (await readFile(join(dir, 'package.json'), 'utf8')).includes('@conloca/cloud-astro')
+      ? importFromProject(dir, specifier)
+      : 'missing',
+  );
+  const io: ConnectIo = {
+    ...fake.io,
+    confirm: async (question) => {
+      fake.questions.push(question);
+      if (!question.startsWith(later.question)) return true;
+      await onQuestion();
+      return answer;
+    },
+  };
+  return { io, calls: fake.calls, questions: fake.questions };
+}
+
 /** `fakeIo` whose build command fails. */
 function failingBuild(routes: string[]) {
   const fake = fakeIo(false, [], routes);
@@ -273,6 +344,332 @@ describe('runConnect', () => {
     expect(await treeHashes(dir)).toEqual(before);
     expect(report.steps.every((step) => step.state === 'done')).toBe(true);
     expect(exitCodeOf(report)).toBe(0);
+  });
+
+  test('adds its collections to the content config a site has, shown before it is written, once', async () => {
+    const own = "import { blog } from './blog';\n\nexport const collections = { blog };\n";
+    const dir = await makeRepo({ ...FRESH_NPM, 'src/content.config.mjs': own });
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(exitCodeOf(report)).toBe(0);
+    expect(printed.join('\n')).toContain('+++ src/content.config.mjs');
+    const after = await readFile(join(dir, 'src/content.config.mjs'), 'utf8');
+    expect(after).toContain('export const collections = { blog, pages: conlocaPages(), ...conlocaFragments() };');
+    expect(existsSync(join(dir, 'src/content.config.ts'))).toBe(false);
+
+    const before = await treeHashes(dir);
+    expect((await runConnect(dir, options(), fakeIo().io)).steps.every((step) => step.state === 'done')).toBe(true);
+    expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  test('repairs a site whose astro.config is wired and whose content config is not', async () => {
+    const dir = await makeRepo({ ...PNPM_WITH_CMS, 'src/content.config.ts': 'export const collections = {};\n' });
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(stateOf(report, 'config')).toBe('changed');
+    expect(await readFile(join(dir, 'src/content.config.ts'), 'utf8')).toContain('pages: conlocaPages()');
+  });
+
+  test('installs and writes nothing for a content config it cannot edit, and prints the lines', async () => {
+    const own = "import { collections } from './all';\n\nexport { collections };\n";
+    const dir = await makeRepo({ ...FRESH_NPM, 'src/content.config.ts': own });
+    const before = await treeHashes(dir);
+    const { io, calls, questions } = fakeIo(true, [true, true]);
+    const report = await runConnect(dir, options({ yes: false }), io);
+    expect(report.steps.map((step) => [step.id, step.state])).toEqual([
+      ['project', 'done'],
+      ['config', 'needs-you'],
+    ]);
+    expect(exitCodeOf(report)).toBe(2);
+    expect(calls).toEqual([]);
+    expect(questions).toEqual([]);
+    expect(await treeHashes(dir)).toEqual(before);
+    expect(printed.join('\n')).toContain('pages: conlocaPages(),');
+  });
+
+  test.each([
+    ['put back', FRESH_NPM],
+    ['removed again', Object.fromEntries(Object.entries(FRESH_NPM).filter(([path]) => path !== 'package-lock.json'))],
+  ])('writes nothing when the install fails: package.json is put back, the lockfile %s', async (_, files) => {
+    const dir = await makeRepo(files);
+    const before = await treeHashes(dir);
+    const io: ConnectIo = {
+      ...fakeIo().io,
+      run: async (_cmd, cwd) => {
+        await writeFile(join(cwd, 'package.json'), '{"half":"written"}\n');
+        await writeFile(join(cwd, 'package-lock.json'), '{"half":"written"}\n');
+        return false;
+      },
+    };
+    const report = await runConnect(dir, options(), io);
+    expect(stateOf(report, 'packages')).toBe('failed');
+    expect(messageOf(report, 'config')).toContain('(not written: the install failed)');
+    expect(stateOf(report, 'build')).toBe('skipped');
+    expect(exitCodeOf(report)).toBe(1);
+    expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  const OWN_CONTENT = "import { blog } from './blog';\n\nexport const collections = { blog };\n";
+  const BLOG = { ...FRESH_NPM, 'src/content.config.mjs': OWN_CONTENT };
+
+  for (const file of ['src/content.config.mjs', 'astro.config.mjs'] as const) {
+    test.each([
+      ['the question', 'question', false],
+      ['the install', 'install', false],
+      ['the install with --yes', 'install', true],
+    ] as const)(
+      `keeps a save of ${file} during %s, puts package.json back, and a new run connects`,
+      async (_, during, yes) => {
+        const dir = await makeRepo(BLOG);
+        const before = await filesUnder(dir);
+        const saved = `// saved meanwhile\n${BLOG[file]}`;
+        const { io, calls } = ownerSaves(join(dir, file), saved, during);
+        const report = await runConnect(dir, options({ yes }), io);
+        expect(Object.fromEntries(await filesUnder(dir))).toEqual({ ...Object.fromEntries(before), [file]: saved });
+        expect(exitCodeOf(report)).toBe(1);
+        expect(report.steps.filter((step) => step.state === 'failed').map((step) => step.id)).toEqual(['config']);
+        expect(messageOf(report, 'config')).toContain(`${file} changed since the dry run`);
+        expect(messageOf(report, 'packages')).toContain('not written');
+        expect(stateOf(report, 'build')).toBe('skipped');
+        expect(calls.filter((call) => call.cmd.endsWith(' build'))).toEqual([]);
+
+        expect(exitCodeOf(await runConnect(dir, options({ yes }), fakeIo(true, [true]).io))).toBe(0);
+        const connected = await filesUnder(dir);
+        expect(connected.get(file)).toStartWith('// saved meanwhile\n');
+        expect(connected.get('src/content.config.mjs')).toContain('blog, pages: conlocaPages()');
+        expect(connected.get('astro.config.mjs')).toContain('conlocaCloud(');
+        await runConnect(dir, options({ yes }), fakeIo(true, [true]).io);
+        expect(await filesUnder(dir)).toEqual(connected);
+      },
+    );
+  }
+
+  test('keeps a content config the owner creates during the question, when there is nothing to install', async () => {
+    const { 'src/content.config.ts': _, ...bare } = PNPM_WITH_CMS;
+    const dir = await makeRepo({ ...bare, 'src/pages/index.astro': '<h1>Hello</h1>\n' });
+    const before = await filesUnder(dir);
+    const { io, calls } = ownerSaves(join(dir, 'src/content.config.ts'), OWN_CONTENT, 'question');
+    const report = await runConnect(dir, options({ yes: false }), io);
+    expect(exitCodeOf(report)).toBe(1);
+    expect(messageOf(report, 'config')).toContain('src/content.config.ts changed since the dry run');
+    expect(calls).toEqual([]);
+    expect(Object.fromEntries(await filesUnder(dir))).toEqual({
+      ...Object.fromEntries(before),
+      'src/content.config.ts': OWN_CONTENT,
+    });
+  });
+
+  test('keeps a save of a file it only offers to replace a value in', async () => {
+    const own = sitesJson({ domains: { en: 'old.example.com' } });
+    const dir = await makeRepo({ ...BLOG, 'content/sites.json': own });
+    const saved = sitesJson({ domains: { en: 'new.example.com' } });
+    const { io } = ownerSaves(join(dir, 'content/sites.json'), saved, 'question');
+    const report = await runConnect(dir, options({ yes: false }), io);
+    expect(stateOf(report, 'address')).toBe('failed');
+    expect(await readFile(join(dir, 'content/sites.json'), 'utf8')).toBe(saved);
+    expect(await readFile(join(dir, 'astro.config.mjs'), 'utf8')).toBe(STATIC_CONFIG);
+  });
+
+  const SITE_WIDE_XFO = '/*\n  X-Frame-Options: DENY\n';
+  const LATER: [string, LaterQuestion][] = [
+    [
+      'a kept value',
+      {
+        question: 'Replace your value',
+        files: { ...PNPM_WITH_CMS, 'content/sites.json': sitesJson({ domains: { en: 'old.example.com' } }) },
+        file: 'content/sites.json',
+        step: 'address',
+        adds: '"en": "www.example.com"',
+        save: (text) => text.replace('{\n', '{\n  "siteId": "default",\n'),
+        mark: '"siteId": "default"',
+        declined: 'differs',
+      },
+    ],
+    [
+      'site, in the astro.config connect wrote the adapter into',
+      {
+        question: 'Set site',
+        files: {
+          ...STATIC_PREVIEW,
+          'vercel.json': '{}\n',
+          'astro.config.mjs': D3_CONFIG.replace("  site: 'https://www.example.com',\n", ''),
+        },
+        options: { host: 'vercel' },
+        file: 'astro.config.mjs',
+        step: 'site',
+        adds: "site: 'https://www.example.com'",
+        save: withComment,
+        mark: '// saved meanwhile',
+        declined: 'differs',
+      },
+    ],
+    [
+      'the header rules',
+      {
+        question: 'Write these header changes too?',
+        files: { ...FRESH_NPM, 'public/_headers': SITE_WIDE_XFO },
+        file: 'public/_headers',
+        step: 'framing',
+        adds: '/_conloca/editor/*',
+        save: (text) => `# saved meanwhile\n${text}`,
+        mark: '# saved meanwhile',
+        declined: 'needs-you',
+      },
+    ],
+    [
+      'the routes, in the wrangler.jsonc connect wrote before the build',
+      {
+        question: 'Write these route changes too?',
+        files: D3_SITE,
+        options: { cfPlan: 'paid' },
+        file: 'wrangler.jsonc',
+        step: 'preview',
+        adds: '"/api/*"',
+        save: withComment,
+        mark: '// saved meanwhile',
+        declined: 'needs-you',
+      },
+    ],
+  ];
+
+  describe.each(LATER)('the question about %s', (_, later) => {
+    const { file, step, adds } = later;
+    const run = (dir: string, io: ConnectIo) => runConnect(dir, options({ yes: false, ...later.options }), io);
+
+    test('keeps a save of its file, prints what is missing and stops; a new run adds it to the save', async () => {
+      const dir = await makeRepo(later.files);
+      let atQuestion = new Map<string, string>();
+      const { io, calls, questions } = laterIo(later, true, async () => {
+        const path = join(dir, file);
+        await writeFile(path, later.save(await readFile(path, 'utf8')));
+        atQuestion = await filesUnder(dir);
+      });
+      const report = await run(dir, io);
+      expect(atQuestion.get(file)).toContain(later.mark);
+      expect(await filesUnder(dir)).toEqual(atQuestion);
+      expect(report.steps.filter((entry) => entry.state === 'failed').map((entry) => entry.id)).toEqual([step]);
+      expect(exitCodeOf(report)).toBe(1);
+      expect(messageOf(report, step)).toContain(`${file} changed`);
+      expect(messageOf(report, step)).toContain('run connect again');
+      const summary = printed.slice(printed.findIndex((line) => line.startsWith('failed'))).join('\n');
+      expect(summary).toContain(adds);
+      expect(questions.at(-1)).toStartWith(later.question);
+      expect(calls.filter((call) => call.cmd.endsWith(' build'))).toHaveLength(step === 'preview' ? 1 : 0);
+
+      const again = await run(dir, laterIo(later).io);
+      expect(stateOf(again, step)).toBe('changed');
+      expect(again.steps.map((entry) => entry.state)).not.toContain('failed');
+      const connected = await readFile(join(dir, file), 'utf8');
+      expect(connected).toContain(later.mark);
+      expect(connected).toContain(adds);
+    });
+
+    test('a save of an unrelated file changes nothing', async () => {
+      const clean = await makeRepo(later.files);
+      const expected = await run(clean, laterIo(later).io);
+      const files = await filesUnder(clean);
+      expect(stateOf(expected, step)).toBe('changed');
+      expect(files.get(file)).toContain(adds);
+      await rm(clean, { recursive: true, force: true });
+
+      const dir = await makeRepo(later.files);
+      const saved = laterIo(later, true, () => writeFile(join(dir, 'notes.md'), 'mine\n'));
+      const report = await run(dir, saved.io);
+      expect(report.steps.map(({ id, state }) => [id, state])).toEqual(
+        expected.steps.map(({ id, state }) => [id, state]),
+      );
+      expect(await filesUnder(dir)).toEqual(files.set('notes.md', 'mine\n'));
+    });
+
+    test('a no leaves the file as it was', async () => {
+      const dir = await makeRepo(later.files);
+      let atQuestion: string | undefined;
+      const { io } = laterIo(later, false, async () => {
+        atQuestion = await readFile(join(dir, file), 'utf8');
+      });
+      const report = await run(dir, io);
+      expect(stateOf(report, step)).toBe(later.declined);
+      expect(await readFile(join(dir, file), 'utf8')).toBe(atQuestion ?? '');
+    });
+  });
+
+  test('writes neither header file when one was saved meanwhile, so a new run still finds both to do', async () => {
+    const later = LATER[2][1];
+    const vercel = `${JSON.stringify({ headers: [{ source: '/(.*)', headers: [{ key: 'X-Frame-Options', value: 'DENY' }] }] }, null, 2)}\n`;
+    const dir = await makeRepo({ ...later.files, 'vercel.json': vercel });
+    const saved = vercel.replace('{\n', '{\n  "cleanUrls": true,\n');
+    const { io } = laterIo(later, true, () => writeFile(join(dir, 'vercel.json'), saved));
+    const report = await runConnect(dir, options({ yes: false }), io);
+    expect(messageOf(report, 'framing')).toStartWith('vercel.json changed');
+    expect(await readFile(join(dir, 'vercel.json'), 'utf8')).toBe(saved);
+    expect(await readFile(join(dir, 'public/_headers'), 'utf8')).toBe(SITE_WIDE_XFO);
+
+    expect(exitCodeOf(await runConnect(dir, options({ yes: false }), laterIo(later).io))).toBe(0);
+    expect(await readFile(join(dir, 'vercel.json'), 'utf8')).toContain('/_conloca/editor/');
+    expect(await readFile(join(dir, 'vercel.json'), 'utf8')).toContain('"cleanUrls": true');
+    expect(await readFile(join(dir, 'public/_headers'), 'utf8')).toContain('/_conloca/editor/*');
+  });
+
+  test('does not mistake the site the starter adds to sites.json for a save of the owner', async () => {
+    const own = { locales: ['en'], defaultLocale: 'en', domains: { en: 'old.example.com' } };
+    const sites = `${JSON.stringify({ sites: { blog: own }, globalLocales: ['en'] }, null, 2)}\n`;
+    const dir = await makeRepo({ ...FRESH_NPM, 'content/sites.json': sites });
+    const report = await runConnect(dir, options({ yes: false }), laterIo(LATER[0][1]).io);
+    expect(stateOf(report, 'address')).toBe('changed');
+    expect(exitCodeOf(report)).toBe(0);
+    expect(await readFile(join(dir, 'content/sites.json'), 'utf8')).toBe(
+      sites.replace('old.example.com', 'www.example.com'),
+    );
+  });
+
+  test('installs and writes nothing when both configs need a manual edit, and prints the lines for both', async () => {
+    const dir = await makeRepo({
+      ...FRESH_NPM,
+      'astro.config.mjs': "import { defineConfig } from 'astro/config';\nexport default defineConfig(makeConfig());\n",
+      'src/content.config.ts': "import { collections } from './all';\n\nexport { collections };\n",
+    });
+    const before = await treeHashes(dir);
+    const { io, calls, questions } = fakeIo(true, [true, true]);
+    const report = await runConnect(dir, options({ siteUrl: 'https://www.example.com' }), io);
+    expect(exitCodeOf(report)).toBe(2);
+    expect(calls).toEqual([]);
+    expect(questions).toEqual([]);
+    expect(await treeHashes(dir)).toEqual(before);
+    expect(messageOf(report, 'config')).toContain('astro.config.mjs');
+    expect(messageOf(report, 'config')).toContain('src/content.config.ts');
+    const output = printed.join('\n');
+    expect(output).toContain("import { conlocaCMS } from '@conloca/astro-cms/node';");
+    expect(output).toContain('pages: conlocaPages(),');
+  });
+
+  test.each(['SIGINT', 'SIGTERM'] as const)('leaves every file as it was when %s stops the install', async (signal) => {
+    const dir = await makeRepo(FRESH_NPM);
+    const before = await treeHashes(dir);
+    const bin = await mkdtemp(join(tmpdir(), 'conloca-fake-npm-'));
+    try {
+      const started = join(bin, 'started');
+      await writeFile(
+        join(bin, 'npm'),
+        `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+writeFileSync('package.json', '{}');
+writeFileSync('package-lock.json', '');
+writeFileSync(${JSON.stringify(started)}, '');
+setInterval(() => {}, 1000);
+`,
+      );
+      await chmod(join(bin, 'npm'), 0o755);
+      const child = Bun.spawn([join(import.meta.dir, '..', 'dist', 'conloca.js'), 'connect', dir, '--yes'], {
+        env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      // oxlint-disable-next-line no-await-in-loop -- waits for the install to be under way.
+      while (!existsSync(started) && child.exitCode === null) await Bun.sleep(20);
+      child.kill(signal);
+      expect(await child.exited).toBe(1);
+      expect(await treeHashes(dir)).toEqual(before);
+    } finally {
+      await rm(bin, { recursive: true, force: true });
+    }
   });
 
   test('a starter connect writes no unwired schema files', async () => {

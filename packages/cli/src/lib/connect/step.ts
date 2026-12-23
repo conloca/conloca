@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 /** How one `connect` step left its file: `differs` keeps a value the site owner chose. */
@@ -48,6 +49,56 @@ export function jsonLike(before: string, value: unknown): string {
     });
   }
   return `${json}${before.endsWith('\n') ? '\n' : ''}`;
+}
+
+/** A file as a journal keeps it: null when it is missing. An unreadable one throws, so a restore never deletes it. */
+export function readSaved(path: string): Promise<Buffer | null> {
+  return readFile(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+/**
+ * Put every journaled path back, each on its own, then remove the `folders` a write created once they are empty again;
+ * returns the paths that could not be restored.
+ */
+export async function restoreJournal(
+  journal: Map<string, Buffer | null>,
+  folders: Iterable<string> = [],
+): Promise<string[]> {
+  const unrestored = await Promise.all(
+    [...journal].map(async ([path, saved]) => {
+      try {
+        if (saved !== null) await writeFile(path, saved);
+        else if (existsSync(path)) await rm(path);
+        return [];
+      } catch {
+        return [path];
+      }
+    }),
+  );
+  // Deepest first; a folder that still holds something keeps it.
+  const deepestFirst = [...folders];
+  deepestFirst.sort((a, b) => b.length - a.length);
+  for (const folder of deepestFirst) {
+    // oxlint-disable-next-line no-await-in-loop -- a parent is empty only once its children are gone.
+    await rmdir(folder).catch(() => undefined);
+  }
+  return unrestored.flat();
+}
+
+/** The files whose text is no longer what their edits were made from; a later edit of a file builds on the one before. */
+export async function changedSince(edits: FileEdit[]): Promise<string[]> {
+  const read = new Map<string, string | null>();
+  for (const { path, before } of edits) if (!read.has(path)) read.set(path, before);
+  const changed = await Promise.all(
+    [...read].map(async ([path, before]) => {
+      const current = await readFile(path, 'utf8').catch(() => null);
+      return current === before ? [] : [path];
+    }),
+  );
+  return changed.flat();
 }
 
 /** Write every edit, creating the folders new files need. */

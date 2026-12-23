@@ -46,6 +46,14 @@ const IMPORTS = {
   },
 } as const;
 
+/**
+ * Parse a site's config with a tab as one column. By default magicast reads a tab as four columns but prints it as one,
+ * so it would write four tabs for each, and every source offset after a tab would be off.
+ */
+export function parseConfig(text: string): ProxifiedModule {
+  return parseModule(text, { tabWidth: 1 });
+}
+
 function quoted(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
@@ -133,7 +141,7 @@ function callIndex(elements: Element[], local: string): number {
 export function removedKeyOptions(text: string): string[] | null {
   let program: ASTNode;
   try {
-    program = parseModule(text).$ast;
+    program = parseConfig(text).$ast;
   } catch {
     return null;
   }
@@ -164,7 +172,7 @@ export function withoutPreviewBuildOptions(
 ): { after: string } | 'computed' | null {
   let mod: ProxifiedModule;
   try {
-    mod = parseModule(text);
+    mod = parseConfig(text);
   } catch {
     return 'computed';
   }
@@ -238,7 +246,7 @@ export function wireAstroConfig(input: { path: string; text: string; repoUri: st
   const { path, text, repoUri } = input;
   let mod: ProxifiedModule | undefined;
   try {
-    mod = parseModule(text);
+    mod = parseConfig(text);
   } catch {
     mod = undefined;
   }
@@ -374,8 +382,9 @@ export function wireAstroConfig(input: { path: string; text: string; repoUri: st
       ? { state: 'differs', message: notes.join('; '), edits: [] }
       : { state: 'done', message: 'astro.config already wires react(), conlocaCMS() and conlocaCloud()', edits: [] };
   }
+  // Source offsets count a Windows line end as one character, so such a file is reprinted instead.
   const spliced =
-    notes.length === 1 && pageEdit !== null
+    notes.length === 1 && pageEdit !== null && !text.includes('\r')
       ? spliceText({
           text,
           program,
@@ -467,7 +476,7 @@ function stringValue(value: Node<'ObjectProperty'>['value']): string | undefined
 export function readAstroOption(text: string, name: string): string | null | undefined {
   let program: ASTNode;
   try {
-    program = parseModule(text).$ast;
+    program = parseConfig(text).$ast;
   } catch {
     return undefined;
   }
@@ -514,7 +523,7 @@ export function addAstroSiteStep(input: {
   const lines = [`site: '${shown}',`];
   let config: ProxifiedModule | null = null;
   try {
-    config = url === null ? null : parseModule(text);
+    config = url === null ? null : parseConfig(text);
   } catch {
     config = null;
   }
@@ -559,7 +568,7 @@ export function wireDataSchemaOptions(input: {
   const { path, text } = input;
   let mod: ProxifiedModule | undefined;
   try {
-    mod = parseModule(text);
+    mod = parseConfig(text);
   } catch {
     mod = undefined;
   }

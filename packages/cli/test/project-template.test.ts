@@ -244,3 +244,28 @@ describe('THIRD_PARTY_VERSIONS against @conloca/astro-cms peers', () => {
     }
   });
 });
+
+describe('the install commands to run by hand', () => {
+  test.each(['README.md', 'src/templates/conloca-skill.md'])(
+    '%s asks for releases the scaffold installs, so npm never mixes a newer major in',
+    async (file) => {
+      const text = (await Bun.file(join(import.meta.dir, '..', file)).text()).replaceAll('\\\n', '');
+      const asked = text
+        .split('\n')
+        .filter((line) => line.startsWith('npm install ') && !line.startsWith('npm install -g'))
+        .flatMap((line) => Array.from(line.matchAll(/(@?[\w./-]+)(?:@(\S+))?/g)))
+        .flatMap(([, name, range]) => {
+          const scaffolded = Object.entries(THIRD_PARTY_VERSIONS).find(([pkg]) => pkg === name)?.[1];
+          return scaffolded === undefined ? [] : [{ name, range, floor: scaffolded.replace(/^\^/, '') }];
+        });
+      expect(asked.map(({ name }) => name)).toContain('typia');
+      for (const { name, range, floor } of asked) {
+        expect({ name, range, satisfied: range !== undefined && Bun.semver.satisfies(floor, range) }).toEqual({
+          name,
+          range,
+          satisfied: true,
+        });
+      }
+    },
+  );
+});

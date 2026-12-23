@@ -53,12 +53,16 @@ Run it in the site's folder or the repository holding it. In order, it:
    GitHub `origin` it continues and says so. A site whose `@conloca/*` packages are older than this CLI pins is handed
    to `upgrade`: `connect` prints the `upgrade` and `connect` commands to run, writes nothing and exits `2`.
 2. **Adds packages:** `@conloca/astro-cms`, `@conloca/cloud-astro`, `@astrojs/react` and `@vitejs/plugin-react`,
-   whichever `package.json` lacks, with the package manager of the nearest lockfile. `--no-install` prints the command
-   instead.
+   whichever `package.json` lacks, with the package manager of the nearest lockfile. `@astrojs/react` 6 and 7 both work.
+   When the install fails or you stop it, `package.json` and the lockfile are put back and nothing else is written.
+   `--no-install` prints the command instead.
 3. **Wires `astro.config`:** `react()`, then `conlocaCMS()`, then `conlocaCloud({ repoUri })`, with their imports. A
-   site without `conlocaCMS()` also gets the `conloca astro setup` starter files and a `src/content.config.ts`. A config
-   that is not a plain `defineConfig({ integrations: [...] })` is left alone: `connect` prints the lines to add. It
-   never adds an adapter or `output`.
+   site without `conlocaCMS()` also gets the `conloca astro setup` starter files. A config that is not a plain
+   `defineConfig({ integrations: [...] })` is left alone: `connect` prints the lines to add. It never adds an adapter or
+   `output`. Conloca's collections go into the site's content config, next to your own collections, or into a new
+   `src/content.config.ts`. When that file has no plain `export const collections = { ... }`, takes collections from
+   elsewhere or has its own `pages`, `connect` stops before it installs or changes anything, prints the lines to add
+   (those for `astro.config` too, when it needs them) and exits `2`.
 4. **Writes the address:** the host of Astro's `site` (or `--site-url`) into `sites.json` under the site's default
    locale, and Astro's `base` when it is not `/`. It never writes Astro's `site` itself.
 5. **Allows framing:** only where a committed header file (`public/_headers`, `netlify.toml`, `vercel.json`) forbids
@@ -73,6 +77,11 @@ previewing next to itself, once for your Cloudflare plan); `--yes` accepts witho
 and no `--yes`, writes nothing. A value you set yourself (another domain, your own `conlocaCloud()` options, your own
 `/_conloca/editor/` header rule) is kept and reported as `differs`; only an explicit answer in a terminal replaces it,
 never `--yes`. A second run on a connected site changes nothing.
+
+When you save a file `connect` is about to change while it waits for your answer or installs, it keeps your save: it
+writes nothing, puts `package.json` and the lockfile back, names the file and exits `1`. Run it again. A save during a
+later question (replacing a value of yours, header rules, preview routes) is kept too: `connect` stops there, prints the
+change the file still needs and exits `1`; the files it wrote before stay, and a new run continues from them.
 
 When `conlocaCloud(...)` has `previewBuild`, `connect` also writes the draft preview settings into `wrangler.jsonc`
 (comments kept): the dispatcher `main`, `nodejs_compat`, the static assets, `run_worker_first`, and, on the Cloudflare
@@ -513,16 +522,20 @@ Adding Conloca to an existing Astro site instead? Install the packages, run `con
 prints to `astro.config.mjs`, create `src/content.config.ts` as printed, then run `conloca doctor`:
 
 ```bash
-npm install @conloca/astro-cms @conloca/content-api @conloca/mdx @puckeditor/core @astrojs/react @vitejs/plugin-react typia
-npm install -D ttsc @ttsc/unplugin
+npm install @conloca/astro-cms @conloca/content-api @conloca/mdx \
+  @puckeditor/core@0.23 @astrojs/react@6 @vitejs/plugin-react@5 typia@14
+npm install -D ttsc@0.35.0 @ttsc/unplugin@0.35.0 typescript@~7.0.2
 conloca astro setup
 conloca doctor
 ```
 
+The versions are the ones these packages are tested with; without them npm takes the latest major of each, which may not
+go together. A site already on `@astrojs/react` 7 keeps it, with `@vitejs/plugin-react` 5 or 6.
+
 ttsc compiles with native TypeScript 7, and only one the site declares: a TypeScript 5 or 6 already installed (a
-workspace root's) keeps the package manager from adding 7 as ttsc's peer. Add `typescript@^7.0.2`, or, keeping
-TypeScript 5 or 6 as `@astrojs/check` requires, an alias:
-`npm install -D typescript@^6.0.3 '@typescript/native@npm:typescript@^7.0.2'`.
+workspace root's) keeps the package manager from adding 7 as ttsc's peer. It must be 7.0: typia 14 does not compile with
+7.1. To keep TypeScript 5 or 6, as `@astrojs/check` requires, replace `typescript@~7.0.2` above with
+`typescript@^6.0.3 '@typescript/native@npm:typescript@~7.0.2'`.
 
 ## Development
 

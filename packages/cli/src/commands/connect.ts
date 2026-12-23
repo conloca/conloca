@@ -12,6 +12,7 @@ import { callOptions, stringLiteral, stripComments } from '../lib/config-text.js
 import { type AdapterName, addAdapterStep, type D8ConfigRefusal, HOST_ADAPTERS } from '../lib/connect/adapter.js';
 import { ASTRO_CONFIG_FILES, addAstroSiteStep, readAstroSite, wireAstroConfig } from '../lib/connect/astro-config.js';
 import { type CfPlan, cfPlanEdit, recordedCfPlan, sharedQuotaRoutes } from '../lib/connect/cf-plan.js';
+import { wireContentConfig } from '../lib/connect/content-config.js';
 import { framingStep } from '../lib/connect/framing.js';
 import { detectHost, type HostAnswer, type PreviewHost } from '../lib/connect/host.js';
 import { leftoversStep } from '../lib/connect/leftovers.js';
@@ -23,7 +24,16 @@ import {
   type WranglerFile,
 } from '../lib/connect/preview-deploy.js';
 import { siteUrlOf, writeSiteAddress } from '../lib/connect/site-domain.js';
-import { type FileEdit, jsonLike, type StepResult, type StepState, writeEdits } from '../lib/connect/step.js';
+import {
+  changedSince,
+  type FileEdit,
+  jsonLike,
+  readSaved,
+  restoreJournal,
+  type StepResult,
+  type StepState,
+  writeEdits,
+} from '../lib/connect/step.js';
 import { contentRootOf } from '../lib/content-root.js';
 import { isRecord } from '../lib/is-record.js';
 import { messageOf } from '../lib/message-of.js';
@@ -113,15 +123,6 @@ const NEXT = [
 /** The packages the editor page needs: the CMS, the integration that serves the page, and the CMS's React peers. */
 const CONLOCA_PACKAGES = ['@conloca/astro-cms', '@conloca/cloud-astro'] as const;
 const PEER_PACKAGES = ['@astrojs/react', '@vitejs/plugin-react'] as const;
-
-/** The content collections the starter conlocaCMS() options load; no data schemas, so no Typia transform is needed. */
-const CONTENT_CONFIG = `import { conlocaFragments, conlocaPages } from '@conloca/astro-cms/node/content';
-
-export const collections = {
-  pages: conlocaPages(),
-  ...conlocaFragments(),
-};
-`;
 
 const GITHUB_REMOTE =
   /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
@@ -511,6 +512,14 @@ async function siteIdOf(sitesPath: string): Promise<string> {
   }
 }
 
+/** Put package.json and the lockfile back as `journal` holds them; says how that went, for the end of a message. */
+async function undoInstall(journal: Map<string, Buffer | null>, projectDir: string): Promise<string> {
+  const unrestored = await restoreJournal(journal);
+  return unrestored.length === 0
+    ? 'your files are as they were'
+    : `could not restore ${unrestored.map((path) => relative(projectDir, path)).join(', ')}`;
+}
+
 /** Run the project's own build, then check the editor page it wrote. */
 async function buildStep(projectDir: string, siteId: string, command: string, io: ConnectIo): Promise<StepResult> {
   // CONLOCA_CONNECT: the build writes the route list connect reads, and only warns about the one in wrangler.jsonc.
@@ -594,7 +603,8 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   const projectDir = picked.dir;
   const origin = repoRoot === null ? null : await gitText(['remote', 'get-url', 'origin'], root);
   const repoUri = origin === null ? null : (GITHUB_REMOTE.exec(origin)?.[1] ?? null);
-  const packageManager = lockfileInstall(projectDir, root)?.packageManager ?? 'npm';
+  const install = lockfileInstall(projectDir, root);
+  const packageManager = install?.packageManager ?? 'npm';
   const commands = packageManagerCommands(packageManager);
 
   const project: Step = {
@@ -609,12 +619,12 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     },
   };
 
-  // A site below the versions this CLI pins goes through upgrade first, so connect never mixes CLI releases.
-  const upgrade = await upgradeFirst(projectDir, start, 'connect');
-  if (upgrade) {
-    const { message, lines } = upgrade;
-    console.log(`needs-you: ${message}`);
-    for (const line of lines) console.log(`  ${line}`);
+  /** The report of a run that ends before anything is installed or written. */
+  const stop = (id: ConnectStepId, ...reasons: Pick<StepResult, 'message' | 'lines'>[]): ConnectReport => {
+    for (const { message, lines } of reasons) {
+      console.log(`needs-you: ${message}`);
+      for (const line of lines ?? []) console.log(`  ${line}`);
+    }
     return {
       ok: false,
       project: relative(start, projectDir) || '.',
@@ -622,11 +632,15 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
       packageManager,
       steps: [
         { id: 'project', state: project.result.state, message: project.result.message },
-        { id: 'packages', state: 'needs-you', message },
+        { id, state: 'needs-you', message: reasons.map((reason) => reason.message).join('; ') },
       ],
       next: NEXT,
     };
-  }
+  };
+
+  // A site below the versions this CLI pins goes through upgrade first, so connect never mixes CLI releases.
+  const upgrade = await upgradeFirst(projectDir, start, 'connect');
+  if (upgrade) return stop('packages', upgrade);
 
   const configText = await readFile(picked.configFile, 'utf8');
   const code = stripComments(configText);
@@ -636,12 +650,21 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     result: wireAstroConfig({ path: picked.configFile, text: configText, repoUri }),
   };
   const starter = !options.update && cmsOptions.state === 'no-call' && config.result.state === 'changed';
-  if (starter) {
-    const contentConfig = join(projectDir, 'src', 'content.config.ts');
-    if (!existsSync(contentConfig))
-      config.result.edits.push({ path: contentConfig, before: null, after: CONTENT_CONFIG });
-    config.result.message += '; writes the starter components and Puck config (conloca astro setup)';
+  // conlocaCMS() refuses to build without its collections, so a config that has the call needs them just the same.
+  if (!options.update) {
+    const content = await wireContentConfig(projectDir);
+    const byHand = config.result.state === 'needs-you';
+    if (content.state === 'needs-you') return stop('config', ...(byHand ? [config.result] : []), content);
+    if (content.state === 'changed' && !byHand) {
+      config.result = {
+        ...config.result,
+        state: 'changed',
+        message: `${config.result.message}; ${content.message}`,
+        edits: [...config.result.edits, ...content.edits],
+      };
+    }
   }
+  if (starter) config.result.message += '; writes the starter components and Puck config (conloca astro setup)';
 
   const rootOption = cmsOptions.state === 'literal' ? stringLiteral(cmsOptions.entries.get('contentRoot') ?? '') : null;
   const sitesPath = join(
@@ -793,15 +816,79 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   }
   const pending = steps.some((step) => step.result.edits.length > 0);
   const mayWrite = !options.dryRun && (options.yes || io.isTTY);
-  const accepted = mayWrite && (!pending || options.yes || (await io.confirm('Write these changes?')));
-  const why = options.dryRun ? '--dry-run' : !mayWrite ? 'no terminal: run again with --yes' : 'declined';
+  let accepted = mayWrite && (!pending || options.yes || (await io.confirm('Write these changes?')));
+  let why = options.dryRun ? '--dry-run' : !mayWrite ? 'no terminal: run again with --yes' : 'declined';
+  // Kept values are replaced only on an answer in a terminal.
+  const asks = io.isTTY && !options.yes;
+  if (accepted) {
+    const { command } = packages;
+    const lockfile = install?.lockfile ?? join(projectDir, 'package-lock.json');
+    const installs = command === undefined ? [] : [manifestPath, lockfile];
+    const journal = new Map(await Promise.all(installs.map(async (file) => [file, await readSaved(file)] as const)));
+    // First of all, so a failed install leaves nothing else to undo.
+    if (command !== undefined && !(await io.run(command, projectDir))) {
+      const files = await undoInstall(journal, projectDir);
+      packages.result = { state: 'failed', message: `${command} failed; ${files}`, edits: [] };
+      accepted = false;
+      why = 'the install failed';
+    } else {
+      // The site owner may have saved a file while connect asked or installed. package.json is not checked: the package
+      // manager writes it, and the plan goes into what it wrote.
+      const planned = steps
+        .filter((step) => step !== packages)
+        .map((step) => ({
+          step,
+          edits: [...step.result.edits, ...(asks ? (step.result.replacement ?? []) : [])].filter(
+            (edit) => edit !== planEdit,
+          ),
+        }));
+      const changed = await changedSince(planned.flatMap(({ edits }) => edits));
+      if (changed.length > 0) {
+        const files = await undoInstall(journal, projectDir);
+        for (const { step, edits } of planned) {
+          const names = changed.filter((file) => edits.some((edit) => edit.path === file));
+          if (names.length === 0) continue;
+          step.result = {
+            state: 'failed',
+            message: `${names.map((file) => relative(start, file)).join(', ')} changed since the dry run; ${files}, so run connect again`,
+            edits: [],
+          };
+        }
+        accepted = false;
+        why = 'a file changed since the dry run';
+      }
+    }
+  }
+
+  /** The files the site owner saved during a later question: connect asks, writes and builds nothing more. */
+  let saved: string | undefined;
+  /**
+   * Every write after the ones `Write these changes?` accepted: all of `edits`, or none when the site owner saved one of
+   * the files since. The result then names the file and carries the diff it still needs; null once written.
+   */
+  const writeLater = async (edits: FileEdit[]): Promise<StepResult | null> => {
+    const changed = await changedSince(edits);
+    if (changed.length === 0) {
+      await writeEdits(edits);
+      return null;
+    }
+    saved = changed.map((file) => relative(start, file)).join(', ');
+    return {
+      state: 'failed',
+      message: `${saved} changed since connect read it (kept yours), so run connect again to make this change`,
+      lines: edits.flatMap((edit) => patchOf(edit, start).trimEnd().split('\n')),
+      edits: [],
+    };
+  };
 
   if (accepted) {
-    if (packages.command !== undefined && !(await io.run(packages.command, projectDir))) {
-      packages.result = { state: 'failed', message: `${packages.command} failed`, edits: [] };
+    if (starter) {
+      // Data schema files come with their astro.config wiring (wireDataSchemas), never as files nothing loads.
+      await setup(projectDir, DEFAULT_SITE_NAME, { dataSchemas: false });
+      // It may have added its site to sites.json, which is no save of the owner.
+      const [replaces] = address.result.replacement ?? [];
+      if (replaces !== undefined) replaces.before = await readText(sitesPath);
     }
-    // Data schema files come with their astro.config wiring (wireDataSchemas), never as files nothing loads.
-    if (starter) await setup(projectDir, DEFAULT_SITE_NAME, { dataSchemas: false });
     // The package manager writes package.json itself; its edit above is only the preview.
     await writeEdits(
       steps.flatMap((step) =>
@@ -826,7 +913,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
       const fresh = cfPlanEdit(manifestPath, (await readText(manifestPath)) ?? '', plan);
       if (fresh !== null) await writeEdits([fresh]);
     }
-    if (io.isTTY && !options.yes) {
+    if (asks) {
       for (const step of steps) {
         const replacement = step.result.replacement ?? [];
         if (step.result.state !== 'differs' || replacement.length === 0) continue;
@@ -834,16 +921,23 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
         // oxlint-disable-next-line no-await-in-loop -- one question per kept value, each after its own diff.
         if (await io.confirm(step.result.question ?? `Replace your value (${step.result.message})?`)) {
           // oxlint-disable-next-line no-await-in-loop -- written right after its answer.
-          await writeEdits(replacement);
-          step.result = { state: 'changed', message: `replaced: ${step.result.message}`, edits: replacement };
+          const kept = await writeLater(replacement);
+          step.result = kept ?? {
+            state: 'changed',
+            message: `replaced: ${step.result.message}`,
+            edits: replacement,
+          };
+          if (kept !== null) break;
         }
       }
     }
-    if (framingAfterInstall && packages.result.state === 'changed') {
+    if (framingAfterInstall && saved !== undefined) {
+      framing.result.message = `not checked: ${saved} changed meanwhile`;
+    } else if (framingAfterInstall && packages.result.state === 'changed') {
       framing.result = await framingStep(projectDir, undefined);
       for (const edit of framing.result.edits) console.log(patchOf(edit, start));
       if (framing.result.edits.length > 0 && (options.yes || (await io.confirm('Write these header changes too?')))) {
-        await writeEdits(framing.result.edits);
+        framing.result = (await writeLater(framing.result.edits)) ?? framing.result;
       } else if (framing.result.edits.length > 0) {
         framing.result.state = 'needs-you';
         framing.result.message += ' (not written: declined)';
@@ -851,16 +945,16 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     }
   } else {
     for (const step of steps) {
-      if (step.result.edits.length === 0) continue;
+      // An update of a package that is declared already is a change with no edit of its own.
+      if (step.result.edits.length === 0 && step.result.state !== 'changed') continue;
       step.result.state = 'needs-you';
       step.result.message += ` (not written: ${why})`;
     }
   }
   // site changes the live pages' URLs: written only on the terminal yes above, never under --yes or without a terminal.
-  if (siteStep?.result.state === 'differs' && !(accepted && io.isTTY && !options.yes))
-    siteStep.result.state = 'needs-you';
+  if (siteStep?.result.state === 'differs' && !(accepted && asks)) siteStep.result.state = 'needs-you';
   // A host's d8 deploy step only once the adapter it serves through is in astro.config.
-  if ((adapterPlan?.extra.length ?? 0) > 0 && adapter?.result.state === 'needs-you') {
+  if ((adapterPlan?.extra.length ?? 0) > 0 && adapter?.result.state !== 'changed') {
     deploy.result = { state: 'skipped', message: 'the deploy step follows once the adapter is written', edits: [] };
   }
 
@@ -871,6 +965,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     : [packages, config].find((step) => !['done', 'changed', 'differs'].includes(step.result.state));
   if (!options.build) build.result.message = 'not built (--no-build)';
   else if (!accepted) build.result.message = `not built: nothing was written (${why})`;
+  else if (saved !== undefined) build.result.message = `not built: ${saved} changed meanwhile`;
   else if (blocked !== undefined) build.result.message = `not built: the ${blocked.id} step is not done`;
   else build.result = await buildStep(projectDir, siteId, `${commands.run} build`, io);
 
@@ -892,12 +987,16 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     } else {
       const refreshed = previewStep(await readWranglerFile(projectDir), routes);
       let written = true;
+      let kept: StepResult | null = null;
       if (refreshed.edits.length > 0) {
         for (const edit of refreshed.edits) console.log(patchOf(edit, start));
         written = options.yes || (await io.confirm('Write these route changes too?'));
-        if (written) await writeEdits(refreshed.edits);
+        if (written) kept = await writeLater(refreshed.edits);
       }
-      if (!written) {
+      if (kept !== null) {
+        // The settings written before the build stay, so the report still lists them.
+        deploy.result = { ...kept, edits: deploy.result.edits };
+      } else if (!written) {
         deploy.result = {
           ...refreshed,
           state: 'needs-you',
@@ -952,7 +1051,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   console.log('');
   for (const step of steps) {
     console.log(`${step.result.state.padEnd(9)} ${step.id}: ${step.result.message}`);
-    if (step.result.state === 'needs-you')
+    if (step.result.state === 'needs-you' || step.result.state === 'failed')
       for (const line of step.result.lines ?? []) console.log(`            ${line}`);
   }
   console.log(report.ok ? '\nNext:' : '\nOnce every step is done:');
@@ -990,8 +1089,16 @@ export function terminalIo(json: boolean): ConnectIo {
           env: { ...process.env, ...env },
           stdio: ['ignore', json ? process.stderr : 'inherit', 'inherit'],
         });
-        child.on('error', () => done(false));
-        child.on('close', (code) => done(code === 0));
+        // Ctrl-C stops the command, not connect, which then puts back or reports what the command left.
+        const stop = (signal: NodeJS.Signals) => child.kill(signal);
+        const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+        for (const signal of signals) process.on(signal, stop);
+        const finish = (ok: boolean) => {
+          for (const signal of signals) process.off(signal, stop);
+          done(ok);
+        };
+        child.on('error', () => finish(false));
+        child.on('close', (code) => finish(code === 0));
       });
     },
   };

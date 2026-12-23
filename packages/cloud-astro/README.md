@@ -43,12 +43,13 @@ A coding agent can do the whole setup from one line:
 `In my Astro site's folder, run npx @conloca/cli@<version> connect, then commit, push and deploy.`
 
 `connect` adds `@conloca/astro-cms`, `@conloca/cloud-astro`, `@astrojs/react` and `@vitejs/plugin-react` with the
-package manager of the nearest lockfile, wires `astro.config`, writes the site's host into `sites.json` (step 2), adds a
-framing rule only where a committed header file forbids framing (step 3), builds the site once to check that the editor
-page is there, and removes old build key lines from workflows. Every change is shown as a diff first: in a terminal it
-asks once, `--yes` accepts without asking, and `--dry-run` writes nothing. A value you set yourself is kept and reported
-as `differs`. It exits `2` with the lines to add when a step needs you, such as a config that is not a plain
-`defineConfig({ integrations: [...] })`. `npx @conloca/cli connect --help` lists every option.
+package manager of the nearest lockfile, wires `astro.config` and the content config, writes the site's host into
+`sites.json` (step 2), adds a framing rule only where a committed header file forbids framing (step 3), builds the site
+once to check that the editor page is there, and removes old build key lines from workflows. Every change is shown as a
+diff first: in a terminal it asks once, `--yes` accepts without asking, and `--dry-run` writes nothing. A value you set
+yourself is kept and reported as `differs`. It exits `2` with the lines to add when a step needs you, such as a config
+that is not a plain `defineConfig({ integrations: [...] })`. A failed install, or a content config it cannot edit,
+leaves every file as it was. `npx @conloca/cli connect --help` lists every option.
 
 The config it wires:
 
@@ -84,9 +85,9 @@ export default defineConfig({
 - Nothing changes `output` or adds an adapter: a static site stays static.
 
 By hand: on a site without `conlocaCMS`, run `npx @conloca/cli astro setup` first. Then
-`bun add @conloca/astro-cms @conloca/cloud-astro` (plus the React peers), add `conlocaCloud()` right after
-`conlocaCMS(...)`, and follow steps 2 and 3. `@conloca/cloud-astro` needs Astro 7.3.1 or a later 7.x release, and a
-matching `@conloca/astro-cms`: each `@conloca/*` package has its own version, so use `conloca upgrade` to move them to
+`bun add @conloca/astro-cms @conloca/cloud-astro @astrojs/react@6 @vitejs/plugin-react@5`, add `conlocaCloud()` right
+after `conlocaCMS(...)`, and follow steps 2 and 3. `@conloca/cloud-astro` needs Astro 7.3.1 or a later 7.x release, and
+a matching `@conloca/astro-cms`: each `@conloca/*` package has its own version, so use `conloca upgrade` to move them to
 the versions one CLI release pins.
 
 ### 2. Your site's host in `sites.json`

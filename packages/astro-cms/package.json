@@ -114,8 +114,8 @@
     "tslib": "^2.8.1"
   },
   "peerDependencies": {
-    "@astrojs/react": "^6.0.5",
-    "@vitejs/plugin-react": "^5.2.0",
+    "@astrojs/react": "^6.0.5 || ^7.0.0",
+    "@vitejs/plugin-react": "^5.2.0 || ^6.1.1",
     "astro": "^7.3.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

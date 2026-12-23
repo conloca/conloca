@@ -73,16 +73,20 @@ config, then run `conloca doctor` to verify the result — or run `conloca conne
 ## Install: the exact package set
 
 ```bash
-npm install @conloca/astro-cms @conloca/content-api @conloca/mdx @puckeditor/core @astrojs/react @vitejs/plugin-react typia
-npm install -D ttsc @ttsc/unplugin
+npm install @conloca/astro-cms @conloca/content-api @conloca/mdx \
+  @puckeditor/core@0.23 @astrojs/react@6 @vitejs/plugin-react@5 typia@14
+npm install -D ttsc@0.35.0 @ttsc/unplugin@0.35.0 typescript@~7.0.2
 ```
 
 `@puckeditor/core` is what the generated components import — there is no other Puck package to install.
 
+The versions are the ones these packages are tested with; without them npm takes the latest major of each, which may not
+go together. A site already on `@astrojs/react` 7 keeps it, with `@vitejs/plugin-react` 5 or 6.
+
 ttsc compiles with native TypeScript 7, and only one the site declares: a TypeScript 5 or 6 already installed (a
-workspace root's) keeps the package manager from adding 7 as ttsc's peer. Add `typescript@^7.0.2`, or, keeping
-TypeScript 5 or 6 as `@astrojs/check` requires, an alias:
-`npm install -D typescript@^6.0.3 '@typescript/native@npm:typescript@^7.0.2'`.
+workspace root's) keeps the package manager from adding 7 as ttsc's peer. It must be 7.0: typia 14 does not compile with
+7.1. To keep TypeScript 5 or 6, as `@astrojs/check` requires, replace `typescript@~7.0.2` above with
+`typescript@^6.0.3 '@typescript/native@npm:typescript@~7.0.2'`.
 
 ## Canonical astro.config.mjs
 

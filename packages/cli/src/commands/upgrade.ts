@@ -1,8 +1,17 @@
 import { existsSync } from 'node:fs';
-import { readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
-import { type FileEdit, jsonLike, type StepResult, type StepState, writeEdits } from '../lib/connect/step.js';
+import {
+  changedSince,
+  type FileEdit,
+  jsonLike,
+  readSaved,
+  restoreJournal,
+  type StepResult,
+  type StepState,
+  writeEdits,
+} from '../lib/connect/step.js';
 import { contentRootOf } from '../lib/content-root.js';
 import { isRecord } from '../lib/is-record.js';
 import { messageOf } from '../lib/message-of.js';
@@ -365,8 +374,7 @@ async function applyMigration(
   if (result.state !== 'done' && result.state !== 'changed') {
     return { ...result, state: 'failed', message: `on writing: ${result.message}` };
   }
-  const current = await Promise.all(result.edits.map((edit) => readFile(edit.path, 'utf8').catch(() => null)));
-  const stale = result.edits.filter((edit, index) => current[index] !== edit.before).map((edit) => edit.path);
+  const stale = await changedSince(result.edits);
   if (stale.length > 0) return { ...result, state: 'failed', message: `${stale.join(', ')} changed since the dry run` };
   await save(result.edits.map((edit) => edit.path));
   await writeEdits(result.edits);
@@ -381,15 +389,7 @@ async function applyUpgrade(plan: Plan, io: ConnectIo): Promise<UpgradeReport> {
   const folders = new Set<string>();
   const save = async (paths: string[]) => {
     const fresh = paths.filter((path) => !journal.has(path));
-    // Only a missing file is saved as "absent"; an unreadable one must fail here, never be deleted on restore.
-    const contents = await Promise.all(
-      fresh.map((path) =>
-        readFile(path).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return null;
-          throw error;
-        }),
-      ),
-    );
+    const contents = await Promise.all(fresh.map(readSaved));
     for (const [index, path] of fresh.entries()) {
       journal.set(path, contents[index] ?? null);
       // A file that exists has its folder; only an absent one can need folders made.
@@ -455,35 +455,6 @@ async function applyUpgrade(plan: Plan, io: ConnectIo): Promise<UpgradeReport> {
       : `; could not restore ${report.unrestored.join(', ')}`;
   }
   return reportOf({ start, steps, report });
-}
-
-/**
- * Put every journaled path back, each on its own, then remove the `folders` a write created once they are empty again;
- * returns the paths that could not be restored.
- */
-export async function restoreJournal(
-  journal: Map<string, Buffer | null>,
-  folders: Iterable<string> = [],
-): Promise<string[]> {
-  const unrestored = await Promise.all(
-    [...journal].map(async ([path, saved]) => {
-      try {
-        if (saved !== null) await writeFile(path, saved);
-        else if (existsSync(path)) await rm(path);
-        return [];
-      } catch {
-        return [path];
-      }
-    }),
-  );
-  // Deepest first; a folder that still holds something keeps it.
-  const deepestFirst = [...folders];
-  deepestFirst.sort((a, b) => b.length - a.length);
-  for (const folder of deepestFirst) {
-    // oxlint-disable-next-line no-await-in-loop -- a parent is empty only once its children are gone.
-    await rmdir(folder).catch(() => undefined);
-  }
-  return unrestored.flat();
 }
 
 /**

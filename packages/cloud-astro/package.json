@@ -83,7 +83,7 @@
     "test": "nx run cloud-astro:test --outputStyle=stream"
   },
   "peerDependencies": {
-    "@astrojs/react": "^6.0.5",
+    "@astrojs/react": "^6.0.5 || ^7.0.0",
     "@conloca/astro-cms": "workspace:*",
     "astro": "^7.3.1",
     "vite": "^8.2.2"

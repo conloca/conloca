@@ -1,10 +1,11 @@
-import { type ASTNode, type ProxifiedModule, parseExpression, parseModule } from 'magicast';
+import { type ASTNode, type ProxifiedModule, parseExpression } from 'magicast';
 import { compareVersions } from '../versions.js';
 import {
   configObject,
   importLocals,
   type ObjectNode,
   objectProperties,
+  parseConfig,
   printModule,
   property,
   readAstroSite,
@@ -92,7 +93,7 @@ export function addAdapterStep(input: {
   }
   let mod: ProxifiedModule;
   try {
-    mod = parseModule(text);
+    mod = parseConfig(text);
   } catch {
     return needs(`${path} does not parse, so connect does not add ${call}(): add it by hand`);
   }

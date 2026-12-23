@@ -10,17 +10,18 @@ workflow, accessible at `/__cms` routes without requiring authentication or comp
 ### Install
 
 ```bash
-npm install @conloca/astro-cms
-npm install @astrojs/react @vitejs/plugin-react astro react react-dom vite typia
-npm install -D ttsc @ttsc/unplugin
+npm install @conloca/astro-cms @astrojs/react@6 @vitejs/plugin-react@5 astro@7 react@19 react-dom@19 vite@8 typia@14
+npm install -D ttsc@0.35.0 @ttsc/unplugin@0.35.0 typescript@~7.0.2
 ```
 
-The second line is the full peer set — the CMS expects the host site to own those packages. `@astrojs/react` is not
+The first line names the full peer set — the CMS expects the host site to own those packages — at the versions it is
+tested with. A site already on `@astrojs/react` 7 keeps it, with `@vitejs/plugin-react` 5 or 6. `@astrojs/react` is not
 optional: the editor is a React application, and this integration does not register Astro's React renderer for you. A
 site that omits it serves the editor route with no editor in it.
 
-ttsc compiles with native TypeScript 7. A site that keeps TypeScript 5 or 6, as `@astrojs/check` requires, adds it under
-an alias: `npm install -D typescript@^6.0.3 '@typescript/native@npm:typescript@^7.0.2'`.
+ttsc compiles with native TypeScript 7.0; typia 14 does not compile with 7.1. A site that keeps TypeScript 5 or 6, as
+`@astrojs/check` requires, replaces `typescript@~7.0.2` above with
+`typescript@^6.0.3 '@typescript/native@npm:typescript@~7.0.2'`.
 
 ### The four files a site needs
 
