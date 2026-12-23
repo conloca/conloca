@@ -77,7 +77,7 @@ export const OpensEditor: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.getByLabelText('MDX page')).toBeVisible();
     await userEvent.click(canvas.getByRole('button', { name: 'Home' }));
-    await expect(canvas.getByRole('heading', { name: 'Page editor' })).toBeVisible();
+    await expect(await canvas.findByRole('heading', { name: 'Page editor' })).toBeVisible();
   },
 };
 

@@ -10,9 +10,10 @@ export default meta;
 
 export const RootListingStartsWhileMediaLoads: StoryObj<typeof meta> = {
   play: async ({ mount }) => {
-    const held = Promise.withResolvers<void>();
-    const loadMedia = editorModules.mediaPage;
-    const chunk = spyOn(editorModules, 'mediaPage').mockReturnValue(held.promise.then(loadMedia));
+    // Loaded before the hold, so the wait below covers the screen, not the time a slow machine takes to load it.
+    const media = await editorModules.mediaPage();
+    const held = Promise.withResolvers<typeof media>();
+    const chunk = spyOn(editorModules, 'mediaPage').mockReturnValue(held.promise);
     const api = getContentAPIClient();
     const listing = spyOn(api, 'listFolder').mockResolvedValue({ assets: [], folders: [] });
     const tree = spyOn(api, 'getFolderTree').mockResolvedValue({ tree: [] });
@@ -24,11 +25,11 @@ export const RootListingStartsWhileMediaLoads: StoryObj<typeof meta> = {
       );
       await expect(canvas.getByRole('status')).toHaveTextContent('Loading media…');
       await waitFor(() => expect(listing).toHaveBeenCalledWith('/'));
-      held.resolve();
+      held.resolve(media);
       await expect(await canvas.findByText(/No assets yet/)).toBeVisible();
       await expect(listing).toHaveBeenCalledTimes(1);
     } finally {
-      held.resolve();
+      held.resolve(media);
       chunk.mockRestore();
       listing.mockRestore();
       tree.mockRestore();

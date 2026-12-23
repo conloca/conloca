@@ -10,7 +10,7 @@
  *
  * Adding a route to `routeElements` fails the last test until the route gets a case here.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,7 @@ import {
 } from 'react-router-dom';
 import { routeElements } from '../src/App.js';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import { editorModules } from '../src/components/editor/editor-modules.js';
 import { getDataSchemas, setDataSchemas } from '../src/data-schemas.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import type { HostSchema } from '../src/host-schema.js';
@@ -193,6 +194,11 @@ async function seedData(collection: string, name: string, title: string, data: J
   });
   return idOf(created, 'data entry');
 }
+
+beforeAll(async () => {
+  // Keep the cold MDX import out of the first fragment editor lookup.
+  await editorModules.mdxEditor();
+});
 
 beforeEach(() => {
   setupTestAPI();
