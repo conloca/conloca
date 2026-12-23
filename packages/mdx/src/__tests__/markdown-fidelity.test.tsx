@@ -4,6 +4,7 @@ import { type MDXEditorMethods, type RealmPlugin, realmPlugin, rootEditor$ } fro
 import { cleanup, render, waitFor } from '@testing-library/react';
 import {
   $copyNode,
+  $createParagraphNode,
   $createTextNode,
   $getRoot,
   $isElementNode,
@@ -98,6 +99,20 @@ describe('formatting around a link (D22 loss 2)', () => {
     const input = 'See _**[the guide](https://example.com/guide)**_.';
     expect(await editorRoundTrip(input)).toBe(input);
   });
+});
+
+test('keeps the number a list starts at, in the page and in an item', async () => {
+  const input = '5. five\n6. six\n\n   3. three\n   4. four\n\nText\n\n0. zero';
+  expect(await editorRoundTrip(input)).toBe(input);
+});
+
+test('the second part of a split list starts at 1, the first keeps its number', async () => {
+  const output = await markdownAfterEdit('5. five\n6. six\n7. seven', () => {
+    const six = $nodesOfType(ListItemNode).find((item) => item.getTextContent() === 'six');
+    six?.replace($createParagraphNode().append($createTextNode('Text')));
+  });
+  expect(output).toBe('5. five\n\nText\n\n1. seven');
+  expect(await editorRoundTrip(output ?? '')).toBe(output ?? '');
 });
 
 describe('adjacent lists with different markers (D22 loss 1)', () => {
@@ -347,6 +362,17 @@ describe('Tab at the start of a block', () => {
   });
   test('still nests a list item under the one above it', async () => {
     expect((await tab('- one\n- two', $startOfItem('two'))).markdown).toBe('- one\n  - two');
+  });
+  test('starts the nested list at 1 when the list around it starts at 5', async () => {
+    const { markdown = '' } = await tab('5. five\n6. six\n7. seven', $startOfItem('six'));
+    expect(document.querySelector('ol ol')?.getAttribute('start') ?? '1').toBe('1');
+    expect(markdown).toBe('5. five\n   1. six\n6. seven');
+    expect(await editorRoundTrip(markdown)).toBe(markdown);
+  });
+  test('starts the nested list at 1 in a component body too', async () => {
+    await tab('<Callout>\n  5. five\n  6. six\n</Callout>', $startOfItem('six'), 1);
+    expect(document.querySelector('ol')?.getAttribute('start')).toBe('5');
+    expect(document.querySelector('ol ol')?.getAttribute('start') ?? '1').toBe('1');
   });
   // Markdown nests an item under the one above it: the first item of a list has none to nest under.
   test.each([

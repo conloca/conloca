@@ -57,6 +57,20 @@ export const listSpreadState = createState('mdListSpread', {
   parse: (value) => value === true,
 });
 
+/** On a ListNode that starts at another number than 1: its own key. Never read back from JSON, where keys are new. */
+const listStartOwnerState = createState('mdListStartOwner', { parse: (): string | null => null });
+
+/**
+ * A node transform. Lexical copies a list, start number and state included, to nest an item (Tab) or to split the list:
+ * the copy is known by the key of the list it was made from, and starts at 1.
+ */
+export function $startCopiedListAtOne(list: LexicalNode): void {
+  if (!$isListNode(list) || list.getStart() === 1) return;
+  const owner = $getState(list, listStartOwnerState);
+  if (owner === null) $setState(list, listStartOwnerState, list.getKey());
+  else if (owner !== list.getKey()) list.setStart(1);
+}
+
 /** On a ListItemNode: the mdast `listItem.spread` at import. */
 export const listItemSpreadState = createState('mdItemSpread', {
   parse: (value) => value === true,
@@ -179,7 +193,7 @@ function itemRuns(items: Mdast.ListItem[]): Mdast.ListItem[][] {
 }
 
 /**
- * The stock list visitor, plus the source marker and looseness, and a mixed task list split into
+ * The stock list visitor, plus the source marker, start number and looseness, and a mixed task list split into
  * one Lexical list per run so plain items gain no checkbox.
  */
 export const MdastMarkedListVisitor: MdastImportVisitor<Mdast.List> = {
@@ -193,7 +207,11 @@ export const MdastMarkedListVisitor: MdastImportVisitor<Mdast.List> = {
       item.data = { ...item.data, blankBefore: start - previousEnd > 1 };
     });
     for (const [index, run] of itemRuns(mdastNode.children).entries()) {
-      const listNode = $createListNode(run.some(isTaskItem) ? 'check' : mdastNode.ordered ? 'number' : 'bullet');
+      const listNode = $createListNode(
+        run.some(isTaskItem) ? 'check' : mdastNode.ordered ? 'number' : 'bullet',
+        mdastNode.start ?? undefined,
+      );
+      $startCopiedListAtOne(listNode);
       $setState(listNode, listMarkerState, mdastNode.data?.marker ?? '');
       $setState(listNode, listSpreadState, mdastNode.spread === true);
       if (index > 0) $setState(listNode, listContinuesState, true);
@@ -243,9 +261,11 @@ export const LexicalMarkedListVisitor: LexicalExportVisitor<ListNode, Mdast.List
   visitLexicalNode({ lexicalNode, mdastParent, actions }) {
     const marker = $getState(lexicalNode, listMarkerState);
     const continues = $getState(lexicalNode, listContinuesState);
+    const ordered = lexicalNode.getListType() === 'number';
     const list = actions.appendToParent(mdastParent, {
       type: 'list',
-      ordered: lexicalNode.getListType() === 'number',
+      ordered,
+      ...(ordered ? { start: lexicalNode.getStart() } : {}),
       spread: $getState(lexicalNode, listSpreadState),
       children: [],
       ...(marker || continues ? { data: { ...(marker ? { marker } : {}), ...(continues ? { continues } : {}) } } : {}),
@@ -323,6 +343,8 @@ export const listItemGapJoin: Join = (left, right, parent) => {
   if (parent.type !== 'listItem') return undefined;
   // A rule made in the editor is written `---`, which right under a paragraph turns it into a heading.
   if (left.type === 'paragraph' && right.type === 'thematicBreak' && right.data?.source === undefined) return 1;
+  // Right under a paragraph, only a list that starts at 1 is a list; any other number reads as more text.
+  if (left.type === 'paragraph' && right.type === 'list' && right.ordered && (right.start ?? 1) !== 1) return 1;
   const gaps = parent.data?.gaps;
   // Two paragraphs always need their blank line; the default join writes it.
   if (gaps?.length !== parent.children.length - 1 || (left.type === 'paragraph' && right.type === 'paragraph'))

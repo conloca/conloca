@@ -248,6 +248,22 @@ function caretOf(editor: LexicalEditor): BaseSelection | null {
   return editor.getEditorState().read(() => $getSelection());
 }
 
+/** One Word web list item: a list of its own, its depth only in `data-aria-level`. */
+const wordList = (tag: 'ul' | 'ol', level: number, text: string, start = 1) =>
+  `<${tag} role="list"${tag === 'ol' ? ` start="${start}"` : ''}>` +
+  `<li data-aria-level="${level}" role="listitem">${wordParagraph(text)}</li></${tag}>`;
+const wordWrapper = (...content: string[]) => `<div class="ListContainerWrapper">${content.join('\n')}</div>`;
+/** The same as Word web copies it: each list in a wrapper. */
+const wordItem = (...item: Parameters<typeof wordList>) => wordWrapper(wordList(...item));
+
+/** One Word web paragraph: always aligned, its text two spans deep, and a last span for the paragraph mark. */
+const wordParagraph = (text: string, { align = 'left', attributes = '' } = {}) =>
+  `<p class="Paragraph" paraid="1" ${attributes} style="text-align:${align}"><span><span>${text}</span></span>` +
+  '<span class="EOP" data-ccp-props="{}">&nbsp;</span></p>';
+const wordHeading = (level: number, text: string, align?: string) =>
+  wordParagraph(text, { align, attributes: `role="heading" aria-level="${level}"` });
+const wordTitle = '<p paraid="1"><span><span data-ccp-parastyle="Title">Title</span></span></p>';
+
 const runs = (instance: LexicalEditor) =>
   instance.getEditorState().read(() =>
     $getRoot()
@@ -465,6 +481,101 @@ describe('fragment mode', () => {
         '<h3><span style="font-weight:700"><span>Subtitle</span></span></h3>' +
         '<ul><li><span style="font-weight:bold"><a href="/guide"><span>Guide</span></a></span></li></ul>',
       '## **Title**\n\n### **Subtitle**\n\n- [**Guide**](/guide)',
+    ],
+    [
+      'an underline, a strikethrough and a raised or lowered position on the outer of two spans',
+      '<p>a <span style="text-decoration:underline"><span>line</span></span>, ' +
+        '<span style="text-decoration:line-through"><span>struck</span></span>, ' +
+        'x<span style="vertical-align:super"><span>2</span></span> and H<span style="vertical-align:sub"><span>2</span></span></p>',
+      'a <u>line</u>, ~~struck~~, x<sup>2</sup> and H<sub>2</sub>',
+    ],
+    [
+      'a link without its own underline',
+      '<p><a href="/guide"><span style="text-decoration:underline"><span>Guide</span></span></a></p>',
+      '[Guide](/guide)',
+    ],
+    [
+      'Word bullets nested as deep as in Word',
+      wordItem('ul', 1, 'a') +
+        wordItem('ul', 2, 'b') +
+        wordItem('ul', 3, 'c') +
+        wordItem('ul', 2, 'd') +
+        wordItem('ul', 1, 'e'),
+      '- a\n  - b\n    - c\n  - d\n- e',
+    ],
+    [
+      'Word numbers around a nested item',
+      wordItem('ol', 1, 'one') + wordItem('ol', 1, 'two', 2) + wordItem('ol', 2, 'a') + wordItem('ol', 1, 'three', 3),
+      '1. one\n2. two\n   1. a\n3. three',
+    ],
+    [
+      'a Word numbered list inside bullets, and one right after them',
+      wordItem('ul', 1, 'a') +
+        wordItem('ol', 2, 'one') +
+        wordItem('ol', 2, 'two', 2) +
+        wordItem('ul', 1, 'b') +
+        wordItem('ol', 1, 'first'),
+      '- a\n  1. one\n  2. two\n- b\n\n1. first',
+    ],
+    [
+      'a Word list that starts at 5 and goes on after a paragraph',
+      wordItem('ol', 1, 'five', 5) +
+        wordItem('ol', 1, 'six', 6) +
+        wordParagraph('Text') +
+        wordItem('ol', 1, 'seven', 7),
+      '5. five\n6. six\n\nText\n\n7. seven',
+    ],
+    [
+      'a nested Word list that starts at 3',
+      wordItem('ol', 1, 'one') + wordItem('ol', 2, 'c', 3) + wordItem('ol', 1, 'two', 2),
+      '1. one\n\n   3. c\n2. two',
+    ],
+    [
+      'a few Word items copied from inside a list, from the depth of the first',
+      wordItem('ul', 2, 'b') + wordItem('ul', 3, 'c') + wordItem('ul', 1, 'd'),
+      '- b\n  - c\n- d',
+    ],
+    [
+      'every list of a Word wrapper',
+      wordItem('ul', 1, 'a') +
+        wordWrapper(wordList('ul', 1, 'b'), wordList('ul', 2, 'c')) +
+        wordWrapper(wordList('ul', 1, 'd'), wordList('ol', 1, 'first')) +
+        wordItem('ol', 1, 'second', 2),
+      '- a\n- b\n  - c\n- d\n\n1. first\n2. second',
+    ],
+    [
+      'a paragraph between two lists of a Word wrapper',
+      wordItem('ul', 1, 'a') +
+        wordWrapper(wordList('ul', 1, 'b'), wordParagraph('Text'), wordList('ul', 1, 'c')) +
+        wordItem('ul', 2, 'd'),
+      '- a\n- b\n\nText\n\n- c\n  - d',
+    ],
+    [
+      'a Word wrapper with an empty list',
+      wordItem('ul', 1, 'a') +
+        wordWrapper(wordList('ul', 1, 'b'), '<ul role="list"></ul>', wordList('ul', 1, 'c')) +
+        wordItem('ul', 2, 'd'),
+      '- a\n- b\n- c\n  - d',
+    ],
+    [
+      'the alignment of a Word paragraph or heading unless it is the default',
+      wordParagraph('left') + wordParagraph('middle', { align: 'center' }) + wordHeading(2, 'Right', 'right'),
+      'left\n\n<div align="center">\n  middle\n</div>\n\n<div align="right">\n  ## Right\n</div>',
+    ],
+    [
+      'an explicit left alignment from anywhere else',
+      '<p style="text-align:left">left</p>',
+      '<div align="left">\n  left\n</div>',
+    ],
+    [
+      'Word headings one level below a pasted Title',
+      wordTitle + wordHeading(1, 'One') + wordHeading(2, 'Two') + wordHeading(3, 'Three') + wordHeading(6, 'Six'),
+      'Title\n\n## One\n\n### Two\n\n#### Three\n\n###### Six',
+    ],
+    [
+      'the levels of Word headings pasted without a Title',
+      wordHeading(1, 'One') + wordHeading(2, 'Two') + wordParagraph('Text'),
+      '# One\n\n## Two\n\nText',
     ],
   ])('preserves %s through HTML paste, save and reopen', async (_, html, expected) => {
     const { container, ref, unmount } = renderEditor('');
@@ -1179,13 +1290,18 @@ describe('where an insert lands', () => {
       caretIn(1, 'start'),
       '- one\n\n<Callout />\n\n- two\n- three',
     ],
-    // Each part keeps the list's start: the part after the insert counts from 1 again, not on from 2. mdxeditor reads
-    // and writes no start number, so it could not continue the count.
+    // The part after the insert counts from 1 again, not on from 2.
     [
       'the caret at the end of a middle numbered item',
       '1. one\n2. two\n3. three',
       caretIn(1, 'end'),
       '1. one\n2. two\n\n<Callout />\n\n1. three',
+    ],
+    [
+      'the caret at the end of a middle item in a list that starts at 5',
+      '5. five\n6. six\n7. seven',
+      caretIn(1, 'end'),
+      '5. five\n6. six\n\n<Callout />\n\n1. seven',
     ],
     ['the caret at the end of the last list item', '- one\n- two', caretIn(1, 'end'), '- one\n- two\n\n<Callout />'],
     [

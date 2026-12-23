@@ -347,8 +347,7 @@ export const InsertSectionPutsTheCaretInItsBody: Story = {
 
 /**
  * A block inserted with the caret in the middle of a numbered list splits the list around it: the block sits between
- * two numbered lists, and the part after it starts from the list's own start number again (the list writer keeps no
- * other start).
+ * two numbered lists, and the part after it starts from the list's own start number again.
  */
 export const InsertSplitsANumberedList: Story = {
   args: { value: '1. a\n2. b\n3. c\n' },

@@ -1,3 +1,4 @@
+import { ListNode } from '@lexical/list';
 import {
   activeEditor$,
   addExportVisitor$,
@@ -20,6 +21,7 @@ import { LexicalLinkDefinitionVisitor, LinkDefinitionNode } from './LinkDefiniti
 import { LexicalFormattedLinkVisitor, linkWrappersFromMarkdown, MdastFormattedLinkVisitor } from './link-format.js';
 import { MdastDefinitionVisitor, MdastLinkReferenceVisitor, resolveDefinitionsFromMarkdown } from './link-reference.js';
 import {
+  $startCopiedListAtOne,
   LexicalMarkedListVisitor,
   LexicalSpreadListItemVisitor,
   listItemGapJoin,
@@ -42,6 +44,8 @@ export const markdownFidelityPlugin = realmPlugin({
     realm.sub(activeEditor$, (editor) => {
       unregisterIndent?.();
       unregisterIndent = editor ? registerMarkdownIndent(editor) : undefined;
+      // Added to the set itself: `registerNodeTransform` would mark a body's lists as edited on the first click in it.
+      editor?.getRegisteredNode(ListNode).transforms.add($startCopiedListAtOne);
     });
     realm.pubIn({
       [addImportVisitor$]: [

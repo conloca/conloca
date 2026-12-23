@@ -1,5 +1,12 @@
 import { addLexicalNode$, realmPlugin } from '@mdxeditor/editor';
-import { $isTextNode, type DOMConversionMap, isInlineDomNode, type LexicalNode, TextNode } from 'lexical';
+import {
+  $isTextNode,
+  type DOMConversionMap,
+  isInlineDomNode,
+  type LexicalNode,
+  type TextFormatType,
+  TextNode,
+} from 'lexical';
 
 // Lexical replaces repeated tags' formatters and adds marks across different tags without clearing resets.
 class InlineStyleImportNode extends TextNode {
@@ -13,9 +20,12 @@ class InlineStyleImportNode extends TextNode {
       '#text': (element) => {
         let bold: boolean | undefined;
         let italic: boolean | undefined;
-        let parent = element.parentElement;
-        while (parent && isInlineDomNode(parent) && (bold === undefined || italic === undefined)) {
-          const { fontWeight, fontStyle } = parent.style;
+        // Unlike weight and style, a line or a raised position on the outside cannot be reset further in.
+        let underline: true | undefined;
+        let strikethrough: true | undefined;
+        let script: 'subscript' | 'superscript' | undefined;
+        for (let parent = element.parentElement; parent && isInlineDomNode(parent); parent = parent.parentElement) {
+          const { fontWeight, fontStyle, textDecoration, verticalAlign } = parent.style;
           const tag = parent.nodeName;
           if (bold === undefined) {
             // The nearest explicit weight decides, as the reader saw it: 600 and up is bold.
@@ -26,16 +36,30 @@ class InlineStyleImportNode extends TextNode {
           }
           if (fontStyle === 'normal') italic ??= false;
           if (fontStyle === 'italic' || tag === 'EM' || tag === 'I') italic ??= true;
-          parent = parent.parentElement;
+          const lines = textDecoration.split(' ');
+          if (lines.includes('underline')) underline = true;
+          if (lines.includes('line-through')) strikethrough = true;
+          if (verticalAlign === 'super' || tag === 'SUP') script ??= 'superscript';
+          if (verticalAlign === 'sub' || tag === 'SUB') script ??= 'subscript';
         }
-        if (bold === undefined && italic === undefined) return null;
+        // A link's own underline is no formatting.
+        if (element.parentElement?.closest('a')) underline = undefined;
+        const formats: [TextFormatType, boolean | undefined][] = [
+          ['bold', bold],
+          ['italic', italic],
+          ['underline', underline],
+          ['strikethrough', strikethrough],
+        ];
+        if (script) formats.push([script, true]);
+        if (formats.every(([, on]) => on === undefined)) return null;
 
         const importer = text?.(element);
         if (!importer) return null;
         function apply(node: LexicalNode) {
           if (!$isTextNode(node)) return;
-          if (bold !== undefined && node.hasFormat('bold') !== bold) node.toggleFormat('bold');
-          if (italic !== undefined && node.hasFormat('italic') !== italic) node.toggleFormat('italic');
+          for (const [format, on] of formats) {
+            if (on !== undefined && node.hasFormat(format) !== on) node.toggleFormat(format);
+          }
         }
 
         return {
