@@ -8,7 +8,7 @@ import {
   getContentAPIClient,
   type UpdateResult,
 } from '@conloca/content-api-client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
   cleanup,
@@ -35,6 +35,7 @@ import {
   type FakeDocChannelOptions,
 } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
+import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
@@ -52,7 +53,7 @@ let docKey = '';
 beforeEach(() => {
   // The site stores Georgian, while the configured global choices still omit it.
   setupTestAPI(BASE_URL, {
-    sites: { default: { locales: ['en', 'nl', 'ka', 'fr'], defaultLocale: 'en', mdxPages: './docs' } },
+    sites: { default: { locales: ['en', 'nl', 'ka', 'fr', 'de'], defaultLocale: 'en', mdxPages: './docs' } },
     globalLocales: ['en', 'nl', 'fr'],
   });
   puts = 0;
@@ -76,13 +77,24 @@ interface PageOptions {
   mdxPageSource?: 'native' | 'external';
   live?: boolean;
   existingLocales?: readonly string[];
+  initialLocale?: string;
+  embeddedChrome?: boolean;
+  client?: QueryClient;
   confirmVersions?: boolean;
 }
 
 async function mount(
   mdx: string,
   options?: FakeDocChannelOptions,
-  { live = true, existingLocales = [], confirmVersions = false, mdxPageSource = 'external' }: PageOptions = {},
+  {
+    live = true,
+    existingLocales = [],
+    initialLocale,
+    embeddedChrome,
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } }),
+    confirmVersions = false,
+    mdxPageSource = 'external',
+  }: PageOptions = {},
 ) {
   const created = await testApi.createContent({
     kind: 'page',
@@ -113,17 +125,17 @@ async function mount(
   }
   const confirmed = confirmVersions ? await getContentAPIClient().getContentManifest(id) : null;
   fake = createFakeDocChannel({ mdx }, options);
-  configureUI({ docChannel: live ? fake.channel : undefined });
+  configureUI({ docChannel: live ? fake.channel : undefined, embeddedChrome });
   const router = createMemoryRouter(
     [
-      { path: '/pages/:id', element: <MdxPageEditor existingLocales={existingLocales} /> },
+      {
+        path: '/pages/:id',
+        element: <MdxPageEditor initialLocale={initialLocale} existingLocales={existingLocales} />,
+      },
       { path: '/pages', element: <div /> },
     ],
     { initialEntries: [`/pages/${id}`] },
   );
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
   const view = (manifest: ContentManifest | null) => (
     <QueryClientProvider client={client}>
       <ThemeProvider>
@@ -594,6 +606,39 @@ describe('MdxPageEditor bound to a shared doc', () => {
     await waitFor(() => expect(body().toJSON()).toBe('First line one\nthe second line.\n\nbzy\n'));
   });
 
+  it.each(['focus', 'reconnect'])('keeps unsaved settings on %s while the page is fresh', async (event) => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60_000, retry: 1, retryDelay: 0 } } });
+    await openLive('Hello\n', undefined, { embeddedChrome: true, confirmVersions: true, client });
+    await waitFor(() => expect(openEditorChrome().page?.settings).toBe(true));
+    act(() => requestEditorChrome({ action: 'pageSettings' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByDisplayValue('Old'), { target: { value: 'Unsaved' } });
+    expect(isOpenEditorDirty()).toBe(false);
+
+    const failure = new APIClientError('Unavailable', ErrorCodes.FETCH_ERROR, { status: 503 });
+    const read = spyOn(getContentAPIClient(), 'getLocalizedWithManifest').mockRejectedValue(failure);
+    onTestFinished(() => {
+      read.mockRestore();
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+    });
+    await act(async () => {
+      if (event === 'focus') {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      } else {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      }
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await act(nextFrame);
+    expect(dialog.isConnected).toBe(true);
+    expect(within(dialog).getByDisplayValue('Unsaved')).toBeTruthy();
+    expect(openEditorChrome().locale?.current).toBe('en');
+    expect(read).not.toHaveBeenCalled();
+  });
+
   // The shared doc holds the body only; the settings are the page's own (test/page-settings-live.test.tsx).
   it('applies page settings to the page, not the shared doc, with the URL path fixed', async () => {
     await openLive('Hello\n');
@@ -633,6 +678,43 @@ function markUnsynced(persisted = false): void {
 }
 
 describe('MdxPageEditor locale navigation', () => {
+  it.each([false, true])('refreshes the live toolbar on a warm locale return (Stay: %s)', async (stay) => {
+    const { id } = await mount('Guten Tag\n', undefined, {
+      embeddedChrome: true,
+      initialLocale: 'de',
+      existingLocales: ['de', 'en'],
+      confirmVersions: true,
+    });
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('de'));
+    act(() => requestEditorChrome({ action: 'locale', locale: 'en' }));
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('en'));
+
+    if (stay) {
+      markUnsynced();
+      act(() => requestEditorChrome({ action: 'locale', locale: 'de' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+      expect(openEditorChrome().locale?.current).toBe('en');
+      await act(() => fake.channel.receive('live.status', { ...unsynced, pending: false }));
+    }
+
+    const german = await testApi.getLocalized(id, 'de');
+    if (!german) throw new Error('Missing German fixture');
+    await testApi.updateLocalized({
+      id,
+      locale: 'de',
+      etag: german.localized.etag,
+      data: { meta: { title: 'Neuer Titel' } },
+    });
+    act(() => requestEditorChrome({ action: 'locale', locale: 'de' }));
+    await waitFor(() =>
+      expect(openEditorChrome()).toMatchObject({
+        page: { title: 'Neuer Titel', back: 'Back to pages' },
+        locale: { current: 'de' },
+        preview: { path: '/de/live' },
+      }),
+    );
+  });
+
   it('reopens the switched-to locale on Try again, not the one the editor opened in', async () => {
     const { id } = await openLive('Hello\n', undefined, { existingLocales: ['nl'] });
     const open = spyOn(fake.channel, 'open').mockImplementationOnce(() => Promise.reject(new Error('No answer')));

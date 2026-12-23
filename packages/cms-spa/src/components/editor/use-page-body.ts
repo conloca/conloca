@@ -7,6 +7,7 @@ import {
 import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { EDITOR_DIRTY_CHANGED_EVENT, isOpenEditorDirty } from '../../editor-flush.js';
+import { useDocChannel } from '../../live/doc-channel.js';
 import { extractPageMetadata } from '../../utils/pageMetadata.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 
@@ -80,6 +81,19 @@ export function usePageBody(id: string, locale: string) {
     refetchOnMount: 'always',
     enabled: !!id && !!locale,
   });
+
+  // Live switches reuse the observer. Unlike saved switches they haven't read the target, and a fresh key
+  // skips the automatic fetch. Request just that missing read without changing focus or reconnect freshness.
+  const live = useDocChannel();
+  const selected = useRef({ id, locale });
+  const needsRead =
+    !query.isFetching && !query.isPaused && query.isSuccess && !query.isFetchedAfterMount && !query.isStale;
+  useEffect(() => {
+    if (selected.current.id === id && selected.current.locale === locale) return;
+    selected.current = { id, locale };
+    if (live && id && locale && needsRead) void query.refetch({ cancelRefetch: false });
+  }, [id, locale, live, needsRead, query.refetch]);
+
   const [baseline, setBaseline] = useState<LocalizedEntry | null>(null);
   const dirty = useSyncExternalStore(subscribeDirty, isOpenEditorDirty, () => false);
   const admitted = baseline?.id === id && baseline.localized.locale === locale ? baseline : null;
