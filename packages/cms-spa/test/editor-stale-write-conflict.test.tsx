@@ -86,6 +86,54 @@ describe('Puck stale writes through the astro-cms content router', () => {
   });
 });
 
+describe('a save the server took, when the read after it fails', () => {
+  test('reads saved on a block page, whose canvas stays', async () => {
+    const writes = recordLocalizedWrites();
+    const { id = '' } = await testApi.createContent({
+      kind: 'page',
+      site: 'default',
+      collection: 'pages',
+      type: 'puck',
+      locales: {
+        en: {
+          pathname: '/blocks',
+          meta: { title: 'Blocks' },
+          content: { puckData: { content: [], root: { props: {} }, zones: {} } },
+        },
+      },
+    });
+    renderInDataRouter(<PageEditorWrapper puckConfig={{ components: {} }} />, '/pages/:id', `/pages/${id}`);
+    const canvas = await screen.findByTestId('mock-puck-editor');
+    fireEvent.click(await screen.findByTestId('mock-puck-change'));
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+    mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+    expect(writes.map((write) => write.status)).toEqual([200]);
+    expect(screen.getByTestId('mock-puck-editor') === canvas).toBe(true);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content.puckData.content).toHaveLength(1);
+  });
+
+  test('reads saved on an MDX page, and the next save lands', async () => {
+    const writes = recordLocalizedWrites();
+    const id = await openMdxPage();
+    mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+    await replaceMdxParagraph(DRAFT_MDX);
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    await screen.findByText('Saved', { selector: '[role="status"][aria-label="Save status"] [data-slot="badge"]' });
+
+    await replaceMdxParagraph(NEXT_DRAFT_MDX);
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+
+    expect(writes.map((write) => write.status)).toEqual([200, 200]);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content.mdx).toBe(NEXT_DRAFT_MDX);
+    expect(screen.queryByRole('dialog') === null).toBe(true);
+  });
+});
+
 const LOADED_MDX = 'The loaded MDX page.\n';
 // The editor keeps the loaded page's final newline on everything it saves.
 const DRAFT_MDX = 'My unsaved MDX draft.\n';

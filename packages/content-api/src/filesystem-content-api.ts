@@ -1365,6 +1365,7 @@ export class FileSystemContentAPI implements ContentAPI {
     }
 
     const request = { manifest, localeVersion, locale, targetFilePath, data, pathname };
+    const merged = etag === currentEtag ? {} : { merged: true as const };
     const prepared = etagCovers(manifest.kind, data, etag, currentEtag)
       ? this.prepareWrite({ ...request, current })
       : this.mergeStaleWrite({ ...request, current, filePath, etag });
@@ -1378,7 +1379,7 @@ export class FileSystemContentAPI implements ContentAPI {
       this.serializeUpdatedFile({ ...unstamped, newMeta, newContent }) ===
         this.serializeUpdatedFile({ ...unstamped, data: {}, newMeta: current.meta, newContent: current.content })
     ) {
-      return { success: true, etag: currentEtag, modified: new Date() };
+      return { success: true, etag: currentEtag, modified: new Date(current.modified), ...merged };
     }
 
     if (
@@ -1539,7 +1540,8 @@ export class FileSystemContentAPI implements ContentAPI {
       return {
         success: true,
         etag: newEtag,
-        modified: new Date(),
+        modified: new Date(modified),
+        ...merged,
       };
     } catch (error) {
       return {

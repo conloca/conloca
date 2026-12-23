@@ -14,7 +14,7 @@ import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { setMdxComponents } from '../src/mdx-components.js';
 import { setSiteRender } from '../src/site-render.js';
 import { configureUI } from '../src/ui-config.js';
-import { pressOption, setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, mockAPIError, pressOption, setupTestAPI, testApi } from './test-utils.js';
 
 const routers: ReturnType<typeof createMemoryRouter>[] = [];
 const initialUrl = window.location.href;
@@ -320,6 +320,33 @@ test('host flush drains newer edits with the returned ETag before reporting succ
     });
     expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Latest draft' });
     expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+    expect(isOpenEditorDirty()).toBe(false);
+  } finally {
+    await pending.close();
+  }
+});
+
+test('a save the server took is saved though the read after it fails, and the next save stores what was typed during it', async () => {
+  const { id, surface } = await openFragment();
+  const pending = pauseWrites();
+  mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+  try {
+    fireEvent.change(surface, { target: { value: '# First draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+    await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(1));
+    fireEvent.change(surface, { target: { value: '# Second draft' } });
+    let flushed = Promise.resolve({ ok: false });
+    await act(async () => {
+      flushed = flushOpenEditor();
+      pending.release(0);
+    });
+    await waitFor(() => expect(pending.writes.mock.calls).toHaveLength(2));
+    await act(async () => {
+      pending.release(1);
+      expect(await flushed).toEqual({ ok: true });
+    });
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Second draft' });
+    expect(screen.queryByRole('dialog') === null).toBe(true);
     expect(isOpenEditorDirty()).toBe(false);
   } finally {
     await pending.close();

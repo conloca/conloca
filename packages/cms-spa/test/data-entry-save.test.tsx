@@ -17,7 +17,7 @@ import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '
 import type { HostSchema } from '../src/host-schema.js';
 import { configureUI } from '../src/ui-config.js';
 import { bioFields, prunedRequiredBio, requiredBio } from './fixtures/typia/host-schemas.js';
-import { setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 afterEach(() => {
   cleanup();
@@ -206,6 +206,26 @@ describe('an unsaved edit in the data editor', () => {
     expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
     expect(await storedData(id)).toEqual({ name: 'Anna', email: 'anna@example.org' });
     expect(isOpenEditorDirty()).toBe(false);
+  });
+
+  // The write had landed, yet it read as failed and the next save was refused as someone else's change.
+  test('a save the server took is saved though the read after it fails, and the next save stores what was typed during it', async () => {
+    setupSite();
+    const id = await createAuthor({ name: 'Anna' });
+    const email = await openAuthor(id);
+    const { writes, release } = holdWrites();
+    mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+    fireEvent.change(email, { target: { value: 'anna@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(email, { target: { value: 'anna@example.org' } });
+    release();
+
+    await waitFor(async () => expect(await storedData(id)).toEqual({ name: 'Anna', email: 'anna@example.com' }));
+    await waitFor(async () => expect(await act(() => flushOpenEditor())).toEqual({ ok: true }));
+    expect(screen.queryByText(/Failed to fetch/) === null).toBe(true);
+    expect(email).toHaveProperty('value', 'anna@example.org');
+    expect(await storedData(id)).toEqual({ name: 'Anna', email: 'anna@example.org' });
+    expect(writes).toHaveBeenCalledTimes(2);
   });
 
   test('a failed host save can be retried', async () => {

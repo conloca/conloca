@@ -1,19 +1,25 @@
 /// <reference lib="dom" />
 
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   AssetEntry,
+  ContentData,
   ContentListResult,
   ContentManifest,
   FolderTreeNode,
+  LocaleUpdateData,
   LocaleVersion,
   LocalizedEntry,
   PageReference,
 } from '@conloca/content-api';
+import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { ContentAPIClient } from '../src/client.js';
+import { APIClientError, ContentAPIClient } from '../src/client.js';
 import {
   setContentAPIClient,
   useAddLocale,
@@ -280,6 +286,183 @@ describe('Content API Hooks', () => {
       expect(mockClient.getLocalized).toHaveBeenCalledWith('test-id', 'en');
       expect(result.current.data?.success).toBe(true);
     });
+  });
+
+  describe('useUpdateLocalized when the read after an accepted write fails', () => {
+    const SETTINGS = {
+      title: 'Old title',
+      description: 'Old description',
+      seo: { image: { src: '/a.png', sizes: [1, 2] }, noindex: true },
+    };
+    const PUCK = {
+      content: [{ type: 'Hero', props: { id: 'a', heading: 'Old', links: [{ label: 'One' }] } }],
+      root: { props: {} },
+      zones: {},
+    };
+    const NEW_PUCK = {
+      ...PUCK,
+      content: [{ type: 'Hero', props: { id: 'a', heading: '', links: [{ label: null }] } }],
+    };
+    /** Each kind of entry: how it is created, and the content a save sends. */
+    const KINDS = {
+      'a data entry': {
+        create: { kind: 'data', collection: 'people', type: 'json', name: 'anna' },
+        at: {},
+        content: { data: { name: 'Anna', links: { site: 'old' } } },
+        saved: { data: { name: '', links: { list: [{ url: null }] } } },
+      },
+      'a fragment': {
+        create: { kind: 'fragment', collection: 'general', type: 'mdx', name: 'footer' },
+        at: {},
+        content: { mdx: 'Old\n\nBody\n' },
+        saved: { mdx: '# New\n\nBody\n' },
+      },
+      'an MDX page': {
+        create: { kind: 'page', site: 'default', collection: 'pages', type: 'mdx' },
+        at: { pathname: '/guide' },
+        content: { mdx: 'Old\n\nBody\n' },
+        saved: { mdx: '# New\n\nBody\n' },
+      },
+      'a block page': {
+        create: { kind: 'page', site: 'default', collection: 'pages', type: 'puck' },
+        at: { pathname: '/home' },
+        content: { puckData: PUCK },
+        saved: { puckData: NEW_PUCK },
+      },
+    } as const;
+
+    let dir: string;
+    let server: FileSystemContentAPI;
+    let routes: ReturnType<typeof createContentAPIRouter>;
+    let client: ContentAPIClient;
+    let readsFail: boolean;
+    let writes: number[];
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'saved-read-failed-'));
+      await mkdir(join(dir, 'locks'));
+      await mkdir(join(dir, 'content'));
+      await writeFile(
+        join(dir, 'content', 'sites.json'),
+        JSON.stringify({ sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
+      );
+      await serveFiles();
+      readsFail = false;
+      writes = [];
+      const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const write = init?.method === 'PUT';
+        if (readsFail && !write) return jsonResponse({}, { status: 503 });
+        const response = await routes.request(input, init);
+        if (write) writes.push(response.status);
+        return response;
+      };
+      client = new ContentAPIClient({
+        baseUrl: 'http://localhost',
+        fetch: Object.assign(transport, { preconnect() {} }),
+      });
+      setContentAPIClient(client);
+    });
+
+    afterEach(async () => {
+      FileSystemContentAPI.clearCaches();
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    /** Starts the server on the files stored so far. */
+    async function serveFiles() {
+      FileSystemContentAPI.clearCaches();
+      server = await FileSystemContentAPI.create({
+        contentRoot: join(dir, 'content'),
+        lockDir: join(dir, 'locks'),
+        validateDocumentMdx: async () => undefined,
+      });
+      routes = createContentAPIRouter(server);
+    }
+
+    /** Stores an entry of `kind`, and holds it as an editor opened later does. */
+    async function openEntry(kind: keyof typeof KINDS, content: ContentData = KINDS[kind].content) {
+      const { create, at } = KINDS[kind];
+      const version = { ...at, publishAt: '2026-01-01T00:00:00.000Z', meta: SETTINGS, content };
+      const { id } = await server.createContent({ ...create, locales: { en: version } });
+      await serveFiles();
+      const held = id ? await client.getLocalized(id, 'en') : null;
+      if (!held) throw new Error('The entry was not created');
+      queryClient.setQueryData(['content', held.id, 'en'], held);
+      return held;
+    }
+
+    /** Saves `data` over `held` while every read fails. */
+    async function saveUnread(held: LocalizedEntry, data: LocaleUpdateData) {
+      const { result } = renderHook(() => useUpdateLocalized(), { wrapper });
+      readsFail = true;
+      const saved = await act(() =>
+        result.current
+          .mutateAsync({ id: held.id, locale: 'en', data, etag: held.localized.etag })
+          .then((answer) => ('updatedContent' in answer ? answer.updatedContent : undefined))
+          .catch((error: Error) => error),
+      );
+      readsFail = false;
+      return saved;
+    }
+
+    const changes = Object.entries({
+      content: (kind: keyof typeof KINDS): LocaleUpdateData => ({ content: KINDS[kind].saved }),
+      settings: (): LocaleUpdateData => ({
+        meta: { title: 'New title', description: null, robots: undefined, seo: { image: { src: '/b.png' } } },
+        publishAt: null,
+        unpublishAt: '2030-01-01T00:00:00.000Z',
+      }),
+    });
+    for (const kind of ['a data entry', 'a fragment', 'an MDX page', 'a block page'] as const) {
+      for (const [part, change] of changes) {
+        it(`keeps the saved ${part} of ${kind} exactly as a read gives it`, async () => {
+          const held = await openEntry(kind);
+
+          const saved = await saveUnread(held, change(kind));
+
+          expect(writes).toEqual([200]);
+          expect(saved).toEqual(await client.getLocalized(held.id, 'en'));
+          expect(saved).toEqual(queryClient.getQueryData<LocalizedEntry>(['content', held.id, 'en']));
+        });
+      }
+    }
+
+    /** Saves whose stored result only the server knows. */
+    const unknown = Object.entries({
+      "merged with a teammate's change": async () => {
+        const held = await openEntry('a block page');
+        const theirs = { id: held.id, locale: 'en', etag: held.localized.etag, data: { meta: { title: 'Theirs' } } };
+        expect((await server.updateLocalized(theirs)).success).toBe(true);
+        return { held, data: { content: { puckData: NEW_PUCK } } };
+      },
+      'that moved the page': async () => ({ held: await openEntry('a block page'), data: { pathname: '/moved' } }),
+      'that renamed the entry': async () => ({ held: await openEntry('a fragment'), data: { name: 'header' } }),
+      'made from another version than the one held': async () => {
+        const held = await openEntry('a data entry');
+        const newer = { ...held, localized: { ...held.localized, etag: 'newer' } };
+        queryClient.setQueryData(['content', held.id, 'en'], newer);
+        return { held, data: { content: KINDS['a data entry'].saved } };
+      },
+      'of a body with CRLF line ends': async () => ({
+        held: await openEntry('a fragment', { mdx: 'Old\r\n\r\nBody\r\n' }),
+        data: { content: { mdx: 'New\n\nBody\n' } },
+      }),
+      'of a body that opens with front matter': async () => ({
+        held: await openEntry('a fragment'),
+        data: { content: { mdx: '---\ntitle: Pasted\n---\n\nBody\n' } },
+      }),
+    });
+    for (const [save, open] of unknown) {
+      it(`still reports the failed read after a save ${save}`, async () => {
+        const { held, data } = await open();
+        const before = queryClient.getQueryData(['content', held.id, 'en']);
+
+        expect(await saveUnread(held, data)).toBeInstanceOf(APIClientError);
+
+        expect(writes).toEqual([200]);
+        expect(before).toBe(queryClient.getQueryData(['content', held.id, 'en']));
+      });
+    }
   });
 
   describe('useAddLocale', () => {

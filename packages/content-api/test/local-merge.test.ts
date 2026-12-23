@@ -6,7 +6,7 @@ import { basename, join, resolve } from 'node:path';
 import { getLocks } from 'proper-lockfile/lib/lockfile.js';
 import { FileSystemContentAPI, type FileSystemContentAPIOptions } from '../src/filesystem-content-api.js';
 import { VersionLog } from '../src/served-versions.js';
-import type { ContentData, JsonValue, LocalizedEntry, UpdateResult } from '../src/types.js';
+import type { ContentData, JsonValue, LocaleUpdateData, LocalizedEntry, UpdateResult } from '../src/types.js';
 import { ClobberStore } from '../src/utils/clobber-store.js';
 import { lockPathFor, withFileLock } from '../src/utils/file-lock.js';
 import { getCreatedId, must } from './test-helpers.js';
@@ -214,6 +214,20 @@ describe('a stale local write', () => {
       title: 'T-cli',
       description: 'D-editor',
     });
+  });
+
+  it('says when a write landed merged with a change its writer was never shown', async () => {
+    const read = must(await dev.getLocalized(id, 'en'));
+    const write = (etag: string, data: LocaleUpdateData) => dev.updateLocalized({ id, locale: 'en', etag, data });
+    const own = await write(read.localized.etag, { content: withProp(read, 'a', 'title', 'First') });
+    expect(own).toMatchObject({ success: true });
+    expect(own).not.toHaveProperty('merged');
+
+    const stale = read.localized.etag;
+    expect(await write(stale, { content: withProp(read, 'b', 'title', 'Merged') })).toMatchObject({ merged: true });
+    // Settings are checked against the page's settings alone, so this one is not refused or merged field by field.
+    expect(await write(stale, { meta: { title: 'New title' } })).toMatchObject({ success: true, merged: true });
+    expect(await write(stale, { meta: { title: 'New title' } })).toMatchObject({ success: true, merged: true });
   });
 
   it('answers 412 as today when the base is unknown', async () => {

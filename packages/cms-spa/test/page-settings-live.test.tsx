@@ -21,7 +21,7 @@ import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
 import { titleFields } from './fixtures/typia/host-schemas.js';
-import { setupTestAPI, testApi } from './test-utils.js';
+import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
 const PUCK_DATA = { content: [], root: { props: {} }, zones: {} };
@@ -489,6 +489,40 @@ it('live MDX Page settings says it could not load them when neither the page nor
 
   expect(await screen.findByText(/couldn't load this page's settings/i)).toBeTruthy();
   expect(screen.queryByRole('heading', { name: /page metadata/i })).toBeNull();
+});
+
+describe('Page settings the server took, when the read after the save fails', () => {
+  it.each([
+    ['live', true],
+    ['with the flag off', false],
+  ])('close as saved, %s', async (_, live) => {
+    const id = await openPage(live);
+    const dialog = await openSettings();
+    mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'Mine' } });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitForElementToBeRemoved(dialog);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toMatchObject({ title: 'Old', description: 'Mine' });
+  });
+
+  it('keep what was typed during the save, and the next save stores it', async () => {
+    const id = await openPage(false);
+    const dialog = await openSettings();
+    mockAPIError(API_ROUTES.LOCALIZED_CONTENT(id, 'en'), 503, 'INTERNAL_ERROR', 'Unavailable');
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'First' } });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Second' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^save$/i })).toBeDefined());
+    expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Second');
+
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitForElementToBeRemoved(dialog);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toMatchObject({
+      title: 'Second',
+      description: 'First',
+    });
+  });
 });
 
 describe('Page settings with the flag off', () => {

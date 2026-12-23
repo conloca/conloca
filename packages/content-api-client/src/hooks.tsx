@@ -20,6 +20,7 @@ import type {
   PageReference,
   SitesConfig,
   UpdateLocaleInput,
+  UpdateResult,
 } from '@conloca/content-api';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
@@ -163,6 +164,41 @@ function cacheSavedLocale(queryClient: QueryClient, id: string, locale: string, 
   });
 }
 
+/**
+ * The entry as an accepted write left it, for when the read after it fails: the version the write was based on, with
+ * what it sent. Undefined when only the server knows the result, as after a merge or a move.
+ */
+function writtenEntry(
+  held: LocalizedEntry | null | undefined,
+  { data, etag }: UpdateLocaleInput,
+  result: UpdateResult,
+): LocalizedEntry | undefined {
+  if (!result.etag || result.merged || held?.localized.etag !== etag) return undefined;
+  const { localized } = held;
+  // As they went over the wire: what is undefined was not sent.
+  const sent: UpdateLocaleInput['data'] = JSON.parse(JSON.stringify({ ...data, modified: result.modified }));
+  const saved = { ...localized, ...sent };
+  if (saved.pathname !== localized.pathname || saved.name !== localized.name) return undefined;
+  const { content, meta } = sent;
+  // The server takes front matter out of a body, and gives a file its CRLF line ends back.
+  if (content?.mdx && /^---|\r/.test(content.mdx + localized.content.mdx)) return undefined;
+  return {
+    ...held,
+    localized: {
+      ...saved,
+      etag: result.etag,
+      publishAt: saved.publishAt || undefined,
+      unpublishAt: saved.unpublishAt || undefined,
+      meta: {
+        title: localized.meta.title,
+        // null clears a field.
+        ...Object.fromEntries(Object.entries({ ...localized.meta, ...meta }).filter(([key]) => meta?.[key] !== null)),
+      },
+      content: { ...localized.content, ...content },
+    },
+  };
+}
+
 export function useUpdateLocalized() {
   const client = getContentAPIClient();
   const queryClient = useQueryClient();
@@ -172,7 +208,12 @@ export function useUpdateLocalized() {
       const result = await client.updateLocalized(input);
       if (result.success) {
         // Fetch the updated localized content to get server-processed data
-        const updatedContent = await client.getLocalized(input.id, input.locale);
+        const updatedContent = await client.getLocalized(input.id, input.locale).catch((error: Error) => {
+          const held = queryClient.getQueryData<LocalizedEntry | null>(queryKeys.localized(input.id, input.locale));
+          const written = writtenEntry(held, input, result);
+          if (!written) throw error;
+          return written;
+        });
         return { ...result, updatedContent };
       }
       return result;

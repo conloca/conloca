@@ -224,6 +224,8 @@ export interface ContentEntry extends ContentManifest {
 export interface UpdateResult {
   success: boolean;
   etag?: string;
+  /** The write landed merged with changes its writer was never shown, and `etag` names that result. */
+  merged?: true;
   modified?: Date;
   /**
    * The `invalid_pathname`, `pathname_taken` and `pathname_in_redirects`
