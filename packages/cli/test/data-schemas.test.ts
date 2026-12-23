@@ -117,7 +117,7 @@ describe('wireDataSchemas on a site connect set up', () => {
       ['@ttsc/unplugin', '0.35.0'],
       ['ttsc', '0.35.0'],
       ['typia', '^14.0.6'],
-      ['@typescript/native', 'npm:typescript@^7.0.2'],
+      ['@typescript/native', 'npm:typescript@~7.0.2'],
     ]);
     expect(result.state).toBe('changed');
   });
@@ -138,18 +138,64 @@ describe('wireDataSchemas on a site connect set up', () => {
   });
 });
 
-/** What the wiring asks for beyond the Typia packages, for a connected site declaring `dependencies`. */
-async function typescriptPackages(dependencies: Record<string, string>): Promise<[string, string][]> {
+/** The wiring of a connected site declaring `dependencies`, with the `installed` versions in its node_modules. */
+async function wiringWith(
+  dependencies: Record<string, string>,
+  installed: Record<string, string> = {},
+): Promise<DataSchemasWiring> {
   const manifest = { name: 'site', dependencies: { astro: '^7.3.1', ...dependencies } };
-  await makeSite({ ...CONNECTED, 'package.json': JSON.stringify(manifest) });
-  return (await wireDataSchemas(dir)).packages.filter(([name]) => !['@ttsc/unplugin', 'ttsc', 'typia'].includes(name));
+  await makeSite({
+    ...CONNECTED,
+    'package.json': JSON.stringify(manifest),
+    ...Object.fromEntries(
+      Object.entries(installed).map(([name, version]) => [
+        `node_modules/${name}/package.json`,
+        JSON.stringify({ name: 'typescript', version }),
+      ]),
+    ),
+  });
+  return wireDataSchemas(dir);
+}
+
+/** What the wiring asks for beyond the Typia packages. */
+async function typescriptPackages(
+  dependencies: Record<string, string>,
+  installed?: Record<string, string>,
+): Promise<[string, string][]> {
+  const { packages } = await wiringWith(dependencies, installed);
+  return packages.filter(([name]) => !['@ttsc/unplugin', 'ttsc', 'typia'].includes(name));
 }
 
 describe('wireDataSchemas and the TypeScript ttsc compiles with', () => {
-  const NATIVE: [string, string] = ['@typescript/native', 'npm:typescript@^7.0.2'];
+  const NATIVE: [string, string] = ['@typescript/native', 'npm:typescript@~7.0.2'];
 
-  test('asks for none when the site declares TypeScript 7', async () => {
-    expect(await typescriptPackages({ typescript: '^7.0.2' })).toEqual([]);
+  test('asks for none when the site declares TypeScript 7.0, or has it installed from a wider range', async () => {
+    expect(await typescriptPackages({ typescript: '~7.0.2' })).toEqual([]);
+    expect(await typescriptPackages({ typescript: '7.0.2' })).toEqual([]);
+    expect(await typescriptPackages({ typescript: '^7.0.2' }, { typescript: '7.0.2' })).toEqual([]);
+  });
+
+  test('adds TypeScript 7.0 beside a 7.1 of the site, which it leaves as declared', async () => {
+    expect(await typescriptPackages({ typescript: '^7.1.2' })).toEqual([NATIVE]);
+    expect(await typescriptPackages({ typescript: '^7.0.2' })).toEqual([NATIVE]);
+    expect(await typescriptPackages({ typescript: '^7.0.2' }, { typescript: '7.1.2' })).toEqual([NATIVE]);
+  });
+
+  test('leaves TypeScript 7.1 alone in a site on a typia that compiles with it', async () => {
+    expect(await typescriptPackages({ typescript: '^7.1.2', typia: '^15.7.0' })).toEqual([]);
+    expect(await typescriptPackages({ tsgo: 'npm:typescript@^7.1.2', typia: '^15.7.0' })).toEqual([]);
+  });
+
+  test('needs you when the site aliases TypeScript 7.1: ttsc refuses a second alias', async () => {
+    for (const result of [
+      await wiringWith({ typescript: '^6.0.3', tsgo: 'npm:typescript@^7.1.0' }),
+      await wiringWith({ tsgo: 'npm:typescript@latest' }),
+      await wiringWith({ tsgo: 'npm:typescript@^7.0.2' }, { tsgo: '7.1.2' }),
+    ]) {
+      expect(result).toMatchObject({ state: 'needs-you', edits: [], packages: [] });
+      expect(result.message).toContain('as tsgo, which typia 14 does not compile with');
+      expect(result.lines).toEqual(['"tsgo": "npm:typescript@~7.0.2"']);
+    }
   });
 
   test("adds native TypeScript when the site declares none: a TypeScript 6 already installed meets ttsc's peer", async () => {
@@ -170,10 +216,9 @@ describe('wireDataSchemas and the TypeScript ttsc compiles with', () => {
     expect(await typescriptPackages({ typescript: '~5.9.3' })).toEqual(both);
   });
 
-  test('keeps a native TypeScript alias the site already declares', async () => {
-    expect(await typescriptPackages({ typescript: '^6.0.3', tsgo: 'npm:typescript@^7.1.0' })).toEqual([]);
-    // A second alias would install a second TypeScript 7, which ttsc refuses as ambiguous.
-    expect(await typescriptPackages({ tsgo: 'npm:typescript@latest' })).toEqual([]);
+  test('keeps a TypeScript 7.0 alias the site already declares', async () => {
+    expect(await typescriptPackages({ typescript: '^6.0.3', tsgo: 'npm:typescript@~7.0.2' })).toEqual([]);
+    expect(await typescriptPackages({ tsgo: 'npm:typescript@^7.0.2' }, { tsgo: '7.0.2' })).toEqual([]);
   });
 
   test('adds native TypeScript beside an alias below 7, which ttsc skips', async () => {

@@ -22,6 +22,9 @@ export const THIRD_PARTY_VERSIONS = {
   ttsc: '0.35.0',
 } as const;
 
+/** The native TypeScript ttsc compiles with. A tilde: typia 14 does not compile against the 7.1 a caret also takes. */
+export const NATIVE_TYPESCRIPT_RANGE = '~7.0.2';
+
 /**
  * The adapter release `conloca connect` installs for draft previews on each host. Exact, so the astro floor in
  * ADAPTER_ASTRO_FLOORS is the floor of what gets installed (a caret would take a later release with a higher one).
@@ -132,7 +135,7 @@ export function renderPackageJson(input: { name: string; manifest: CliManifest }
     (DEV_ONLY.has(name) ? devDependencies : dependencies)[name] = range;
   }
   // Declared, not left to ttsc's peer: a TypeScript below 7 already installed (a workspace root's) would stand in for it.
-  devDependencies.typescript = '^7.0.2';
+  devDependencies.typescript = NATIVE_TYPESCRIPT_RANGE;
   const sorted = (record: Record<string, string>) =>
     Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)));
   return `${JSON.stringify(

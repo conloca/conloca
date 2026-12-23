@@ -10,7 +10,8 @@ import {
 } from '../../templates/project-files.js';
 import { containsOutsideStrings, stripComments } from '../config-text.js';
 import { isRecord } from '../is-record.js';
-import { THIRD_PARTY_VERSIONS } from '../project-template.js';
+import { NATIVE_TYPESCRIPT_RANGE, THIRD_PARTY_VERSIONS } from '../project-template.js';
+import { installedVersion } from '../versions.js';
 import {
   ASTRO_CONFIG_FILES,
   DEFAULT_SCHEMAS_PATH,
@@ -28,26 +29,61 @@ export interface DataSchemasWiring extends StepResult {
 /** What typia-vite.mjs compiles the default schemas with, sorted by name. */
 const TYPIA_PACKAGES = ['@ttsc/unplugin', 'ttsc', 'typia'] as const;
 
-/** ttsc compiles with native TypeScript (7+) only; a site not declaring 7 itself gets it aliased. */
-const NATIVE_TYPESCRIPT: [string, string] = ['@typescript/native', 'npm:typescript@^7.0.2'];
+/** ttsc compiles with native TypeScript (7+) only; a site not declaring one typia compiles with gets it aliased. */
+const NATIVE_TYPESCRIPT: [string, string] = ['@typescript/native', `npm:typescript@${NATIVE_TYPESCRIPT_RANGE}`];
 
 /** The lowest TypeScript both ttsc's peer range and @astrojs/check's accept. */
 const LEGACY_TYPESCRIPT: [string, string] = ['typescript', '^6.0.3'];
 
+/** A range or version of TypeScript that is 7.0 and nothing newer. */
+const ONLY_7_0 = /^[~=]?7\.0(\.[\dx*]+)?$/;
+
 /**
- * The TypeScript packages ttsc needs beside what the site declares: none when the site declares TypeScript 7 or
- * aliases it (ttsc skips an alias below 7); else the native alias, raising TypeScript 5 to 6 so ttsc's peer is met.
+ * The TypeScript 7 installed as `name`, else the declared `range`, when the site's typia does not compile with it;
+ * null when it does. Only typia 14 is held to 7.0: a site on a newer one chose its own TypeScript.
+ */
+async function unusableNative(
+  projectDir: string,
+  declared: Record<string, string>,
+  name: string,
+  range: string,
+): Promise<string | null> {
+  if (!/^[~^=]?14\b/.test(declared.typia ?? THIRD_PARTY_VERSIONS.typia)) return null;
+  const version = (await installedVersion(name, projectDir, resolve('/'))) ?? range;
+  return ONLY_7_0.test(version) ? null : version;
+}
+
+/**
+ * The TypeScript packages ttsc needs beside what the site declares: none when the site declares a TypeScript 7 typia
+ * compiles with, or aliases it (ttsc skips an alias below 7); else the native alias, which ttsc prefers to the site's
+ * own `typescript`, raising TypeScript 5 to 6 so ttsc's peer is met. `needs-you` when the site aliases a TypeScript 7
+ * typia does not compile with: that version is the site's to change.
  * Never ttsc's peer alone: a TypeScript below 7 already installed (a workspace root's, a dependency's) stands in for
  * it, so 7 never arrives.
  */
-function typescriptPackages(declared: Record<string, string>): [string, string][] {
+async function typescriptPackages(
+  projectDir: string,
+  declared: Record<string, string>,
+): Promise<[string, string][] | StepResult> {
   // An alias with no parseable major (`latest`) may well be 7, and a second one would make ttsc refuse both.
-  const aliases = Object.values(declared).filter((spec) => spec.startsWith('npm:typescript@'));
-  if (aliases.some((spec) => !(Number(spec.match(/^npm:typescript@\D*(\d+)/)?.[1]) < 7))) return [];
+  const alias = Object.entries(declared).find(
+    ([, spec]) => spec.startsWith('npm:typescript@') && !(Number(spec.match(/^npm:typescript@\D*(\d+)/)?.[1]) < 7),
+  );
+  if (alias !== undefined) {
+    const [name, spec] = alias;
+    const unusable = await unusableNative(projectDir, declared, name, spec.slice('npm:typescript@'.length));
+    if (unusable === null) return [];
+    return {
+      state: 'needs-you',
+      message: `package.json installs TypeScript ${unusable} as ${name}, which typia 14 does not compile with: change it to this, install, then run the command again`,
+      lines: [`"${name}": "npm:typescript@${NATIVE_TYPESCRIPT_RANGE}"`],
+      edits: [],
+    };
+  }
   const spec = declared.typescript;
   // Undeclared beside @astrojs/check, npm installs the TypeScript 6 that check's peer allows.
   const major = spec !== undefined ? Number(spec.match(/\d+/)?.[0]) : '@astrojs/check' in declared ? 0 : Number.NaN;
-  if (major >= 7) return [];
+  if (major >= 7 && (await unusableNative(projectDir, declared, 'typescript', spec)) === null) return [];
   return major < 6 ? [LEGACY_TYPESCRIPT, NATIVE_TYPESCRIPT] : [NATIVE_TYPESCRIPT];
 }
 
@@ -148,12 +184,14 @@ export async function wireDataSchemas(projectDir: string): Promise<DataSchemasWi
     for (const [name, range] of lists.flatMap((list) => Object.entries(list))) {
       if (typeof range === 'string') declared[name] = range;
     }
+    const typescript = await typescriptPackages(projectDir, declared);
+    if (!Array.isArray(typescript)) return { ...typescript, packages: [] };
     packages = [
       ...TYPIA_PACKAGES.filter((name) => !(name in declared)).map((name): [string, string] => [
         name,
         THIRD_PARTY_VERSIONS[name],
       ]),
-      ...typescriptPackages(declared),
+      ...typescript,
     ];
   }
   const files: FileEdit[] = scaffold
