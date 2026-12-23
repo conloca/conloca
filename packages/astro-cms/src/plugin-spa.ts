@@ -271,6 +271,13 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
    * benefit most; for hosts whose body bg matches the editor chrome,
    * the value barely matters. Defaults to `/` (site root).
    *
+   * Pick a page that shows a fragment: its column also sets the width of
+   * the editor's text. The first fragment or marked element
+   * (`[data-conloca-content-root]`) on the page counts. Columns of 1080px
+   * and wider keep the editor's own width, as does leaving this unset.
+   * The column is used only when `routing` is enabled; without it, the
+   * editor keeps its own width.
+   *
    * Per-fragment overrides via fragment frontmatter remain on the roadmap
    * for cases where one fragment ships only inside a specific layout.
    *

@@ -68,8 +68,9 @@ const HostWrapperRenderer: ComponentType<{ children: ReactNode }> = ({ children 
   // when the tag is known at compile time.
   // shortcut: the wrapper's direct child is now the kept box (`display: contents`), so site rules that size or place
   // the wrapper's children (`.wrapper > * { grid-column; max-width; margin-inline }`, full-bleed grids) no longer
-  // reach the editing area; upgrade when a site needs them, eg move with `Element.prototype.moveBefore` and drop the
-  // box, or copy those rules onto `.mdxeditor-root-contenteditable`.
+  // reach the editing area. The fragment editor takes the width they give from the preview page (`columnStyles` in
+  // CMSMDXEditor); for the rest, upgrade when a site needs them, eg move with `Element.prototype.moveBefore` and drop
+  // the box, or copy those rules onto `.mdxeditor-root-contenteditable`.
   const wrapper = info
     ? createElement(info.tagName, { className: info.className, ref: holder })
     : createElement('div', { ref: holder, style: { display: 'contents' } });

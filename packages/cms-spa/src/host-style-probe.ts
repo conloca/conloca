@@ -164,6 +164,16 @@ export function findWrapperByClass(doc: Document, className: string | null): HTM
   return (found as HTMLElement) ?? fallback();
 }
 
+/** The text column of the page's first fragment or marked element, as `readColumn` measures it. */
+export interface HostColumn {
+  /** How wide the page lays out a block, in px. */
+  width: number;
+  /** The side margins a block keeps where nothing but the column is there, in px: the site's fixed ones. */
+  margins: { start: number; end: number };
+  /** Rules that give the editor's blocks only the side margins they have beyond those. */
+  css: string;
+}
+
 /** What one load of the real page yields. */
 export interface HostProbe {
   /** The measured prose rules, unlayered; empty when nothing was probable. */
@@ -172,9 +182,11 @@ export interface HostProbe {
   styles: SiteStyles;
   /** The page's content and code-block wrappers, by the dev wrapper endpoint's rule. */
   wrappers: DiscoveredWrappers;
+  /** Null when the page shows no fragment or marked element. */
+  column: HostColumn | null;
 }
 
-const EMPTY_PROBE: HostProbe = { css: '', styles: [], wrappers: { content: null, codeBlock: null } };
+const EMPTY_PROBE: HostProbe = { css: '', styles: [], wrappers: { content: null, codeBlock: null }, column: null };
 
 interface ProbeResult {
   probe: HostProbe;
@@ -189,18 +201,68 @@ interface ProbeResult {
  * measured rules are read. Exported for tests.
  */
 export function readProbedPage(doc: Document, wrapperClass: string | null, discover: boolean): HostProbe {
-  if (!discover) return { ...EMPTY_PROBE, css: buildProbeStylesheet(doc, wrapperClass) };
+  const column = readColumn(doc);
+  if (!discover) return { ...EMPTY_PROBE, css: buildProbeStylesheet(doc, wrapperClass), column };
   // Read before measuring: the samples are added under the wrapper.
   const wrappers = findContentWrapper(doc.documentElement.outerHTML);
   return {
     css: buildProbeStylesheet(doc, wrapperClass ?? wrappers.content?.className ?? null),
     styles: pageStyles(doc),
     wrappers,
+    column,
   };
 }
 
 /**
- * `next`, with `prev`'s styles and wrappers wherever their content is the same,
+ * Measured on a block added to the marked element, so the site's rules for its direct children (a grid track, `> *`)
+ * count. No fallback to `main` or `body`: a 404 or login page says nothing about the column.
+ */
+function readColumn(doc: Document): HostColumn | null {
+  const root = doc.querySelector<HTMLElement>('[data-conloca-content-root]');
+  if (!root) return null;
+  const block = doc.createElement('div');
+  root.append(block);
+  const { width } = block.getBoundingClientRect();
+  block.remove();
+  if (!width) return null;
+
+  // The probed rules carry the side margins the blocks have on the page, which the column already leaves out. In a copy
+  // of the element just as wide as the column, a margin that only centres a block is gone and a fixed one is left.
+  const narrow = doc.importNode(root, false);
+  narrow.style.boxSizing = 'content-box';
+  narrow.style.width = narrow.style.minWidth = `${width}px`;
+  const nested = doc.createElement('div');
+  narrow.append(block, nested);
+  const samples = BLOCK_PROBE_TAGS.filter((tag) => tag !== 'li' && tag !== 'th' && tag !== 'td').map((tag) => {
+    const own = doc.createElement(tag);
+    const inner = doc.createElement(tag);
+    // A table too: shrunk to its text, the space that centres it would read as a margin.
+    own.style.display = inner.style.display = 'block';
+    narrow.append(own);
+    nested.append(inner);
+    return { tag, own, inner };
+  });
+  root.after(narrow);
+  const margins = sideMargins(block);
+  const rules = samples.map(({ tag, own, inner }) => {
+    const beyond = sideMargins(own);
+    const within = sideMargins(inner);
+    // (0,0,2) beats the probed rule's (0,0,1) whichever comes last.
+    return `:where(.conloca-prose--editor) ${tag}:is(${tag}) { margin-inline: ${within.start}px ${within.end}px; }
+:where(.conloca-prose--editor) > ${tag}:is(${tag}) { margin-inline: ${beyond.start - margins.start}px ${beyond.end - margins.end}px; }`;
+  });
+  narrow.remove();
+  // Tables, code and components sit in boxes of the editor's own, which the site's `> *` rules reach.
+  return { width, margins, css: [':where(.conloca-prose--editor) > * { margin-inline: 0; }', ...rules].join('\n') };
+}
+
+function sideMargins(el: HTMLElement) {
+  const { marginInlineStart, marginInlineEnd } = getComputedStyle(el);
+  return { start: Number.parseFloat(marginInlineStart) || 0, end: Number.parseFloat(marginInlineEnd) || 0 };
+}
+
+/**
+ * `next`, with `prev`'s styles, wrappers and column wherever their content is the same,
  * so a re-probe of an unchanged page (a theme toggle) changes no identity the
  * editor's injected sheet and plugins depend on. Exported for tests.
  */
@@ -211,6 +273,7 @@ export function keepUnchanged(prev: HostProbe, next: HostProbe): HostProbe {
     css: next.css,
     styles: sameStyles ? prev.styles : next.styles,
     wrappers: JSON.stringify(prev.wrappers) === JSON.stringify(next.wrappers) ? prev.wrappers : next.wrappers,
+    column: JSON.stringify(prev.column) === JSON.stringify(next.column) ? prev.column : next.column,
   };
 }
 

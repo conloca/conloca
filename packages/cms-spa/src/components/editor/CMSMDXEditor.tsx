@@ -10,7 +10,7 @@ import type { JsxComponentDescriptor, MDXEditorMethods, RealmPlugin } from '@mdx
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
-import { useProbedHostStyles } from '../../host-style-probe.js';
+import { type HostColumn, useProbedHostStyles } from '../../host-style-probe.js';
 import { isJsxDescriptor, toJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
 import { prepareImageUpload } from '../../media/prepare-image-upload.js';
 import { deriveProseSurfaceStyles } from '../../prose-surface-css.js';
@@ -42,6 +42,29 @@ import { softBreakPlugin } from './soft-break-plugin.js';
 import { wordPastePlugin } from './word-paste-plugin.js';
 
 const EDITOR_CSS: string = import.meta.env.CONLOCA_EDITOR_CSS || '';
+
+/** The widest text the editor shows on its own: main.css's 72rem column less the padding in it. */
+const EDITOR_COLUMN = 1080;
+
+/**
+ * Gives the text the page's column. The editor's side space (4.5rem in all) moves outside the copy of the site's
+ * wrapper, which is then as wide as the column and its own padding: the site's max-width on it may or may not count
+ * that padding, and the editor's reset hides which. The fixed side margins of the site's blocks become side space of
+ * the column, so they are not taken off it again. Focus mode keeps its 43.5rem where the column is wider.
+ */
+function columnStyles({ width, margins, css }: HostColumn): string {
+  const start = Math.max(0, margins.start);
+  const end = Math.max(0, margins.end);
+  const box = `${width + start + end}px`;
+  const area = '.conloca-mdx-editor-surround .mdxeditor-rich-text-editor';
+  const root = `${area} .mdxeditor-root-contenteditable`;
+  return `${area} { padding-inline: 2.25rem; }
+${area} > * { display: block; width: fit-content; max-width: 100%; margin-inline: auto; }
+body ${root} { width: ${box}; max-width: 100%; padding-inline: ${start}px ${end}px; }
+body.mdxeditor-focus-mode ${root} { width: min(${box}, 43.5rem); }
+${root} [class*="_contentEditable_"].conloca-prose--editor { padding-inline: 0; }
+${css}`;
+}
 
 export interface CMSMDXEditorProps
   extends Omit<
@@ -163,7 +186,12 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       () => (editorCss ? [...activeStyles, editorCss] : activeStyles),
       [activeStyles, editorCss],
     );
-    const probedStack = useMemo<SiteStyles>(() => (probedStyles ? [probedStyles] : []), [probedStyles]);
+    // Only a preview page the site chose has a say in the column; the build's `/` default does not.
+    const column = fragment && getUIConfig().dataBindings?.fragmentPreviewRoute ? probe.column : null;
+    const probedStack = useMemo<SiteStyles>(() => {
+      const stack = probedStyles ? [probedStyles] : [];
+      return column && column.width < EDITOR_COLUMN ? [...stack, columnStyles(column)] : stack;
+    }, [probedStyles, column]);
     // Injected here, AFTER the probe has been read, so the bridge inside this
     // hook can be gated on it. Head order is unchanged: this tier still lands
     // before `conloca-host-defaults` below, and the two never compete anyway —

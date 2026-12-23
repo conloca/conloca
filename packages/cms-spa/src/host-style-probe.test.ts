@@ -87,25 +87,56 @@ describe('readProbedPage', () => {
   });
 });
 
+const marked = (width: number) => `<div data-conloca-content-root data-width="${width}"><p>a</p></div>`;
+
+// Happy DOM lays nothing out: here an element is as wide as the element holding it says in `data-width`. Real widths
+// are checked in the browser (MdxEditorHostParity stories).
+describe('the text column of the page', () => {
+  afterEach(() => {
+    mock.restore();
+  });
+
+  test.each([
+    ['a marked element', `<main data-width="1200">${marked(832)}</main>`, 832],
+    ['the first of two', `<main>${marked(640)}${marked(900)}</main>`, 640],
+    ['one that is not laid out', `<main data-width="1200">${marked(0)}</main>`, null],
+    ['a page without one (404, login)', '<main data-width="1200"><p>Not found</p></main>', null],
+  ])('%s', (_, html, column) => {
+    spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, Number(this.parentElement?.dataset.width ?? 0), 0);
+    });
+    const d = doc(html);
+    const before = d.body.innerHTML;
+    expect(readProbedPage(d, null, false).column?.width ?? null).toBe(column);
+    expect(d.body.innerHTML).toBe(before);
+  });
+});
+
 // A theme toggle re-probes the same page: unchanged styles and wrappers must
 // keep their identity, or the editor reinjects the route sheet and rebuilds
 // its plugins for nothing.
 describe('keepUnchanged', () => {
   const wrappers = { content: { tagName: 'div', className: 'w' }, codeBlock: null };
-  const prev = { css: 'a', styles: ['S'], wrappers };
+  const column = { width: 640, margins: { start: 24, end: 24 }, css: 'c' };
+  const prev = { css: 'a', styles: ['S'], wrappers, column };
 
-  test('keeps the previous styles and wrappers when their content is the same', () => {
-    const next = keepUnchanged(prev, { css: 'b', styles: ['S'], wrappers: structuredClone(wrappers) });
+  test('keeps the previous styles, wrappers and column when their content is the same', () => {
+    const probed = { css: 'b', styles: ['S'], wrappers: structuredClone(wrappers), column: structuredClone(column) };
+    const next = keepUnchanged(prev, probed);
     expect(next.css).toBe('b');
     expect(next.styles).toBe(prev.styles);
     expect(next.wrappers).toBe(prev.wrappers);
+    expect(next.column).toBe(prev.column);
   });
 
   test('takes the new ones when their content differs', () => {
     const nextWrappers = { content: { tagName: 'div', className: 'v' }, codeBlock: null };
-    const next = keepUnchanged(prev, { css: 'a', styles: ['T'], wrappers: nextWrappers });
+    const nextColumn = { ...column, width: 832 };
+    const probed = { css: 'a', styles: ['T'], wrappers: nextWrappers, column: nextColumn };
+    const next = keepUnchanged(prev, probed);
     expect(next.styles).toEqual(['T']);
     expect(next.wrappers).toBe(nextWrappers);
+    expect(next.column).toBe(nextColumn);
   });
 });
 

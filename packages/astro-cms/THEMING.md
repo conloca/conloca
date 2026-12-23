@@ -152,6 +152,11 @@ representative content page on your site — typically one that uses the same la
 It is also the `pathname` the live preview hands to the editor frame, so a frame that varies by path (for example one
 that adds an article wrapper under `/blog/`) shows the wrappers of that page.
 
+Pick a page that shows a fragment: its column also sets the width of the text in the fragment editor, so lines wrap
+where they wrap on the page. The first fragment or `[data-conloca-content-root]` element on the page counts. A column of
+1080px or wider keeps the editor's own width, and so does a site that leaves this option unset. The column is used only
+when `routing` is enabled; without it, the editor keeps its own width.
+
 Hosts that ship rich typography (custom prose styles, code blocks, custom list markers) see the biggest benefit. Hosts
 whose body bg matches the editor chrome can leave this on the default.
 

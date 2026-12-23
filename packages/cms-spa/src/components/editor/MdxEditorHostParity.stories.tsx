@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
+import { holdHostWrappers } from '../../../.storybook/held-wrappers.js';
 import { ThemeProvider, useTheme } from '../../hooks/useTheme.js';
 import { filterProseSurfaceCss } from '../../prose-surface-css.js';
 import { setEditorStyles, setSiteStyles, useInjectHostStyles } from '../../site-styles.js';
@@ -1056,3 +1057,310 @@ export const EditingSurvivesRemountAndThemeChanges: Story = {
     }
   },
 };
+
+interface ColumnPage {
+  css: string;
+  body: string;
+}
+
+const COLUMN_TEXT =
+  '<p>First paragraph.</p><h2>Heading</h2><ul><li>Item<ul><li>Nested item</li></ul></li></ul><blockquote><p>Quote</p></blockquote>';
+const COLUMN_MARKDOWN = 'First paragraph.\n\n## Heading\n\n- Item\n  - Nested item\n\n> Quote\n';
+/** The blocks of that text, the wrapper's own children and those inside another block. */
+const COLUMN_BLOCKS = ['p', 'h2', 'ul', 'ul ul', 'blockquote', 'blockquote p'];
+/** The editor draws every quote with this bar, whatever the site does: the page has the same one. */
+const QUOTE_CSS = 'blockquote { margin: 0; padding-left: 16px; border-left: 3px solid; }';
+
+/** Pages whose fragment, the marked element, takes its column from different places, and one that has none. */
+const COLUMN_PAGES = {
+  wrapperClass: {
+    css: '.post { max-width: 832px; margin: 0 auto; }',
+    body: `<main><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  parent: {
+    css: '.shell { max-width: 640px; margin: 0 auto; }',
+    body: `<main class="shell"><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  card: {
+    css: '.post { max-width: 640px; margin: 0 auto; padding: 32px; border: 1px solid; }',
+    body: `<main><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  grid: {
+    css: '.post { display: grid; grid-template-columns: 1fr min(640px, 100%) 1fr; } .post > * { grid-column: 2; }',
+    body: `<main><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  centredChildren: {
+    css: '* { box-sizing: border-box; } .shell { max-width: 1000px; margin: 0 auto; } .post > * { max-width: 640px; margin-inline: auto; }',
+    body: `<main class="shell"><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  centredChildrenOfTheWholePage: {
+    css: '* { box-sizing: border-box; } .post > * { max-width: 640px; margin-inline: auto; }',
+    body: `<main><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  childrenWithMargins: {
+    css: '.shell { max-width: 688px; margin: 0 auto; } .post > * { margin-inline: 24px; } .post > h2 { margin-inline: 8px; } .post > ul { margin-inline: 40px; }',
+    body: `<main class="shell"><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+  fullWidth: {
+    css: '.post { padding: 0 40px; }',
+    body: `<main><div class="post" data-conloca-content-root>${COLUMN_TEXT}</div></main>`,
+  },
+} satisfies Record<string, ColumnPage>;
+
+const COLUMN_SURFACES = ['framed fragment', 'local fragment', 'fragment without a preview page', 'MDX page'] as const;
+type ColumnSurface = (typeof COLUMN_SURFACES)[number];
+
+function columnPageHtml({ css, body }: ColumnPage): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; } ${QUOTE_CSS} ${css}</style></head><body>${body}</body></html>`;
+}
+
+/** One editor on `page`: in a parent frame the probe finds the wrapper and CSS, locally the dev server answers them. */
+function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurface }) {
+  const { resolvedTheme } = useTheme();
+  const [pageUrl, setPageUrl] = useState<string>();
+  useEffect(() => {
+    const previous = getUIConfig();
+    const bindings = { siteName: 'default', locale: 'en', routes: {} };
+    configureUI({
+      ...previous,
+      memoryRouter:
+        surface === 'local fragment' ? undefined : { initialPath: '/', onNavigate() {}, subscribe: () => () => {} },
+      dataBindings:
+        surface === 'fragment without a preview page' ? bindings : { ...bindings, fragmentPreviewRoute: '/blog/x' },
+    });
+    setEditorStyles([page.css]);
+    const html = columnPageHtml(page);
+    const held = holdHostWrappers({ content: { tagName: 'div', className: 'post' }, codeBlock: null });
+    held.release();
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    setPageUrl(url);
+    return () => {
+      held.restore();
+      configureUI(previous);
+      setEditorStyles([]);
+      URL.revokeObjectURL(url);
+    };
+  }, [page, surface]);
+  return (
+    <div className={`conloca-mdx-editor-surround ${resolvedTheme}`} data-theme={resolvedTheme} data-surface={surface}>
+      {pageUrl && (
+        <CMSMDXEditor
+          value={COLUMN_MARKDOWN}
+          onChange={() => {}}
+          previewRouteUrl={pageUrl}
+          fragment={surface !== 'MDX page'}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The published page in a desktop window, above an editor whose room the stories set. */
+function ColumnHarness({ page }: { page: ColumnPage }) {
+  const [surface, setSurface] = useState<ColumnSurface>('framed fragment');
+  const { setTheme } = useTheme();
+  return (
+    <QueryClientProvider client={queryClient}>
+      <div style={{ overflow: 'hidden', width: '100%' }}>
+        <iframe title="published" srcDoc={columnPageHtml(page)} style={{ width: 1440, height: 160, border: 0 }} />
+      </div>
+      {COLUMN_SURFACES.map((name) => (
+        <button key={name} type="button" onClick={() => setSurface(name)}>
+          Open {name}
+        </button>
+      ))}
+      {(['light', 'dark'] as const).map((theme) => (
+        <button key={theme} type="button" onClick={() => setTheme(theme)}>
+          Use {theme} theme
+        </button>
+      ))}
+      <div data-testid="room" style={{ width: 1200 }}>
+        <ColumnEditor key={surface} page={page} surface={surface} />
+      </div>
+    </QueryClientProvider>
+  );
+}
+
+function columnStory(page: ColumnPage, play: (canvasElement: HTMLElement) => Promise<void>): Story {
+  return {
+    render: () => (
+      <ThemeProvider>
+        <ColumnHarness page={page} />
+      </ThemeProvider>
+    ),
+    play: ({ canvasElement }) => play(canvasElement),
+  };
+}
+
+const widthOf = (el: Element) => el.getBoundingClientRect().width;
+
+/** The width of each of `COLUMN_BLOCKS` in `text`. */
+function blockWidths(text: ParentNode): number[] {
+  return COLUMN_BLOCKS.map((selector) => {
+    const block = text.querySelector(selector);
+    if (!block) throw new Error(`no ${selector} in the text`);
+    return widthOf(block);
+  });
+}
+
+/** Open `surface` and wait until the preview page has styled it; answers its first paragraph. */
+async function openColumnSurface(canvasElement: HTMLElement, surface: ColumnSurface): Promise<HTMLElement> {
+  await userEvent.click(within(canvasElement).getByRole('button', { name: `Open ${surface}` }));
+  const paragraph = await waitForElement<HTMLElement>(
+    canvasElement,
+    `[data-surface="${surface}"] .post .conloca-prose--editor p`,
+    `${surface} inside the page's wrapper`,
+  );
+  await probedHeadingTag();
+  return paragraph;
+}
+
+/** The unlayered texts the probe injects: a column adds one. */
+const probeTexts = () => document.querySelectorAll('[data-conloca-host-styles-conloca-host-defaults]').length;
+
+/** Whether something between `from` and `room` would scroll sideways. */
+function scrollsSideways(from: Element, room: Element): boolean {
+  for (let el: Element | null = from; el && el !== room; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth) return true;
+  }
+  return false;
+}
+
+/**
+ * In a wide room every block is as wide as `onPage`, the first paragraph first, and focus mode never widens it. In a
+ * narrow one the text keeps the editor's side space with the site's own, and nothing scrolls sideways.
+ */
+async function expectColumn(canvasElement: HTMLElement, surface: ColumnSurface, onPage: number[], siteSpace: number) {
+  const room = within(canvasElement).getByTestId('room');
+  room.style.width = '1200px';
+  const paragraph = await openColumnSurface(canvasElement, surface);
+  const column = paragraph.closest('.mdxeditor-root-contenteditable') ?? canvasElement;
+  await waitFor(
+    () => {
+      const inEditor = blockWidths(column);
+      const off = COLUMN_BLOCKS.flatMap((block, index) =>
+        Math.abs(inEditor[index] - onPage[index]) > 0.5
+          ? [`${block}: ${inEditor[index]} in the editor, ${onPage[index]} on the page`]
+          : [],
+      );
+      return expect(off).toEqual([]);
+    },
+    { timeout: 5000 },
+  );
+  document.body.classList.add('mdxeditor-focus-mode');
+  const focused = widthOf(paragraph);
+  document.body.classList.remove('mdxeditor-focus-mode');
+  await expect(focused).toBeCloseTo(Math.min(onPage[0], 696), 0);
+  const sideSpace = 72 + siteSpace;
+  const narrow = [500, 390].map((width) => {
+    room.style.width = `${width}px`;
+    const left = paragraph.getBoundingClientRect().left - room.getBoundingClientRect().left;
+    return { width: widthOf(paragraph), left, scrolls: scrollsSideways(column, room) };
+  });
+  await expect(narrow).toEqual([
+    { width: 500 - sideSpace, left: sideSpace / 2, scrolls: false },
+    { width: 390 - sideSpace, left: sideSpace / 2, scrolls: false },
+  ]);
+}
+
+async function expectThePagesColumn(canvasElement: HTMLElement, siteSpace = 0): Promise<void> {
+  const frame = await waitForElement<HTMLIFrameElement>(canvasElement, 'iframe[title="published"]', 'published page');
+  const onPage = await waitFor(() => {
+    const text = frame.contentDocument?.querySelector('.post');
+    if (!text) throw new Error('published page not loaded');
+    return blockWidths(text);
+  });
+  await expectColumn(canvasElement, 'framed fragment', onPage, siteSpace);
+  await expectColumn(canvasElement, 'local fragment', onPage, siteSpace);
+}
+
+/** The page's column comes from the wrapper's own class: its max-width and the editor's side space do not add up. */
+export const FragmentColumnFromTheWrapperClass: Story = columnStory(COLUMN_PAGES.wrapperClass, (canvas) =>
+  expectThePagesColumn(canvas),
+);
+
+/** The page's column comes from an element around the fragment, which the editor has no copy of. */
+export const FragmentColumnFromAParent: Story = columnStory(COLUMN_PAGES.parent, (canvas) =>
+  expectThePagesColumn(canvas),
+);
+
+/** The page's column is what a padded card leaves, on a site whose boxes do not count their padding in. */
+export const FragmentColumnFromAPaddedCard: Story = columnStory(COLUMN_PAGES.card, (canvas) =>
+  expectThePagesColumn(canvas, 66),
+);
+
+/** The page's column is a grid track, which only the wrapper's direct children take. */
+export const FragmentColumnFromAGrid: Story = columnStory(COLUMN_PAGES.grid, (canvas) => expectThePagesColumn(canvas));
+
+/** Each block centres itself: the space beside it is outside the column, not a margin of the editor's blocks. */
+export const FragmentColumnFromCentredChildren: Story = columnStory(COLUMN_PAGES.centredChildren, (canvas) =>
+  expectThePagesColumn(canvas),
+);
+
+/** The same on a wrapper as wide as the window, where that space is wider than the column. */
+export const FragmentColumnFromCentredChildrenOfTheWholePage: Story = columnStory(
+  COLUMN_PAGES.centredChildrenOfTheWholePage,
+  (canvas) => expectThePagesColumn(canvas),
+);
+
+/** The blocks' own side margins are not taken off the column again; a narrow window keeps them as side space. */
+export const FragmentColumnBesideTheChildrensMargins: Story = columnStory(COLUMN_PAGES.childrenWithMargins, (canvas) =>
+  expectThePagesColumn(canvas, 48),
+);
+
+/** Leaves a fragment in the page's column for `surface`, which has the editor's own. */
+async function expectOwnColumnAfterAFragment(canvasElement: HTMLElement, surface: ColumnSurface): Promise<void> {
+  const fragment = await openColumnSurface(canvasElement, 'framed fragment');
+  await waitFor(() => expect(widthOf(fragment)).toBe(640), { timeout: 5000 });
+  await expect(probeTexts()).toBe(2);
+  const paragraph = await openColumnSurface(canvasElement, surface);
+  await expect(probeTexts()).toBe(1);
+  await expect(widthOf(paragraph)).toBe(1080);
+}
+
+/** Without a preview page, on an MDX page and after leaving a fragment, the editor keeps its own 1080px of text. */
+export const OnlyAFragmentWithAPreviewPageTakesTheColumn: Story = columnStory(COLUMN_PAGES.parent, async (canvas) => {
+  await expectOwnColumnAfterAFragment(canvas, 'fragment without a preview page');
+  await expectOwnColumnAfterAFragment(canvas, 'MDX page');
+});
+
+/** A page as wide as the editor or wider changes nothing. */
+export const AFullWidthPageKeepsTheEditorsOwnWidth: Story = columnStory(COLUMN_PAGES.fullWidth, async (canvas) => {
+  await openColumnSurface(canvas, 'framed fragment');
+  await expect(probeTexts()).toBe(1);
+});
+
+/** Its paragraphs change colour with the theme, so a switch replaces the injected styles. */
+const THEMED_COLUMN_PAGE = { ...COLUMN_PAGES.parent, css: `${COLUMN_PAGES.parent.css} .dark p { color: silver; }` };
+
+/** Switches the theme and waits for the styles read in it, without the click that would take focus from the text. */
+async function switchTheme(canvasElement: HTMLElement, theme: 'light' | 'dark'): Promise<void> {
+  const before = document.querySelector('[data-conloca-host-styles-conloca-host-defaults]');
+  within(canvasElement)
+    .getByRole<HTMLButtonElement>('button', { name: `Use ${theme} theme` })
+    .click();
+  await waitFor(() => expect(before?.isConnected).toBe(false), { timeout: 5000 });
+}
+
+/** The page is read again in the new theme; meanwhile the text keeps its column, the caret and what was typed. */
+export const AThemeSwitchKeepsTheFragmentColumn: Story = columnStory(THEMED_COLUMN_PAGE, async (canvas) => {
+  const paragraph = await openColumnSurface(canvas, 'framed fragment');
+  await waitFor(() => expect(widthOf(paragraph)).toBe(640), { timeout: 5000 });
+  await userEvent.click(paragraph);
+  await userEvent.keyboard('Typed. ');
+  const focused = document.activeElement;
+  const widths = new Set<number>();
+  let sampling = true;
+  const sample = () => {
+    widths.add(widthOf(paragraph));
+    if (sampling) requestAnimationFrame(sample);
+  };
+  sample();
+  await switchTheme(canvas, 'light');
+  await switchTheme(canvas, 'dark');
+  await delay(100);
+  sampling = false;
+  await expect([...widths]).toEqual([640]);
+  await expect(document.activeElement).toBe(focused);
+  await expect(paragraph.textContent).toContain('Typed. ');
+});

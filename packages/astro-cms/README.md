@@ -435,6 +435,10 @@ In the fragment editor:
 - **The live preview** renders the fragment in the editor frame of the first routing entry, in declaration order, that
   declares an `editorFrame`, with `fragmentPreviewRoute` as its `pathname`. With no framed route there is no frame. To
   use another frame, reorder the routes or point `fragmentPreviewRoute` at a path the frame recognizes.
+- **The text column** in the fragment editor is as wide as a fragment is on the `fragmentPreviewRoute` page, so pick a
+  page that shows one. The first fragment or `[data-conloca-content-root]` element on it counts. A column of 1080px or
+  wider, or no `fragmentPreviewRoute`, keeps the editor's own width. The column is used only when `routing` is enabled;
+  without it, the editor keeps its own width.
 - **Outline.** The page outline comes from the fragment's Markdown headings, including those written between a
   component's tags; a heading the component itself renders is not in the outline.
 - **Component outline.** Components the render module declares as contents entries, with
