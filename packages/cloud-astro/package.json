@@ -319,7 +319,7 @@
         }
       },
       "test-preview-timing": {
-        "//": "The d8 build-time guard (under 3x the no-preview build, every adapter). A wall-clock ratio needs a quiet machine, so it runs with no other task beside it and is not a dependency of `test`: the release lane runs `test` on a shared runner. tooling:test depends on it, so CI runs it whenever this package changes.",
+        "//": "The d8 build-time guard (under 3x the no-preview build, every adapter). A wall-clock ratio needs a quiet machine, so it runs with no other task beside it and is not a dependency of `test`: the release lane runs `test` on a shared runner. CI runs it every night, and on pull requests that change this package.",
         "executor": "@smoothbricks/nx-plugin:bounded-exec",
         "cache": true,
         "parallelism": false,
