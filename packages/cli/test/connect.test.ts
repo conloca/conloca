@@ -243,6 +243,14 @@ interface LaterQuestion {
   declined: string;
 }
 
+function isAlive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
 const withComment = (text: string) => `// saved meanwhile\n${text}`;
 
 const { importFromProject } = projectModule;
@@ -640,36 +648,110 @@ describe('runConnect', () => {
     expect(output).toContain('pages: conlocaPages(),');
   });
 
-  test.each(['SIGINT', 'SIGTERM'] as const)('leaves every file as it was when %s stops the install', async (signal) => {
-    const dir = await makeRepo(FRESH_NPM);
-    const before = await treeHashes(dir);
-    const bin = await mkdtemp(join(tmpdir(), 'conloca-fake-npm-'));
-    try {
-      const started = join(bin, 'started');
+  describe('with a shell that stays alive beside the package manager, as on Ubuntu', () => {
+    let bin: string;
+    beforeEach(async () => {
+      bin = await mkdtemp(join(tmpdir(), 'conloca-fake-npm-'));
+    });
+    afterEach(async () => {
+      await rm(bin, { recursive: true, force: true });
+    });
+
+    /** The built CLI connecting `dir`, with the script `npm` as npm. Killed after a minute, so no test waits for ever. */
+    async function connectWith(npm: string, dir: string) {
+      const shell = join(bin, 'shell');
+      const preload = join(bin, 'preload.cjs');
+      // The exit after the eval keeps a shell that would replace itself with its last command, as bash does.
+      await writeFile(shell, '#!/bin/sh\neval "$2"\nexit $?\n');
+      await writeFile(join(bin, 'npm'), `#!/usr/bin/env node\nconst { writeFileSync } = require('node:fs');\n${npm}`);
+      await Promise.all([shell, join(bin, 'npm')].map((file) => chmod(file, 0o755)));
+      // Node always takes /bin/sh for `shell: true`, whichever shell that is on this machine.
       await writeFile(
-        join(bin, 'npm'),
-        `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
-writeFileSync('package.json', '{}');
-writeFileSync('package-lock.json', '');
-writeFileSync(${JSON.stringify(started)}, '');
-setInterval(() => {}, 1000);
+        preload,
+        `const childProcess = require('node:child_process');
+const { spawn } = childProcess;
+childProcess.spawn = (...args) =>
+  spawn(...args.map((arg) => (arg?.shell === true ? { ...arg, shell: ${JSON.stringify(shell)} } : arg)));
+require('node:module').syncBuiltinESMExports();
 `,
       );
-      await chmod(join(bin, 'npm'), 0o755);
-      const child = Bun.spawn([join(import.meta.dir, '..', 'dist', 'conloca.js'), 'connect', dir, '--yes'], {
+      const cli = join(import.meta.dir, '..', 'dist', 'conloca.js');
+      return Bun.spawn(['node', '--require', preload, cli, 'connect', dir, '--yes', '--no-build'], {
         env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
-        stdout: 'ignore',
+        stdout: 'pipe',
         stderr: 'ignore',
+        timeout: 60_000,
+        killSignal: 'SIGKILL',
       });
-      // oxlint-disable-next-line no-await-in-loop -- waits for the install to be under way.
-      while (!existsSync(started) && child.exitCode === null) await Bun.sleep(20);
+    }
+
+    test.each(['SIGINT', 'SIGTERM'] as const)('%s ends the install, then every file is put back', async (signal) => {
+      const dir = await makeRepo(FRESH_NPM);
+      const before = await treeHashes(dir);
+      // It writes once more on its way out, which only a connect that waited for its end puts back. Left alone it ends
+      // too, after connect's own limit, so it never holds the pipe read below for ever.
+      const child = await connectWith(
+        `process.on('${signal}', () => setTimeout(() => {
+  writeFileSync('package.json', 'late');
+  process.exit(1);
+}, 200));
+writeFileSync('package.json', '{}');
+writeFileSync('package-lock.json', '');
+console.log('npm runs as ' + process.pid);
+setTimeout(() => {}, 120_000);
+`,
+        dir,
+      );
+      // Not cancelled after the line: connect still has its report to write to this pipe.
+      const reader = child.stdout.getReader();
+      const decoder = new TextDecoder();
+      let output = '';
+      let npm = Number.NaN;
+      while (Number.isNaN(npm)) {
+        // oxlint-disable-next-line no-await-in-loop -- one stream, read in order until the install is under way.
+        const { done, value } = await reader.read();
+        if (done) break;
+        output += decoder.decode(value, { stream: true });
+        npm = Number(/npm runs as (\d+)\n/.exec(output)?.[1]);
+      }
+      expect(npm).toBeGreaterThan(0);
       child.kill(signal);
+      const exitCode = await child.exited;
+      const left = isAlive(npm);
+      if (left) process.kill(npm, 'SIGKILL');
+      expect({ exitCode, left }).toEqual({ exitCode: 1, left: false });
+      expect(await treeHashes(dir)).toEqual(before);
+    });
+
+    test('an install that succeeds shows its output and keeps what it wrote', async () => {
+      const dir = await makeRepo(FRESH_NPM);
+      const child = await connectWith(
+        `writeFileSync('package.json', ${JSON.stringify(packageJson(ALL_PACKAGES))});
+writeFileSync('package-lock.json', '{"installed":true}');
+console.log('added 5 packages for', process.argv.slice(2).join(' '));
+`,
+        dir,
+      );
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).toContain(`added 5 packages for install @conloca/astro-cms@${TO} `);
+      expect(await readFile(join(dir, 'package.json'), 'utf8')).toBe(packageJson(ALL_PACKAGES));
+      expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('{"installed":true}');
+    });
+
+    test('an install that fails leaves every file as it was', async () => {
+      const dir = await makeRepo(FRESH_NPM);
+      const before = await treeHashes(dir);
+      const child = await connectWith(
+        `writeFileSync('package.json', '{}');
+writeFileSync('package-lock.json', '');
+process.exit(1);
+`,
+        dir,
+      );
       expect(await child.exited).toBe(1);
       expect(await treeHashes(dir)).toEqual(before);
-    } finally {
-      await rm(bin, { recursive: true, force: true });
-    }
+    });
   });
 
   test('a starter connect writes no unwired schema files', async () => {

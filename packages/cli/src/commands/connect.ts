@@ -102,7 +102,7 @@ export interface ConnectIo {
   confirm(question: string): Promise<boolean>;
   /** Asks a question with no default; the answer as typed. */
   ask(question: string): Promise<string>;
-  /** Runs a shell command in `cwd`, with `env` added to the environment; true when it exits 0. */
+  /** Runs one program, as a shell command line, in `cwd`, with `env` added to the environment; true when it exits 0. */
   run(cmd: string, cwd: string, env?: Record<string, string>): Promise<boolean>;
 }
 
@@ -1083,7 +1083,9 @@ export function terminalIo(json: boolean): ConnectIo {
       console.error(`$ ${cmd}`);
       return new Promise((done) => {
         // In --json mode stdout carries only the report, so the command's own output goes to stderr.
-        const child = spawn(cmd, {
+        // `exec` puts the command in the shell's own place. Not every shell does so by itself (Ubuntu's does not), and a
+        // stop signal would then reach only the shell. Windows' cmd.exe has no exec.
+        const child = spawn(process.platform === 'win32' ? cmd : `exec ${cmd}`, {
           cwd,
           shell: true,
           env: { ...process.env, ...env },
