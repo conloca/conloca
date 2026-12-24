@@ -31,7 +31,7 @@ import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
-import { useLiveDoc, useLiveStatus, usePresencePeers } from '../../live/use-live.js';
+import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
@@ -181,12 +181,11 @@ function useOwnBlockSelection(editorKey: string) {
 /** Keeps a live translation mounted until its unsynced work is kept or the author confirms leaving. */
 function useLiveLocaleNavigation(initialLocale: string) {
   const [currentLocale, setCurrentLocale] = useState<string>(initialLocale);
-  const status = useLiveStatus();
   const blocker = useUnsavedChangesGuard(false, true);
   const [pendingLocaleSwitch, setPendingLocaleSwitch] = useState<string | null>(null);
   const handleLocaleChange = (locale: string) => {
     if (locale === currentLocale) return;
-    if (shouldBlockLeave(status, false, true)) setPendingLocaleSwitch(locale);
+    if (shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, false, true)) setPendingLocaleSwitch(locale);
     else setCurrentLocale(locale);
   };
   const continueNavigation = () => {

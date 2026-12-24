@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { type Blocker, useBlocker } from 'react-router-dom';
 import { shouldBlockLeave } from '../components/dialogs/unsaved-guard.js';
-import { useLiveStatus } from '../live/use-live.js';
+import { getUIConfig } from '../ui-config.js';
 
 /** Search parameters that open another editor on the same path: a locale, or the Data page's open or new entry. */
 const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
@@ -25,21 +25,20 @@ const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
  * `<BrowserRouter>` element.
  */
 export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: string): Blocker {
-  const status = useLiveStatus();
   useEffect(() => {
-    // Held work is not React state, so the leave is judged when it happens.
+    // The channel may have received an edit or acknowledgement since the last render.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!shouldBlockLeave(status, isDirty, live)) return;
+      if (!shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return;
       event.preventDefault();
       // Chrome / Edge still require setting returnValue to a non-empty value.
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [status, isDirty, live]);
+  }, [isDirty, live]);
 
   return useBlocker(({ currentLocation, nextLocation }) => {
-    if (!shouldBlockLeave(status, isDirty, live)) return false;
+    if (!shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return false;
     if (currentLocation.pathname !== nextLocation.pathname) return true;
     const current = new URLSearchParams(currentLocation.search);
     const next = new URLSearchParams(nextLocation.search);

@@ -409,6 +409,25 @@ describe('MdxPageEditor bound to a shared doc', () => {
     expect(performance.getEntriesByName('cms:page-content-shown').length).toBeGreaterThanOrEqual(1);
   });
 
+  it('guards unload and navigation immediately when edits arrive and stops as soon as they sync', async () => {
+    const { router, id } = await openLive('Hello\n');
+    const leave = async (pending: boolean) => {
+      const unload = new Event('beforeunload', { cancelable: true });
+      await act(async () => {
+        fake.channel.receive('live.status', { ...unsynced, pending });
+        window.dispatchEvent(unload);
+        await router.navigate('/pages');
+      });
+      return unload.defaultPrevented;
+    };
+
+    expect(await leave(true)).toBe(true);
+    expect(router.state.location.pathname).toBe(`/pages/${id}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    expect(await leave(false)).toBe(false);
+    expect(router.state.location.pathname).toBe('/pages');
+  });
+
   it('asks before leaving while edits are not synced or kept on this device, and leaves anyway on request', async () => {
     const { editor, router } = await openLive('Hello\n');
     typeAtEnd(editor, '!');
@@ -1369,6 +1388,18 @@ describe('MdxPageEditor locale navigation', () => {
       reply.resolve();
       update.mockRestore();
     }
+  });
+
+  it('asks before switching languages when edits arrive as the language is selected', async () => {
+    await openPage('English text\n', { existingLocales: ['nl'] });
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
+    const dutch = await screen.findByTestId('locale-option-nl');
+    act(() => {
+      fake.channel.receive('live.status', unsynced);
+      pressOption(dutch);
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Stay' }));
+    expect(screen.getByRole('combobox', { name: 'Locale' }).textContent).toBe('en');
   });
 
   it('keeps an unsynced live translation on Stay and changes locale only after Leave anyway', async () => {
