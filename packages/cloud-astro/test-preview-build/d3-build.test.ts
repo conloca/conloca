@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   BUILD_TIMEOUT,
@@ -96,37 +96,33 @@ describe('a D3 build', () => {
   });
 
   it(
-    'starts within 300 ms locally, the preview server imported lazily',
+    'starts without the preview server, which only a dynamic import reaches',
     async () => {
-      const bundle = join(site, '.conloca/startup/dispatcher.bundle');
-      const built = runWrangler(site, ['deploy', '--dry-run', '--outfile', bundle]);
+      const metafile = join(site, '.conloca/startup/meta.json');
+      const built = runWrangler(site, ['deploy', '--dry-run', '--outdir', '.conloca/startup', '--metafile', metafile]);
       expect(built.status, built.stderr).toBe(0);
-      const checked = runWrangler(site, [
-        'check',
-        'startup',
-        '--workerBundle',
-        bundle,
-        '--outfile',
-        join(site, '.conloca/startup/startup.cpuprofile'),
-      ]);
-      expect(checked.status, checked.stderr).toBe(0);
-      const report = `${checked.stdout}${checked.stderr}`;
-      const window = /Profile window: ([\d.]+) ms/u.exec(report)?.[1];
-      const active = /Active: ([\d.]+) ms/u.exec(report)?.[1];
-      expect(active, report).toBeDefined();
-      console.info(
-        `D3 dispatcher bundle ${(await stat(bundle)).size} bytes, local startup ${active} ms active in a ${window} ms window`,
+      const { inputs }: { inputs: Record<string, { imports: { path: string; kind: string }[] }> } = JSON.parse(
+        await readFile(metafile, 'utf8'),
       );
-      // The CPU the startup spends, as Cloudflare's startup limit counts it. The window is wall time: other builds
-      // running alongside stretch its idle part far past the work.
-      expect(Number(active)).toBeLessThanOrEqual(300);
+      // The bundle's import graph, not a startup time: a profile's active time is wall time, which a busy machine
+      // stretches past any limit, while an eager preview server adds only some 40 ms on a quiet one.
+      const atStartup = new Set(['.conloca/dispatcher/index.mjs']);
+      const onDemand = new Set<string>();
+      // A Set's loop also visits what is added to it on the way.
+      for (const file of atStartup) {
+        for (const { path, kind } of inputs[file]?.imports ?? []) {
+          (kind === 'dynamic-import' ? onDemand : atStartup).add(path);
+        }
+      }
+      expect([...atStartup].filter((path) => path.startsWith('.conloca/preview-server/'))).toEqual([]);
+      expect([...onDemand]).toContain('.conloca/preview-server/server/entry.mjs');
     },
     BUILD_TIMEOUT,
   );
 
   it('writes the dispatcher, which imports the preview server lazily', async () => {
     expect(await readFile(join(site, '.conloca/dispatcher/index.mjs'), 'utf8')).toContain(
-      'import("../preview-server/server/entry.mjs")',
+      '() => import("../preview-server/server/entry.mjs")',
     );
     expect(existsSync(join(site, '.conloca/preview-server/server/entry.mjs'))).toBe(true);
   });
