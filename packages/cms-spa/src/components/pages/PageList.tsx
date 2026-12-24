@@ -1,7 +1,7 @@
 import { contentEtag, getContentAPIClient, useDeleteContent, useSitePages } from '@conloca/content-api-client';
 import { Alert01Icon, Plus01Icon } from '@conloca/ui';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageNote } from '../../draft-tools.js';
 import { useErrorModal, usePageConversion, useSiteBaseUrl } from '../../hooks/index.js';
 import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
@@ -97,8 +97,14 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   }>({ isOpen: false, pageId: '', pageTitle: '', etags: {} });
   // The listed modification times of the page in the dialog; they vouch for its deferred ('') etags.
   const deleteModified = useRef<Record<string, string>>({});
-  // Each confirm is one attempt; Cancel or a new dialog makes an in-flight pre-delete read stale.
+  // Each confirm is one attempt; Cancel, a new dialog or leaving the list makes an in-flight pre-delete read stale.
   const deleteAttempt = useRef(0);
+  useEffect(
+    () => () => {
+      deleteAttempt.current += 1;
+    },
+    [],
+  );
   const [deleteReading, setDeleteReading] = useState(false);
 
   const { showError, errorModalProps } = useErrorModal();

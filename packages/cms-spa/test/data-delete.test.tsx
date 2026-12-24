@@ -5,11 +5,12 @@
  * or any entry on a one-language site, goes whole after a plain confirm. (A single-entry collection's form and panel
  * offer no Delete, and its fallback table's rows keep theirs: data-collection-page and data-panel tests.) In a live
  * editor it waits for the save under way, and deletes nothing when that fails or someone else changed the version.
+ * Nothing is sent once the question is gone, nor a second time unless asked, and never for a version changed since.
  */
 import { afterEach, beforeEach, describe, expect, jest, onTestFinished, spyOn, test } from 'bun:test';
 import type { JsonObject } from '@conloca/content-api';
 import { getContentAPIClient } from '@conloca/content-api-client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { DataCollectionPage } from '../src/components/data/DataCollectionPage.js';
@@ -36,6 +37,7 @@ afterEach(() => {
   dropHeldDataValues();
   testApi?.clear();
   configureUI({ readOnly: undefined });
+  onlineManager.setOnline(true);
 });
 
 const authors: DataSchemas = { authors: requiredBio };
@@ -640,4 +642,183 @@ describe('Delete while an edit is being saved', () => {
     expect(read).toHaveBeenCalledTimes(1);
     await dialogClosed();
   });
+});
+
+/** Opens the question for Anna in English and Georgian, on the Georgian page, from the row's menu or the panel's. */
+async function askAnna(menu: string) {
+  site(['en', 'ka']);
+  const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
+  const { router } = openData('/data/authors?locale=ka');
+  if (menu === 'row') {
+    await screen.findByRole('button', { name: 'ანა' });
+  } else {
+    await act(() => router.navigate(`/data/authors?locale=ka&entry=${id}`));
+  }
+  const dialog = menu === 'row' ? await deleteRow('ანა') : await deleteInPanel(await openPanel(/^Name/));
+  return { id, router, dialog, requests: deleteRequests() };
+}
+
+/** Holds the reads a confirm checks the version with, until released. */
+function holdReads() {
+  const client = getContentAPIClient();
+  const released = Promise.withResolvers<void>();
+  const getContent = client.getContent.bind(client);
+  const getLocalized = client.getLocalized.bind(client);
+  const spies = [
+    spyOn(client, 'getContent').mockImplementation(async (id) => {
+      await released.promise;
+      return getContent(id);
+    }),
+    spyOn(client, 'getLocalized').mockImplementation(async (id, locale) => {
+      await released.promise;
+      return getLocalized(id, locale);
+    }),
+  ];
+  onTestFinished(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+  return released.resolve;
+}
+
+/** Someone else's edit of Anna's version in `locale`. */
+async function editElsewhere(id: string, locale: string, name: string) {
+  const etag = (await testApi.getLocalized(id, locale))?.localized.etag ?? '';
+  await testApi.updateLocalized({ id, locale, data: { content: { data: { name } } }, etag });
+}
+
+const nameIn = async (id: string, locale: string) =>
+  (await testApi.getLocalized(id, locale))?.localized.content.data?.name;
+
+const sentBy = ({ whole, version }: ReturnType<typeof deleteRequests>) =>
+  whole.mock.calls.length + version.mock.calls.length;
+
+/** The next delete request ends unanswered; `reached` when the server took it all the same. */
+function loseNextDelete({ whole, version }: ReturnType<typeof deleteRequests>, reached = false) {
+  whole.mockImplementationOnce(async (id, etag) => {
+    if (reached) await testApi.deleteContent(id, etag);
+    throw new TypeError('Failed to fetch');
+  });
+  version.mockImplementationOnce(async (input) => {
+    if (reached) await testApi.deleteLocalized(input);
+    throw new TypeError('Failed to fetch');
+  });
+}
+
+/** Each menu with each choice. */
+const CONFIRMS = ['row', 'panel'].flatMap((menu) =>
+  ['Delete Georgian version', 'Delete in all languages'].map((choice): [string, string] => [menu, choice]),
+);
+
+describe('Delete once its question is gone', () => {
+  test.each(CONFIRMS)('from the %s menu, %s is not sent when the page is left first', async (menu, choice) => {
+    const { id, router, dialog, requests } = await askAnna(menu);
+    const release = holdReads();
+    press(dialog, choice);
+    await act(() => (menu === 'row' ? router.navigate('/data') : router.navigate(-1)));
+    await dialogClosed();
+    release();
+    await settled();
+
+    expect(sentBy(requests)).toBe(0);
+    expect(await localesOf(id)).toEqual(['en', 'ka']);
+  });
+
+  test('is not sent when Back closed the panel while the edit was being saved, and the edit stays', async () => {
+    const saved = Promise.withResolvers<EditorFlushResult>();
+    const { id, router, panel, name, requests } = await openLive(() => saved.promise);
+    type(name, 'Typed');
+    press(await deleteInPanel(panel));
+    await act(() => router.navigate('/data/authors'));
+    await panelClosed();
+    await store(id);
+    saved.resolve({ ok: true });
+    await settled();
+
+    expect(sentBy(requests)).toBe(0);
+    expect(await nameIn(id, 'en')).toBe('Typed');
+    // Asked again, it deletes.
+    press(await deleteRow('Typed'));
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual([]);
+  });
+});
+
+describe('Delete that could not reach the server', () => {
+  const failed = 'Failed to delete entry. Please try again.';
+
+  test.each(CONFIRMS)(
+    'from the %s menu, %s made offline says so, and is sent again only when asked',
+    async (menu, choice) => {
+      const { id, dialog, requests } = await askAnna(menu);
+      loseNextDelete(requests);
+      act(() => onlineManager.setOnline(false));
+      press(dialog, choice);
+      expect(await refusal(dialog)).toBe(failed);
+      act(() => onlineManager.setOnline(true));
+      await settled();
+      expect(sentBy(requests)).toBe(1);
+      expect(await localesOf(id)).toEqual(['en', 'ka']);
+
+      press(dialog, choice);
+      await dialogClosed();
+      expect(sentBy(requests)).toBe(2);
+      const [first, second] = [...requests.whole.mock.calls, ...requests.version.mock.calls];
+      expect(second).toEqual(first);
+    },
+  );
+
+  test.each([
+    ...CONFIRMS.map(([menu, choice]) => [menu, choice, 'ka'] as const),
+    // Another language is part of what goes in all languages.
+    ['row', 'Delete in all languages', 'en'] as const,
+  ])(
+    'from the %s menu, %s tried again asks once more when its %s version changed since',
+    async (menu, choice, locale) => {
+      const { id, dialog, requests } = await askAnna(menu);
+      loseNextDelete(requests);
+      press(dialog, choice);
+      expect(await refusal(dialog)).toBe(failed);
+      await editElsewhere(id, locale, 'Changed since');
+
+      press(dialog, choice);
+      await waitFor(async () =>
+        expect(await refusal(dialog)).toBe(
+          'This entry changed just now. Confirm Delete again to delete it as it is now.',
+        ),
+      );
+      expect(sentBy(requests)).toBe(1);
+      expect(await nameIn(id, locale)).toBe('Changed since');
+
+      press(dialog, choice);
+      await dialogClosed();
+      expect(await testApi.getLocalized(id, 'ka')).toBeNull();
+    },
+  );
+
+  test("tried again, one language's delete is not held up by an edit of another", async () => {
+    const { id, dialog, requests } = await askAnna('panel');
+    loseNextDelete(requests);
+    press(dialog, 'Delete Georgian version');
+    expect(await refusal(dialog)).toBe(failed);
+    await editElsewhere(id, 'en', 'Anna Smith');
+
+    press(dialog, 'Delete Georgian version');
+    await dialogClosed();
+    expect(await localesOf(id)).toEqual(['en']);
+    expect(await nameIn(id, 'en')).toBe('Anna Smith');
+  });
+
+  test.each(CONFIRMS)(
+    'from the %s menu, %s whose answer was lost closes quietly when tried again',
+    async (menu, choice) => {
+      const { dialog, requests } = await askAnna(menu);
+      loseNextDelete(requests, true);
+      press(dialog, choice);
+      expect(await refusal(dialog)).toBe(failed);
+
+      press(dialog, choice);
+      await dialogClosed();
+      expect(sentBy(requests)).toBe(1);
+    },
+  );
 });

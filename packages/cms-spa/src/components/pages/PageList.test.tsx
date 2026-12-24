@@ -12,7 +12,7 @@ import {
 } from '@conloca/content-api-client';
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { Page } from '../../types.js';
 import { configureUI } from '../../ui-config.js';
 import { PageList } from './PageList.js';
@@ -589,6 +589,37 @@ describe('Pages list action menus', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(deleteRequests).toEqual([]);
     expect(screen.getByTestId('page-title-live')).toBeTruthy();
+  });
+
+  test('leaving the list during the pre-delete read stops the delete', async () => {
+    const entry = page('live', 'Live page');
+    const english = entry.locales.en;
+    if (!english) throw new Error('English fixture is missing');
+    english.etag = '';
+    listedPages = [entry];
+    readEntries.set('live', { ...entry, locales: { en: { ...english, etag: 'live.read.1' } } });
+    const gate = Promise.withResolvers<void>();
+    readGate = gate.promise;
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/pages']}>
+          <Link to="/media">Leave</Link>
+          <Routes>
+            <Route path="/pages" element={<PageList />} />
+            <Route path="/media" element={<p>media</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId('page-title-live');
+    openMenu('page-actions-live');
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    fireEvent.click(screen.getByText('Leave'));
+    await screen.findByText('media');
+    gate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(deleteRequests).toEqual([]);
   });
 
   test('a refused whole-page deletion keeps the page and reports the stale write in the delete dialog', async () => {

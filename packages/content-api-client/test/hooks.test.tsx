@@ -35,6 +35,7 @@ import {
   useDataContext,
   useDataNameAvailability,
   useDeleteAsset,
+  useDeleteContent,
   useFolderTree,
   useImportAssetUrl,
   useLocalizedContent,
@@ -385,6 +386,25 @@ describe('Content API Hooks', () => {
         );
         expect(createContent).toHaveBeenCalledTimes(2);
       });
+    });
+  });
+
+  describe('useDeleteContent', () => {
+    it.each([
+      ['a whole entry', { id: 'vx-ann', etag: 'one' }],
+      ['one language', { id: 'vx-ann', etag: 'one', locale: 'en' }],
+    ])('fails at once offline for %s, and is not sent after the reconnect', async (_what, asked) => {
+      const lost = mock(() => Promise.reject(new TypeError('Failed to fetch')));
+      mockClient.deleteContent = lost;
+      mockClient.deleteLocalized = lost;
+      const { result } = renderHook(() => useDeleteContent(), { wrapper });
+      act(() => onlineManager.setOnline(false));
+      act(() => result.current.mutate(asked));
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      act(() => onlineManager.setOnline(true));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(lost).toHaveBeenCalledTimes(1);
+      expect(result.current.isError).toBe(true);
     });
   });
 

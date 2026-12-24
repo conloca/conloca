@@ -1,6 +1,6 @@
 import { contentEtag, getContentAPIClient, localesOf, useDeleteContent } from '@conloca/content-api-client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { countHeldDataValues } from '../../live/data-binding.js';
 import { type DocChannel, useDocChannel } from '../../live/doc-channel.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
@@ -61,6 +61,8 @@ interface Deleting {
   row: DataRow;
   name: string;
   failure?: DialogFailure;
+  /** What a try that did not go through asked to delete; trying again never takes in a change made since. */
+  tried?: { locale?: string; etag: string };
   /** The delete under way: of `locale`'s version, or of the whole entry without one. */
   running?: { locale?: string };
 }
@@ -70,7 +72,7 @@ interface Deleting {
  * with versions in several of the site's languages is deleted in all of them, or its page-language version alone when
  * it has one. What is already gone counts as deleted. `onDeleted` runs once something is deleted, with the language
  * when only that version went. Live, the delete first waits for the user's own edits to be stored, and refuses when
- * someone else changed the open version meanwhile.
+ * someone else changed the open version meanwhile. Leaving the page takes the question away: nothing is sent after.
  */
 export function useRowDelete(onDeleted?: (locale?: string) => void) {
   const deleteContent = useDeleteContent();
@@ -78,6 +80,13 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
   const channel = useDocChannel();
   const { pageLocale } = pageLanguages(useDataUrl().locale);
   const [deleting, setDeleting] = useState<Deleting>();
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
   const { allLanguages, version }: DeleteChoices = deleting
     ? deleteChoices(deleting.row, pageLocale)
     : { allLanguages: false };
@@ -87,6 +96,9 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
     if (!deleting || deleting.running) return;
     const { id } = deleting.row;
     const locales = Object.keys(deleting.row.locales);
+    let tried = deleting.tried?.locale === locale ? deleting.tried : undefined;
+    const fail = (failure: DialogFailure) =>
+      setDeleting({ ...deleting, failure, tried: failure === CHANGED ? undefined : tried });
     let changed = false;
     const stopWatching = channel?.on('changed', ({ pageId }) => {
       if ((locale ? [locale] : locales).some((code) => pageId === `data:${id}:${code}`)) changed = true;
@@ -96,22 +108,24 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
     try {
       const unsaved = channel && (await saveFailure(channel));
       if (unsaved) {
-        setDeleting({ ...deleting, failure: unsaved });
+        fail(unsaved);
         return;
       }
       const etag = await currentEtag(id, locale);
-      if (etag !== undefined && changed) {
-        setDeleting({ ...deleting, failure: CHANGED });
+      if (etag !== undefined && (changed || (tried && tried.etag !== etag))) {
+        fail(CHANGED);
         return;
       }
       if (etag === undefined) {
         // Gone already, as asked: the lists catch up.
         void queryClient.invalidateQueries({ queryKey: ['data'] });
       } else {
+        if (left.current) return;
+        tried = { locale, etag };
         // With a locale it deletes that version, and the lists drop it, so the row reads in another language at once.
         const result = await deleteContent.mutateAsync({ id, etag, locale });
         if (!result.success) {
-          setDeleting({ ...deleting, failure: retryable(resultFailure(result, 'Failed to delete entry')) });
+          fail(retryable(resultFailure(result, 'Failed to delete entry')));
           return;
         }
       }
@@ -120,7 +134,7 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
       // A version made again later must not show this one's values or tag; the panel let go of it in onDeleted.
       if (locale) queryClient.removeQueries({ queryKey: ['content', id, locale], exact: true });
     } catch (err) {
-      setDeleting({ ...deleting, failure: retryable(thrownFailure(err, 'Failed to delete entry. Please try again.')) });
+      fail(retryable(thrownFailure(err, 'Failed to delete entry. Please try again.')));
     } finally {
       stopWatching?.();
       for (const code of locales) countHeldDataValues(`${id}:${code}`, true);

@@ -312,6 +312,8 @@ export function useDeleteContent() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    // Offline, the default 'online' mode holds the delete and sends it on reconnect, unasked; send now so it fails in view.
+    networkMode: 'always',
     mutationFn: async ({ id, etag, locale }: DeleteContentArgs) => {
       // If locale is provided, it's a locale-specific delete
       if (locale) {
