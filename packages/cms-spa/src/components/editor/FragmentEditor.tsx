@@ -1,3 +1,4 @@
+import { isContentLocale } from '@conloca/content-api/content-path';
 import {
   getContentAPIClient,
   type LocaleVersion,
@@ -5,11 +6,10 @@ import {
   StaleWriteError,
   type UpdateResult,
   useContentManifest,
-  useLocalizedContent,
-  useSitesConfig,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import { AlertTriangleIcon, ArrowLeftIcon, Button, CopyField, EmptyState, IconButton } from '@conloca/ui';
+import { useQuery } from '@tanstack/react-query';
 import cn from 'clsx';
 import {
   type Dispatch,
@@ -18,6 +18,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -62,7 +63,11 @@ import {
   fragmentStatusText,
 } from './FragmentEditorHeaderActions.js';
 import {
+  hasPendingFragmentSave,
+  isMdxFragment,
+  NOT_MDX_FRAGMENT,
   pendingFragmentSave,
+  RECONNECT,
   trackFragmentSave,
   useFragmentContent,
   waitForFragmentSave,
@@ -71,6 +76,7 @@ import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
+import { useEntryDeadline } from './use-entry-deadline.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 
 type PersistStatus = 'saved' | 'conflict' | 'error';
@@ -88,18 +94,24 @@ interface FragmentEditorProps {
   EditorComponent?: ElementType<CMSMDXEditorProps>;
 }
 
-export function FragmentEditor({ EditorComponent }: FragmentEditorProps = {}) {
-  const { id } = useParams<{ id: string }>();
-  // The guard sits above the loading, missing and failed screens too: a locale switch reopens, and the old doc may still owe work.
-  return useDocChannel() ? (
+export function FragmentEditor(props: FragmentEditorProps = {}) {
+  const { id = '' } = useParams();
+  const [search] = useSearchParams();
+  const locale = search.get('locale') ?? '';
+  const requested = isContentLocale(locale) ? locale : '';
+  const key = `${id}:${requested}`;
+  const opening = { id, requested, search };
+  // Only navigation replaces the write owner, never a lookup failure or retry.
+  if (!useDocChannel()) return <SavedFragmentEditor key={key} {...props} opening={opening} />;
+  return (
     <>
       <LiveLeaveGuard />
-      <LiveFragmentRetries key={id} />
+      <LiveFragmentRetries key={key} opening={opening} />
     </>
-  ) : (
-    <SavedFragmentEditor EditorComponent={EditorComponent} />
   );
 }
+
+const READ_TIMEOUT = 'The fragment took too long to load.';
 
 type NotAppliedEdit = { reason: string; markdown: string; docKey: string };
 
@@ -108,23 +120,24 @@ type NotAppliedEdit = { reason: string; markdown: string; docKey: string };
  * locale and the edits not applied outlive it: Try again reopens the locale that failed, and a queued edit exists
  * nowhere else.
  */
-function LiveFragmentRetries() {
+function LiveFragmentRetries({ opening }: { opening: FragmentOpening }) {
   const [attempt, setAttempt] = useState(0);
-  const [chosenLocale, setChosenLocale] = useState<string | null>(null);
+  const route = useFragmentRoute(opening);
   const [notAppliedQueue, setNotAppliedQueue] = useState<NotAppliedEdit[]>([]);
+  if (route.failure) return route.failure;
   return (
     <LiveFragmentEditor
-      key={attempt}
-      onRetry={() => setAttempt((count) => count + 1)}
-      chosenLocale={chosenLocale}
-      setChosenLocale={setChosenLocale}
+      key={`${attempt}:${route.chosenLocale}`}
+      route={route}
+      onRetry={() => {
+        if (!route.currentLocale) route.retryLookup();
+        setAttempt((count) => count + 1);
+      }}
       notAppliedQueue={notAppliedQueue}
       setNotAppliedQueue={setNotAppliedQueue}
     />
   );
 }
-
-const NOT_MDX = 'This fragment is not MDX, so it cannot be edited here.';
 
 /**
  * The co-editing branch: the body is bound to the fragment's shared doc, an MDX doc as on MDX pages. The site's save
@@ -132,34 +145,31 @@ const NOT_MDX = 'This fragment is not MDX, so it cannot be edited here.';
  * answer not ok and leaving asks.
  */
 function LiveFragmentEditor({
+  route,
   onRetry,
-  chosenLocale,
-  setChosenLocale,
   notAppliedQueue,
   setNotAppliedQueue,
 }: {
+  route: FragmentRoute;
   onRetry: () => void;
-  chosenLocale: string | null;
-  setChosenLocale: (locale: string) => void;
   notAppliedQueue: NotAppliedEdit[];
   setNotAppliedQueue: Dispatch<SetStateAction<NotAppliedEdit[]>>;
 }) {
-  const { id } = useParams<{ id: string }>();
-  const [searchParams] = useSearchParams();
+  const { id, currentLocale, availableLocales, fromPage, backTarget, backLabel } = route;
   const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
   const { vocabulary } = useSiteRender();
   const descriptors = useMdxComponents();
-  const { fromPage, backTarget, backLabel } = fragmentOrigin(searchParams);
-  const { defaultLocale, availableLocales } = useFragmentLocales();
-  const currentLocale = chosenLocale ?? defaultLocale;
   const [previewOpen, setPreviewOpen] = useEditorPref('conloca.mdxeditor.previewOpen');
   const [formattingOpen, setFormattingOpen] = useState(false);
   const embedded = getUIConfig().embeddedChrome === true;
   // The fragment as stored: its name and type; its body comes from the shared doc, opened only for an MDX row.
-  const { data: loaded, isPending, error } = useLocalizedContent(id || '', currentLocale);
-  const isMdx = loaded?.type === 'mdx';
-  const liveDoc = useLiveDoc(id && isMdx ? { kind: 'mdx', id, locale: currentLocale } : null);
+  const { data, isLoading, error, waitError, pendingOnArrival } = useFragmentContent(id, currentLocale);
+  // Follow renames, but a missing or invalid refresh must not take the live replica away.
+  const [lastMdx, setLastMdx] = useState<FragmentLoad['data']>(null);
+  const mdx = data ?? lastMdx;
+  if (mdx !== lastMdx) setLastMdx(mdx);
+  const liveDoc = useLiveDoc(mdx ? { kind: 'mdx', id, locale: currentLocale } : null);
   const live = liveDoc.state === 'ready' ? liveDoc.live : undefined;
   const channel = useDocChannel();
   const [editorRoot, setEditorRoot] = useState<HTMLElement | null>(null);
@@ -233,36 +243,17 @@ function LiveFragmentEditor({
     return () => bound.text.unobserve(show);
   }, [bound]);
 
-  const fragmentName = fragmentDisplayName(loaded, id);
-  const filePath = `fragments/${fragmentName}`;
-  useEffect(() => {
-    const prev = document.title;
-    document.title = `Edit: ${filePath} · Conloca CMS`;
-    return () => {
-      document.title = prev;
-    };
-  }, [filePath]);
-  // A locale with no version is only "missing" after a switch; the locale the editor opens in must exist.
-  const absent = !!currentLocale && !isPending && !loaded;
+  const fragmentName = fragmentDisplayName(mdx, id);
+  const title = useFragmentTitle(fragmentName);
+  const deadline = useEntryDeadline(currentLocale, !mdx && isLoading && (!currentLocale || !pendingOnArrival));
   const failure =
-    error?.message ??
-    (absent && chosenLocale === null ? 'Not found' : null) ??
-    (loaded && !isMdx ? NOT_MDX : null) ??
-    (liveDoc.state === 'failed' ? liveDoc.message : null);
-  if (failure !== null) {
-    // Only a read or an open that failed can go better on another try; a missing or non-MDX fragment stays so.
-    const retryable = error !== null || liveDoc.state === 'failed';
-    return (
-      <FragmentLoadFailure
-        message={failure}
-        {...(retryable ? { onRetry } : {})}
-        onBack={() => navigate('/fragments')}
-      />
-    );
-  }
+    liveDoc.state === 'failed' ? liveDoc.message : mdx ? null : deadline.expired ? READ_TIMEOUT : (waitError ?? error);
+  const absent = !isLoading && !mdx;
+  // After a switch keep the picker mounted: the previous language may still have unsent edits to copy.
+  if (!route.chosenLocale && (failure || absent)) return <FragmentLoadFailure message={failure} onRetry={onRetry} />;
 
-  const editing = !absent && live && bound ? { live, bound } : null;
-  if (!absent && !editing) {
+  const editing = !!mdx && !!live && !!bound;
+  if (!absent && !failure && !editing) {
     return <EditorBodySkeleton label="Loading fragment" header="fragment" preview={previewOpen} />;
   }
 
@@ -270,18 +261,15 @@ function LiveFragmentEditor({
   return (
     <div className="conloca-editor-route h-full flex flex-col bg-page">
       <FragmentHostChrome
-        id={id}
-        loaded={loaded?.localized}
-        currentLocale={currentLocale}
-        availableLocales={availableLocales}
-        backLabel={backLabel}
-        live={editing?.live}
+        route={route}
+        loaded={mdx?.localized}
+        live={live}
         previewOpen={editing ? previewOpen : null}
         save={null}
         draftPage={draftPage}
         handlers={{
           exit: () => navigate(backTarget),
-          locale: setChosenLocale,
+          locale: route.setChosenLocale,
           preview: () => setPreviewOpen(!previewOpen),
         }}
       >
@@ -294,15 +282,15 @@ function LiveFragmentEditor({
               onClick={() => navigate(backTarget)}
             />
           }
-          title={`Edit: ${filePath}`}
+          title={title}
           formatting={editing ? { open: formattingOpen, onOpenChange: setFormattingOpen } : undefined}
           actions={
             <>
-              {editing && <PeerAvatars live={editing.live} />}
+              {editing && <PeerAvatars live={live} />}
               <LocaleSelector
                 currentLocale={currentLocale}
                 availableLocales={availableLocales}
-                onChange={setChosenLocale}
+                onChange={route.setChosenLocale}
               />
               {editing && (
                 <EditorChromeToggles previewOpen={previewOpen} onTogglePreview={() => setPreviewOpen(!previewOpen)} />
@@ -315,7 +303,7 @@ function LiveFragmentEditor({
       {editing ? (
         <FrameNoticeScope>
           <FrameNoticeOutlet />
-          <DraftNoticeStrip id={id} locale={currentLocale} docKey={editing.live.docKey} />
+          <DraftNoticeStrip id={id} locale={currentLocale} docKey={live.docKey} />
           <SharedFragmentBanner fromPage={fromPage} live />
           <FrameNotices
             notices={
@@ -344,12 +332,12 @@ function LiveFragmentEditor({
             }
           />
           <FragmentEditorSurface
-            EditorComponent={editing.bound.mdxEditor.CMSMDXEditor}
-            propsPanel={<editing.bound.mdxEditor.JsxPropsPanel />}
-            editorKey={editing.live.docKey}
-            content={editing.bound.value}
+            EditorComponent={bound.mdxEditor.CMSMDXEditor}
+            propsPanel={<bound.mdxEditor.JsxPropsPanel />}
+            editorKey={live.docKey}
+            content={bound.value}
             // Live writes every change as made: the Diff view compares with the text opened, as the page editor's does.
-            savedContent={editing.bound.value}
+            savedContent={bound.value}
             preview={preview}
             resolvedTheme={resolvedTheme}
             previewOpen={previewOpen}
@@ -359,21 +347,27 @@ function LiveFragmentEditor({
             // The live plugin writes every change; there is nothing to save.
             onChange={(next) => setPreview(next)}
             onSave={undefined}
-            extraPlugins={editing.bound.plugins}
+            extraPlugins={bound.plugins}
           />
         </FrameNoticeScope>
       ) : (
-        <p className="p-8 text-center text-muted">No {currentLocale} version of this fragment yet.</p>
+        <div className="p-8 text-center text-muted">
+          {failure ? loadFailureMessage(failure) : `No ${currentLocale} version of this fragment yet.`}
+          {failure && <Button onClick={onRetry}>Try again</Button>}
+        </div>
       )}
     </div>
   );
 }
 
-function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps) {
+function SavedFragmentEditor({
+  EditorComponent: override,
+  opening,
+}: FragmentEditorProps & { opening: FragmentOpening }) {
+  const route = useFragmentRoute(opening);
   const mdxEditor = useEditorModule(editorModules.mdxEditor());
   const EditorComponent = override ?? mdxEditor?.CMSMDXEditor;
-  const { id } = useParams<{ id: string }>();
-  const [searchParams] = useSearchParams();
+  const { id, currentLocale, availableLocales, fromPage, backTarget, backLabel } = route;
   const navigate = useNavigate();
   const contentClient = getContentAPIClient();
   const updateContent = useUpdateLocalized();
@@ -383,20 +377,9 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
   // Why the last save was refused without writing, for the host flush to report.
   const refusalRef = useRef<string | undefined>(undefined);
 
-  // When the editor is opened from inside the Puck page editor (via the
-  // "Open fragment editor" button on the page's right-hand panel), `?from=page`
-  // signals we should surface a shared-content warning and offer an explicit
-  // back path to the originating page rather than back to /fragments.
-  const { fromPage, backTarget, backLabel } = fragmentOrigin(searchParams);
   const backHref = useHref(backTarget);
-
-  const localeConfig = getUIConfig().locales;
-  const [currentLocale, setCurrentLocale] = useState<string>(
-    () => localeConfig?.defaultLocale ?? localeConfig?.list[0] ?? '',
-  );
   const currentEtagRef = useRef('');
   const [pendingLocaleSwitch, setPendingLocaleSwitch] = useState<string | null>(null);
-  const [showLocaleUnsavedDialog, setShowLocaleUnsavedDialog] = useState(false);
 
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
   const { showError, errorModalProps } = useErrorModal();
@@ -421,39 +404,19 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
   const [previewOpen, setPreviewOpen] = useEditorPref('conloca.mdxeditor.previewOpen');
   const [formattingOpen, setFormattingOpen] = useState(false);
 
-  const { defaultLocale, availableLocales } = useFragmentLocales();
-
   const {
     data: loadedContent,
     isLoading,
     error,
-    waitingForSave,
+    pendingOnArrival,
     waitError,
     retrySaveWait,
     markLocaleLoaded,
-  } = useFragmentContent(id || '', currentLocale);
+  } = useFragmentContent(id, currentLocale);
+  // Until selection, flush checks the outstanding writes, not the opening's recovery notice.
+  const waitingForSave = pendingOnArrival && !!currentLocale;
+  const deadline = useEntryDeadline(currentLocale, isLoading && !route.failure && !waitingForSave && !isContentLoaded);
   const saveIdentityRef = useFragmentSaveIdentity(id, currentLocale);
-  const fragmentIdentityRef = useRef(id);
-  const routeIdentityChanged = fragmentIdentityRef.current !== id;
-
-  useEffect(() => {
-    if (!routeIdentityChanged) return;
-    fragmentIdentityRef.current = id;
-    setCurrentLocale(defaultLocale);
-    currentEtagRef.current = '';
-    setPendingLocaleSwitch(null);
-    setShowLocaleUnsavedDialog(false);
-    setConflict(null);
-    setContent('');
-    setIsContentLoaded(false);
-    savedContentRef.current = '';
-    setSavedSinceOpen(false);
-    setSaveState('idle');
-  }, [id, routeIdentityChanged, defaultLocale]);
-
-  useEffect(() => {
-    if (!currentLocale && defaultLocale) setCurrentLocale(defaultLocale);
-  }, [currentLocale, defaultLocale]);
 
   useEffect(() => {
     // First-load gate: never re-seed from background refetches. TanStack
@@ -462,22 +425,15 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
     // any cache invalidation — without this gate, the effect would call
     // `setContent(serverMdx)` and silently overwrite the user's typing.
     // Manual remote-reload remains available via the conflict dialog.
-    // Same arrival predicate as MdxPageEditor: an etag is not proof the
-    // content arrived — an index that parses only the first 4 KB of each
-    // file defers it for anything larger, so a fragment can carry
-    // `etag: ''`. The payload itself is the proof. Gating on `localized`
-    // alone opens the editor over an envelope whose content has not
-    // arrived, seeding an empty buffer that then overwrites the document
-    // on the next save.
-    if (!routeIdentityChanged && !isContentLoaded && loadedContent?.localized?.content && loadedContent.id === id) {
+    // The confirmed payload, not a nonempty ETag or markdown string, proves the document arrived.
+    if (!isContentLoaded && loadedContent) {
       currentEtagRef.current = loadedContent.localized.etag;
-      const data = loadedContent.localized.content;
-      const mdx = data?.mdx || '';
+      const mdx = loadedContent.localized.content.mdx;
       savedContentRef.current = mdx;
       setContent(mdx);
       setIsContentLoaded(true);
     }
-  }, [id, loadedContent, isContentLoaded, routeIdentityChanged]);
+  }, [loadedContent, isContentLoaded]);
 
   const isDirty = isContentLoaded && content !== savedContentRef.current;
   const {
@@ -493,15 +449,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
 
   const editorClassName = resolvedTheme === 'dark' ? 'dark-theme' : undefined;
   const fragmentName = fragmentDisplayName(loadedContent, id);
-  const filePath = `fragments/${fragmentName}`;
-
-  useEffect(() => {
-    const prev = document.title;
-    document.title = `Edit: ${filePath} · Conloca CMS`;
-    return () => {
-      document.title = prev;
-    };
-  }, [filePath]);
+  const title = useFragmentTitle(fragmentName);
   useEffect(() => {
     if (saveState !== 'saved') return undefined;
     const timer = setTimeout(() => setSaveState('idle'), 2000);
@@ -569,13 +517,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
       identity,
       () => {
         refusalRef.current = undefined;
-        if (
-          !mdxEditor ||
-          !isContentLoaded ||
-          routeIdentityChanged ||
-          identity.id !== id ||
-          identity.locale !== currentLocale
-        ) {
+        if (!mdxEditor || !isContentLoaded || identity.id !== id || identity.locale !== currentLocale) {
           return Promise.resolve('error');
         }
         if (forceEtag === undefined && newContent === savedContentRef.current) return Promise.resolve('saved');
@@ -600,7 +542,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
     // The host must read the committed buffer and request, never an abandoned route render.
     const discarded = discardedBufferRef.current;
     const bufferDiscarded = discarded?.identity === saveIdentityRef.current && discarded.content === content;
-    const hostDirty = isDirty && !routeIdentityChanged && !bufferDiscarded;
+    const hostDirty = isDirty && !bufferDiscarded;
     const dirtyChanged = flushRef.current.isDirty !== hostDirty;
     flushRef.current = {
       content,
@@ -622,7 +564,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
         // A previous editor's write can be discovered before its queued waiting-state render commits.
         const previousEditorSave =
           pendingSaveRef.current?.identity !== identity &&
-          pendingFragmentSave(committed.contentClient, identity.id || '', identity.locale);
+          hasPendingFragmentSave(committed.contentClient, identity.id, identity.locale);
         if (committed.waitingForSave || previousEditorSave) {
           return { ok: false, message: 'Fragment changes are still loading.' };
         }
@@ -682,18 +624,17 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
   };
 
   const handleLocaleChange = async (newLocale: string) => {
-    if (newLocale === currentLocale || blocker.state !== 'unblocked' || routeIdentityChanged) return;
+    if (newLocale === currentLocale || blocker.state !== 'unblocked') return;
     if (isDirty) {
       revokeLocaleIntent();
       setPendingLocaleSwitch(newLocale);
-      setShowLocaleUnsavedDialog(true);
       return;
     }
     await switchLocale(newLocale);
   };
 
   const switchLocale = async (newLocale: string) => {
-    if (!id || routeIdentityChanged) return;
+    if (!id) return;
     const identity = saveIdentityRef.current;
     const intent: FragmentExitIntent = { kind: 'locale', locale: newLocale };
     exitIntentRef.current = intent;
@@ -704,28 +645,18 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
       if (!ownsIntent()) return;
       const newLocaleContent = await contentClient.getLocalized(id, newLocale);
       if (!ownsIntent()) return;
-      if (newLocaleContent && (newLocaleContent.id !== id || newLocaleContent.localized.locale !== newLocale)) {
-        throw new Error('The locale reply does not match the requested fragment and locale.');
+      if (!isMdxFragment(newLocaleContent, id, newLocale)) {
+        throw new Error(newLocaleContent ? NOT_MDX_FRAGMENT : 'Not found');
       }
       exitIntentRef.current = null;
-
-      if (!newLocaleContent) {
-        currentEtagRef.current = '';
-        savedContentRef.current = '';
-        setContent('');
-      } else {
-        currentEtagRef.current = newLocaleContent.localized.etag;
-        const newData = newLocaleContent.localized.content;
-        const mdx = newData?.mdx || '';
-        savedContentRef.current = mdx;
-        setContent(mdx);
-      }
-
+      currentEtagRef.current = newLocaleContent.localized.etag;
+      const mdx = newLocaleContent.localized.content.mdx;
+      savedContentRef.current = mdx;
+      setContent(mdx);
       setSavedSinceOpen(false);
       setSaveState('idle');
-      markLocaleLoaded(newLocale);
-      setCurrentLocale(newLocale);
-      setPendingLocaleSwitch(null);
+      markLocaleLoaded(newLocaleContent);
+      route.setChosenLocale(newLocale);
     } catch (err) {
       if (!ownsIntent()) return;
       revokeLocaleIntent();
@@ -749,7 +680,6 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
 
   const continueLocaleSwitch = async () => {
     if (!pendingLocaleSwitch) return;
-    setShowLocaleUnsavedDialog(false);
     setPendingLocaleSwitch(null);
     await switchLocale(pendingLocaleSwitch);
   };
@@ -762,7 +692,6 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
 
   const handleLocaleUnsavedCancel = () => {
     revokeLocaleIntent();
-    setShowLocaleUnsavedDialog(false);
     setPendingLocaleSwitch(null);
   };
 
@@ -772,7 +701,6 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
     continueNavigation,
     cancelNavigation,
   } = useFragmentExit({
-    routeIdentityChanged,
     isDirty,
     saveState,
     blocker,
@@ -780,48 +708,68 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
     onLocaleCancel: handleLocaleUnsavedCancel,
   });
 
+  const timeout = deadline.expired ? READ_TIMEOUT : waitError;
+  // Release the embedding shell's toolbar while the author decides whether to retry.
+  useEffect(() => (timeout ? reportNoPage() : undefined), [timeout]);
+
   // The failure branch must come BEFORE the loading splash: a failed
   // load never produces content, so a splash-first ordering spins
   // forever and the user gets no error and no way back.
   // `getLocalized` resolves null (no error) for a missing entry, so a
   // settled query with nothing loaded is a failure too, not "loading".
-  if (
-    fragmentLoadFailed({
-      routeIdentityChanged,
-      currentLocale,
-      error,
-      isLoading,
-      loadedContent,
-      savedContent: savedContentRef.current,
-    })
-  ) {
-    return <FragmentLoadFailure message={error?.message || 'Not found'} onBack={() => navigate('/fragments')} />;
+  if (route.failure) return route.failure;
+  if (currentLocale && !isLoading && !loadedContent && !isContentLoaded) {
+    return <FragmentLoadFailure message={error} onRetry={retrySaveWait} />;
   }
 
   // Render the loading splash until we have the initial markdown — MDXEditorLib
   // only reads `markdown` once on mount, so we can't safely render the editor
   // with a placeholder empty string and update it later.
-  if (routeIdentityChanged || !currentLocale || isLoading || !isContentLoaded || !EditorComponent || !mdxEditor) {
+  if (!currentLocale || isLoading || !isContentLoaded || !EditorComponent || !mdxEditor) {
+    const back = (pendingOnArrival || timeout) && (
+      <Button variant="ghost" onClick={handleBack}>
+        {backLabel}
+      </Button>
+    );
+    if (timeout) {
+      const retry = () => {
+        deadline.restart();
+        if (currentLocale) retrySaveWait();
+        else route.retryLookup();
+      };
+      return (
+        <div className="flex flex-col items-center justify-center h-full bg-page gap-4">
+          <p className="px-4 text-center text-muted" role="alert">
+            {timeout}
+          </p>
+          <Button onClick={retry}>Try again</Button>
+          {back}
+        </div>
+      );
+    }
     return (
-      <FragmentLoading
-        previewOpen={previewOpen}
-        waitingForSave={waitingForSave}
-        waitError={waitError}
-        onRetry={retrySaveWait}
-        backLabel={backLabel}
-        onBack={handleBack}
-      />
+      <div className="relative h-full">
+        <EditorBodySkeleton
+          label={back ? 'Finishing previous save' : 'Loading fragment'}
+          header="fragment"
+          preview={previewOpen}
+        />
+        {/* Overlay the notice so the skeleton does not move when the save finishes. */}
+        {back && (
+          <div className="absolute inset-x-4 top-1/2 flex -translate-y-1/2 flex-wrap items-center justify-center gap-3 rounded-[8px] border border-line bg-overlay px-4 py-2 text-muted">
+            <span>Finishing previous save…</span>
+            {back}
+          </div>
+        )}
+      </div>
     );
   }
 
   return (
     <div className="conloca-editor-route h-full flex flex-col bg-page">
       <FragmentHostChrome
-        id={id}
+        route={route}
         loaded={loadedContent?.localized}
-        currentLocale={currentLocale}
-        availableLocales={availableLocales}
-        backLabel={backLabel}
         previewOpen={previewOpen}
         save={hideSave ? null : { state: saveState, dirty: isDirty }}
         draftPage={null}
@@ -837,7 +785,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
       >
         <EditorHeader
           back={<IconButton icon={ArrowLeftIcon} label={backLabel} tooltipSide="bottom" onClick={handleBack} />}
-          title={`Edit: ${filePath}`}
+          title={title}
           status={
             <p
               id={FRAGMENT_STATUS_ID}
@@ -907,7 +855,7 @@ function SavedFragmentEditor({ EditorComponent: override }: FragmentEditorProps)
         />
       )}
 
-      {showLocaleUnsavedDialog && blocker.state === 'unblocked' && (
+      {pendingLocaleSwitch && blocker.state === 'unblocked' && (
         <UnsavedChangesDialog
           pageName={fragmentName}
           pending={saveState === 'saving'}
@@ -959,29 +907,12 @@ function localeSwitchErrorMessage(isDirty: boolean) {
     : 'Failed to switch locale. Please try again.';
 }
 
-function useFragmentLocales() {
-  const localeConfig = getUIConfig().locales;
-  const { data: sitesConfig } = useSitesConfig();
-  const siteDefaultLocale = Object.values(sitesConfig?.sites ?? {})[0]?.defaultLocale;
-  const defaultLocale =
-    localeConfig?.defaultLocale ?? siteDefaultLocale ?? sitesConfig?.globalLocales[0] ?? (sitesConfig ? 'en' : '');
-  const availableLocales = localeConfig?.list?.length
-    ? localeConfig.list
-    : sitesConfig?.globalLocales.length
-      ? sitesConfig.globalLocales
-      : defaultLocale
-        ? [defaultLocale]
-        : [];
-
-  return { defaultLocale, availableLocales };
-}
-
 interface FragmentSaveIdentity {
-  id: string | undefined;
+  id: string;
   locale: string;
 }
 
-function useFragmentSaveIdentity(id: string | undefined, currentLocale: string) {
+function useFragmentSaveIdentity(id: string, currentLocale: string) {
   const saveIdentityRef = useRef<FragmentSaveIdentity>({ id, locale: currentLocale });
   useLayoutEffect(() => {
     // Only committed identity changes invalidate pending replies; suspended renders can be abandoned.
@@ -1035,14 +966,12 @@ type FragmentExitIntent =
 
 /** A save completes only the intent still owned by the committed UI; Cancel removes that intent. */
 function useFragmentExit({
-  routeIdentityChanged,
   isDirty,
   saveState,
   blocker,
   onLocaleContinue,
   onLocaleCancel,
 }: {
-  routeIdentityChanged: boolean;
   isDirty: boolean;
   saveState: SaveState;
   blocker: ReturnType<typeof useUnsavedChangesGuard>;
@@ -1077,7 +1006,7 @@ function useFragmentExit({
   }, [blocker, navigationConsumed]);
 
   useEffect(() => {
-    if (routeIdentityChanged || saveState === 'conflict') {
+    if (saveState === 'conflict') {
       // Conflict consumes a pending navigation through the same synchronous owner as Cancel.
       cancelNavigation();
       onLocaleCancel();
@@ -1095,7 +1024,6 @@ function useFragmentExit({
     if (intentRef.current?.kind !== 'locale') intentRef.current = null;
     if (!isDirty && saveState !== 'saving') void onLocaleContinue();
   }, [
-    routeIdentityChanged,
     isDirty,
     saveState,
     blocker,
@@ -1113,81 +1041,22 @@ function useFragmentExit({
   };
 }
 
-function FragmentLoading({
-  waitingForSave,
-  waitError,
-  onRetry,
-  backLabel,
-  onBack,
-  previewOpen,
-}: {
-  waitingForSave: boolean;
-  waitError: string | undefined;
-  onRetry: () => void;
-  backLabel: string;
-  onBack: () => void;
-  previewOpen: boolean;
-}) {
-  // No editor is coming until Try again: the embedding shell's toolbar lets the fragment's places go meanwhile.
-  useEffect(() => (waitError ? reportNoPage() : undefined), [waitError]);
-  if (!waitError) {
-    return (
-      <div className="relative h-full">
-        {/* The skeleton's one status region names the wait; the notice below is what a sighted author reads. */}
-        <EditorBodySkeleton
-          label={waitingForSave ? 'Finishing previous save' : 'Loading fragment'}
-          header="fragment"
-          preview={previewOpen}
-        />
-        {/* Laid over the canvas, so the skeleton does not move when the save finishes and the notice goes. */}
-        {waitingForSave && (
-          <div className="absolute inset-x-4 top-1/2 flex -translate-y-1/2 flex-wrap items-center justify-center gap-3 rounded-[8px] border border-line bg-overlay px-4 py-2 text-muted">
-            <span>Finishing previous save…</span>
-            <Button variant="ghost" onClick={onBack}>
-              {backLabel}
-            </Button>
-          </div>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className={cn('flex flex-col items-center justify-center h-full bg-page gap-4')}>
-      <p className={cn('px-4 text-center text-muted')} role="alert">
-        {waitError}
-      </p>
-      <Button onClick={onRetry}>Try again</Button>
-      {waitingForSave && (
-        <Button variant="ghost" onClick={onBack}>
-          {backLabel}
-        </Button>
-      )}
-    </div>
-  );
-}
-
 type FragmentLoad = ReturnType<typeof useFragmentContent>;
-
-function fragmentLoadFailed({
-  routeIdentityChanged,
-  currentLocale,
-  error,
-  isLoading,
-  loadedContent,
-  savedContent,
-}: {
-  routeIdentityChanged: boolean;
-  currentLocale: string;
-  error: FragmentLoad['error'];
-  isLoading: boolean;
-  loadedContent: FragmentLoad['data'];
-  savedContent: string;
-}) {
-  return !routeIdentityChanged && currentLocale && (error || !isLoading) && !loadedContent && !savedContent;
-}
 
 function fragmentDisplayName(loadedContent: FragmentLoad['data'], id: string | undefined) {
   return loadedContent?.localized?.name || id || 'fragment';
+}
+
+function useFragmentTitle(name: string) {
+  const title = `Edit: fragments/${name}`;
+  useEffect(() => {
+    const prev = document.title;
+    document.title = `${title} · Conloca CMS`;
+    return () => {
+      document.title = prev;
+    };
+  }, [title]);
+  return title;
 }
 
 /**
@@ -1197,11 +1066,8 @@ function fragmentDisplayName(loadedContent: FragmentLoad['data'], id: string | u
  * stands.
  */
 function FragmentHostChrome({
-  id,
+  route,
   loaded,
-  currentLocale,
-  availableLocales,
-  backLabel,
   live,
   previewOpen,
   save,
@@ -1209,12 +1075,9 @@ function FragmentHostChrome({
   handlers,
   children,
 }: {
-  id: string | undefined;
+  route: FragmentRoute;
   /** This locale's stored version; none while it has none. */
   loaded: LocaleVersion | undefined;
-  currentLocale: string;
-  availableLocales: string[];
-  backLabel: string;
   /** The shared doc while the fragment is edited live: its people are on the fragment too. */
   live?: Pick<FrameLiveDoc, 'docKey' | 'user'>;
   /** Whether the preview pane is open; `null` while there is nothing to preview. */
@@ -1224,18 +1087,18 @@ function FragmentHostChrome({
   handlers: Required<Pick<HostChromeHandlers, 'exit' | 'locale' | 'preview'>> & Pick<HostChromeHandlers, 'save'>;
   children: ReactNode;
 }) {
+  const { id, currentLocale, availableLocales, backLabel } = route;
   const embedded = getUIConfig().embeddedChrome === true;
-  // A locale with no version yet has no name of its own: it takes the fragment's name from another locale. Until those
-  // are read nothing is reported, rather than name the fragment by the id in its address.
-  const { data: manifest, isPending } = useContentManifest(embedded && !loaded?.name ? (id ?? '') : '');
+  // A missing version borrows another locale's name, but the picker must not wait for that lookup.
+  const { data: manifest } = useContentManifest(embedded && !loaded?.name ? id : '');
   const version = loaded?.name ? loaded : Object.values(manifest?.locales ?? {}).find((other) => other?.name);
-  const name = version?.name || (isPending ? undefined : id);
+  const name = version?.name || id;
   // Named as the fragments list names it: its title, else its file name.
   const title = metaString(version?.meta.title) || name;
   const presence = usePresencePeers(live?.docKey ?? '');
-  const draftActions = useDraftChromeActions(draftPage, title ?? '');
+  const draftActions = useDraftChromeActions(draftPage, title);
   useHostChrome(
-    embedded && name !== undefined && title !== undefined
+    embedded
       ? {
           page: { title, path: `fragments/${name}`, back: backLabel, settings: false },
           save,
@@ -1379,25 +1242,100 @@ function isFragmentBackNavigation(blocker: ReturnType<typeof useUnsavedChangesGu
   return new URL(blockedPath, pathBase).pathname === new URL(targetPath, pathBase).pathname;
 }
 
-function fragmentOrigin(searchParams: URLSearchParams) {
-  const fromPage = searchParams.get('from') === 'page';
-  const returnPageId = searchParams.get('pageId') || '';
-  const returnsToPage = fromPage && returnPageId !== '';
-  const backTarget = returnsToPage ? `/pages/${encodeURIComponent(returnPageId)}` : '/fragments';
-  const backLabel = returnsToPage ? 'Back to page' : 'Back to fragments';
-  return { fromPage, backTarget, backLabel };
+interface FragmentOpening {
+  id: string;
+  requested: string;
+  search: URLSearchParams;
+}
+
+interface FragmentRoute {
+  id: string;
+  currentLocale: string;
+  chosenLocale: string | null;
+  setChosenLocale: (locale: string) => void;
+  availableLocales: string[];
+  retryLookup: () => void;
+  failure: ReactNode;
+  fromPage: boolean;
+  backTarget: string;
+  backLabel: string;
+}
+
+function useFragmentRoute({ id, requested, search }: FragmentOpening): FragmentRoute {
+  const fromPage = search.get('from') === 'page';
+  const page = fromPage && search.get('pageId');
+  const suffix = requested ? `?locale=${encodeURIComponent(requested)}` : '';
+  const backTarget = page ? `/pages/${encodeURIComponent(page)}${suffix}` : '/fragments';
+  const backLabel = page ? 'Back to page' : 'Back to fragments';
+
+  // An opening must not join an older in-flight read or accept a warm cache as confirmation.
+  const opening = useId();
+  const client = getContentAPIClient();
+  const config = getUIConfig().locales;
+  const [initialLocale, setInitialLocale] = useState(requested);
+  const [chosenLocale, setChosenLocale] = useState<string | null>(null);
+  const [siteAttempt, setSiteAttempt] = useState(0);
+  const [manifestAttempt, setManifestAttempt] = useState(0);
+  const sites = useQuery({
+    queryKey: ['sites', opening, siteAttempt],
+    queryFn: () => client.getSitesConfig(),
+    enabled: !config?.list?.length || !config.defaultLocale,
+    gcTime: 0,
+    staleTime: 'static',
+  });
+  const manifest = useQuery({
+    queryKey: ['fragment', opening, id, manifestAttempt],
+    queryFn: () => client.getContentManifest(id),
+    enabled: !initialLocale,
+    gcTime: 0,
+  });
+  const locales = sites.data?.globalLocales;
+  const preferred =
+    config?.defaultLocale ??
+    Object.values(sites.data?.sites ?? {})[0]?.defaultLocale ??
+    locales?.[0] ??
+    (sites.data ? 'en' : '');
+  // Replace only unanswered mandatory reads. The picker needs the successful list for the entire opening.
+  const retryLookup = () => {
+    if (!preferred) setSiteAttempt(siteAttempt + 1);
+    if (!manifest.isSuccess) setManifestAttempt(manifestAttempt + 1);
+  };
+  const configured = config?.list?.length ? config.list : locales?.length ? locales : preferred ? [preferred] : [];
+  // A shared fragment can open outside the site's languages. Keep a way back to that version after switching.
+  const availableLocales =
+    initialLocale && !configured.includes(initialLocale) ? [...configured, initialLocale] : configured;
+  let failure = null;
+  if (!initialLocale) {
+    const error = manifest.error ?? (!preferred && sites.error);
+    if (error) {
+      failure = <FragmentLoadFailure message={error.message} onRetry={retryLookup} />;
+    } else if ((manifest.isPending && manifest.isPaused) || (!preferred && sites.isPaused)) {
+      failure = <FragmentLoadFailure message={RECONNECT} />;
+    } else if (preferred && manifest.isSuccess) {
+      const versions = manifest.data?.locales;
+      const version = versions && (versions[preferred] ?? Object.values(versions).find(Boolean));
+      if (version) setInitialLocale(version.locale);
+      else failure = <FragmentLoadFailure message={null} />;
+    }
+  }
+  return {
+    id,
+    currentLocale: chosenLocale ?? initialLocale,
+    chosenLocale,
+    setChosenLocale,
+    availableLocales,
+    retryLookup,
+    failure,
+    fromPage,
+    backTarget,
+    backLabel,
+  };
 }
 
 /** The fragment editor's load failure, as the page editor's: the reason, Try again when it may help, the way back. */
-function FragmentLoadFailure({
-  message,
-  onRetry,
-  onBack,
-}: {
-  message: string;
-  onRetry?: () => void;
-  onBack: () => void;
-}) {
+function FragmentLoadFailure({ message, onRetry }: { message: string | null; onRetry?: () => void }) {
+  const navigate = useNavigate();
+  const retry = message && onRetry;
   // No editor is coming: the embedding shell's toolbar lets the fragment's places go.
   useEffect(reportNoPage, []);
   return (
@@ -1406,11 +1344,11 @@ function FragmentLoadFailure({
         eyebrow="ERROR"
         tone="danger"
         title="This fragment didn't load"
-        description={loadFailureMessage(message)}
+        description={loadFailureMessage(message || 'Not found')}
         actions={
           <>
-            {onRetry && <Button onClick={onRetry}>Try again</Button>}
-            <Button variant={onRetry ? 'secondary' : 'primary'} onClick={onBack}>
+            {retry && <Button onClick={retry}>Try again</Button>}
+            <Button variant={retry ? 'secondary' : 'primary'} onClick={() => navigate('/fragments')}>
               Back to fragments
             </Button>
           </>

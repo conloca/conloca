@@ -1,9 +1,15 @@
-import { type ContentAPIClient, getContentAPIClient, useLocalizedContent } from '@conloca/content-api-client';
+import {
+  type ContentAPIClient,
+  getContentAPIClient,
+  type LocalizedEntry,
+  useLocalizedContent,
+} from '@conloca/content-api-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { contentWriteOwner } from '../../write-access.js';
 
-const pendingWrites = new WeakMap<ContentAPIClient, Map<string, Set<Promise<void>>>>();
+type LocaleWrites = Map<string, Set<Promise<void>>>;
+const pendingWrites = new WeakMap<ContentAPIClient, Map<string, LocaleWrites>>();
 
 /** A request can finish after its editor unmounts; keep its lifetime scoped to the same content client. */
 export function trackFragmentSave<T>(
@@ -13,19 +19,21 @@ export function trackFragmentSave<T>(
   request: Promise<T>,
 ): Promise<T> {
   const owner = contentWriteOwner(client);
-  const key = JSON.stringify([id, locale]);
-  const writes = pendingWrites.get(owner) ?? new Map<string, Set<Promise<void>>>();
-  const requests = writes.get(key) ?? new Set<Promise<void>>();
+  const writes = pendingWrites.get(owner) ?? new Map<string, LocaleWrites>();
+  const locales = writes.get(id) ?? new Map<string, Set<Promise<void>>>();
+  const requests = locales.get(locale) ?? new Set<Promise<void>>();
   const settled = request.then(
     () => undefined,
     () => undefined,
   );
   requests.add(settled);
-  writes.set(key, requests);
+  locales.set(locale, requests);
+  writes.set(id, locales);
   pendingWrites.set(owner, writes);
   void settled.then(() => {
     requests.delete(settled);
-    if (requests.size === 0) writes.delete(key);
+    if (requests.size === 0) locales.delete(locale);
+    if (locales.size === 0) writes.delete(id);
     if (writes.size === 0) pendingWrites.delete(owner);
   });
   return request;
@@ -33,8 +41,14 @@ export function trackFragmentSave<T>(
 
 /** Wait for every write already sent for this document without retaining its text or treating a rejection as saved. */
 export function pendingFragmentSave(client: ContentAPIClient, id: string, locale: string): Promise<void> | null {
-  const requests = pendingWrites.get(contentWriteOwner(client))?.get(JSON.stringify([id, locale]));
+  const requests = pendingWrites.get(contentWriteOwner(client))?.get(id)?.get(locale);
   return requests?.size ? Promise.all(requests).then(() => undefined) : null;
+}
+
+/** Until a bare link resolves, any earlier write to this fragment might be the one the host must wait for. */
+export function hasPendingFragmentSave(client: ContentAPIClient, id: string, locale: string): boolean {
+  const locales = pendingWrites.get(contentWriteOwner(client))?.get(id);
+  return !!locales && (!locale || locales.has(locale));
 }
 
 const SAVE_WAIT_TIMEOUT_MS = 30_000;
@@ -62,81 +76,86 @@ interface FragmentArrival {
   client: ContentAPIClient;
   id: string;
   locale: string;
-  pending: Promise<void> | null;
-  refresh?: boolean;
+  pending: boolean;
+  ready?: boolean;
+  waitError?: string;
 }
 
-interface FragmentArrivalResolution {
-  arrival: FragmentArrival;
-  settled: boolean;
-  waitError?: string;
+export const NOT_MDX_FRAGMENT = 'This is not MDX fragment content.';
+export const RECONNECT = 'Reconnect to load this fragment.';
+
+/** The first translation sets the manifest type. Another file can even be decoded as text under that type. */
+export function isMdxFragment(
+  entry: LocalizedEntry | null | undefined,
+  id: string,
+  locale: string,
+): entry is LocalizedEntry & { localized: { content: { mdx: string } } } {
+  return (
+    entry?.kind === 'fragment' &&
+    entry.id === id &&
+    entry.type === 'mdx' &&
+    entry.localized.locale === locale &&
+    typeof entry.localized.content?.mdx === 'string' &&
+    !/\.(vx)?json$/i.test(entry.localized.sourcePath ?? '')
+  );
 }
 
 /** A reopened editor must read after earlier writes settle, before MDX takes its one-time initial value. */
 export function useFragmentContent(id: string, locale: string) {
   const client = contentWriteOwner(getContentAPIClient());
   const queryClient = useQueryClient();
-  const [snapshot, setSnapshot] = useState<FragmentArrival>(() => ({
-    client,
-    id,
-    locale,
-    pending: pendingFragmentSave(client, id, locale),
-  }));
+  const arrive = (): FragmentArrival => ({ client, id, locale, pending: hasPendingFragmentSave(client, id, locale) });
+  // Snapshot once per arrival: this editor's own later saves must never restart admission.
+  const [snapshot, setSnapshot] = useState(arrive);
   let current = snapshot;
   if (snapshot.client !== client || snapshot.id !== id || snapshot.locale !== locale) {
-    current = { client, id, locale, pending: pendingFragmentSave(client, id, locale) };
+    current = arrive();
     setSnapshot(current);
   }
-  // This is the arrival snapshot, not a disposable memo: the editor's own later saves cannot unmount its surface.
-  const [resolution, setResolution] = useState<FragmentArrivalResolution | null>(null);
-  const isSettled = resolution?.arrival === current && resolution.settled;
-  const waitError = resolution?.arrival === current ? resolution.waitError : undefined;
-  const waitingForSave = !isSettled && (current.pending !== null || resolution?.arrival === current);
-  // Even an idle arrival must wait until passive cleanup has revoked the previous editor's flush handler.
-  const loaded = useLocalizedContent(isSettled ? id : '', locale);
+  const loaded = useLocalizedContent(current.ready ? id : '', locale, undefined, false);
 
   useEffect(() => {
+    if (current.ready || current.waitError) return undefined;
     // The previous editor can start its first write or queue another after render, before passive cleanup.
-    const committedSave = pendingFragmentSave(current.client, current.id, current.locale);
-    if (!current.pending && !committedSave && !current.refresh) {
-      setResolution({ arrival: current, settled: true });
+    if (!current.pending && hasPendingFragmentSave(client, id, locale)) {
+      setSnapshot({ ...current, pending: true });
       return undefined;
     }
+    // Before selection a pending write only enables recovery. Then wait for every still-active write in that locale.
+    if (!locale) return undefined;
+    const pending = current.pending ? pendingFragmentSave(client, id, locale) : null;
     let active = true;
-    setResolution({ arrival: current, settled: false });
-    void waitForFragmentSave(Promise.all([current.pending, committedSave]).then(() => undefined))
+    void waitForFragmentSave(pending)
       .then(async () => {
         if (!active) return;
-        // Cancel an older read and drop its cached snapshot before enabling the fresh read. A failed write may
-        // still have reached storage, and a successful reply alone cannot describe a later external write.
-        await queryClient.resetQueries({ queryKey: ['content', current.id, current.locale], exact: true });
-        if (active) setResolution({ arrival: current, settled: true });
+        // A fresh manifest cannot confirm the body: even a cached absence or in-flight read may predate this opening.
+        await queryClient.resetQueries({ queryKey: ['content', id, locale], exact: true });
+        if (active) setSnapshot({ ...current, pending: false, ready: true });
       })
       .catch(() => {
-        if (active) setResolution({ arrival: current, settled: false, waitError: SAVE_WAIT_FAILURE });
+        if (active) setSnapshot({ ...current, waitError: SAVE_WAIT_FAILURE });
       });
     return () => {
       active = false;
     };
-  }, [current, queryClient]);
+  }, [current, queryClient, client, id, locale]);
 
-  const retrySaveWait = () => {
-    setSnapshot({ client, id, locale, pending: pendingFragmentSave(client, id, locale), refresh: true });
-  };
-  // Only the same editor's guarded locale handoff may call this, after awaiting old writes and reading the locale.
-  const markLocaleLoaded = (nextLocale: string) => {
-    const arrival = { client, id, locale: nextLocale, pending: null };
-    setSnapshot(arrival);
-    setResolution({ arrival, settled: true });
+  // A guarded switch already read the destination after its writes. Reuse that reply without remounting the chrome.
+  const markLocaleLoaded = (entry: LocalizedEntry) => {
+    const nextLocale = entry.localized.locale;
+    queryClient.setQueryData(['content', id, nextLocale], entry);
+    setSnapshot({ client, id, locale: nextLocale, pending: false, ready: true });
   };
 
+  const data = isMdxFragment(loaded.data, id, locale) ? loaded.data : null;
+  const error = loaded.isPending && loaded.isPaused ? RECONNECT : loaded.error?.message;
   return {
-    data: loaded.data,
-    error: loaded.error,
-    isLoading: !isSettled || loaded.isLoading,
-    waitingForSave,
-    waitError,
-    retrySaveWait,
+    data,
+    error: error ?? (loaded.data && !data ? NOT_MDX_FRAGMENT : null),
+    isLoading: !current.ready || loaded.isLoading,
+    pendingOnArrival: current.pending,
+    waitError: current.waitError,
+    retrySaveWait: () => setSnapshot(arrive()),
     markLocaleLoaded,
   };
 }

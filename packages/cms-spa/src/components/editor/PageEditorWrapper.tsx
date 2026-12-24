@@ -183,7 +183,7 @@ export function enhancePuckConfigWithFragments(
         contentId: {
           type: 'custom',
           label: 'Content Fragment',
-          render: ({ value }: { value: string }) => <FragmentFieldWrapper contentId={value} />,
+          render: ({ value }: { value: string }) => <FragmentFieldWrapper contentId={value} locale={locale} />,
         },
       },
       defaultProps: { contentId: fragment.id },
@@ -216,7 +216,12 @@ export function enhancePuckConfigWithFragments(
             type: 'custom',
             label: 'Content Fragment',
             render: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
-              <ContentFragmentSelectorField value={value} onChange={onChange} options={fragmentOptions} />
+              <ContentFragmentSelectorField
+                value={value}
+                onChange={onChange}
+                options={fragmentOptions}
+                locale={locale}
+              />
             ),
           },
         },

@@ -59,6 +59,8 @@ function nameTakenCopy(name: string, fromTitle: boolean): string {
 
 interface CreateFragmentDialogProps {
   isOpen: boolean;
+  /** Inline creation uses the page's language. Standalone creation uses the site default. */
+  locale?: string;
   onClose: () => void;
   /**
    * Called with the new fragment's id (and etag, if returned) after the server
@@ -78,10 +80,10 @@ interface CreateFragmentDialogProps {
  * user the full unsaved-changes guard, conflict recovery, and locale
  * switching that the modal lacked.
  */
-export function CreateFragmentDialog({ isOpen, onClose, onCreated }: CreateFragmentDialogProps) {
+export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: CreateFragmentDialogProps) {
   const createContent = useCreateContent();
   const localeConfig = getUIConfig().locales;
-  const defaultLocale = localeConfig?.defaultLocale ?? localeConfig?.list[0] ?? 'en';
+  const initialLocale = locale ?? localeConfig?.defaultLocale ?? localeConfig?.list[0] ?? 'en';
   const [titleInput, setTitleInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -125,7 +127,7 @@ export function CreateFragmentDialog({ isOpen, onClose, onCreated }: CreateFragm
         name,
         meta: { title },
         locales: {
-          [defaultLocale]: {
+          [initialLocale]: {
             meta: { title },
             content: {
               mdx: initialContent,

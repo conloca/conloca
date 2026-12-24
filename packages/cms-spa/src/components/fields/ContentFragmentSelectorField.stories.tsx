@@ -14,7 +14,7 @@ const options = [
 const meta = {
   title: 'Fields/ContentFragmentSelectorField',
   component: ContentFragmentSelectorField,
-  args: { value: 'hero', onChange: fn(), options },
+  args: { value: 'hero', onChange: fn(), options, locale: 'en' },
   decorators: [
     (Story) => (
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

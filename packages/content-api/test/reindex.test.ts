@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
@@ -165,6 +165,36 @@ describe('FileSystemContentAPI reindex', () => {
     const fragment = await api.getLocalized('new-fragment', 'en');
     expect(fragment).toBeTruthy();
     expect(fragment?.localized.meta.title).toBe('Hero Fragment');
+  });
+
+  test('both reads discover new fragments before the watcher and only scan for unknown IDs', async () => {
+    const add = (name: string) =>
+      writeFile(
+        join(tempDir, `fragments/components/${name}.en.mdx`),
+        `---\nid: vx-${name}\ntitle: ${name}\ncreated: 2024-01-01T00:00:00Z\nmodified: 2024-01-01T00:00:00Z\n---\n${name}\n`,
+      );
+    await add('seed');
+    api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const scans = spyOn(api, 'reindex');
+
+    await add('first');
+    expect((await api.getContent('vx-seed'))?.locales.en.content.mdx).toBe('seed\n');
+    expect(await api.getLocalized('vx-seed', 'fr')).toBeNull();
+    expect(scans).not.toHaveBeenCalled();
+
+    const first = (await api.getContent('vx-first'))?.locales.en;
+    expect(first?.content.mdx).toBe('first\n');
+    expect(first?.etag).toBeTruthy();
+    expect((await api.getLocalized('vx-first', 'en'))?.localized.etag).toBe(first?.etag);
+    expect(scans).toHaveBeenCalledTimes(1);
+
+    await add('second');
+    expect((await api.getLocalized('vx-second', 'en'))?.localized.content.mdx).toBe('second\n');
+    expect(scans).toHaveBeenCalledTimes(2);
+    expect(await api.getContent('vx-missing')).toBeNull();
+    expect(scans).toHaveBeenCalledTimes(3);
+    expect(await api.getLocalized('vx-missing', 'en')).toBeNull();
+    expect(scans).toHaveBeenCalledTimes(4);
   });
 
   test('should handle MDX files', async () => {

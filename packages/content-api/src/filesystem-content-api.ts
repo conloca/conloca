@@ -843,9 +843,14 @@ export class FileSystemContentAPI implements ContentAPI {
     return this.fileReader.parseFilePath(filePath);
   }
 
+  /** A file added after indexing may be read before the watcher reports it. */
+  private async discoverManifest(id: string): Promise<ContentManifest | null> {
+    await this.reindex();
+    return this.contentIndex.getManifest(id);
+  }
+
   async getContent(id: string): Promise<ContentEntry | null> {
-    // Get manifest for this ID
-    const manifest = this.contentIndex.getManifest(id);
+    const manifest = this.contentIndex.getManifest(id) ?? (await this.discoverManifest(id));
     if (!manifest) {
       return null;
     }
@@ -882,19 +887,9 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   async getLocalized(id: string, locale: string, options: GetLocalizedOptions = {}): Promise<LocalizedEntry | null> {
-    // Get manifest for this ID
-    const manifest = this.contentIndex.getManifest(id);
+    const manifest = this.contentIndex.getManifest(id) ?? (await this.discoverManifest(id));
     if (!manifest) {
-      // File might have been added after indexing - try reindexing
-      await this.reindex();
-
-      // Try again with updated index
-      const updatedManifest = this.contentIndex.getManifest(id);
-      if (!updatedManifest?.locales[locale]) {
-        return null;
-      }
-
-      return this.getLocalized(id, locale, options);
+      return null;
     }
 
     // Check if this locale exists

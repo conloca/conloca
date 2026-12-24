@@ -2,6 +2,7 @@ import { useLocalizedContent } from '@conloca/content-api-client';
 import { Combobox } from '@conloca/ui';
 import { useMemo, useState } from 'react';
 import { CreateFragmentDialog } from '../editor/CreateFragmentDialog.js';
+import { isMdxFragment } from '../editor/fragment-save-lifetime.js';
 import { Button } from '../ui/index.js';
 import { MDXEditField } from './MDXEditField.js';
 
@@ -16,6 +17,7 @@ interface ContentFragmentSelectorFieldProps {
   value: string;
   onChange: (value: string) => void;
   options: ContentFragmentOption[];
+  locale: string;
 }
 
 const RECENTLY_USED_KEY = 'conloca:recently-used-fragments';
@@ -56,8 +58,8 @@ function groupedOptions(options: ContentFragmentOption[]) {
   }));
 }
 
-export function ContentFragmentSelectorField({ value, onChange, options }: ContentFragmentSelectorFieldProps) {
-  const { data: entry } = useLocalizedContent(value || '', 'en');
+export function ContentFragmentSelectorField({ value, onChange, options, locale }: ContentFragmentSelectorFieldProps) {
+  const { data: entry } = useLocalizedContent(value, locale);
   const selectedOption = options.find((option) => option.value === value);
   // Stable between renders: a new list mid-search would make the field rewrite the typed text.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a pick (a new value) reorders Recently used.
@@ -111,10 +113,11 @@ export function ContentFragmentSelectorField({ value, onChange, options }: Conte
         ) : null}
       </div>
 
-      {entry ? <MDXEditField entry={entry} /> : null}
+      {isMdxFragment(entry, value, locale) && <MDXEditField entry={entry} />}
 
       <CreateFragmentDialog
         isOpen={showCreateDialog}
+        locale={locale}
         onClose={() => setShowCreateDialog(false)}
         onCreated={handleFragmentCreated}
       />

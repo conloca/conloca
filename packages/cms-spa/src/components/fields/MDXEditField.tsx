@@ -10,7 +10,7 @@ interface MDXEditFieldProps {
  * Custom field component for editing MDX fragment content from inside the Puck
  * page editor's right-hand properties panel.
  *
- * Navigates to the dedicated `/fragments/:id?from=page&pageId=...` route rather
+ * Opens the displayed translation on the dedicated fragment route rather
  * than opening a modal. The page-route editor brings unsaved-changes guarding,
  * conflict recovery, locale switching, and Cmd+S — none of which the modal
  * had. The `?from=page` flag asks FragmentEditor to surface a shared-content
@@ -25,10 +25,9 @@ export function MDXEditField({ entry }: MDXEditFieldProps) {
   const { id: pageId } = useParams<{ id: string }>();
 
   const handleOpenEditor = () => {
-    const target = pageId
-      ? `/fragments/${entry.id}?from=page&pageId=${encodeURIComponent(pageId)}`
-      : `/fragments/${entry.id}`;
-    navigate(target);
+    const target = `/fragments/${entry.id}`;
+    const query = pageId ? new URLSearchParams({ from: 'page', pageId, locale: entry.localized.locale }) : null;
+    void navigate(query ? `${target}?${query}` : target);
   };
 
   return (

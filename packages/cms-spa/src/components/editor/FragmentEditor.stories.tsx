@@ -852,8 +852,8 @@ export const EmbeddedFragmentFromAPageGoesBackThere: Story = {
 };
 
 /**
- * A language with no version yet has no name of its own: the toolbar keeps the fragment's title and file name from its
- * other version, never the id in the address, and offers no preview of a fragment not written yet.
+ * A language with no version yet borrows the title and file name from another version. The picker can return before
+ * the title arrives, and the toolbar offers no preview of a fragment not written yet.
  */
 export const EmbeddedFragmentNamesAnUnstoredTranslation: Story = {
   beforeEach: () => {
@@ -869,12 +869,14 @@ export const EmbeddedFragmentNamesAnUnstoredTranslation: Story = {
     requestEditorChrome({ action: 'locale', locale: 'de' });
     await expect(await within(canvasElement).findByText('No de version of this fragment yet.')).toBeVisible();
     await waitFor(() => expect(openEditorChrome().locale?.current).toBe('de'));
-    await expect(openEditorChrome().page).toEqual({
-      title: 'Shared footer',
-      path: 'fragments/footer',
-      back: 'Back to fragments',
-      settings: false,
-    });
+    await waitFor(() =>
+      expect(openEditorChrome().page).toEqual({
+        title: 'Shared footer',
+        path: 'fragments/footer',
+        back: 'Back to fragments',
+        settings: false,
+      }),
+    );
     await expect(openEditorChrome().preview).toBeNull();
   },
 };

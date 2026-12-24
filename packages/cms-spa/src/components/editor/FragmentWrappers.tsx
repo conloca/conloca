@@ -2,28 +2,21 @@ import { useLocalizedContent } from '@conloca/content-api-client';
 import { Skeleton, SkeletonGroup } from '@conloca/ui';
 import { MDXEditField } from '../fields/MDXEditField.js';
 import { MDXContent } from '../puck/index.js';
+import { isMdxFragment, NOT_MDX_FRAGMENT } from './fragment-save-lifetime.js';
 
 /**
  * Wrapper component for MDXEditField that fetches the entry by contentId.
  * Required because we can't call hooks inside render functions in Puck config.
  */
-export function FragmentFieldWrapper({ contentId }: { contentId: string }) {
-  const { data: entry } = useLocalizedContent(contentId, 'en');
-
-  if (!entry) {
-    return (
-      <div className="p-2 bg-grey-11 dark:bg-grey-03 border border-grey-09 dark:border-grey-03 rounded-md text-sm text-grey-01 dark:text-grey-12">
-        <span className="text-grey-04 dark:text-grey-07">ID:</span> {contentId}
-      </div>
-    );
-  }
+export function FragmentFieldWrapper({ contentId, locale }: { contentId: string; locale: string }) {
+  const { data: entry } = useLocalizedContent(contentId, locale);
 
   return (
     <div className="space-y-2">
       <div className="p-2 bg-grey-11 dark:bg-grey-03 border border-grey-09 dark:border-grey-03 rounded-md text-sm text-grey-01 dark:text-grey-12">
         <span className="text-grey-04 dark:text-grey-07">ID:</span> {contentId}
       </div>
-      <MDXEditField entry={entry} />
+      {isMdxFragment(entry, contentId, locale) && <MDXEditField entry={entry} />}
     </div>
   );
 }
@@ -67,6 +60,8 @@ export function FragmentContentWrapper({ contentId, locale }: { contentId: strin
   if (!entry) {
     return <FragmentNotice message={`This fragment has no '${locale}' version yet.`} />;
   }
+
+  if (!isMdxFragment(entry, contentId, locale)) return <FragmentNotice message={NOT_MDX_FRAGMENT} />;
 
   return <MDXContent entry={entry} wrapped={false} />;
 }
