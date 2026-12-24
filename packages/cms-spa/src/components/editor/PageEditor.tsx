@@ -44,7 +44,7 @@ import {
   PageSettingTargetsProvider,
   usePageSettingTargets,
 } from './page-setting-targets.js';
-import { PuckActionBar } from './puck-action-bar.js';
+import { ACTION_BAR_CANVAS_CSS, PuckActionBar } from './puck-action-bar.js';
 import { withConlocaLabelIcons } from './puck-label-icons.js';
 import { useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { usePagePreview } from './usePagePreview.js';
@@ -303,7 +303,8 @@ const canvasSurfaceKey = () => `conloca-canvas-surface:${getUIConfig().siteBaseU
  *    and these tags. Nothing else touches them, so they are appended on
  *    every `siteStyles` or canvas theme change and removed on cleanup.
  *
- * 3. Injects Puck's colours (`PUCK_CANVAS_TOKENS_CSS`) and `EMPTY_DROP_AREA_CSS` once per iframe document.
+ * 3. Injects Puck's colours (`PUCK_CANVAS_TOKENS_CSS`), `EMPTY_DROP_AREA_CSS` and `ACTION_BAR_CANVAS_CSS` once per
+ *    iframe document.
  *
  * 4. Makes the parts blocks mark with pageSettingAttributes clickable in edit
  *    mode: Puck overlay portals with a pointer cursor; a click opens Page
@@ -385,7 +386,7 @@ export function IframeBridge({ children, document: iframeDoc }: { children: Reac
     if (!iframeDoc?.head) return undefined;
     const tag = iframeDoc.createElement('style');
     tag.setAttribute('data-conloca-empty-drop-area', '');
-    tag.textContent = `${PUCK_CANVAS_TOKENS_CSS}\n${EMPTY_DROP_AREA_CSS}`;
+    tag.textContent = `${PUCK_CANVAS_TOKENS_CSS}\n${EMPTY_DROP_AREA_CSS}\n${ACTION_BAR_CANVAS_CSS}`;
     iframeDoc.head.appendChild(tag);
     return () => tag.remove();
   }, [iframeDoc]);
