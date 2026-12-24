@@ -1,5 +1,5 @@
 import type { JsonObject } from '@conloca/content-api';
-import { type ContentData, getContentAPIClient, type LocalizedEntry } from '@conloca/content-api-client';
+import { type ContentData, getContentAPIClient, keepRefusal, type LocalizedEntry } from '@conloca/content-api-client';
 import { type UseQueryResult, useQueries } from '@tanstack/react-query';
 import { useState } from 'react';
 import { isJsonValue } from '../../live/messages.js';
@@ -62,7 +62,7 @@ export function useRowValues(rows: { id: string; locale: string }[]): Map<string
   const results = useQueries({
     queries: rows.map(({ id, locale }) => ({
       queryKey: ['content', id, locale],
-      queryFn: ({ signal }) => queue(() => client.getLocalized(id, locale), signal),
+      queryFn: keepRefusal(({ signal }) => queue(() => client.getLocalized(id, locale), signal)),
       refetchInterval: ROW_VALUES_REFRESH_MS,
     })),
   });

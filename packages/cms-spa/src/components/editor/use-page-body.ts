@@ -2,6 +2,7 @@ import {
   type ContentManifest,
   getContentAPIClient,
   isRetryableReadFailure,
+  keepRefusal,
   type LocalizedEntry,
 } from '@conloca/content-api-client';
 import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -76,8 +77,10 @@ export function usePageBody(id: string, locale: string) {
   const api = getContentAPIClient();
   const query = useQuery({
     queryKey: key,
-    queryFn: () =>
-      takeBody?.(id, locale) ?? (hint ? api.getLocalizedWithManifest(hint, locale) : api.getLocalized(id, locale)),
+    queryFn: keepRefusal(
+      () =>
+        takeBody?.(id, locale) ?? (hint ? api.getLocalizedWithManifest(hint, locale) : api.getLocalized(id, locale)),
+    ),
     refetchOnMount: 'always',
     enabled: !!id && !!locale,
   });

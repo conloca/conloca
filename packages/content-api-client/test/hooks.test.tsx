@@ -122,6 +122,29 @@ describe('Content API Hooks', () => {
     expect(readManifest).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['network', 401],
+    ['network', 403],
+    ['HTTP 503', 403],
+  ])('keeps an entry refused after a %s failure of the retry of a %s, until a good read', async (kind, status) => {
+    const refused = new APIClientError('No access', 'FETCH_ERROR', { status });
+    const unanswered = new APIClientError('No answer', 'FETCH_ERROR', kind === 'network' ? { kind } : { status: 503 });
+    const body = mockLocalizedEntry();
+    const read = mock(async () => body);
+    mockClient.getLocalized = read;
+    queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: 1 } });
+    const { result } = renderHook(() => useLocalizedContent(body.id, 'en'), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    read.mockRejectedValueOnce(refused).mockRejectedValueOnce(unanswered);
+    expect((await act(() => result.current.refetch())).error).toBe(refused);
+    read.mockRejectedValueOnce(unanswered).mockRejectedValueOnce(unanswered);
+    expect((await act(() => result.current.refetch())).error).toBe(refused);
+    expect((await act(() => result.current.refetch())).isSuccess).toBe(true);
+    read.mockRejectedValueOnce(unanswered).mockRejectedValueOnce(unanswered);
+    expect((await act(() => result.current.refetch())).error).toBe(unanswered);
+  });
+
   it('reads the body from a supplied manifest without another manifest read', async () => {
     const manifest = mockContentManifest();
     const body = mockLocalizedEntry();

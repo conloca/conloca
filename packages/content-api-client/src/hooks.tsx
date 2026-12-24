@@ -26,6 +26,7 @@ import { type QueryClient, type QueryState, useMutation, useQuery, useQueryClien
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
 import { buildRouteData, type RouteData } from './data-bindings.js';
+import { keepRefusal } from './keep-refusal.js';
 
 // Global client instance
 let globalClient: ContentAPIClient | null = null;
@@ -106,7 +107,7 @@ export function useContentManifest(
 
   return useQuery<ContentManifest | null>({
     queryKey: queryKeys.content(id),
-    queryFn: options?.queryFn ?? (() => client.getContentManifest(id)),
+    queryFn: keepRefusal(options?.queryFn ?? (() => client.getContentManifest(id))),
     initialData: options?.initialData,
     enabled: !!id,
   });
@@ -123,8 +124,9 @@ export function useLocalizedContent(
   return useQuery<LocalizedEntry | null>({
     queryKey: queryKeys.localized(id, locale),
     ...(refetchOnMount !== undefined && { refetchOnMount }),
-    queryFn: () =>
+    queryFn: keepRefusal(() =>
       manifest?.id === id ? client.getLocalizedWithManifest(manifest, locale) : client.getLocalized(id, locale),
+    ),
     enabled: !!id && !!locale,
   });
 }
