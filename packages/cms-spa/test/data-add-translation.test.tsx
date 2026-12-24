@@ -324,17 +324,27 @@ describe("a single-entry collection's page", () => {
     site(['en', 'ka']);
     const settings = defineDataSchema({ ...siteSettingsFields, label: 'Site settings', single: true });
     const id = await seed('settings', { en: { siteName: 'Acme' } }, 'settings');
+    const add = addRequests();
     openData('/data/settings?locale=ka', { settings });
     await screen.findByText('No Georgian version yet');
 
     await addGeorgian(document.body);
 
     await waitFor(() => expect(screen.queryByText('No Georgian version yet') === null).toBe(true));
-    const siteName = await screen.findByLabelText<HTMLInputElement>(/^Site Name/);
-    expect(siteName.readOnly).toBe(false);
-    expect(siteName.value).toBe('Acme');
-    await waitFor(() => expect(document.activeElement === siteName).toBe(true));
-    expect((await testApi.getLocalized(id, 'ka'))?.localized.meta.title).toBe('Site settings');
+    expect(add.mock.calls.map(([input]) => input.content)).toEqual([{ data: { siteName: 'Acme' } }]);
+    const georgian = await testApi.getLocalized(id, 'ka');
+    expect(georgian?.localized.content.data).toEqual({ siteName: 'Acme' });
+    expect(georgian?.localized.meta.title).toBe('Site settings');
+    expect((await testApi.getLocalized(id, 'en'))?.localized.content.data).toEqual({ siteName: 'Acme' });
+
+    // The form renders its labels before it fills in the loaded values.
+    await waitFor(() => {
+      const siteName = screen.getByLabelText<HTMLInputElement>(/^Site Name/);
+      expect(siteName.readOnly).toBe(false);
+      expect(siteName).toBeEnabled();
+      expect(siteName.value).toBe('Acme');
+      expect(document.activeElement === siteName).toBe(true);
+    });
   });
 });
 

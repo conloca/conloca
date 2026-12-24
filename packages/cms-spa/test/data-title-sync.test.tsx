@@ -192,15 +192,25 @@ describe("a data entry's stored title", () => {
     expect(sent()).toEqual([{ title: 'Acme' }]);
   });
 
+  test('stays as it is when only the email changes', async () => {
+    const id = await seed({ name: 'Anna' }, 'Legacy title');
+    const { sent } = metaWrites();
+    const { panel } = await openEntry(id);
+    await waitFor(() => expect(field(panel, /^Name/).value).toBe('Anna'));
+
+    fireEvent.change(field(panel, /^Email/), { target: { value: 'anna@example.com' } });
+    await save(panel);
+    await close(panel);
+
+    await settle();
+    const stored = (await testApi.getLocalized(id, 'en'))?.localized;
+    expect(stored?.content.data).toEqual({ name: 'Anna', email: 'anna@example.com' });
+    expect(stored?.meta.title).toBe('Legacy title');
+    expect(sent()).toEqual([]);
+  });
+
   test.each([
     ['opened and closed', async () => {}],
-    [
-      'only its email changed',
-      async (panel: HTMLElement) => {
-        fireEvent.change(field(panel, /^Email/), { target: { value: 'anna@example.com' } });
-        await save(panel);
-      },
-    ],
     [
       'its name typed and then discarded',
       async (panel: HTMLElement) => {
