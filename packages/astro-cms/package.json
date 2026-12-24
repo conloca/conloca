@@ -1,6 +1,6 @@
 {
   "name": "@conloca/astro-cms",
-  "version": "0.4.5-next.0",
+  "version": "0.4.5",
   "description": "Visual CMS for Astro sites: edit pages, MDX and data in the browser and keep them as files in your Git repository.",
   "publishConfig": {
     "access": "public"
