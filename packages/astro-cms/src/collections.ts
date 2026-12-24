@@ -241,14 +241,15 @@ function conlocaDataCollection(name: string, payload: HostSchema, contentRoot: s
     { contentRoot, site },
   );
   if (!dataCollectionHints(payload).single) return conlocaCollection(loader, parseEntry);
-  // Entries exist only once the loader has read them, so a second entry in a
-  // single-entry collection fails the load, not the content.config evaluation.
+  // A second entry in a single-entry collection fails the load, not the
+  // content.config evaluation, and before the load replaces the stored entry.
   const load: Loader['load'] = async (context) => {
-    await loader.load(context);
-    assertSingleDataEntry(
-      name,
-      context.store.values().map((entry) => entry.data),
+    const api = await createContentAPI({ contentRoot });
+    const entries = Array.from(api.listAllContent({ collection: name, kind: 'data' })).flatMap(({ id, locales }) =>
+      Object.values(locales).flatMap((version) => (version ? [{ id, name: version.name }] : [])),
     );
+    assertSingleDataEntry(name, entries);
+    await loader.load(context);
   };
   return conlocaCollection({ ...loader, load }, parseEntry);
 }

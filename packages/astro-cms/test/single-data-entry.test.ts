@@ -96,10 +96,9 @@ type ReadLoaderContext = Pick<LoaderContext, 'collection' | 'parseData' | 'gener
 type DataCollection = ReturnType<typeof conlocaData>[string];
 
 /** Runs a collection's loader against a recording store; resolves to the stored entry ids. */
-async function load(collection: DataCollection, name: string): Promise<string[]> {
+async function load(collection: DataCollection, name: string, stored: StoredEntry[] = []): Promise<string[]> {
   if (!('loader' in collection) || collection.loader === undefined) throw new Error(`${name} has no loader`);
   const loader: Loader = collection.loader;
-  const stored: StoredEntry[] = [];
   const context: ReadLoaderContext = {
     collection: name,
     store: {
@@ -128,16 +127,18 @@ describe('a single-entry collection fails the load when it holds more than one e
     resetDeclaredCollections();
   });
 
-  test('names both entries', async () => {
+  test('names both entries and stores neither', async () => {
     const root = seed({ 'settings/main.en.json': 'vx-main0001', 'settings/extra.en.json': 'vx-extra001' });
     try {
       const cols = conlocaData({ dataSchemas: { settings }, contentRoot: root });
-      const failure = await load(cols.settings, 'settings').catch((error: unknown) => error);
+      const stored: StoredEntry[] = [];
+      const failure = await load(cols.settings, 'settings', stored).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       expect(failure).toHaveProperty(
         'message',
         expect.stringContaining('[conloca] data collection "settings" holds one entry but has 2: "extra", "main"'),
       );
+      expect(stored).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -136,6 +136,9 @@ const RESOLVED_CMS_SPA_ENTRY = `\0${VIRTUAL_CMS_SPA_ENTRY}`;
 const VIRTUAL_SITE_RENDER = 'virtual:conloca-site-render';
 const RESOLVED_SITE_RENDER = `\0${VIRTUAL_SITE_RENDER}`;
 
+/** How long a saved change waits for Astro to finish loading the content config. */
+const CONFIG_LOAD_LIMIT_MS = 10_000;
+
 async function loadContentApiNode() {
   return import('@conloca/content-api/node');
 }
@@ -697,6 +700,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
   });
 
   let refreshConlocaContent: (() => Promise<void>) | undefined;
+  let serverClosed = false;
   // The content watcher's API, which the reload gate asks whether a changed file is the editor's own write.
   let watchedContentApi: { isOwnWriteFile(filePath: string): boolean } | undefined;
 
@@ -1566,24 +1570,50 @@ if (import.meta.hot) {
         logger.info(`Conloca CMS available at ${cmsRoute}`);
 
         let refreshChain = Promise.resolve();
+        let waiting = false;
+        let giveUpAt = 0;
+        serverClosed = false;
 
-        refreshConlocaContent = async () => {
-          if (!refreshContent) {
-            return;
+        // While Astro loads the content config, refreshContent() resolves without running a loader, and no event tells
+        // an integration when that load ends. So ask again after a short wait until our loader has run, up to a limit.
+        // Where refreshContent() waits for the load itself, the first call runs the loader and nothing repeats.
+        const refreshUntilLoaderRuns = async () => {
+          if (!refreshContent) return;
+          giveUpAt = Date.now() + CONFIG_LOAD_LIMIT_MS;
+          for (let wait = 50; ; wait = Math.min(wait * 2, 1000)) {
+            const runs = globalThis.conlocaLoaderRuns;
+            // oxlint-disable-next-line eslint/no-await-in-loop -- each try depends on what the one before it did.
+            await refreshContent({ loaders: ['conloca-loader'] });
+            // No run at all in this process: the site does not use our loader.
+            if (runs === undefined || globalThis.conlocaLoaderRuns !== runs) return;
+            if (Date.now() >= giveUpAt) {
+              logger.warn(
+                'The site may still show the content from before the last save: the content config did not load, or it no longer uses the Conloca loader. Save again once it loads.',
+              );
+              return;
+            }
+            waiting = true;
+            // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between two tries.
+            await new Promise((done) => setTimeout(done, wait).unref());
+            waiting = false;
+            if (serverClosed) return;
           }
+        };
 
-          refreshChain = refreshChain
-            .catch(() => undefined)
-            .then(async () => {
-              await refreshContent({ loaders: ['conloca-loader'] });
-            });
-
-          await refreshChain;
+        refreshConlocaContent = () => {
+          // The try a waiting refresh makes next also reads this change.
+          if (waiting) giveUpAt = Date.now() + CONFIG_LOAD_LIMIT_MS;
+          else refreshChain = refreshChain.catch(() => undefined).then(refreshUntilLoaderRuns);
+          return refreshChain;
         };
 
         // Register dev-time content refresh after the Vite server exists.
         // This keeps Astro collections in sync with Conloca's own file watcher.
         logger.debug('Registering Conloca content refresh handler');
+      },
+
+      'astro:server:done': () => {
+        serverClosed = true;
       },
 
       'astro:routes:resolved': ({ routes, logger }) => {

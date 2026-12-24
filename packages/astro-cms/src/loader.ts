@@ -3,6 +3,12 @@ import type { Loader, LoaderContext } from 'astro/loaders';
 import { describeEntryIssues } from './internal/entry-issues.js';
 import type { EntryParser } from './internal/entry-validation.js';
 
+declare global {
+  // Counts the starts of our loader in this process. On globalThis because a dev server loads the content config, and
+  // this module with it, as a second copy of the one the integration imports.
+  var conlocaLoaderRuns: number | undefined;
+}
+
 export interface ConlocaLoaderOptions {
   /** Must equal the content.config key this loader is mounted under — load() asserts it. */
   collection?: string;
@@ -29,6 +35,7 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
     name: 'conloca-loader',
     async load(context: LoaderContext): Promise<void> {
       const { store, parseData, generateDigest, logger } = context;
+      globalThis.conlocaLoaderRuns = (globalThis.conlocaLoaderRuns ?? 0) + 1;
 
       // The config key IS the name Astro types and queries; a mismatched
       // mount (`landing: conlocaPages(...)`) would silently serve another
@@ -56,7 +63,8 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
         }),
       );
 
-      store.clear();
+      // Stored only once all of them are valid: a failing load leaves the site's current content in place.
+      const entries: Parameters<typeof store.set>[0][] = [];
 
       for (const manifest of content) {
         for (const [locale, localeVersion] of Object.entries(manifest.locales)) {
@@ -106,13 +114,16 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
             ...(localeVersion.sourcePath ? { filePath: localeVersion.sourcePath } : {}),
           });
 
-          store.set({
+          entries.push({
             id: entryId,
             data: parsedData,
             digest: generateDigest(localeVersion.etag),
           });
         }
       }
+
+      store.clear();
+      for (const entry of entries) store.set(entry);
 
       logger.info(`Loaded ${store.keys().length} entries from ${options.collection || `${kind} content`}`);
     },

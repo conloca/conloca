@@ -150,8 +150,13 @@ describe('conlocaLoader', () => {
       }
     });
 
-    it('fails the load before storing an entry that does not match, naming the entry, file and issue', async () => {
+    it('fails the load on an entry that does not match, naming it, and keeps the content stored before', async () => {
       const { root, stored, context } = seedPage({ title: 42 });
+      const current = { id: 'vx-checked00001/en', data: { title: 'Current' } };
+      stored.push(current);
+      context.store.clear = () => {
+        stored.length = 0;
+      };
       try {
         const loader = conlocaLoader({
           collection: 'pages',
@@ -164,7 +169,7 @@ describe('conlocaLoader', () => {
         await expect(failure).rejects.toThrow(/pages entry "vx-checked00001\/en"/);
         await expect(failure).rejects.toThrow(/checked\.en\.vxjson/);
         await expect(failure).rejects.toThrow(/\$input\.title: expected string, received 42/);
-        expect(stored).toHaveLength(0);
+        expect(stored).toEqual([current]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
