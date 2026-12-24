@@ -4,6 +4,12 @@ Command-line interface for Conloca content management.
 
 ## Installation
 
+A site made with `create` brings this CLI along, so it needs no global install. In the site's folder put your package
+manager in front of every command: `npx conloca`, `bunx conloca`, `pnpm exec conloca` or `yarn conloca`. In a project
+that does not have the CLI yet, use `npx @conloca/cli` or `bunx @conloca/cli`.
+
+Install it globally to type `conloca` alone, as the command descriptions below do:
+
 ```bash
 npm install -g @conloca/cli
 # or
@@ -20,7 +26,7 @@ the set that goes together, and `upgrade` moves each package to the version this
 Create a new Astro site with Conloca CMS wired in, from an empty directory:
 
 ```bash
-conloca create <directory> [--site <site>] [--pm <manager>] [--no-install] [--no-git] [--json]
+npx @conloca/cli create <directory> [--site <site>] [--pm <manager>] [--no-install] [--no-git] [--json]
 ```
 
 This writes a complete project — `package.json`, `astro.config.mjs` with `conlocaCMS()` wired, `tsconfig.json`,
@@ -163,7 +169,7 @@ This command will:
 Example:
 
 ```bash
-conloca init . default
+npx conloca init . default
 ```
 
 ### Astro Integration
@@ -200,10 +206,10 @@ Examples:
 
 ```bash
 # Set up in current directory
-conloca astro setup
+npx @conloca/cli astro setup
 
 # Set up in a specific project
-conloca astro setup ./my-astro-project
+npx @conloca/cli astro setup ./my-astro-project
 ```
 
 ### Check Project Health
@@ -258,7 +264,7 @@ that directory as the content root, unless it holds a `content/` directory of it
 Example:
 
 ```bash
-conloca doctor ./my-astro-project
+npx conloca doctor ./my-astro-project
 ```
 
 ```plain
@@ -418,7 +424,7 @@ plainly does not declare it.
 Example:
 
 ```bash
-conloca page create --site default --collection pages --pathname /about --title 'About us'
+npx conloca page create --site default --collection pages --pathname /about --title 'About us'
 ```
 
 ```plain
@@ -446,7 +452,7 @@ update, or the write fails. `--json` prints `{ok, id, path}` on success and `{ok
 Example:
 
 ```bash
-conloca page update /about --content about.json --description 'Who we are'
+npx conloca page update /about --content about.json --description 'Who we are'
 ```
 
 ### Data entries
@@ -481,7 +487,7 @@ refused. It exits 1 when no entry of the collection has that id or name. `--json
 Example:
 
 ```bash
-echo '{"siteName":"Corner Bakery"}' | conloca data create settings --name site --data -
+echo '{"siteName":"Corner Bakery"}' | npx conloca data create settings --name site --data -
 ```
 
 ### Add an image
@@ -506,7 +512,7 @@ as `/media/hero.jpg` (with the site's `base` in front), and the file path; `--js
 Example:
 
 ```bash
-conloca asset add ~/Pictures/hero.jpg --alt 'Fresh bread on the counter'
+npx conloca asset add ~/Pictures/hero.jpg --alt 'Fresh bread on the counter'
 ```
 
 ## Quick Start
@@ -525,8 +531,8 @@ prints to `astro.config.mjs`, create `src/content.config.ts` as printed, then ru
 npm install @conloca/astro-cms @conloca/content-api @conloca/mdx \
   @puckeditor/core@0.23 @astrojs/react@6 @vitejs/plugin-react@5 typia@14
 npm install -D ttsc@0.35.0 @ttsc/unplugin@0.35.0 typescript@~7.0.2
-conloca astro setup
-conloca doctor
+npx @conloca/cli astro setup
+npx @conloca/cli doctor
 ```
 
 The versions are the ones these packages are tested with; without them npm takes the latest major of each, which may not

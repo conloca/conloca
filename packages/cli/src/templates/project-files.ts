@@ -1,3 +1,5 @@
+import type { PackageManagerCommands } from '../lib/package-manager.js';
+
 /** The astro.config.mjs a created project starts with: every generated file already wired. */
 export function renderAstroConfig(siteName: string): string {
   // The command validates the site name, but escaping here means no name can ever emit broken JS.
@@ -50,6 +52,14 @@ const project = fileURLToPath(new URL('./tsconfig.typia.json', import.meta.url))
 /** Where the Typia call sites live; ttsc compiling any other module is work for nothing. */
 const SCHEMAS = /[\\\\/]src[\\\\/]schemas[\\\\/]/;
 
+/** The aliases Astro gives every site that ttsc cannot forward to its compile. */
+const ASTRO_ALIASES = new Map([
+  ['randombytes', 'randombytes/browser'],
+  ['astro:middleware', 'astro/virtual-modules/middleware.js'],
+  ['astro:schema', 'astro/zod'],
+  ['astro:components', 'astro/components'],
+]);
+
 /** The plugin with its transform hook narrowed to the schema modules. */
 function onlySchemas(plugin) {
   const transform = plugin.transform;
@@ -79,7 +89,10 @@ export function schemaTypia() {
       // run ttsc over every TypeScript file the scan reaches, the whole CMS editor included.
       // shortcut: only Rolldown's scan (Vite 8, which Astro 7 runs) is narrowed; an esbuild scan (Vite 7) is not.
       configResolved(config) {
-        configResolved.call(this, config);
+        // ttsc prints a line for each alias it cannot forward. Astro's own are not yours to fix, so ttsc never sees
+        // them; it still names an alias you add.
+        const alias = config.resolve.alias.filter((a) => ASTRO_ALIASES.get(a.find) !== a.replacement);
+        configResolved.call(this, { ...config, resolve: { ...config.resolve, alias } });
         for (const { optimizeDeps } of [config, ...Object.values(config.environments ?? {})]) {
           const scan = optimizeDeps?.rolldownOptions;
           if (!Array.isArray(scan?.plugins)) continue;
@@ -202,14 +215,16 @@ node_modules/
 .DS_Store
 `;
 
-export function renderReadme(name: string, runPrefix: string): string {
+export function renderReadme(name: string, { run, exec }: PackageManagerCommands): string {
   return `# ${name}
 
 An Astro site edited with [Conloca CMS](https://conloca.com).
 
-- \`${runPrefix} dev\` — start the site, then open http://localhost:4321/__cms to edit pages.
-- \`${runPrefix} build\` — production build.
-- \`${runPrefix} doctor\` — check the Conloca setup; run it first whenever something looks wrong.
+- \`${run} dev\` — start the site, then open http://localhost:4321/__cms to edit pages.
+- \`${run} build\` — production build.
+- \`${run} doctor\` — check the Conloca setup; run it first whenever something looks wrong.
+- \`${exec} conloca --help\` — list the commands that add pages, data entries and images. Run each of them with the
+  same \`${exec} conloca\` in front.
 
 CI installs from the lockfile, so commit it.
 

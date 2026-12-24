@@ -390,6 +390,30 @@ describe('typia-vite.mjs', () => {
     ]);
   });
 
+  test("keeps Astro's own aliases from ttsc, which prints a line for each, and passes on the site's", async () => {
+    await makeSite({
+      'typia-vite.mjs': TYPIA_VITE_TEMPLATE,
+      ...stubPackage('ttsc', 'export class TtscCompiler { prepare() { return []; } }'),
+      ...stubPackage(
+        '@ttsc/unplugin',
+        'export default () => ({ name: "ttsc", configResolved(config) { globalThis.ttscConfig = config; } });',
+      ),
+    });
+    const { schemaTypia } = await import(join(dir, 'typia-vite.mjs'));
+    const site = [
+      { find: '~mine', replacement: './src/mine' },
+      { find: 'astro:schema', replacement: 'my-schema' },
+    ];
+    const astro = [
+      { find: 'randombytes', replacement: 'randombytes/browser' },
+      { find: 'astro:middleware', replacement: 'astro/virtual-modules/middleware.js' },
+      { find: 'astro:schema', replacement: 'astro/zod' },
+      { find: 'astro:components', replacement: 'astro/components' },
+    ];
+    schemaTypia()[0].configResolved({ root: dir, resolve: { alias: [...site, ...astro] } });
+    expect(globalThis).toHaveProperty('ttscConfig', { root: dir, resolve: { alias: site } });
+  });
+
   test('hands ttsc only the schema modules, in the dependency scan as in the transform', async () => {
     // The real @ttsc/unplugin, borrowed from the example's install; only ttsc's slow prepare() is stood in for.
     await makeSite({

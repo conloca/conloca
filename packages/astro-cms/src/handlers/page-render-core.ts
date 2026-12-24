@@ -448,6 +448,17 @@ export async function loadMdxComponents(
 }
 
 /**
+ * Whether resolved page data places any fragment, as a `Fragment_<id>` block or a `ContentFragmentSection`. Every
+ * nested value counts, slots inside array fields and the root's slots included: a fragment missed here renders empty.
+ */
+export function pagePlacesFragment(data: unknown): boolean {
+  if (typeof data !== 'object' || data === null) return false;
+  const type = 'type' in data ? data.type : undefined;
+  if (typeof type === 'string' && (type === 'ContentFragmentSection' || type.startsWith('Fragment_'))) return true;
+  return Object.values(data).some(pagePlacesFragment);
+}
+
+/**
  * Whether `data` places a fragment that renders an island, as a `Fragment_<id>`
  * block or a `ContentFragmentSection`, anywhere: content, zones or slot props.
  */

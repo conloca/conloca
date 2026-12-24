@@ -48,6 +48,7 @@ import {
   type PageEntryRecord,
   pageHasFragmentIslands,
   pageNotFoundResponse,
+  pagePlacesFragment,
   resolvePuckData,
 } from '../ts/src/handlers/page-render-core.js';
 import { previewEntryParsers } from '../ts/src/internal/collection-parsers.js';
@@ -259,14 +260,17 @@ if (page?.mdx !== undefined || (hasPuckData && resolvedPuckData)) {
     documentHasIslands = document.islands;
   } else if (fragmentVocabulary && resolvedPuckData) {
     try {
-      mdxComponents = await loadMdxComponents(
-        source,
-        config.locale,
-        evaluateMDXToComponent,
-        import.meta.env.DEV,
-        fragmentVocabulary,
-        showErrors,
-      );
+      // Astro warns about a collection without entries, which concerns only a page that places a fragment.
+      if (pagePlacesFragment(resolvedPuckData)) {
+        mdxComponents = await loadMdxComponents(
+          source,
+          config.locale,
+          evaluateMDXToComponent,
+          import.meta.env.DEV,
+          fragmentVocabulary,
+          showErrors,
+        );
+      }
       PageRenderer = createPageRendererWithFragments(puckConfig, resolvedPuckData, mdxComponents, dataContext);
     } catch (error) {
       console.error('[Conloca] MDX evaluation failed, falling back to plain render:', error);

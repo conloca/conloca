@@ -219,6 +219,9 @@ describe('conloca create', () => {
       const output = result.stdout.toString();
       expect(output).toContain('Next:');
       expect(output).toContain('bun run dev');
+      expect(output).toContain('bunx conloca --help');
+      expect(await readFile(join(dir, 'README.md'), 'utf-8')).toContain('`bunx conloca --help`');
+      expect(output).toContain('The first start or build takes a few minutes');
       expect(output).toContain('/__cms');
       expect(output).toContain('✓ C1');
       const entries = await readdir(dir);

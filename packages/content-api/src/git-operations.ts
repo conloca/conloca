@@ -303,7 +303,9 @@ export function createGitOperations(config: GitConfig): GitOperations {
 
         // Get current branch
         const branchResult = await runGitCommand(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-        const currentBranch = branchResult.exitCode === 0 ? branchResult.stdout : 'unknown';
+        let currentBranch = branchResult.exitCode === 0 ? branchResult.stdout : '';
+        // Before the first commit HEAD names a branch that resolves to nothing, and rev-parse fails.
+        currentBranch ||= (await runGitCommand(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout || 'unknown';
 
         // Get changed files count
         const statusResult = await runGitCommand(repoRoot, ['status', '--porcelain', '--', contentPath]);

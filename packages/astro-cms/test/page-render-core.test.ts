@@ -24,6 +24,7 @@ import {
   type PageContentSource,
   pageHasFragmentIslands,
   pageNotFoundResponse,
+  pagePlacesFragment,
   resolvePuckData,
 } from '../src/handlers/page-render-core.js';
 import { resolveRouteConfig } from '../src/lib/routing-config.js';
@@ -384,6 +385,28 @@ describe('loadMdxComponents', () => {
     } finally {
       console.error = original;
     }
+  });
+});
+
+describe('pagePlacesFragment', () => {
+  const block = { type: 'Fragment_a', props: { id: 'f' } };
+
+  test('finds a fragment in content, a zone, a slot, a slot inside an array field and a root slot', () => {
+    for (const data of [
+      { root: {}, content: [block] },
+      { root: {}, content: [{ type: 'ContentFragmentSection', props: { id: 's', fragmentId: 'a' } }] },
+      { root: {}, content: [], zones: { 'x:y': [block] } },
+      { root: {}, content: [{ type: 'Columns', props: { id: 'c', left: [block] } }] },
+      { root: {}, content: [{ type: 'Columns', props: { id: 'c', columns: [{ title: 'A', body: [block] }] } }] },
+      { root: { props: { footer: [block] } }, content: [] },
+    ]) {
+      expect(pagePlacesFragment(data)).toBe(true);
+    }
+  });
+
+  test('finds none on a page without one', () => {
+    const props = { id: 't', text: 'Fragment_a', left: [], image: null };
+    expect(pagePlacesFragment({ root: {}, content: [{ type: 'Text', props }] })).toBe(false);
   });
 });
 

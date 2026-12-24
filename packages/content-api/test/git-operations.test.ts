@@ -87,6 +87,24 @@ describe('createGitOperations', () => {
       expect(status.branch).toBe(branchName);
     });
 
+    test('names the branch git is on before the first commit', async () => {
+      await initGitRepo();
+      execSync('git symbolic-ref HEAD refs/heads/new/site', { cwd: tempDir, stdio: 'ignore' });
+      expect((await createGitOperations({ contentPath }).getStatus()).branch).toBe('new/site');
+    });
+
+    test('keeps reporting HEAD on a detached checkout, and no repository without git', async () => {
+      await initGitRepo();
+      await createInitialCommit();
+      execSync('git checkout --detach', { cwd: tempDir, stdio: 'ignore' });
+      expect((await createGitOperations({ contentPath }).getStatus()).branch).toBe('HEAD');
+      await rm(join(tempDir, '.git'), { recursive: true });
+      expect(await createGitOperations({ contentPath }).getStatus()).toMatchObject({
+        isRepo: false,
+        branch: 'unknown',
+      });
+    });
+
     test('only reports changes within contentPath', async () => {
       await initGitRepo();
       await createInitialCommit();

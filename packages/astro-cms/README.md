@@ -133,16 +133,14 @@ Lists that blocks show on a page (team, testimonials) are ordinary collections, 
 entries from `puck.metadata.collections.<name>`. A site configured with the `layout` shorthand has no route to bind to:
 it switches to `routing` first, naming the layout per route.
 
-A site with no MDX fragments yet prints this once per rendered page, and it is expected — nothing is wrong with the file
-this message points at:
+A page that places a fragment while the site has none prints this:
 
 ```plain
 The collection "__conloca_fragments" does not exist or is empty. Please check your content config file for errors.
 ```
 
-Astro prints it from `getCollection()` whenever a collection holds no entries, and there is no way to register an empty
-one — leaving the collection out produces the very same message. It stops as soon as the site has one published
-fragment.
+Restore the fragment or remove its block from the page, and check that the content config declares
+`...conlocaFragments()`: Astro prints the same message for a missing collection as for an empty one.
 
 #### 3. `content/sites.json`
 

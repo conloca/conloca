@@ -62,7 +62,7 @@ async function writeTemplate(directory: string, name: string, pm: PackageManager
     ['src/content.config.ts', CONTENT_CONFIG_TEMPLATE],
     ['public/media/.gitkeep', ''],
     ['.gitignore', GITIGNORE_TEMPLATE],
-    ['README.md', renderReadme(name, packageManagerCommands(pm).run)],
+    ['README.md', renderReadme(name, packageManagerCommands(pm))],
     ['.github/workflows/conloca.yml', renderWorkflow(pm)],
   ];
   for (const [file, content] of files) {
@@ -207,6 +207,8 @@ function printCreateReport(result: CreateReport, report: DoctorReport, contentRo
   console.log(`  cd ${/\s/.test(target) ? `'${target}'` : target}`);
   if (result.install !== 'done') console.log(`  ${commands.install}`);
   console.log(`  ${commands.run} dev          # then open http://localhost:4321/__cms`);
+  console.log(`  ${commands.exec} conloca --help   # commands that add pages, data entries and images`);
+  console.log('\nThe first start or build takes a few minutes, the next ones seconds.');
 }
 
 export async function create(target: string, options: CreateOptions): Promise<void> {
