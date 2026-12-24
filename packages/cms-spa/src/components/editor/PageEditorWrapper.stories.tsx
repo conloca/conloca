@@ -13,7 +13,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { expect, screen, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, screen, userEvent, waitFor, within } from 'storybook/test';
 import { clickWhenInteractive } from '../../../.storybook/popup.js';
 import { largeText } from '../../../.storybook/reachable.js';
 import { createFakeDocChannel } from '../../../test/fake-doc-channel.js';
@@ -2622,5 +2622,121 @@ export const ReturningToAPageUsesItsCurrentManifest: Story = {
 
     await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 3_000 })).toHaveValue('Page');
     await expect(manifestRecoveryApi.manifestIds).toEqual([PAGE.id, 'vx-other', PAGE.id]);
+  },
+};
+
+const HERO_CONFIG: Config = {
+  components: { Hero: { fields: { title: { type: 'text' } }, render: ({ title }) => <h1>{title}</h1> } },
+};
+const HERO_PAGE = {
+  content: [{ type: 'Hero', props: { id: 'Hero-1', title: 'First text' } }],
+  root: { props: {} },
+  zones: {},
+};
+
+/** The server of a page edited live: its entry names a live edit's version only once the page itself is read. */
+class LivePageContentAPI extends HeldSaveContentAPI {
+  override page: LocalizedEntry = {
+    ...PAGE,
+    localized: { ...PAGE.localized, content: { puckData: HERO_PAGE } },
+  };
+  listFails = false;
+  private served = 'v1';
+
+  override async getContent(id: string) {
+    const entry = await super.getContent(id);
+    return entry && { ...entry, locales: { en: { ...this.page.localized, etag: this.served } } };
+  }
+
+  override async getLocalized(id: string, locale: string) {
+    const page = await super.getLocalized(id, locale);
+    this.served = this.page.localized.etag;
+    return page;
+  }
+
+  override async listAllContent() {
+    if (this.listFails) throw new APIClientError('Unavailable', ErrorCodes.FETCH_ERROR, { status: 503 });
+    return { items: [], total: 0 };
+  }
+}
+
+let livePage: LivePageContentAPI;
+let livePageClient: QueryClient;
+let livePageRouter: ReturnType<typeof createMemoryRouter>;
+
+/** Coming back to the tab reads the page again: the author's text, the selected block and Undo are all still there. */
+export const LivePageKeepsItsEditorWhenReadAgain: Story = {
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    const config = getUIConfig();
+    configureUI({
+      ...config,
+      docChannel: createFakeDocChannel({ puckData: HERO_PAGE }).channel,
+      embeddedChrome: true,
+      hosted: true,
+      dataBindings: { siteName: 'default', locale: 'en', routes: { pages: { pages: { prefix: '/' } } } },
+    });
+    livePage = new LivePageContentAPI();
+    livePageClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
+    });
+    const { content: _, ...version } = PAGE.localized;
+    const listed: ContentManifest = { ...livePage.page, locales: { en: version } };
+    livePageClient.setQueryData(['sites', 'default', 'pages', undefined], { items: [listed], total: 1 });
+    livePageRouter = createMemoryRouter(
+      [{ path: '/pages/:id', element: <PageEditorWrapper puckConfig={HERO_CONFIG} /> }],
+      {
+        initialEntries: [`/pages/${PAGE.id}`],
+      },
+    );
+    setContentAPIClient(livePage);
+    return () => {
+      livePageRouter.dispose();
+      livePageClient.clear();
+      configureUI(config);
+      setContentAPIClient(previous);
+    };
+  },
+  render: () => <SavingPageEditor client={livePageClient} router={livePageRouter} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const heading = () =>
+      canvasElement.querySelector<HTMLIFrameElement>('iframe#preview-frame')?.contentDocument?.querySelector('h1');
+    await waitFor(() => expect(heading()).toHaveTextContent('First text'), { timeout: 10_000 });
+    const block = heading();
+    if (!block) throw new Error('the canvas shows no block');
+    // Puck selects on a click it hears from inside the block, whose own content takes no pointer.
+    await fireEvent.click(block);
+    const title = await canvas.findByRole('textbox', { name: 'title' });
+    await userEvent.clear(title);
+    await userEvent.type(title, 'Typed text');
+    await waitFor(() => expect(heading()).toHaveTextContent('Typed text'));
+    livePage.page = {
+      ...livePage.page,
+      localized: {
+        ...livePage.page.localized,
+        etag: 'v2',
+        content: {
+          puckData: { ...HERO_PAGE, content: [{ type: 'Hero', props: { id: 'Hero-1', title: 'Typed text' } }] },
+        },
+      },
+    };
+
+    livePage.listFails = true;
+    await livePageClient.invalidateQueries();
+    await expect(await canvas.findByText(/^Could not check for changes to the pages and data/)).toBeVisible();
+    await afterTheSaveLands();
+    await expect(title.isConnected).toBe(true);
+    await expect(title).toHaveValue('Typed text');
+    await expect(heading()).toHaveTextContent('Typed text');
+
+    livePage.listFails = false;
+    await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(canvas.queryByText(/^Could not check for changes/)).not.toBeInTheDocument());
+    await expect(title).toHaveValue('Typed text');
+    const undo = canvas.getByRole('button', { name: 'Undo' });
+    await expect(undo).toBeEnabled();
+    await userEvent.click(undo);
+    await waitFor(() => expect(heading()).toHaveTextContent('First text'));
   },
 };

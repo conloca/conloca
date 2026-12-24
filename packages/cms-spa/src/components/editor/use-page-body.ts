@@ -131,11 +131,13 @@ export function usePageBody(id: string, locale: string) {
     });
   }, [checking, etag, id, locale, query.isFetching, query.isPaused, query.refetch]);
 
-  const retryableError = admitted && dirty && isRetryableReadFailure(query.error) ? query.error : null;
+  // Live, every edit is in the shared doc and nothing is dirty: a read that fails, or is still being checked against
+  // the manifest, says nothing about the open editor.
+  const retryableError = admitted && (dirty || live) && isRetryableReadFailure(query.error) ? query.error : null;
   const removed = !!admitted && query.isFetchedAfterMount && query.data === null;
   const error = removed ? REMOVED_PAGE_VERSION : retryableError ? null : query.error;
   // Only protect a body actually admitted in this mount. Null and terminal refusals always withdraw it.
-  const keepDraft = !!admitted && dirty && !!query.data && !error;
+  const keepDraft = !!admitted && (dirty || (!!live && checking)) && !!query.data && !error;
   const accepted = offline || (query.isFetchedAfterMount && !checking) || (admitted && query.data === admitted);
   const data = keepDraft ? admitted : !error && accepted ? query.data : undefined;
   useEffect(() => {
@@ -187,6 +189,8 @@ export function usePageBody(id: string, locale: string) {
   };
   return {
     data,
+    /** Whether the open editor holds edits not yet saved. */
+    dirty,
     settings,
     acknowledgeSettings,
     reconciled: settled?.id === id && settled.locale === locale ? settled.response : null,

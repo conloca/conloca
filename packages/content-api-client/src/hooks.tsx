@@ -619,11 +619,11 @@ export function useDataContext(page: PageReference | undefined, bindings: Editor
 
   return useQuery<RouteData | null, Error, DataContext | null>({
     queryKey: queryKeys.dataContext(collection, bindings),
-    queryFn: async () => {
+    queryFn: keepRefusal(async () => {
       // A manual refetch can run a disabled query before its inputs arrive.
       if (!collection || !bindings) return null;
       return (await buildRouteData(client, collection, bindings)) ?? null;
-    },
+    }),
     enabled: !!collection && !!bindings,
     select: withPage,
     // The cache's own sharing keeps unchanged plain objects and arrays only,

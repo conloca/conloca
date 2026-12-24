@@ -1,4 +1,5 @@
 import {
+  APIClientError,
   type ContentListResult,
   type ContentManifest,
   getContentAPIClient,
@@ -655,7 +656,7 @@ function getPuckPageLoadScreen(
     timedOut,
     retry,
   }: ReturnType<typeof usePageBody>,
-  { error: dataContextError, isLoading: isLoadingDataContext }: ReturnType<typeof useDataContext>,
+  { error: dataContextError, isLoading: isLoadingDataContext }: { error: Error | null; isLoading: boolean },
   isResolving: boolean,
 ) {
   if (timedOut) return <PageLoadFailure message="The page took too long to load." onRetry={retry} />;
@@ -723,7 +724,11 @@ function PuckPageEditorInner({
   // what its route binds, e.g. BlogPostGrid's feed) from the site's routing
   // bindings, as the published page does.
   const dataContextQuery = useDataContext(page, getUIConfig().dataBindings);
-  const { data: dataContext } = dataContextQuery;
+  const { data: dataContext, error: dataContextError, isLoading: dataContextLoading } = dataContextQuery;
+  // Once read, the bound data outlasts a later read that fails, and so does the open editor. Only a refusal ends both.
+  const dataContextRefused =
+    dataContextError instanceof APIClientError && [401, 403].includes(dataContextError.details?.status);
+  const dataContextFailure = dataContext && !dataContextRefused ? null : dataContextError;
 
   // Store current ETag for optimistic locking
   const [currentEtag, setCurrentEtag] = useState<string>('');
@@ -762,12 +767,13 @@ function PuckPageEditorInner({
     if (!puckConfig || !fragmentsData?.items) return puckConfig;
     return enhancePuckConfigWithFragments(puckConfig, fragmentsData.items, currentLocale);
   }, [puckConfig, fragmentsData, currentLocale]);
-  // Live: the blocks come from the page's replica, read once per replica; Puck is then kept in step by the binding.
+  // Live: the blocks come from the page's replica, read as they are resolved; Puck is then kept in step by the binding.
+  // A read that ends the open editor ends its blocks too, so the next one resolves them as the replica holds them then.
   const channel = useDocChannel();
   const liveDoc = useLiveDoc(channel && id ? { kind: 'puck', id, locale: currentLocale } : null);
   const live = liveDoc.state === 'ready' ? liveDoc.live : undefined;
-  const livePuckData = useMemo(() => (live ? readPuckData(live.doc) : undefined), [live]);
-  const puckData = channel ? livePuckData : content?.localized?.content?.puckData;
+  const savedPuckData = content?.localized?.content?.puckData;
+  const blocks = channel ? (contentQuery.error ? undefined : live) : savedPuckData;
 
   // Resolving again replaces the editor, unsaved block edits included, so it
   // runs when the blocks change other than by the editor's own save, or the
@@ -779,23 +785,34 @@ function PuckPageEditorInner({
   // editor already holds that page, and anything typed while the save was
   // out, which a new editor would drop. So a change to the blocks counts only
   // when it is not that page: another etag, or another locale than the one the
-  // editor holds.
-  const blocksRef = useRef({ puckData, locale: currentLocale, changes: 0 });
-  if (puckData !== blocksRef.current.puckData) {
+  // editor holds. Once that editor is gone, the page counts as any other.
+  const blocksRef = useRef({ blocks, locale: currentLocale, changes: 0 });
+  if (blocks !== blocksRef.current.blocks) {
     const own = ownSaveRef.current;
     const ownSave =
       own !== null &&
       own.locale === currentLocale &&
       blocksRef.current.locale === currentLocale &&
       own.etag === content?.localized?.etag;
-    blocksRef.current = { puckData, locale: currentLocale, changes: blocksRef.current.changes + (ownSave ? 0 : 1) };
+    blocksRef.current = { blocks, locale: currentLocale, changes: blocksRef.current.changes + (ownSave ? 0 : 1) };
   }
   const blockChanges = blocksRef.current.changes;
   const dataContextRef = useRef(dataContext);
   dataContextRef.current = dataContext;
-  const routeCollections = dataContext?.collections;
-  const routePages = dataContext?.pages;
-  const dataContextLoading = dataContextQuery.isLoading;
+  // Newer bound data waits for unsaved edits: the canvas shows it, the blocks resolve against it after the save. Live,
+  // no save ends the wait, and a new editor would drop the author's selection and undo: the open editor takes newer
+  // data and fragments as they are, and the blocks resolve against them when the page opens again. Only the first
+  // fragments to arrive still count, as the open blocks were resolved without any.
+  const openLive = live !== undefined && resolvedPuckData !== null;
+  const resolvedContextRef = useRef(dataContext);
+  if (!contentQuery.dirty && !openLive) resolvedContextRef.current = dataContext;
+  const resolvedConfigRef = useRef(enhancedConfig);
+  if (!openLive || resolvedConfigRef.current === puckConfig) resolvedConfigRef.current = enhancedConfig;
+  const resolvedConfig = resolvedConfigRef.current;
+  const routeCollections = resolvedContextRef.current?.collections;
+  const routePages = resolvedContextRef.current?.pages;
+  // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
+  const dataContextReady = !dataContextLoading && !dataContextFailure;
 
   // Pre-resolve component data using resolveAllData.
   // This runs each component's resolveData with the data context as its
@@ -803,15 +820,20 @@ function PuckPageEditorInner({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes and the route's bound data are the events; the page and its data context are read when it runs.
   useEffect(() => {
     let cancelled = false;
+    // From here on the editor that saved is gone, and the next one opens on what this run resolves. Only an open one
+    // that hides a merged change may still stay, until the loading screen above.
+    const hidesMerge = ownSaveRef.current?.hidesMerge;
+    if (!hidesMerge || !resolvedPuckData || !blocks || !enhancedConfig || !dataContextReady) {
+      ownSaveRef.current = null;
+      if (hidesMerge && content) setCurrentEtag(content.localized.etag);
+    }
 
-    if (!puckData || !enhancedConfig) {
+    if (!blocks || !enhancedConfig || !dataContextReady) {
       setResolvedPuckData(null);
       return;
     }
-    // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
-    if (dataContextLoading) return;
 
-    const mergedData = mergeDefaultProps(puckData, enhancedConfig);
+    const mergedData = mergeDefaultProps(live ? readPuckData(live.doc) : savedPuckData, enhancedConfig);
 
     // Always resolve — pass the data context when available, matching the production pattern in page-handler.astro
     setIsResolving(true);
@@ -836,11 +858,15 @@ function PuckPageEditorInner({
     return () => {
       cancelled = true;
     };
-  }, [blockChanges, enhancedConfig, routeCollections, routePages, dataContextLoading]);
+  }, [blockChanges, resolvedConfig, routeCollections, routePages, dataContextReady]);
 
   const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
-  const loadScreen = getPuckPageLoadScreen(contentQuery, dataContextQuery, isResolving);
+  const loadScreen = getPuckPageLoadScreen(
+    contentQuery,
+    { error: dataContextFailure, isLoading: dataContextLoading },
+    isResolving,
+  );
   if (loadScreen) return loadScreen;
   if (liveDoc.state === 'failed') {
     return <PageLoadFailure message={liveDoc.message} onRetry={onRetry} />;
@@ -867,8 +893,16 @@ function PuckPageEditorInner({
 
   return (
     <>
-      {contentQuery.retryableError && (
+      {contentQuery.retryableError ? (
         <PageBodyRetryNotice retry={contentQuery.retry} isRetrying={contentQuery.isRetrying} />
+      ) : (
+        dataContextError && (
+          <PageBodyRetryNotice
+            unchecked="the pages and data this page shows"
+            retry={() => void dataContextQuery.refetch()}
+            isRetrying={dataContextQuery.isFetching}
+          />
+        )
       )}
       <pageEditor.PageEditor
         // A handover to a new replica remounts Puck on its content.
