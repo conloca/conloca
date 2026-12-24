@@ -1,9 +1,9 @@
 # @conloca/astro-cms
 
-A developer-focused CMS for Astro that runs exclusively in development mode. This CMS provides a visual interface for
-managing content using Puck's drag-and-drop editor, allowing developers to create and edit pages visually while
-maintaining full control over their content structure. The CMS integrates seamlessly into your Astro development
-workflow, accessible at `/__cms` routes without requiring authentication or complex setup.
+A visual CMS for Astro sites. You build pages in Puck's drag-and-drop editor, and all content is saved as files in your
+repository. While you develop, `astro dev` serves the editor at `/__cms`. When you build, the integration turns the
+published content into pages of your site and leaves the `/__cms` editor out. To edit a site after it is deployed, add
+[`@conloca/cloud-astro`](https://github.com/conloca/conloca/tree/main/packages/cloud-astro).
 
 ## Getting started
 

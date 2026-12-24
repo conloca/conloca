@@ -1,6 +1,7 @@
 {
   "name": "@conloca/content-api-client",
   "version": "0.4.4-next.0",
+  "description": "Typed HTTP client and React hooks for reading and editing content through the Conloca content API.",
   "publishConfig": {
     "access": "public"
   },
@@ -9,6 +10,15 @@
     "url": "git+https://github.com/conloca/conloca.git",
     "directory": "packages/content-api-client"
   },
+  "keywords": [
+    "conloca",
+    "cms",
+    "api-client",
+    "react",
+    "react-hooks",
+    "react-query",
+    "typescript"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

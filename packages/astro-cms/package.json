@@ -1,6 +1,7 @@
 {
   "name": "@conloca/astro-cms",
   "version": "0.4.5-next.0",
+  "description": "Visual CMS for Astro sites: edit pages, MDX and data in the browser and keep them as files in your Git repository.",
   "publishConfig": {
     "access": "public"
   },
@@ -9,6 +10,16 @@
     "url": "git+https://github.com/conloca/conloca.git",
     "directory": "packages/astro-cms"
   },
+  "keywords": [
+    "astro",
+    "astro-integration",
+    "withastro",
+    "cms",
+    "git",
+    "mdx",
+    "visual-editor",
+    "puck"
+  ],
   "type": "module",
   "main": "./dist/ts/src/index.js",
   "module": "./dist/ts/src/index.js",

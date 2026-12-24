@@ -10,12 +10,16 @@
     "directory": "packages/cloud-astro"
   },
   "keywords": [
+    "astro",
     "astro-integration",
     "withastro",
-    "conloca"
+    "cms",
+    "conloca",
+    "visual-editor",
+    "draft-preview"
   ],
   "license": "FSL-1.1-ALv2",
-  "description": "Astro integration that writes your site's editor page to /_conloca/editor/, plus the modules that serve draft previews",
+  "description": "Adds the Conloca editor page to your Astro site's build and, if you turn them on, previews of unpublished drafts.",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/src/index.js",

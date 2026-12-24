@@ -1,6 +1,7 @@
 {
   "name": "@conloca/content-api",
   "version": "0.4.4-next.0",
+  "description": "Read and write the pages, MDX fragments and data files of a Conloca CMS site from your own Node.js code.",
   "publishConfig": {
     "access": "public"
   },
@@ -9,6 +10,15 @@
     "url": "git+https://github.com/conloca/conloca.git",
     "directory": "packages/content-api"
   },
+  "keywords": [
+    "conloca",
+    "cms",
+    "content-api",
+    "git",
+    "mdx",
+    "nodejs",
+    "typescript"
+  ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "dependencies": {

@@ -1,6 +1,7 @@
 {
   "name": "@conloca/cli",
   "version": "0.4.5-next.0",
+  "description": "Create, connect and check Astro sites that use the Conloca CMS, and edit their content from the terminal.",
   "publishConfig": {
     "access": "public"
   },
@@ -9,6 +10,14 @@
     "url": "git+https://github.com/conloca/conloca.git",
     "directory": "packages/cli"
   },
+  "keywords": [
+    "conloca",
+    "cli",
+    "astro",
+    "cms",
+    "git",
+    "scaffolding"
+  ],
   "dependencies": {
     "@conloca/astro-cms": "workspace:*",
     "@conloca/content-api": "workspace:*",

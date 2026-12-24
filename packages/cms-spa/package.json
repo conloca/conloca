@@ -1,6 +1,7 @@
 {
   "name": "@conloca/cms-spa",
   "version": "0.4.5-next.0",
+  "description": "The browser editor of the Conloca CMS: a React app for building pages visually and managing content and images.",
   "publishConfig": {
     "access": "public"
   },
@@ -9,6 +10,15 @@
     "url": "git+https://github.com/conloca/conloca.git",
     "directory": "packages/cms-spa"
   },
+  "keywords": [
+    "conloca",
+    "cms",
+    "react",
+    "visual-editor",
+    "page-builder",
+    "puck",
+    "mdx"
+  ],
   "type": "module",
   "sideEffects": [
     "**/*.css",
