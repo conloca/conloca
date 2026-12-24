@@ -60,18 +60,24 @@ async function format(source: string, file: string): Promise<string> {
   return formatted;
 }
 
+/** The module file of an icon, without extension. Content blockers refuse `gpt.js`, the name of Google's ad script. */
+function moduleName(fileName: string): string {
+  return fileName === 'gpt' ? 'openai-logo' : fileName;
+}
+
 /** Renders every icon in `iconsDir` to its component module, keyed by file name, plus `index.ts`. */
 export async function renderIconModules(iconsDir: string): Promise<Map<string, string>> {
   const names = readdirSync(iconsDir)
     .filter((f) => f.endsWith('.svg'))
     .map((f) => f.slice(0, -4))
-    .toSorted();
+    .toSorted((a, b) => (moduleName(a) < moduleName(b) ? -1 : 1));
   const icons = names.map(async (name): Promise<[string, string]> => {
     const svg = readFileSync(join(iconsDir, `${name}.svg`), 'utf8');
     const source = await transform(svg, config, { componentName: componentName(name) });
-    return [`${name}.tsx`, await format(scopeIds(source), `src/icons/${name}.tsx`)];
+    const file = `${moduleName(name)}.tsx`;
+    return [file, await format(scopeIds(source), `src/icons/${file}`)];
   });
-  const index = names.map((name) => `export { ${componentName(name)} } from './${name}.js';\n`).join('');
+  const index = names.map((name) => `export { ${componentName(name)} } from './${moduleName(name)}.js';\n`).join('');
   return new Map([...(await Promise.all(icons)), ['index.ts', await format(index, 'src/icons/index.ts')]]);
 }
 

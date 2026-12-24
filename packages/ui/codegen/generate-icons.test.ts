@@ -45,6 +45,8 @@ describe('generated icons', () => {
   it('committed components match the generator output', async () => {
     const modules = await renderIconModules(iconsDir);
     expect(modules.size).toBe(svgNames.length + 1);
+    // Content blockers refuse gpt.js, which stops every page that loads the unbundled package.
+    expect(modules.has('gpt.tsx')).toBe(false);
     for (const [file, source] of modules) {
       expect(readFileSync(join(root, 'src', 'icons', file), 'utf8')).toBe(source);
     }
