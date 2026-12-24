@@ -128,6 +128,19 @@ afterEach(async () => {
   await rm(lockDir, { recursive: true, force: true });
 });
 
+/** The dev server's writer changed `b`, and `c` was changed meanwhile: its answer, and the page it holds. */
+async function mergedWrite() {
+  const read = await dev.getLocalized(id, 'en');
+  const etag = must(read).localized.etag;
+  const theirs = { id, locale: 'en', etag, data: { content: withProp(read, 'c', 'title', 'Theirs') } };
+  expect((await cli.updateLocalized(theirs)).success).toBe(true);
+  const save = (from: string | undefined, byBlock: Record<string, string>) =>
+    dev.updateLocalized({ id, locale: 'en', etag: must(from), data: { content: withProps(read, byBlock) } });
+  const first = await save(etag, { b: 'First' });
+  expect(first).toMatchObject({ success: true, merged: true });
+  return { read, etag, first, save };
+}
+
 describe('a stale local write', () => {
   it('merges edits to different blocks of one page', async () => {
     const read = await dev.getLocalized(id, 'en'); // logs the served version
@@ -145,7 +158,60 @@ describe('a stale local write', () => {
     });
     expect(res.success).toBe(true);
     expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ a: 'CLI', b: 'Editor' });
-    expect(res.etag).toBe(must(await dev.getLocalized(id, 'en')).localized.etag);
+  });
+
+  describe('that landed merged', () => {
+    it('keeps the other change through every next write from its answer, with no read between', async () => {
+      const { first, save } = await mergedWrite();
+      const second = await save(first.etag, { b: 'Second' });
+      expect(second).toMatchObject({ success: true, merged: true });
+      expect((await save(second.etag, { b: 'Third' })).success).toBe(true);
+      expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ b: 'Third', c: 'Theirs' });
+    });
+
+    it('keeps the other change when the write was sent again and changed nothing', async () => {
+      const { etag, save } = await mergedWrite();
+      const again = await save(etag, { b: 'First' });
+      expect(again.success).toBe(true);
+      expect((await save(again.etag, { b: 'Second' })).success).toBe(true);
+      expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ b: 'Second', c: 'Theirs' });
+    });
+
+    it('refuses a next write from its answer that changes the same field', async () => {
+      const { first, save } = await mergedWrite();
+      expect(await save(first.etag, { b: 'First', c: 'Mine' })).toMatchObject({
+        success: false,
+        reason: 'stale_write',
+        conflictDetails: { conflicts: [{ anchor: 'content[id=c].props.title', ours: 'Mine', theirs: 'Theirs' }] },
+      });
+      expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ b: 'First', c: 'Theirs' });
+    });
+
+    it('is known as its own write, and reported when it is lost, by its answer', async () => {
+      const { read, first, save } = await mergedWrite();
+      const answered = must(first.etag);
+      expect(dev.isOwnWriteFile(pagePath)).toBe(true);
+      expect(await dev.verifyOwnWrite(id, 'en', answered)).toEqual({ survived: true });
+      const onDisk = must(await dev.getLocalized(id, 'en', { ownWrite: answered }));
+      expect(onDisk.lostWrite).toBeUndefined();
+
+      await writeFile(pagePath, withPropText(read, 'a', 'title', 'Thief')); // built without it
+      expect(await dev.verifyOwnWrite(id, 'en', answered)).toEqual({ survived: false });
+      const lostWrite = { etag: onDisk.localized.etag };
+      expect(await save(answered, { b: 'Second' })).toMatchObject({ reason: 'stale_write', lostWrite });
+      expect(must(await dev.getLocalized(id, 'en', { ownWrite: answered })).lostWrite).toMatchObject(lostWrite);
+      expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ a: 'Thief' });
+    });
+
+    it('is reported lost by its answer when another process recorded it as clobbered', async () => {
+      const { first } = await mergedWrite();
+      const text = await readFile(pagePath, 'utf8');
+      const { etag } = must(await dev.getLocalized(id, 'en')).localized;
+      const clobbered = { id, locale: 'en', filePath: pagePath, etag, baseText: text, text };
+      await new ClobberStore(lockDir, dir).record(clobbered);
+      expect(await dev.verifyOwnWrite(id, 'en', must(first.etag))).toEqual({ survived: false });
+      expect(must(await dev.getLocalized(id, 'en', { ownWrite: first.etag })).lostWrite).toMatchObject({ etag });
+    });
   });
 
   it('refuses a same-field clash with its anchor and writes nothing', async () => {

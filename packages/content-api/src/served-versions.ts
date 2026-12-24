@@ -9,7 +9,10 @@ export const VERSION_LOG_FILES = 500;
 export const VERSION_LOG_BYTES = 64 * 1024 * 1024;
 
 interface OwnWrite {
+  /** The version on disk. */
   etag: string;
+  /** What the writer was answered, when the write landed merged: the version it holds, not the one on disk. */
+  writerEtag?: string;
   hash: string;
   baseEtag: string;
   values: Record<string, Field>;
@@ -107,6 +110,12 @@ export class VersionLog {
     return this.files.get(filePath)?.own?.etag;
   }
 
+  /** The etag on disk of the last own write, when `held` names it: as written, or as its writer was answered. */
+  ownWriteHeldAs(filePath: string, held: string): string | undefined {
+    const own = this.files.get(filePath)?.own;
+    return own && (own.etag === held || own.writerEtag === held) ? own.etag : undefined;
+  }
+
   /** Disarms the own-write record once its loss was reported. */
   forgetOwnWrite(filePath: string, etag: string): void {
     const log = this.files.get(filePath);
@@ -125,7 +134,7 @@ export class VersionLog {
   ): { lost: false } | { lost: true; etag: string; baseEtag: string } {
     const log = this.files.get(filePath);
     const own = log?.own;
-    if (!log || !own || own.etag !== ownWrite) return { lost: false };
+    if (!log || !own || this.ownWriteHeldAs(filePath, ownWrite) === undefined) return { lost: false };
     const lost = { lost: true as const, etag: own.etag, baseEtag: own.baseEtag };
     if (log.clobbered.has(own.etag)) return lost;
     if (sha1Hex(currentText) === own.hash) return { lost: false };

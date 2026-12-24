@@ -243,6 +243,8 @@ interface PreparedWrite {
   modified: string;
   newMeta: ContentMeta;
   newContent: ContentData;
+  /** Names what the writer holds, when the text also has changes merged in that it was not shown. */
+  writerEtag?: string;
 }
 
 /** One update request, resolved to its entry and target file. */
@@ -721,7 +723,7 @@ export class FileSystemContentAPI implements ContentAPI {
     base: { etag: string; text: string },
     writtenText: string,
     etag: string,
-    log = this.log,
+    { log = this.log, writerEtag }: { log?: VersionLog; writerEtag?: string } = {},
   ): void {
     const kind = mergeKindOf(filePath);
     let values: Record<string, Field> = {};
@@ -739,7 +741,7 @@ export class FileSystemContentAPI implements ContentAPI {
     }
     log.remember(filePath, base.etag, base.text);
     log.remember(filePath, etag, writtenText);
-    log.markOwnWrite(filePath, { etag, hash: sha1Hex(writtenText), baseEtag: base.etag, values });
+    log.markOwnWrite(filePath, { etag, writerEtag, hash: sha1Hex(writtenText), baseEtag: base.etag, values });
   }
 
   /**
@@ -753,7 +755,7 @@ export class FileSystemContentAPI implements ContentAPI {
     etag: string,
   ): Promise<boolean> {
     const log = new VersionLog();
-    this.markOwnWrite(filePath, base, writtenText, etag, log);
+    this.markOwnWrite(filePath, base, writtenText, etag, { log });
     const text = await withFileLock(filePath, () => readFile(filePath, 'utf8'), this.lockOptions());
     return !log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath)).lost;
   }
@@ -804,7 +806,8 @@ export class FileSystemContentAPI implements ContentAPI {
     const text = await readFile(filePath, 'utf8').catch(() => null);
     if (text === null) return { survived: false };
     const check = this.log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath));
-    return { survived: !check.lost && !(await this.clobbers.has(id, locale, etag)) };
+    const onDisk = this.log.ownWriteHeldAs(filePath, etag) ?? etag;
+    return { survived: !check.lost && !(await this.clobbers.has(id, locale, onDisk)) };
   }
 
   /**
@@ -944,8 +947,9 @@ export class FileSystemContentAPI implements ContentAPI {
     etag: string,
     text: string,
   ): Promise<{ etag: string; baseEtag: string } | null> {
-    if (this.log.ownEtag(filePath) !== etag) return null;
-    if (await this.clobbers.has(id, locale, etag)) this.log.markClobbered(filePath, etag);
+    const onDisk = this.log.ownWriteHeldAs(filePath, etag);
+    if (onDisk === undefined) return null;
+    if (await this.clobbers.has(id, locale, onDisk)) this.log.markClobbered(filePath, onDisk);
     const check = this.log.checkOwnWrite(filePath, etag, text, mergeKindOf(filePath));
     return check.lost ? { etag: check.etag, baseEtag: check.baseEtag } : null;
   }
@@ -1365,7 +1369,7 @@ export class FileSystemContentAPI implements ContentAPI {
       ? this.prepareWrite({ ...request, current })
       : this.mergeStaleWrite({ ...request, current, filePath, etag });
     if (!('text' in prepared)) return prepared;
-    const { text: writtenText, modified, newMeta, newContent } = prepared;
+    const { text: writtenText, modified, newMeta, newContent, writerEtag } = prepared;
     // A save that leaves the file as it was is no edit: nothing is written, so modified keeps its date.
     const unstamped = { ...request, current, fileText: current.text, modified: current.modified };
     if (
@@ -1374,7 +1378,7 @@ export class FileSystemContentAPI implements ContentAPI {
       this.serializeUpdatedFile({ ...unstamped, newMeta, newContent }) ===
         this.serializeUpdatedFile({ ...unstamped, data: {}, newMeta: current.meta, newContent: current.content })
     ) {
-      return { success: true, etag: currentEtag, modified: new Date(current.modified), ...merged };
+      return { success: true, etag: writerEtag ?? currentEtag, modified: new Date(current.modified), ...merged };
     }
 
     if (
@@ -1433,7 +1437,7 @@ export class FileSystemContentAPI implements ContentAPI {
       const newEtag = this.etagOf(targetFilePath, new TextEncoder().encode(writtenText));
       // The writer that took our lock over may share this log; its own write stays marked, so it still learns of a loss.
       if (written.takenOver) this.log.remember(targetFilePath, newEtag, writtenText);
-      else this.markOwnWrite(targetFilePath, current, writtenText, newEtag);
+      else this.markOwnWrite(targetFilePath, current, writtenText, newEtag, { writerEtag });
 
       // Build updated locale manifest with current publish data
       const updatedLocaleVersion: LocaleVersion = {
@@ -1534,7 +1538,7 @@ export class FileSystemContentAPI implements ContentAPI {
 
       return {
         success: true,
-        etag: newEtag,
+        etag: writerEtag ?? newEtag,
         modified: new Date(modified),
         ...merged,
       };
@@ -1793,7 +1797,17 @@ export class FileSystemContentAPI implements ContentAPI {
           error: new Error(checked?.error ?? 'the merged file is unreadable'),
         };
       }
-      return { text, modified: merged.modified, newMeta: checked.sortedMeta, newContent: merged.content };
+      // The answer names the writer's own version: its next write then merges against what it holds, never against
+      // changes it was not shown, which would read as removed by it.
+      const writerEtag = this.etagOf(filePath, new TextEncoder().encode(ours.text));
+      this.log.remember(filePath, writerEtag, ours.text);
+      return {
+        text,
+        modified: merged.modified,
+        newMeta: checked.sortedMeta,
+        newContent: merged.content,
+        writerEtag,
+      };
     } catch (error) {
       // A malformed side (TypeError from the merge engine) writes nothing.
       return { success: false, reason: 'write_error', error: ensureError(error) };

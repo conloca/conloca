@@ -224,7 +224,10 @@ export interface ContentEntry extends ContentManifest {
 export interface UpdateResult {
   success: boolean;
   etag?: string;
-  /** The write landed merged with changes its writer was never shown, and `etag` names that result. */
+  /**
+   * The write landed merged with changes its writer was never shown. After a field-by-field merge `etag` names the
+   * writer's own version, not the stored one, so a next write from it merges again instead of removing those changes.
+   */
   merged?: true;
   modified?: Date;
   /**

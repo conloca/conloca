@@ -166,14 +166,10 @@ export function usePageBody(id: string, locale: string) {
       else void query.refetch();
       return undefined;
     }
-    if (
-      !data ||
-      readBack.id !== id ||
-      readBack.site !== data.site ||
-      readBack.localized.locale !== locale ||
-      writeEtag !== readBack.localized.etag
-    )
+    if (!data || readBack.id !== id || readBack.site !== data.site || readBack.localized.locale !== locale)
       return undefined;
+    // The page also holds someone else's change: the form goes on from what it sent, so its next save merges again.
+    if (writeEtag !== readBack.localized.etag) return { etag: writeEtag };
     // The form's own acknowledgement is independent of whether this write may advance a dirty body.
     if (
       bodyEtag === data.localized.etag &&

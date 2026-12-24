@@ -48,7 +48,8 @@ function focusSettingField(form: HTMLFormElement | null, name: string): boolean 
   return true;
 }
 
-type SavedSettings = { page: PageMetadata; etag: string };
+/** The version a save left the form at; without `page`, it holds exactly what the form sent. */
+type SavedSettings = { page?: PageMetadata; etag: string };
 
 interface PageMetadataDialogProps {
   open: boolean;
@@ -299,9 +300,10 @@ function PageMetadataForm({
       setSaving(true);
       const saved = await onSave?.(metadata, version.current);
       if (saved && mounted.current && revision.current !== submittedRevision) {
-        const core = coreFormValues(saved.page);
-        const custom = flattenForHints(saved.page.customMeta ?? {}, new Set(Object.keys(descriptor?.ui ?? {})));
-        opened.current = saved.page;
+        const savedPage = saved.page ?? metadata;
+        const core = coreFormValues(savedPage);
+        const custom = flattenForHints(savedPage.customMeta ?? {}, new Set(Object.keys(descriptor?.ui ?? {})));
+        opened.current = savedPage;
         version.current = saved.etag;
         opening.current = { ...core, ...custom };
         setCoreValues((current) => keepLaterEdits(core, coreValues, current));

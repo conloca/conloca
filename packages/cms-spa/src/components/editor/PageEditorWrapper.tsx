@@ -736,11 +736,26 @@ function PuckPageEditorInner({
   const [resolvedPuckData, setResolvedPuckData] = useState<Data | null>(null);
   const [isResolving, setIsResolving] = useState(false);
 
+  // The editor's last own save: the page read back after it, and whether that page also holds a teammate's change the
+  // save was merged with. The editor does not show that change, so its blocks go on from the version the save answered
+  // until a new editor opens; from the page's own version the next save would take the change out.
+  const ownSaveRef = useRef<{ locale: string; etag: string; hidesMerge: boolean } | null>(null);
+
   useEffect(() => {
-    if (content?.localized?.etag) {
+    if (content?.localized?.etag && !ownSaveRef.current?.hidesMerge) {
       setCurrentEtag(content.localized.etag);
     }
   }, [content]);
+
+  // The loading screen is up in place of the editor, and the next one opens on the page as it is now. Not where the
+  // resolving starts: one that ends before React renders again leaves the editor and its blocks in place.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the loading screen is the event; the page is read when it shows.
+  useEffect(() => {
+    if (isResolving && content && ownSaveRef.current?.hidesMerge) {
+      ownSaveRef.current = null;
+      setCurrentEtag(content.localized.etag);
+    }
+  }, [isResolving]);
 
   // Enhance Puck config with user-created fragments, read in the page's locale
   const enhancedConfig = useMemo(() => {
@@ -765,7 +780,6 @@ function PuckPageEditorInner({
   // out, which a new editor would drop. So a change to the blocks counts only
   // when it is not that page: another etag, or another locale than the one the
   // editor holds.
-  const ownSaveRef = useRef<{ locale: string; etag: string } | null>(null);
   const blocksRef = useRef({ puckData, locale: currentLocale, changes: 0 });
   if (puckData !== blocksRef.current.puckData) {
     const own = ownSaveRef.current;
@@ -887,14 +901,13 @@ function PuckPageEditorInner({
               setCurrentEtag(result.etag);
             }
             // Recorded before this component renders the page the save read back: the cache tells its readers
-            // on a later task, and `mutateAsync` settles first. Only a read-back of exactly this write is the
-            // editor's own; one someone else saved since must open, or the next save would write over it.
-            if (
-              'updatedContent' in result &&
-              result.updatedContent &&
-              result.updatedContent.localized.etag === result.etag
-            ) {
-              ownSaveRef.current = { locale: currentLocale, etag: result.updatedContent.localized.etag };
+            // on a later task, and `mutateAsync` settles first. Only a read-back of exactly this write, or of what
+            // it was merged into, is the editor's own; one someone else saved since must open, or the next save would
+            // write over it. Opening a merged one would drop text the editor and Page settings have not saved.
+            const readBack = 'updatedContent' in result ? result.updatedContent : undefined;
+            if (readBack && (result.merged || readBack.localized.etag === result.etag)) {
+              const { etag } = readBack.localized;
+              ownSaveRef.current = { locale: currentLocale, etag, hidesMerge: etag !== result.etag };
             }
 
             return result;
