@@ -34,6 +34,126 @@ describe('front matter dates in files', () => {
     expect(repaired).toMatch(new RegExp(`^${block}id: \\S+\\nmodified: '\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z'\\n$`));
   });
 
+  test('the repair of a CRLF file without id or modified changes no line and adds the missing keys with CRLF', async () => {
+    const block = "# shown in lists\r\ntitle: Notes # name\r\ncreated: 2024-01-01\r\nquoted: '2024-01-01'\r\n";
+    const body = '\r\n# One\r\n\r\nTwo';
+    await writeFile(filePath, `---\r\n${block}---\r\n${body}`);
+    const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const file = await readFile(filePath, 'utf-8');
+    const added = /id: (\S+)\r\nmodified: '(\d{4}-\d{2}-\d{2}T[\d:.]+Z)'\r\n/.exec(file);
+    expect(file).toBe(`---\r\n${block}${added?.[0]}---\r\n${body}`);
+    const read = await api.getLocalized(added?.[1] ?? '', 'en');
+    expect(read?.localized.content).toEqual({ mdx: body.trimStart() });
+  });
+
+  test.each([
+    ['a space after its closing line, LF', 'title: Guide\n', ' ', '\n'],
+    ['a space after its closing line, CRLF', 'title: Guide\n', ' ', '\r\n'],
+    ['no front matter keys, LF', '', '', '\n'],
+    ['no front matter keys, CRLF', '', '', '\r\n'],
+  ])('the repair of a file with %s, keeps the body above a later rule', async (_name, block, space, eol) => {
+    const body = '\nIntro\n\n---\n\nMore\n'.replaceAll('\n', eol);
+    await writeFile(filePath, `${`---\n${block}---${space}\n`.replaceAll('\n', eol)}${body}`);
+    await FileSystemContentAPI.create({ contentRoot: tempDir });
+
+    const file = await readFile(filePath, 'utf-8');
+    const id = /^id: (\S+)/m.exec(file)?.[1] ?? '';
+    expect(file.endsWith(`${eol}---${eol}${space === '' ? '' : `${space}${eol}`}${body}`)).toBe(true);
+    // What a later start reads back from the file on disk.
+    const read = await (await FileSystemContentAPI.create({ contentRoot: tempDir })).getLocalized(id, 'en');
+    expect(read?.localized.content).toEqual({ mdx: space === '' ? body.trimStart() : `${space}${eol}${body}` });
+    expect(await readFile(filePath, 'utf-8')).toBe(file);
+  });
+
+  test('a read of a CRLF file without modified repairs it in place and answers with the file it wrote', async () => {
+    const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const [open, rest] = [
+      '---\r\nid: fragment-notes\r\ntitle: Notes # name\r\ncreated: 2024-01-01\r\n',
+      '---\r\n\r\nOne\r\n',
+    ];
+    await writeFile(filePath, open + rest);
+    const read = await api.getLocalized('fragment-notes', 'en');
+    expect(read?.localized.content).toEqual({ mdx: 'One\r\n' });
+    expect(await readFile(filePath, 'utf-8')).toBe(`${open}modified: '${read?.localized.modified}'\r\n${rest}`);
+    expect(read?.localized.etag).toBe((await api.getContentAsBuffer('fragment-notes', 'en'))?.etag);
+  });
+
+  const HEAD = [
+    '---',
+    'id: fragment-notes',
+    'title: Notes',
+    'created: 2026-01-05',
+    "modified: '2026-11-10T13:07:19.432Z'",
+  ];
+  const crlfHead = [...HEAD, '---', '', ''].join('\r\n');
+  /** Saves `data` over `seed` and gives the file with its new modified put back to the seeded one. */
+  const saveOver = async (seed: string, data: { content?: { mdx: string }; meta?: { title: string } }) => {
+    await writeFile(filePath, seed);
+    const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const current = await api.getLocalized('fragment-notes', 'en');
+    const etag = current?.localized.etag ?? '';
+    expect((await api.updateLocalized({ id: 'fragment-notes', locale: 'en', data, etag })).success).toBe(true);
+    const file = await readFile(filePath, 'utf-8');
+    return file.replace(/modified: '[^']+'/, "modified: '2026-11-10T13:07:19.432Z'");
+  };
+
+  test.each([
+    ['LF', 'One\n\nTwo\n'],
+    ['mixed', 'One\r\n\nTwo\n'],
+  ])('a save over a CRLF front matter keeps the line ends of its %s body', async (_name, body) => {
+    const seed = `${crlfHead}${body}`;
+    expect(await saveOver(seed, { meta: { title: 'Renamed' } })).toBe(seed.replace('Notes', 'Renamed'));
+    expect(await saveOver(seed, { content: { mdx: 'One\n\nTwo!' } })).toBe(seed.replace('Two', 'Two!'));
+  });
+
+  test('a save over an LF front matter keeps the CRLF line ends of its body', async () => {
+    const seed = `${[...HEAD, '---', '', ''].join('\n')}One\r\n\r\nTwo\r\n`;
+    expect(await saveOver(seed, { content: { mdx: 'One\n\nTwo!' } })).toBe(seed.replace('Two', 'Two!'));
+  });
+
+  test('a save of a first text under a CRLF front matter writes it with CRLF', async () => {
+    expect(await saveOver(crlfHead, { content: { mdx: 'One\n\nTwo\n' } })).toBe(`${crlfHead}One\r\n\r\nTwo\r\n`);
+  });
+
+  test('a save over a front matter that mixes line ends changes only the edited line', async () => {
+    const seed = `---\r\nid: fragment-notes\ntitle: Notes # name\r\ncreated: 2026-01-05\nmodified: '2026-11-10T13:07:19.432Z'\r\n---\n\nOne\n`;
+    expect(await saveOver(seed, { meta: { title: 'Renamed' } })).toBe(seed.replace('Notes', 'Renamed'));
+  });
+
+  test('a CRLF file with no front matter gets a CRLF one, and a save keeps its body CRLF', async () => {
+    const body = 'One\r\n\r\nTwo\r\n';
+    await writeFile(filePath, body);
+    const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const repaired = await readFile(filePath, 'utf-8');
+    const id = /^id: (\S+)/m.exec(repaired)?.[1] ?? '';
+    const current = await api.getLocalized(id, 'en');
+    expect(repaired.endsWith(`\r\n---\r\n${body}`)).toBe(true);
+    const data = { content: { mdx: 'One\n\nTwo!' }, meta: { title: 'Named' } };
+    const saved = await api.updateLocalized({ id, locale: 'en', data, etag: current?.localized.etag ?? '' });
+    expect(saved.success).toBe(true);
+    const file = await readFile(filePath, 'utf-8');
+    expect(file.endsWith('\r\n---\r\nOne\r\n\r\nTwo!\r\n')).toBe(true);
+    expect(file.replaceAll('\r\n', '')).not.toContain('\n');
+  });
+
+  test('a save against an older version keeps a key another writer added in its place, with its comments', async () => {
+    const seed = [...HEAD, '# end', '---', '', 'One', ''].join('\n');
+    await writeFile(filePath, seed);
+    const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+    const etag = (await api.getLocalized('fragment-notes', 'en'))?.localized.etag ?? '';
+    const upstream = seed
+      .replace('title: Notes\n', 'title: Notes\n\n# apart\n\nadded: 1\n')
+      .replace('# end\n', '# end\nlast: 1\n');
+    await writeFile(filePath, upstream);
+    const data = { meta: { title: 'Renamed' } };
+    const saved = await api.updateLocalized({ id: 'fragment-notes', locale: 'en', data, etag });
+    expect(saved.success).toBe(true);
+    const file = await readFile(filePath, 'utf-8');
+    expect(file.replace(/modified: '[^']+'/, "modified: '2026-11-10T13:07:19.432Z'")).toBe(
+      upstream.replace('Notes', 'Renamed'),
+    );
+  });
+
   test('a save keeps every date and date-time, quoted or not, as written: only the edit and modified change', async () => {
     const block = [
       'id: fragment-notes',

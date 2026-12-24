@@ -35,7 +35,7 @@ import {
   textDecoder,
 } from './filesystem-content-reader.js';
 import { Fragments } from './fragments.js';
-import { bodyGap, crlfLines, FRONT_MATTER, frontMatterText, keepFrontMatterLines } from './front-matter.js';
+import { bodyGap, FRONT_MATTER, frontMatterBlock, frontMatterText, withBodyEnds } from './front-matter.js';
 import { createInstanceProvider } from './instance-provider.js';
 import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { valueAtAnchor } from './merge/apply.js';
@@ -1644,11 +1644,11 @@ export class FileSystemContentAPI implements ContentAPI {
         const { content: contentOnly } = matter(mdxContentPart, FRONT_MATTER);
         mdxContentPart = contentOnly;
       }
-      // The editor sends the body with LF breaks and without its last line end; give back the file's own: CRLF breaks
-      // in a CRLF file, the last line end, or none if it had none.
+      // The editor sends the body with LF breaks and without its last line end; give back the file's own, or none if it
+      // had none.
       const fileEnd = /\r?\n$/.exec(fileText)?.[0];
       if (fileEnd && mdxContentPart !== '' && !mdxContentPart.endsWith('\n')) mdxContentPart += fileEnd;
-      if (frontMatterText(fileText).includes('\r\n')) mdxContentPart = crlfLines(mdxContentPart);
+      mdxContentPart = withBodyEnds(fileText, mdxContentPart);
 
       // Defensive guard: warn when a frontmatter-shaped block appears
       // mid-body. The load path strips frontmatter before it reaches the
@@ -1663,15 +1663,12 @@ export class FileSystemContentAPI implements ContentAPI {
       }
 
       // Lay the new front matter on the file's own so unchanged lines, line ends and the body gap stay byte-identical.
-      const written = serializeMdxWithFrontmatter(frontmatterData, mdxContentPart);
-      const writtenYaml = frontMatterText(written);
-      const fileYaml = frontMatterText(fileText);
-      const after = written.slice(`---\n${writtenYaml}`.length);
-      const eol = fileYaml.includes('\r\n') ? '\r\n' : '\n';
-      const gap = fileYaml === '' ? eol : bodyGap(fileText);
-      return after.startsWith('---\n\n')
-        ? `---${eol}${keepFrontMatterLines(fileYaml, writtenYaml)}---${eol}${gap}${after.slice('---\n\n'.length)}`
-        : written;
+      const yaml = frontMatterText(serializeMdxWithFrontmatter(frontmatterData, ''));
+      const body = mdxContentPart.replace(/^(?:\r?\n)+/, '');
+      const block = frontMatterBlock(fileText, yaml);
+      const eol = block.endsWith('\r\n') ? '\r\n' : '\n';
+      const gap = frontMatterText(fileText) === '' ? eol : bodyGap(fileText);
+      return `${block}${gap}${body}`;
     }
 
     if (targetFilePath.endsWith('.json')) {

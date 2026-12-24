@@ -1,8 +1,9 @@
 import { isScalar, Lexer, parseDocument, parse as parseYaml, visit, type visitor } from 'yaml';
+import { lfLines, withLineEndsOf } from '../line-ends.js';
 import { ISO_TIMESTAMP_RE } from '../mdx-frontmatter.js';
-import type { JsonObject } from '../types.js';
-import { type EntryLines, entryLines } from '../yaml-lines.js';
-import { blockRefs, bodyAnchor } from './anchor.js';
+import type { JsonObject, JsonValue } from '../types.js';
+import { entryLines } from '../yaml-lines.js';
+import { blockRefs, bodyAnchor, parseAnchor } from './anchor.js';
 import { diffBodyBlocks, joinTokens, mergeBodyBlocks, regionText, type Token, tokenizeBody } from './body.js';
 import { diffJson, mergeJson } from './json.js';
 import { deepEqual, isRecord, parseJson, type WalkContext } from './record.js';
@@ -32,7 +33,8 @@ export function splitMdx(text: string): MdxParts {
   const end = opening[0].length + closing.index + closing[0].length;
   let frontmatter: unknown;
   try {
-    frontmatter = parseYaml(rest.slice(0, closing.index), { logLevel: 'error' });
+    // YAML ends a line at a lone CR too, which this parser reads as text.
+    frontmatter = parseYaml(lfLines(rest.slice(0, closing.index)), { logLevel: 'error' });
   } catch {
     frontmatter = undefined; // unparseable YAML stays one raw section
   }
@@ -48,126 +50,193 @@ function yamlRange(section: string) {
   return { start, end: start + (CLOSING.exec(section.slice(start))?.index ?? 0) };
 }
 
-/**
- * A front matter section's YAML text with LF ends, where it sits in the section, each top-level key's lines in it, the
- * text between each key and the entry before it (blank lines, comments set apart), and the text after the last key.
- */
-interface SectionEntries {
-  yaml: string;
-  crlf: boolean;
-  start: number;
-  end: number;
-  lines: Map<string, EntryLines>;
-  gaps: Map<string, string>;
+/** One top-level key of a front matter section, with LF ends: the lines above it and its own. */
+interface SectionEntry {
+  /** The lines between it and the entry before: blank lines, comments set apart by one. */
+  gap: string;
+  /** The comment lines right above the key. */
+  above: string;
+  /** The key's own lines, without the comment after a one-line value. */
+  body: string;
+  /** The comment after a one-line value (` # note`), or ''. */
+  comment: string;
+}
+
+/** A section's YAML by top-level key, in text order, and the lines after the last key. */
+interface SectionLines {
+  entries: Map<string, SectionEntry>;
   tail: string;
 }
 
-/** The entries of a section's YAML; null when it is no block mapping. */
-function sectionEntries(section: string): SectionEntries | null {
+const NO_ENTRY: SectionEntry = { gap: '', above: '', body: '', comment: '' };
+
+/** The lines of a section; null when its YAML is no block mapping. */
+function sectionLines(section: string): SectionLines | null {
+  const entries = new Map<string, SectionEntry>();
+  if (section === '') return { entries, tail: '' };
   const { start, end } = yamlRange(section);
-  const raw = section.slice(start, end);
-  const yaml = raw.replaceAll('\r\n', '\n');
-  if (yaml.includes('\r')) return null;
+  const yaml = lfLines(section.slice(start, end));
   const lines = entryLines(yaml);
   if (lines === null) return null;
-  const gaps = new Map<string, string>();
   let at = 0;
-  for (const [key, entry] of lines) {
-    gaps.set(key, yaml.slice(at, entry.start));
-    at = entry.end;
+  for (const [key, line] of lines) {
+    const own = yaml.slice(line.keyStart, line.end);
+    const comment = own.includes('\n') ? '' : line.comment;
+    const body = own.slice(0, own.length - comment.length);
+    entries.set(key, { gap: yaml.slice(at, line.start), above: yaml.slice(line.start, line.keyStart), body, comment });
+    at = line.end + 1;
   }
-  return { yaml, crlf: raw.includes('\r\n'), start, end, lines, gaps, tail: yaml.slice(at) };
+  return { entries, tail: yaml.slice(at) };
 }
 
-/** `key`'s lines in a section: the comment lines above it, then the key's own lines; undefined when it has no `key`. */
-function entryParts(entries: SectionEntries, key: string) {
-  const at = entries.lines.get(key);
-  if (at === undefined) return undefined;
-  const above = entries.yaml.slice(at.start, at.keyStart);
-  const body = entries.yaml.slice(at.keyStart, at.end);
-  return { above, body, text: above + body, comment: at.comment };
-}
-
-/**
- * `section` (the merged front matter) with what upstream wrote around the values the merge keeps:
- * - theirs' lines for a key whose merged value is theirs, when ours left the key's lines as base wrote them or neither
- *   base nor ours has the key;
- * - for any other key upstream holds, theirs' comment lines above it and its comment after a one-line value, where ours
- *   left those as base had them;
- * - theirs' blank and comment lines between keys and after the last key, where ours left those as base had them.
- * So a comment or a restyle upstream made is not lost. The section keeps its own line ends.
- */
-function withTheirLines(section: string, merged: JsonObject, sides: { b: MdxParts; o: MdxParts; t: MdxParts }): string {
-  const [mine, base, ours, theirs] = [section, sides.b.section, sides.o.section, sides.t.section].map(sectionEntries);
-  const upstream = sides.t.frontmatter;
-  if (!mine || !base || !ours || !theirs || upstream === null) return section;
-  let yaml = '';
-  for (const [key, entry] of mine.lines) {
-    const gap = mine.gaps.get(key) ?? '';
-    const theirsGap = theirs.gaps.get(key);
-    const sameStart = theirsGap !== undefined && gap.startsWith('\n') === theirsGap.startsWith('\n');
-    yaml += sameStart && gap === base.gaps.get(key) ? theirsGap : gap;
-    const own = entryParts(mine, key);
-    const was = entryParts(base, key);
-    const upstreamEntry = entryParts(theirs, key);
-    const oursEntry = entryParts(ours, key);
-    if (own === undefined || upstreamEntry === undefined || !Object.hasOwn(upstream, key)) {
-      yaml += mine.yaml.slice(entry.start, entry.end);
-      continue;
-    }
-    const untouched =
-      was === undefined ? oursEntry === undefined : own.text === was.text && own.text === oursEntry?.text;
-    if (untouched && deepEqual(upstream[key], merged[key])) {
-      yaml += upstreamEntry.text;
-      continue;
-    }
-    yaml += was !== undefined && own.above === was.above ? upstreamEntry.above : own.above;
-    const takeComment =
-      was !== undefined &&
-      own.comment === was.comment &&
-      upstreamEntry.comment !== was.comment &&
-      !own.body.includes('\n');
-    yaml += takeComment ? own.body.slice(0, own.body.length - own.comment.length) + upstreamEntry.comment : own.body;
-  }
-  yaml += mine.tail === base.tail ? theirs.tail : mine.tail;
-  return section.slice(0, mine.start) + (mine.crlf ? yaml.replaceAll('\n', '\r\n') : yaml) + section.slice(mine.end);
-}
-
-/** The section a page without front matter gets when a key is added: the doc and anchor writes must agree on it. */
-export const EMPTY_SECTION = '---\n---\n';
+const entryText = (entry: SectionEntry) => `${entry.gap}${entry.above}${entry.body}${entry.comment}\n`;
 
 /** The comments in a YAML text as the YAML lexer reads them, so a `#` in a quoted value or a block scalar is none. */
 function comments(yaml: string): string {
   return [...new Lexer().lex(yaml)].filter((token) => token.startsWith('#')).join('\n');
 }
 
-/** The comments on `key` in a section: between it and the entry before, and in its own lines; '' without the key. */
-function keyComments(entries: SectionEntries, key: string): string {
-  const at = entries.lines.get(key);
-  return at === undefined ? '' : comments((entries.gaps.get(key) ?? '') + entries.yaml.slice(at.start, at.end));
+/** Whether `kept` lacks a comment upstream changed against `base`. */
+function losesComment(base: string, theirs: string, kept: string): boolean {
+  if (theirs === base || theirs === kept) return false;
+  const changed = comments(theirs);
+  return changed !== comments(base) && changed !== comments(kept);
+}
+
+/** A stretch of the merged section: as the merge writes it, where ours wins, and as upstream's comments would have it. */
+interface Stretch {
+  ours: string;
+  theirs: string;
+}
+
+/** The lines between or above keys, or a comment: the side that changed them, and ours where both did. */
+function mergeStretch(base: string, ours: string, theirs: string): Stretch {
+  if (ours === base) return { ours: theirs, theirs };
+  return { ours, theirs: losesComment(base, theirs, ours) ? theirs : ours };
+}
+
+/** A key both sides hold whose merged lines are `body`, with the lines above it and the comment after it. */
+function mergeEntry(base: SectionEntry, ours: SectionEntry, theirs: SectionEntry, body: string): Stretch {
+  const gap = mergeStretch(base.gap, ours.gap, theirs.gap);
+  const above = mergeStretch(base.above, ours.above, theirs.above);
+  const oneLine = !body.includes('\n');
+  const own = oneLine ? body + mergeStretch(base.comment, ours.comment, theirs.comment).ours : body;
+  const upstream = theirs.body + theirs.comment;
+  let other = own;
+  if (losesComment(base.body + base.comment, upstream, own)) {
+    // Upstream's comment goes after our value, or comes with upstream's lines when it sits inside them.
+    other = oneLine && !losesComment(base.body, theirs.body, body) ? body + theirs.comment : upstream;
+  }
+  return { ours: `${gap.ours}${above.ours}${own}\n`, theirs: `${gap.theirs}${above.theirs}${other}\n` };
 }
 
 /**
- * Whether `section` (the merged front matter) lost a comment upstream changed against `base`: on a key ours deleted,
- * where ours changed the same comment, or inside a multi-line value ours rewrote. Ours wins there, so the merge says so.
- * It also fires where the merge repeats the trailing comment (upstream added a key after it): the merged tail then
- * differs from upstream's, though nothing is lost.
+ * Every key a side holds, in upstream's order unless ours moved keys; a key only the other side holds comes after the
+ * key it follows there.
  */
-function losesUpstreamComment(section: string, base: string, theirs: string): boolean {
-  const [mine, was, upstream] = [section, base, theirs].map(sectionEntries);
-  if (!mine || !was || !upstream) return false;
-  // Each place's comments upstream, in base and in the merge; one is lost where upstream changed it and the merge lacks it.
-  const places = [
-    [upstream.tail, was.tail, mine.tail].map(comments),
-    ...[...upstream.lines.keys()].map((key) => [upstream, was, mine].map((side) => keyComments(side, key))),
-  ];
-  return places.some(([changed, before, kept]) => changed !== before && changed !== kept);
+function mergedOrder(base: SectionLines, ours: SectionLines, theirs: SectionLines): string[] {
+  const [b, o, t] = [base.entries, ours.entries, theirs.entries];
+  const shared = (side: typeof b) => [...side.keys()].filter((key) => b.has(key) && o.has(key) && t.has(key));
+  const moved = b.size === 0 || !deepEqual(shared(o), shared(b));
+  const order = [...(moved ? o : t).keys()];
+  let at = 0;
+  for (const key of (moved ? t : o).keys()) {
+    const index = order.indexOf(key);
+    if (index === -1) order.splice(at, 0, key);
+    at = (index === -1 ? at : index) + 1;
+  }
+  return order;
 }
+
+interface Sides {
+  b: MdxParts;
+  o: MdxParts;
+  t: MdxParts;
+}
+
+/**
+ * The section of the `merged` values laid out line by line: each key's lines, the lines above it and its comment come
+ * from the side that changed them against base, and from ours where both did. `clashed` holds the keys the user is
+ * asked about already. Null when a side is no block mapping, or its lines do not read back as `merged` (YAML aliases).
+ */
+function layOut(merged: JsonObject, { b, o, t }: Sides, clashed: ReadonlySet<string>): Stretch | null {
+  const [base, ours, theirs] = [b, o, t].map((side) => sectionLines(side.section));
+  if (!base || !ours || !theirs) return null;
+  let rewritten: SectionLines | null | undefined;
+  const bodyOf = (key: string, value: JsonValue | undefined): string => {
+    const [was, own, upstream] = [base, ours, theirs].map((side) => side.entries.get(key)?.body);
+    const isTheirs = deepEqual(t.frontmatter?.[key], value);
+    if (deepEqual(o.frontmatter?.[key], value) && !(isTheirs && own === was)) return own ?? '';
+    if (isTheirs) return upstream ?? '';
+    // Both sides changed parts of the value.
+    rewritten ??= sectionLines(rewriteSection(o.section, merged));
+    return rewritten?.entries.get(key)?.body ?? '';
+  };
+  // A key added under a comment base had there takes the comment with it; where each side added one, it is written once.
+  const shared = [...[...base.entries.values()].map((entry) => entry.gap + entry.above), base.tail].filter(comments);
+  const taken = new Set<string>();
+  const addedText = (entry: SectionEntry): string => {
+    const text = entryText(entry);
+    const lead = shared.find((lines) => (entry.gap + entry.above).startsWith(lines));
+    if (lead === undefined) return text;
+    if (taken.has(lead)) return text.slice(lead.length);
+    taken.add(lead);
+    return text;
+  };
+  const out: Stretch = { ours: '', theirs: '' };
+  const add = (stretch: Stretch) => {
+    out.ours += stretch.ours;
+    out.theirs += stretch.theirs;
+  };
+  for (const key of mergedOrder(base, ours, theirs)) {
+    const was = base.entries.get(key);
+    const own = ours.entries.get(key);
+    const upstream = theirs.entries.get(key);
+    if (Object.hasOwn(merged, key)) {
+      if (own && upstream) add(mergeEntry(was ?? NO_ENTRY, own, upstream, bodyOf(key, merged[key])));
+      else {
+        const entry = own ?? upstream ?? NO_ENTRY;
+        const text = was ? entryText(entry) : addedText(entry);
+        add({ ours: text, theirs: text });
+      }
+    } else if (upstream) {
+      // The merge drops the key with the comments on it. A clash on the key itself already asks about those.
+      const lines = clashed.has(key) ? upstream.gap : entryText(upstream);
+      const before = was && (clashed.has(key) ? was.gap : entryText(was));
+      if (losesComment(before ?? '', lines, '')) add({ ours: '', theirs: lines });
+    }
+  }
+  add(mergeStretch(base.tail, ours.tail, theirs.tail));
+  const [wasEnd, ownEnd, upstreamEnd] = [b, o, t].map(({ section }) => lfLines(section.slice(yamlRange(section).end)));
+  const end = (ownEnd === wasEnd ? upstreamEnd : ownEnd) || ownEnd || upstreamEnd;
+  const finish = (yaml: string) => withLineEndsOf(o.section || t.section, `---\n${yaml}${end}`);
+  const section = finish(out.ours);
+  const other = out.theirs === out.ours ? section : finish(out.theirs);
+  return deepEqual(splitMdx(section).frontmatter, merged) && splitMdx(other).parsed
+    ? { ours: section, theirs: other }
+    : null;
+}
+
+/** The section of the `merged` values: {@link layOut}, or one side's or a rewritten section where that cannot read one. */
+function mergeSection(merged: JsonObject, sides: Sides, clashed: ReadonlySet<string>): Stretch {
+  const laid = Object.keys(merged).length === 0 ? null : layOut(merged, sides, clashed);
+  if (laid) return laid;
+  const { b, o, t } = sides;
+  let ours: string;
+  if (deepEqual(t.frontmatter, merged) && comments(o.section) === comments(b.section)) ours = t.section;
+  else if (deepEqual(o.frontmatter, merged)) ours = o.section;
+  else ours = rewriteSection(o.section || t.section, merged);
+  return { ours, theirs: losesComment(b.section, t.section, ours) ? t.section : ours };
+}
+
+/** The section a page without front matter gets when a key is added: the doc and anchor writes must agree on it. */
+export const EMPTY_SECTION = '---\n---\n';
 
 /** `section` with only the changed keys rewritten, so key order, quoting and comments survive. */
 export function rewriteSection(section: string, merged: JsonObject): string {
   const { start, end } = yamlRange(section);
-  const yamlText = section.slice(start, end);
+  const raw = section.slice(start, end);
+  const yamlText = lfLines(raw);
   const doc = parseDocument(yamlText, { logLevel: 'error' });
   const current = doc.toJS();
   for (const key of Object.keys(isRecord(current) ? current : {})) if (!Object.hasOwn(merged, key)) doc.delete(key);
@@ -193,9 +262,7 @@ export function rewriteSection(section: string, merged: JsonObject): string {
   }
   // No re-wrapping and no re-indenting of untouched values; the YAML lines keep the section's line endings.
   const yaml = doc.toString({ lineWidth: 0, indentSeq: !/^-( |$)/m.test(yamlText) });
-  return (
-    section.slice(0, start) + (yamlText.includes('\r\n') ? yaml.replace(/\r?\n/g, '\r\n') : yaml) + section.slice(end)
-  );
+  return section.slice(0, start) + withLineEndsOf(raw, yaml) + section.slice(end);
 }
 
 /** Merges frontmatter fields as JSON and the body as blocks; the result keeps every untouched byte. */
@@ -208,24 +275,27 @@ export function mergeMdxFile(base: string, ours: string, theirs: string): MergeR
   const conflicts: FieldConflict[] = [];
 
   let section: string;
-  if (b.parsed && o.parsed && t.parsed) {
+  if (o.section === t.section || t.section === b.section) section = o.section;
+  else if (o.section === b.section) section = t.section;
+  else if (b.parsed && o.parsed && t.parsed) {
     const ctx: WalkContext = { fileType: undefined, conflicts, clearedRoots: ['frontmatter'] };
     const fm = (side: MdxParts) => side.frontmatter ?? undefined;
     const merged = mergeJson([{ key: 'frontmatter' }], fm(b), fm(o), fm(t), ctx);
-    const source = [o, t, b].find((side) => side.frontmatter !== null && deepEqual(side.frontmatter, merged));
-    const template = [o, t, b].find((side) => side.section !== '');
-    if (source) section = source.section;
-    else if (isRecord(merged) && template) section = rewriteSection(template.section, merged);
-    else section = '';
-    if (isRecord(merged) && section !== '') {
-      section = withTheirLines(section, merged, { b, o, t });
-      if (losesUpstreamComment(section, b.section, t.section)) {
-        conflicts.push({ anchor: 'frontmatter', base: b.section, ours: o.section, theirs: t.section });
+    section = '';
+    if (isRecord(merged)) {
+      const clashed = new Set<string>();
+      for (const { anchor } of conflicts) {
+        const step = parseAnchor(anchor, undefined)?.[1];
+        if (step && 'key' in step) clashed.add(step.key);
+      }
+      const sections = mergeSection(merged, { b, o, t }, clashed);
+      section = sections.ours;
+      // Ours wins where both changed one comment, or where our change took one with it, so the merge says so.
+      if (sections.theirs !== section) {
+        conflicts.push({ anchor: 'frontmatter', base: b.section, ours: o.section, theirs: sections.theirs });
       }
     }
-  } else if (o.section === t.section || t.section === b.section) section = o.section;
-  else if (o.section === b.section) section = t.section;
-  else {
+  } else {
     conflicts.push({ anchor: 'frontmatter', base: b.section, ours: o.section, theirs: t.section });
     section = o.section;
   }

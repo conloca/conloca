@@ -3,16 +3,16 @@ import matter from 'gray-matter';
 import {
   bodyGap,
   FRONT_MATTER,
+  frontMatterBlock,
   frontMatterHead,
-  frontMatterOver,
   frontMatterText,
   keepFrontMatterLines,
-  withFrontMatterEnds,
+  withBodyEnds,
 } from '../src/front-matter.js';
 
-/** What a write of `data` over a file whose front matter is `base` gives. */
+/** The front matter block a write of `data` over a file whose front matter is `base` gives. */
 const writeOver = (base: string, data: matter.GrayMatterFile<string>['data']) =>
-  matter.stringify({ content: '' }, data, frontMatterOver(base));
+  frontMatterBlock(`---\n${base}---\n`, FRONT_MATTER.engines.yaml.stringify(data));
 const read = (base: string) => matter(`---\n${base}---\n`, FRONT_MATTER).data;
 
 const BASE = [
@@ -36,7 +36,7 @@ const BASE = [
 
 describe('front matter written over the file it was read from', () => {
   test('a write of what was read gives back every byte', () => {
-    expect(writeOver(BASE, read(BASE))).toBe(`---\n${BASE}---\n\n`);
+    expect(writeOver(BASE, read(BASE))).toBe(`---\n${BASE}---\n`);
   });
 
   test('quoted and unquoted dates and date-times read as their text, each keeping its own quoting on write', () => {
@@ -48,7 +48,7 @@ describe('front matter written over the file it was read from', () => {
       dateTime: '2024-01-01T10:00:00Z',
     });
     const file = writeOver(BASE, { ...data, title: 'Renamed' });
-    expect(file).toBe(`---\n${BASE.replace('title: Notes', 'title: Renamed')}---\n\n`);
+    expect(file).toBe(`---\n${BASE.replace('title: Notes', 'title: Renamed')}---\n`);
   });
 
   test('a changed key takes its new lines in place, a dropped key goes with its comment, a new key follows', () => {
@@ -68,13 +68,13 @@ describe('front matter written over the file it was read from', () => {
   test('a changed value keeps the comment above it and the one after it', () => {
     const base = "# shown in lists\ntitle: Notes # the page name\ndate: '2024-01-01'\n";
     expect(writeOver(base, { ...read(base), title: 'Renamed' })).toBe(
-      "---\n# shown in lists\ntitle: Renamed # the page name\ndate: '2024-01-01'\n---\n\n",
+      "---\n# shown in lists\ntitle: Renamed # the page name\ndate: '2024-01-01'\n---\n",
     );
   });
 
   test('a mapping whose key order changed keeps its lines', () => {
     const data = read(BASE);
-    expect(writeOver(BASE, { ...data, nested: { a: 2, z: 1 } })).toBe(`---\n${BASE}---\n\n`);
+    expect(writeOver(BASE, { ...data, nested: { a: 2, z: 1 } })).toBe(`---\n${BASE}---\n`);
   });
 
   test('a front matter that is no block mapping is written whole', () => {
@@ -89,16 +89,32 @@ describe('front matter written over the file it was read from', () => {
     expect(keepFrontMatterLines(base, frontMatterText(next))).toBe(base.replace('title: Notes', 'title: Renamed'));
   });
 
-  test('a write over a CRLF front matter has CRLF ends around its block too', () => {
-    const base = "title: Notes\r\ndate: '2024-01-01'\r\n";
-    const file = withFrontMatterEnds(
-      base,
-      matter.stringify({ content: 'Body\r\n' }, read(base), frontMatterOver(base)),
-    );
-    expect(file).toBe(`---\r\n${base}---\r\nBody\r\n`);
-    expect(withFrontMatterEnds('title: Notes\n', '---\ntitle: Notes\n---\nBody\n')).toBe(
-      '---\ntitle: Notes\n---\nBody\n',
-    );
+  test('each line of a front matter that mixes line ends keeps its own, a changed one the end it had', () => {
+    const base = 'title: Notes # name\r\na: 1\nb: 2\r\n# old Mac\rc: 3\n';
+    const next = 'title: Renamed\na: 1\nb: 3\nc: 3\nd: 4\n';
+    expect(keepFrontMatterLines(base, next)).toBe('title: Renamed # name\r\na: 1\nb: 3\r\n# old Mac\rc: 3\nd: 4\n');
+  });
+
+  test('a block keeps the line ends of its delimiter lines, and a new one those of a CRLF file', () => {
+    expect(frontMatterBlock('---\r\na: 1\n---\nBody\r\n', 'a: 2\n')).toBe('---\r\na: 2\n---\n');
+    expect(frontMatterBlock('Body\r\n', 'a: 1\n')).toBe('---\r\na: 1\r\n---\r\n');
+    expect(frontMatterBlock('Body\n', 'a: 1\n')).toBe('---\na: 1\n---\n');
+  });
+});
+
+describe('withBodyEnds', () => {
+  const head = '---\r\na: 1\r\n---\r\n\r\n';
+  test.each([
+    ['CRLF', 'One\r\n\r\nTwo\r\n', 'One\r\n\r\nNew\r\n\r\nTwo\r\n'],
+    ['LF', 'One\n\nTwo\n', 'One\n\nNew\n\nTwo\n'],
+    ['mixed', 'One\r\n\r\nTwo\n', 'One\r\n\r\nNew\r\n\r\nTwo\n'],
+    ['one-line', 'Two', 'One\r\n\r\nNew\r\n\r\nTwo\r\n'],
+  ])('gives a body sent with LF breaks the ends of a %s one', (_name, own, written) => {
+    expect(withBodyEnds(head + own, 'One\n\nNew\n\nTwo\n')).toBe(written);
+    expect(withBodyEnds(head + own, own)).toBe(own);
+  });
+  test('leaves a body for an LF file as sent', () => {
+    expect(withBodyEnds('---\na: 1\n---\nOne\n', 'One\r\nTwo\r\n')).toBe('One\r\nTwo\r\n');
   });
 });
 

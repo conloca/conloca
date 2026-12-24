@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { tokenizeBody } from '../../src/merge/body.js';
-import { MDX_MAX_EDIT_LENGTH, mergeContent } from '../../src/merge/index.js';
+import { applyAnchorValue, MDX_MAX_EDIT_LENGTH, mergeContent } from '../../src/merge/index.js';
 import { splitMdx } from '../../src/merge/mdx.js';
 
 const h = (t: string) => createHash('sha256').update(t).digest('hex').slice(0, 16);
@@ -9,6 +9,7 @@ const fm = (title: string) => `---\ntitle: ${title}\nmodified: '2026-11-05T09:00
 const mdx = (base: string, ours: string, theirs: string) => mergeContent({ kind: 'mdx', base, ours, theirs });
 const section = (z: string, a: string, m: string) => `---\nzeta: ${z}\nalpha: ${a}\nmodified: '${m}'\n---\n\nA`;
 const indented = (title: string, extra: string) => `---\ntitle: ${title}\ntags:\n  - a\n  - b\n${extra}---\n\nA`;
+const page = (yaml: string) => `---\n${yaml}---\n\nA`;
 const list = (a: string, b: string) => `- ${a}\n\n- ${b}`;
 const bigBody = (p: string) => Array.from({ length: 3000 }, (_, i) => `${p}${i}`).join('\n\n');
 const crlf = (title: string, description: string) =>
@@ -281,6 +282,173 @@ describe('mergeContent kind mdx', () => {
         kind: 'merged',
         value: ours.replace('e: 1', 'e: 2'),
       });
+    });
+  });
+  describe('front matter lines both sides changed', () => {
+    it.each([
+      [
+        'a key upstream added in the middle',
+        't: 1\nd: 1\n',
+        't: 2\nd: 1\n',
+        't: 1\nn: 1\nd: 1\n',
+        't: 2\nn: 1\nd: 1\n',
+      ],
+      ['a key upstream added first', 't: 1\nd: 1\n', 't: 1\nd: 2\n', 'n: 1\nt: 1\nd: 1\n', 'n: 1\nt: 1\nd: 2\n'],
+      [
+        'a key upstream added under a comment set apart by a blank line',
+        't: 1\nd: 1\n',
+        't: 2\nd: 1\n',
+        't: 1\n\n# apart\n\nn: 1\nd: 1\n',
+        't: 2\n\n# apart\n\nn: 1\nd: 1\n',
+      ],
+      [
+        'a key upstream added last under a comment set apart',
+        't: 1\nd: 1\n',
+        't: 2\nd: 1\n',
+        't: 1\nd: 1\n\n# apart\n\nn: 1\n',
+        't: 2\nd: 1\n\n# apart\n\nn: 1\n',
+      ],
+      [
+        'a key upstream added after one ours deleted',
+        't: 1\nd: 1\ne: 1\n',
+        't: 1\ne: 1\n',
+        't: 1\nd: 1\nn: 1\ne: 1\n',
+        't: 1\nn: 1\ne: 1\n',
+      ],
+      [
+        'a key each side added at one place',
+        't: 1\nd: 1\n',
+        't: 1\no: 1\nd: 1\n',
+        't: 1\nn: 1\nd: 1\n',
+        't: 1\no: 1\nn: 1\nd: 1\n',
+      ],
+      ['an order upstream changed', 't: 1\nd: 1\n', 't: 2\nd: 1\n', 'd: 1\nt: 1\n', 'd: 1\nt: 2\n'],
+      ['an order ours changed', 't: 1\nd: 1\n', 'd: 1\nt: 1\n', 't: 1\nn: 1\nd: 1\n', 'd: 1\nt: 1\nn: 1\n'],
+      [
+        'the comment after the last key, once, when upstream adds a key under it',
+        't: 1\nd: 1\n# end\n',
+        't: 2\nd: 1\n# end\n',
+        't: 1\nd: 1\n# end\nadded: 1\n',
+        't: 2\nd: 1\n# end\nadded: 1\n',
+      ],
+      [
+        'the comment after the last key, once, when each side adds a key under it',
+        't: 1\n# end\n',
+        't: 1\n# end\no: 1\n',
+        't: 1\n# end\nn: 1\n',
+        't: 1\n# end\no: 1\nn: 1\n',
+      ],
+      ['a comment ours removed after a value', 't: T # c\nd: 1\n', 't: T\nd: 1\n', 't: T # c\nd: 2\n', 't: T\nd: 2\n'],
+      [
+        'a comment ours removed on the key upstream changed',
+        't: T # c\nd: 1\n',
+        't: T\nd: 1\n',
+        't: U # c\nd: 1\n',
+        't: U\nd: 1\n',
+      ],
+      ['a comment ours removed above a key', '# c\nt: T\nd: 1\n', 't: T\nd: 1\n', '# c\nt: T\nd: 2\n', 't: T\nd: 2\n'],
+      ['a comment ours removed at the end', 't: T\nd: 1\n# c\n', 't: T\nd: 1\n', 't: T\nd: 2\n# c\n', 't: T\nd: 2\n'],
+      [
+        'a comment each side changed on one key',
+        't: T # c\nd: 1\n',
+        '# o\nt: T # c\nd: 1\n',
+        't: T # n\nd: 1\n',
+        '# o\nt: T # n\nd: 1\n',
+      ],
+      [
+        'spacing neither side changed',
+        't:   T\nd: 1\ntags: [ a,  b ]\n',
+        't:   T\nd: 2\ntags: [ a,  b ]\n',
+        't:   T\nd: 1\ntags: [ a,  b ]\nn: 1\n',
+        't:   T\nd: 2\ntags: [ a,  b ]\nn: 1\n',
+      ],
+    ])('keeps %s', (_name, base, ours, theirs, merged) => {
+      expect(mdx(page(base), page(ours), page(theirs))).toEqual({ kind: 'merged', value: page(merged) });
+    });
+    it('keeps an upstream comment on a file both sides created', () => {
+      expect(mdx('', page('t: 1\no: 1\n'), page('# note\nt: 1\n'))).toMatchObject({
+        value: page('# note\nt: 1\no: 1\n'),
+      });
+    });
+    it('keeps ours and says so where both sides changed one comment, though every value is theirs', () => {
+      const [base, ours, theirs] = ['t: T # c\nd: 1\n', 't: T # o\nd: 1\n', 't: T # n\nd: 2\n'].map(page);
+      const r = mdx(base ?? '', ours ?? '', theirs ?? '');
+      expect(r.value).toBe(page('t: T # o\nd: 2\n'));
+      expect(r.kind === 'conflict' && r.conflicts.map((c) => [c.anchor, c.theirs])).toEqual([
+        ['frontmatter', '---\nt: T # n\nd: 2\n---\n\n'],
+      ]);
+    });
+
+    const MIXED = 't: 1\r\nd: 1\n# c\r\ne: 1\n';
+    it.each([
+      [
+        'an upstream edit',
+        MIXED.replace('t: 1', 't: 2'),
+        MIXED.replace('e: 1', 'e: 2'),
+        MIXED.replace('t: 1', 't: 2').replace('e: 1', 'e: 2'),
+      ],
+      [
+        'a key upstream added',
+        MIXED.replace('t: 1', 't: 2'),
+        MIXED.replace('d: 1\n', 'd: 1\nn: 1\n'),
+        MIXED.replace('t: 1', 't: 2').replace('d: 1\n', 'd: 1\nn: 1\n'),
+      ],
+    ])('keeps the line end of each line of a front matter that mixes them, with %s', (_name, ours, theirs, merged) => {
+      expect(mdx(page(MIXED), page(ours), page(theirs))).toEqual({ kind: 'merged', value: page(merged) });
+    });
+    it('keeps the mixed line ends when a picked value is written', () => {
+      expect(
+        applyAnchorValue({ kind: 'mdx', doc: page(MIXED), anchor: 'frontmatter.d', expected: 1, value: 2 }),
+      ).toEqual({
+        ok: true,
+        doc: page(MIXED.replace('d: 1', 'd: 2')),
+      });
+    });
+
+    it('merges a front matter with a lone CR line end line by line', () => {
+      const base = 't: T # c\rd: 1\ne: 1\n';
+      const theirs = '# note\nt: T # c\rd: 2\ne: 1\n';
+      expect(mdx(page(base), page(base.replace('e: 1', 'e: 2')), page(theirs))).toEqual({
+        kind: 'merged',
+        value: page(theirs.replace('e: 1', 'e: 2')),
+      });
+    });
+    it('reports a clash where a comment upstream added to a flow mapping is lost', () => {
+      const [base, ours, theirs] = ['{t: 1, d: 1}\n', '{t: 2, d: 1}\n', '# note\n{t: 1, d: 1}\n'].map(page);
+      const r = mdx(base ?? '', ours ?? '', theirs ?? '');
+      expect(r.value).toBe(ours ?? '');
+      expect(r.kind === 'conflict' && r.conflicts.map((c) => c.anchor)).toEqual(['frontmatter']);
+      expect(mdx(base ?? '', ours ?? '', page('{t: 1, d: 2}\n'))).toEqual({
+        kind: 'merged',
+        value: page('{ t: 2, d: 2 }\n'),
+      });
+    });
+
+    it('reports one clash for a key ours deleted and upstream changed and commented', () => {
+      const r = mdx(page('t: 1\nd: 1\n'), page('t: 1\n'), page('t: 1\n# note\nd: 2\n'));
+      expect(r).toEqual({
+        kind: 'conflict',
+        value: page('t: 1\n'),
+        conflicts: [{ anchor: 'frontmatter.d', base: 1, ours: undefined, theirs: 2 }],
+      });
+    });
+    it('puts upstream comments back over a clash without undoing the other edits of ours', () => {
+      const base = page('t: 1 # c\nd: 1\ntags:\n  - a\ne: 1\n');
+      const ours = page('t: 2 # o\ntags:\n  - a\ne: 2\n');
+      const theirs = page('t: 1 # n\n# when\nd: 1\ntags:\n  - a\ne: 1\nx: 1\n');
+      const r = mdx(base, ours, theirs);
+      const merged = page('t: 2 # o\ntags:\n  - a\ne: 2\nx: 1\n');
+      expect(r.value).toBe(merged);
+      const [clash, ...others] = r.kind === 'conflict' ? r.conflicts : [];
+      expect(others).toEqual([]);
+      const picked = applyAnchorValue({
+        kind: 'mdx',
+        doc: r.value,
+        anchor: clash?.anchor ?? '',
+        expected: splitMdx(merged).section,
+        value: clash?.theirs,
+      });
+      expect(picked).toEqual({ ok: true, doc: page('t: 2 # n\n# when\nd: 1\ntags:\n  - a\ne: 2\nx: 1\n') });
     });
   });
   it('leaves untouched frontmatter values byte for byte when rewriting', () => {

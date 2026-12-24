@@ -11,7 +11,7 @@ import {
   parseLocaleFilename,
 } from './content-path.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition } from './etag-utils.js';
-import { FRONT_MATTER, frontMatterOver, frontMatterText, withFrontMatterEnds } from './front-matter.js';
+import { FRONT_MATTER, frontMatterBlock } from './front-matter.js';
 import { takeDocumentHistory } from './mdx-frontmatter.js';
 import type { VersionLog } from './served-versions.js';
 import type {
@@ -803,17 +803,10 @@ export class FileSystemContentReader {
     }
 
     if (needsWrite) {
-      // Write back with updated frontmatter. Pass the parsed file
-      // object, not the body string: stringify re-parses string inputs
-      // through gray-matter's memo cache, which is a plain object — a
-      // body equal to an Object.prototype member name ('toString',
-      // 'valueOf', …) reads the prototype function back and crashes.
-      // The file's own front matter lines and line ends stay as written; only the added keys are new.
-      const fileYaml = frontMatterText(content);
-      const updatedContent = withFrontMatterEnds(
-        fileYaml,
-        matter.stringify(parsed, parsed.data, frontMatterOver(fileYaml)),
-      );
+      // The file's own front matter lines, its line ends and its body stay as written; only the added keys are new.
+      // The body is the one gray-matter read: a rule in it can look like the end of the front matter to our own reader.
+      const yaml = FRONT_MATTER.engines.yaml.stringify(parsed.data);
+      const updatedContent = `${frontMatterBlock(content, yaml)}${parsed.content}`;
       await this.context.writeRepairIfUnchanged(filePath, content, updatedContent);
       console.log(`Repaired MDX file: ${filePath} (added missing fields)`);
 
@@ -827,7 +820,7 @@ export class FileSystemContentReader {
       // Return the repaired data. Strip leading newlines so the
       // body matches what the author wrote — see `readLocaleFile`.
       return {
-        content: { mdx: parsed.content.replace(/^\n+/, '') },
+        content: { mdx: parsed.content.replace(/^(?:\r?\n)+/, '') },
         etag,
         created: parsed.data.created,
         modified: parsed.data.modified || now,

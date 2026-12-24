@@ -9,7 +9,8 @@
  * names an Object.prototype member ('valueOf', 'toString', …) reads back the inherited member instead of a parse.
  */
 import yaml from 'js-yaml';
-import { BLOCK_RE } from './front-matter-head.js';
+import { BLOCK_RE, frontMatterHead } from './front-matter-head.js';
+import { lfLines, lineEnds, withLineEndsOf } from './line-ends.js';
 import { ISO_TIMESTAMP_RE } from './mdx-frontmatter.js';
 import { type EntryLines, entryLines } from './yaml-lines.js';
 
@@ -54,46 +55,40 @@ export const FRONT_MATTER = {
   },
 };
 
-/**
- * FRONT_MATTER whose writes keep the lines of `base`, the YAML text of the file's front matter as it was read: a key
- * whose value is unchanged keeps its own line (its quoting, its comment), so a save changes only what it changed.
- */
-export function frontMatterOver(base: string): typeof FRONT_MATTER {
-  return {
-    engines: {
-      yaml: {
-        parse: load,
-        // oxlint-disable-next-line anti-slop/no-object-parameters -- gray-matter's engine contract hands the writer an object.
-        stringify: (data: object) => keepFrontMatterLines(base, dump(data)),
-      },
-    },
-  };
-}
-
 /** The YAML text of an MDX file's front matter, its lines ending as the file's do; empty when the file has none. */
 export function frontMatterText(file: string): string {
-  const block = BLOCK_RE.exec(file);
-  return block === null ? '' : `${block[2]}${block[1]}`;
+  return BLOCK_RE.exec(file)?.[2] ?? '';
 }
 
 /** The blank lines between an MDX file's front matter block and its body, as written; empty when it has none. */
 export function bodyGap(file: string): string {
-  return BLOCK_RE.exec(file)?.[3] ?? '';
+  return BLOCK_RE.exec(file)?.[4] ?? '';
 }
 
 /**
- * `file` (what gray-matter wrote over `base`, with LF lines) with CRLF lines when `base`, the front matter it was
- * written over, has CRLF ends: the editor sends the body with LF breaks, so the body's breaks become CRLF too.
+ * The front matter block, delimiter lines included, that holds `next` in place of `file`'s own, laid on its lines
+ * ({@link keepFrontMatterLines}); a `file` without one, all CRLF, gets a CRLF one.
  */
-export function withFrontMatterEnds(base: string, file: string): string {
-  const close = file.indexOf('\n---\n', 3);
-  if (!base.includes('\r\n') || !file.startsWith('---\n') || close === -1) return file;
-  return `---\r\n${file.slice(4, close).replace(/\r$/, '')}\r\n---\r\n${crlfLines(file.slice(close + 5))}`;
+export function frontMatterBlock(file: string, next: string): string {
+  const match = BLOCK_RE.exec(file);
+  if (match !== null) {
+    const [, opening = '\n', own = '', closing] = match;
+    return `---${opening}${keepFrontMatterLines(own, next)}---${closing || opening}`;
+  }
+  const block = `---\n${next}---\n`;
+  return lineEnds(file) === '\r\n' ? block.replaceAll('\n', '\r\n') : block;
 }
 
-/** `text` with every line break CRLF; one already CRLF stays as it is. */
-export function crlfLines(text: string): string {
-  return text.replace(/\r?\n/g, '\r\n');
+/**
+ * `body`, which an editor sends with LF breaks, with the line ends of `file`'s body, or of its front matter while its
+ * body has no line end. A file with LF ends alone takes `body` as sent.
+ */
+export function withBodyEnds(file: string, body: string): string {
+  if (!file.includes('\r')) return body;
+  const head = frontMatterHead(file);
+  // The blank lines before the body count as its own: a body may be sent with them.
+  const own = file.slice(head.length - bodyGap(file).length);
+  return withLineEndsOf(lineEnds(own) === null ? head : own, body);
 }
 
 /** A value js-yaml reads from front matter, timestamps as text. */
@@ -139,14 +134,15 @@ function sameValue(a: LoadedValue | undefined, b: LoadedValue | undefined): bool
  * `next` (a dumped mapping) laid out on `base` (the mapping as the file held it): each key of `base` whose value
  * `next` keeps stays its own text; a changed key takes `next`'s lines in its place, under the comment lines above it
  * and with the comment after its value; a dropped key goes with the comment lines above it; keys new in `next` follow.
- * A CRLF `base` gives CRLF lines; `next` whole when either is no plain block mapping.
+ * `next` whole when either is no plain block mapping. Every line `base` holds keeps its line end.
  */
 export function keepFrontMatterLines(base: string, next: string): string {
-  if (base.includes('\r\n')) {
-    return keepFrontMatterLines(base.replaceAll('\r\n', '\n'), next.replaceAll('\r\n', '\n')).replaceAll('\n', '\r\n');
-  }
-  // A lone CR (an old Mac line end) is written whole, as before.
-  if (base.trim() === '' || base.includes('\r')) return next;
+  return withLineEndsOf(base, layOver(lfLines(base), lfLines(next)));
+}
+
+/** {@link keepFrontMatterLines} of two texts with LF ends. */
+function layOver(base: string, next: string): string {
+  if (base.trim() === '') return next;
   let baseEntries: Map<string, Entry> | null;
   let nextEntries: Map<string, Entry> | null;
   try {
