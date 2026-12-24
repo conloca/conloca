@@ -1,0 +1,15 @@
+name: Question or idea
+description: Ask how something works, or suggest a change.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everyone can read this issue. Leave out passwords, keys and private content.
+        Is it a security problem? Please do not post it here. [Report it privately](https://github.com/conloca/conloca/security/advisories/new) instead.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question or idea
+      description: What do you want to do, and what have you tried?
+    validations:
+      required: true

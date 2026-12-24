@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work as it should.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everyone can read this issue. Leave out passwords, keys and private content.
+        Is it a security problem? Please do not post it here. [Report it privately](https://github.com/conloca/conloca/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Conloca packages and versions from your package.json, or "online editor" if you only use that.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What do we have to do to see the problem? Start from a new site if you can.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happens instead? Copy the full error message if there is one.
+    validations:
+      required: true
