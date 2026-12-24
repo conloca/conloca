@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { EDITOR_DESCRIPTORS_ENV_VAR } from '../src/editor-descriptors.js';
 import { conlocaCMS } from '../src/plugin-spa.js';
-import type { PageAfterSave } from './fixtures/preview-refresh-server.js';
+import type { TabAfterSave } from './fixtures/preview-refresh-server.js';
 
 const packageRoot = resolve(import.meta.dir, '..');
 const FRAGMENT = 'content/fragments/general/about.en.mdx';
@@ -31,6 +31,14 @@ beforeEach(() => {
     'src/content.config.ts': `import { conlocaFragments } from '@conloca/astro-cms/node/content';
 await globalThis.configLoad?.();
 export const collections = conlocaFragments('general');
+for (const [name, { loader }] of Object.entries(collections)) {
+  const { load } = loader;
+  loader.load = async (context) => {
+    await globalThis.loaderStart?.(name);
+    await load(context);
+    globalThis.loaderDone?.(name);
+  };
+}
 `,
     'src/pages/index.astro': `---
 import { getCollection } from 'astro:content';
@@ -61,8 +69,10 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+type Refresh = (options: { context: { conlocaLoaderRan: boolean } }) => Promise<void>;
+
 /** The dev integration with a stubbed Astro: `refreshContent` stands in for what Astro does with each call. */
-async function devSite(refreshContent: () => Promise<void>) {
+async function devSite(refreshContent: Refresh) {
   type Save = (file: string) => Promise<void>;
   const saves = new Map<string, Save>();
   const server = {
@@ -114,7 +124,7 @@ async function pass(seconds: number) {
   }
 }
 
-it('shows the last save on the page, also when it arrives while the content config is loading', async () => {
+it('shows the last save in an open tab, whatever the dev server is doing when it arrives', async () => {
   const child = Bun.spawn([process.execPath, join(import.meta.dir, 'fixtures/preview-refresh-server.ts')], {
     cwd: root,
     env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', NODE_ENV: 'development' },
@@ -128,31 +138,60 @@ it('shows the last save on the page, also when it arrives while the content conf
   ]);
   const line = /^RESULTS (.*)$/m.exec(stdout)?.[1];
   if (!line) throw new Error(`The dev server run failed:\n${stdout}\n${stderr}`);
-  const results: { start: string; normal: PageAfterSave; during: PageAfterSave; several: PageAfterSave } =
-    JSON.parse(line);
+  const results: Record<string, TabAfterSave | string> = JSON.parse(line);
   expect(results).toEqual({
     start: 'Start',
-    normal: { page: 'Normal', loads: 1, reloads: 1 },
-    during: { page: 'During', loads: 1, reloads: 1 },
-    several: { page: 'Three', loads: 1, reloads: 1 },
+    normal: { tab: 'Normal', loads: 1, reloads: 1 },
+    duringConfigLoad: { tab: 'During', loads: 1, reloads: 1 },
+    severalDuringConfigLoad: { tab: 'Three', loads: 1, reloads: 1 },
+    duringRender: { tab: 'Rendering', loads: 1, reloads: 1 },
+    duringStoreRead: { tab: 'Second', loads: 2, reloads: 2 },
+    duringHandOver: { tab: 'Fourth', loads: 2, reloads: 2 },
+    // Astro may store the first half of the load this order holds up, which is one more reload.
+    behindAnotherLoad: { tab: 'Behind', loads: 2, reloads: expect.any(Number) },
   });
 });
 
 describe('when no loader answers a refresh', () => {
-  it('stops after the limit with one warning for a config that fails to load or dropped our collections', async () => {
+  it('waits out a config load of any length, with one warning and ever fewer tries', async () => {
     globalThis.conlocaLoaderRuns = 1;
     let calls = 0;
-    const site = await devSite(async () => void calls++);
+    let loaded = false;
+    const site = await devSite(async ({ context }) => {
+      calls++;
+      context.conlocaLoaderRan = loaded;
+    });
     jest.useFakeTimers();
     const saves = [site.save(), site.save(), site.save()];
     await pass(15);
+    expect(site.warnings).toHaveLength(1);
+    const early = calls;
+    await pass(105);
+    expect(calls - early).toBeLessThan(early);
+    loaded = true;
+    await pass(30);
     await Promise.all(saves);
-    expect(calls).toBeGreaterThan(1);
-    expect(calls).toBeLessThan(20);
     expect(site.warnings).toHaveLength(1);
     const settled = calls;
     await pass(60);
     expect(calls).toBe(settled);
+  });
+
+  it('asks again at once for a save that arrives late in a long config load', async () => {
+    globalThis.conlocaLoaderRuns = 1;
+    let calls = 0;
+    let loaded = false;
+    const site = await devSite(async ({ context }) => {
+      calls++;
+      context.conlocaLoaderRan = loaded;
+    });
+    jest.useFakeTimers();
+    const first = site.save();
+    await pass(100);
+    loaded = true;
+    const before = calls;
+    await Promise.all([first, site.save()]);
+    expect(calls).toBe(before + 1);
   });
 
   it('asks once on a site without our loader', async () => {
@@ -167,9 +206,9 @@ describe('when no loader answers a refresh', () => {
   it('asks once when our loader fails', async () => {
     globalThis.conlocaLoaderRuns = 1;
     let calls = 0;
-    const site = await devSite(async () => {
+    const site = await devSite(async ({ context }) => {
       calls++;
-      globalThis.conlocaLoaderRuns = 2;
+      context.conlocaLoaderRan = true;
       throw new Error('invalid entry');
     });
     await site.save();

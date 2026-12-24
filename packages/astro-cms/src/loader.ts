@@ -36,6 +36,8 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
     async load(context: LoaderContext): Promise<void> {
       const { store, parseData, generateDigest, logger } = context;
       globalThis.conlocaLoaderRuns = (globalThis.conlocaLoaderRuns ?? 0) + 1;
+      // Tells the refresh after a save that this run is its own.
+      if (context.refreshContextData) context.refreshContextData.conlocaLoaderRan = true;
 
       // The config key IS the name Astro types and queries; a mismatched
       // mount (`landing: conlocaPages(...)`) would silently serve another

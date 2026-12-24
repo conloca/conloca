@@ -11,6 +11,7 @@ import type { MdxRegistryScanOptions } from './discovery/discover.js';
 import { createRegistryEndpoint } from './discovery/registry-endpoint.js';
 import { EDITOR_DESCRIPTORS_ENV_VAR, type EditorDescriptorChannel } from './editor-descriptors.js';
 import { CONTENT_CONFIG_SNIPPET, findContentConfigProblem } from './lib/content-config-guard.js';
+import { keepContentFresh } from './lib/fresh-content.js';
 import {
   deriveComponentPaths,
   discoverFragmentIslands,
@@ -136,8 +137,8 @@ const RESOLVED_CMS_SPA_ENTRY = `\0${VIRTUAL_CMS_SPA_ENTRY}`;
 const VIRTUAL_SITE_RENDER = 'virtual:conloca-site-render';
 const RESOLVED_SITE_RENDER = `\0${VIRTUAL_SITE_RENDER}`;
 
-/** How long a saved change waits for Astro to finish loading the content config. */
-const CONFIG_LOAD_LIMIT_MS = 10_000;
+/** How long a saved change waits for Astro to load the content config before the site's developer hears of it. */
+const CONFIG_LOAD_WARNING_MS = 10_000;
 
 async function loadContentApiNode() {
   return import('@conloca/content-api/node');
@@ -701,6 +702,8 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
 
   let refreshConlocaContent: (() => Promise<void>) | undefined;
   let serverClosed = false;
+  // Ends the wait of a refresh that is about to ask Astro again.
+  let endRefreshWait: (() => void) | undefined;
   // The content watcher's API, which the reload gate asks whether a changed file is the editor's own write.
   let watchedContentApi: { isOwnWriteFile(filePath: string): boolean } | undefined;
 
@@ -1481,6 +1484,10 @@ if (import.meta.hot) {
                   server.watcher.on('add', noteChange);
                   server.watcher.on('unlink', noteChange);
 
+                  const contentChanged = Object.values(server.environments ?? {})
+                    .filter((environment) => environment.config.consumer === 'server')
+                    .map(keepContentFresh);
+
                   // Astro's `full-reload` (sent by invalidateDataStore in
                   // dist/content/vite-plugin-content-virtual-mod.js, outside the
                   // handleHotUpdate pipeline) would reload the CMS over the editor's
@@ -1500,6 +1507,10 @@ if (import.meta.hot) {
                       if (typeof payloadOrEvent === 'string') {
                         origSend(payloadOrEvent, payload);
                         return;
+                      }
+                      // Astro's reload for changed content, sent as soon as the content is stored.
+                      if (payloadOrEvent.type === 'full-reload' && payloadOrEvent.path === '*') {
+                        for (const change of contentChanged) change();
                       }
                       if (gate.shouldDrop(payloadOrEvent)) {
                         server.config.logger.info(`[conloca] suppressed the reload of the editor's own save`, {
@@ -1570,40 +1581,46 @@ if (import.meta.hot) {
         logger.info(`Conloca CMS available at ${cmsRoute}`);
 
         let refreshChain = Promise.resolve();
-        let waiting = false;
-        let giveUpAt = 0;
+        let savedAt = 0;
         serverClosed = false;
 
         // While Astro loads the content config, refreshContent() resolves without running a loader, and no event tells
-        // an integration when that load ends. So ask again after a short wait until our loader has run, up to a limit.
-        // Where refreshContent() waits for the load itself, the first call runs the loader and nothing repeats.
+        // an integration when that load ends. So ask again until our loader has run for this very call: a load Astro
+        // started by itself may have read the content before the save. A config that takes long, or never loads, is asked
+        // about less and less often.
         const refreshUntilLoaderRuns = async () => {
           if (!refreshContent) return;
-          giveUpAt = Date.now() + CONFIG_LOAD_LIMIT_MS;
-          for (let wait = 50; ; wait = Math.min(wait * 2, 1000)) {
-            const runs = globalThis.conlocaLoaderRuns;
+          savedAt = Date.now();
+          let warned = false;
+          for (;;) {
+            const context = { conlocaLoaderRan: false };
             // oxlint-disable-next-line eslint/no-await-in-loop -- each try depends on what the one before it did.
-            await refreshContent({ loaders: ['conloca-loader'] });
+            await refreshContent({ loaders: ['conloca-loader'], context });
             // No run at all in this process: the site does not use our loader.
-            if (runs === undefined || globalThis.conlocaLoaderRuns !== runs) return;
-            if (Date.now() >= giveUpAt) {
+            if (context.conlocaLoaderRan || globalThis.conlocaLoaderRuns === undefined) return;
+            const waited = Date.now() - savedAt;
+            if (!warned && waited >= CONFIG_LOAD_WARNING_MS) {
+              warned = true;
               logger.warn(
-                'The site may still show the content from before the last save: the content config did not load, or it no longer uses the Conloca loader. Save again once it loads.',
+                'The site still shows the content from before the last save: the content config has not loaded, or it no longer uses the Conloca loader. The site updates once it does.',
               );
-              return;
             }
-            waiting = true;
             // oxlint-disable-next-line eslint/no-await-in-loop -- the wait between two tries.
-            await new Promise((done) => setTimeout(done, wait).unref());
-            waiting = false;
+            await new Promise<void>((done) => {
+              endRefreshWait = done;
+              setTimeout(done, Math.max(50, waited / 4)).unref();
+            });
+            endRefreshWait = undefined;
             if (serverClosed) return;
           }
         };
 
         refreshConlocaContent = () => {
-          // The try a waiting refresh makes next also reads this change.
-          if (waiting) giveUpAt = Date.now() + CONFIG_LOAD_LIMIT_MS;
-          else refreshChain = refreshChain.catch(() => undefined).then(refreshUntilLoaderRuns);
+          if (endRefreshWait) {
+            // The try a waiting refresh makes next also reads this change.
+            savedAt = Date.now();
+            endRefreshWait();
+          } else refreshChain = refreshChain.catch(() => undefined).then(refreshUntilLoaderRuns);
           return refreshChain;
         };
 
@@ -1614,6 +1631,7 @@ if (import.meta.hot) {
 
       'astro:server:done': () => {
         serverClosed = true;
+        endRefreshWait?.();
       },
 
       'astro:routes:resolved': ({ routes, logger }) => {
