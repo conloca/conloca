@@ -13,14 +13,29 @@
  *   5. readPath behavior — returns null for ENOENT (race-against-deletion), bytes otherwise.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContentIndex } from '../src/content-index.js';
 import { FileSystemReaderBackend } from '../src/filesystem-reader-backend.js';
 
+const dataEntry = (text: string) => `{"id":"hello","data":{"text":"${text}"}}`;
+
 describe('FileSystemReaderBackend', () => {
   let root: string;
+
+  async function indexDataEntry(entry: string) {
+    const path = join(root, 'data/posts/hello.en.json');
+    await mkdir(join(root, 'data/posts'), { recursive: true });
+    await writeFile(path, entry);
+    const index = ContentIndex.createUncached({ sites: {}, globalLocales: ['en'] });
+    const problems: string[] = [];
+    await index.indexAll(new FileSystemReaderBackend({ contentRoot: root }), {
+      onError: (file, reason) => problems.push(`${file}: ${reason}`),
+    });
+    expect(await readFile(path, 'utf8')).toBe(entry);
+    return { index, problems };
+  }
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'fs-backend-'));
@@ -122,6 +137,32 @@ describe('FileSystemReaderBackend', () => {
         if (!result.ok) throw new Error(result.message);
         expect(result.header.byteLength).toBe(result.path.endsWith('current.en.mdx') ? result.size : 4096);
       }
+    });
+
+    describe('data entries around headerBytes', () => {
+      const textOffset = dataEntry('').indexOf('"}}');
+      const fitting = 'x'.repeat(4096 - dataEntry('').length);
+
+      it.each([
+        ['that fills it exactly', fitting],
+        ['one byte longer', `${fitting}x`],
+        ['with a string running past it', 'x'.repeat(8000)],
+        ['with a character split at it', `${'x'.repeat(4095 - textOffset)}界面`],
+      ])('indexes an entry %s and leaves the file as it was', async (_label, text) => {
+        const { index, problems } = await indexDataEntry(dataEntry(text));
+        expect(problems).toEqual([]);
+        expect(index.getDataByName('posts', 'hello', 'en')?.id).toBe('hello');
+        expect(index.getCachedContent('hello', 'en')?.data).toEqual({ text });
+      });
+
+      it.each([
+        ['cut off inside a string', dataEntry('x'.repeat(8000)).slice(0, -3)],
+        ['followed by stray text past headerBytes', `${dataEntry(fitting)}!`],
+      ])('reports an entry %s as malformed', async (_label, entry) => {
+        const { index, problems } = await indexDataEntry(entry);
+        expect(problems).toEqual(['data/posts/hello.en.json: malformed-vxjson']);
+        expect(index.getDataByName('posts', 'hello', 'en')).toBeNull();
+      });
     });
 
     it('marks complete=true when header covers the full blob', async () => {

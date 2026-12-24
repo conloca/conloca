@@ -60,7 +60,8 @@ export class FileSystemReaderBackend implements ContentReaderBackend {
 
   /**
    * Stream content paths matching the glob, with up to `headerBytes` of each
-   * file's bytes attached. Errors are surfaced as `{ ok: false }` items.
+   * file's bytes attached; a JSON file is attached whole, an MDX file at least
+   * through its front matter. Errors are surfaced as `{ ok: false }` items.
    */
   async *listContentPaths(opts?: { glob?: string; headerBytes?: number }): AsyncIterable<BackendReadResult> {
     const glob = opts?.glob ?? this.defaultGlob;
@@ -94,9 +95,14 @@ export class FileSystemReaderBackend implements ContentReaderBackend {
         // backed by a new buffer in V8, so the next read into `targetBuffer`
         // can't poison the bytes we just handed out.
         let header: Uint8Array = targetBuffer.slice(0, bytesRead);
-        // The header must hold an MDX file's whole front matter, which a native page's redirect history can grow
-        // past headerBytes: cut YAML fails to parse or loses the fields past the cut.
-        if (relativePath.endsWith('.mdx') && bytesRead < stat.size && findMdxContentStartPosition(header) === -1) {
+        // A data entry is one JSON document, which parses only whole. The header must hold an MDX file's whole front
+        // matter, which a native page's redirect history can grow past headerBytes: cut YAML fails to parse or loses
+        // the fields past the cut.
+        if (
+          bytesRead < stat.size &&
+          (relativePath.endsWith('.json') ||
+            (relativePath.endsWith('.mdx') && findMdxContentStartPosition(header) === -1))
+        ) {
           // oxlint-disable-next-line no-await-in-loop -- the generator yields one file at a time, as the reads above do.
           header = await readFile(absolutePath);
         }

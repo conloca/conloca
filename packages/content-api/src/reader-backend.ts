@@ -19,6 +19,7 @@ export interface ContentReaderBackend {
    * to `headerBytes` (default 4096) of each blob's bytes plus a `complete`
    * flag set when the buffer holds the entire blob. An MDX blob whose front
    * matter runs past `headerBytes` is attached at least through its closing `---`.
+   * A JSON blob parses only whole, so the filesystem backend attaches all of it.
    *
    * The header is enough to parse VXJSON manifest metadata and MDX
    * frontmatter without a second read, so the hydrator never has to call

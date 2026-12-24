@@ -203,6 +203,26 @@ describe('conloca doctor', () => {
     }
   });
 
+  test('a data entry of any size is healthy, and a broken one of the same size is reported', async () => {
+    const dir = await makeProject('conloca-doctor-large-data-');
+    try {
+      const entry = JSON.stringify({ id: 'long', type: 'json', data: { text: 'x'.repeat(8000) } });
+      const posts = join(dir, 'content', 'data', 'posts');
+      await Bun.write(join(posts, 'long.en.json'), entry);
+      const healthy = await $`${CLI} doctor --json ${dir}`.quiet().nothrow();
+      expect(JSON.parse(healthy.stdout.toString())).toEqual({ ok: true, problems: [] });
+      expect(await readFile(join(posts, 'long.en.json'), 'utf8')).toBe(entry);
+
+      await Bun.write(join(posts, 'broken.en.json'), entry.slice(0, -1));
+      const broken = await $`${CLI} doctor --json ${dir}`.quiet().nothrow();
+      expect(JSON.parse(broken.stdout.toString()).problems).toEqual([
+        expect.objectContaining({ check: 'C12', level: 'error', path: join(posts, 'broken.en.json') }),
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('--json reports ok with no problems on a healthy project', async () => {
     const dir = await makeProject('conloca-doctor-json-ok-');
     try {
