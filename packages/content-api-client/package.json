@@ -1,6 +1,6 @@
 {
   "name": "@conloca/content-api-client",
-  "version": "0.4.4",
+  "version": "0.4.5-next.0",
   "description": "Typed HTTP client and React hooks for reading and editing content through the Conloca content API.",
   "publishConfig": {
     "access": "public"
