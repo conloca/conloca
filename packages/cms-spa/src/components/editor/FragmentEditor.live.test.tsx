@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 /** The fragment editor inside a frame with a doc channel: its body is co-edited live, as an MDX page's is. */
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { getContentAPIClient, type LocalizedEntry } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -16,7 +17,7 @@ import {
   UNDO_COMMAND,
 } from 'lexical';
 import type { ReactNode } from 'react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useSearchParams } from 'react-router-dom';
 import type * as Y from 'yjs';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
@@ -27,6 +28,7 @@ import type { LiveStatus } from '../../live/messages.js';
 import { setSiteRender } from '../../site-render.js';
 import { configureUI } from '../../ui-config.js';
 import { FragmentEditor } from './FragmentEditor.js';
+import { FragmentContentWrapper } from './FragmentWrappers.js';
 
 const Callout = ({ children }: { children?: ReactNode }) => <aside>{children}</aside>;
 const UNKNOWN = "Not saved: Fragments can't use <Unknown> (line 1). Components this site offers in fragments: Callout.";
@@ -78,6 +80,16 @@ interface MountOptions {
   draftTools?: DraftToolsHost;
 }
 
+/** The fragment as the page's canvas shows it, in the page's locale (`?locale=`, `en` by default). */
+function FragmentOnPage({ id }: { id: string }) {
+  const [search] = useSearchParams();
+  return (
+    <section aria-label="Canvas">
+      <FragmentContentWrapper contentId={id} locale={search.get('locale') ?? 'en'} />
+    </section>
+  );
+}
+
 /** Renders a fragment with body `mdx` in the fragment editor; with `channel` (the default) through the doc channel `fake`. */
 async function mount(mdx: string, options: MountOptions = {}) {
   const { type = 'mdx', locales = { en: mdx }, entry = (id) => `/fragments/${id}`, channel = true } = options;
@@ -103,7 +115,7 @@ async function mount(mdx: string, options: MountOptions = {}) {
     [
       { path: '/fragments/:id', element: <FragmentEditor /> },
       { path: '/fragments', element: <p>Fragments</p> },
-      { path: '/pages/:id', element: <p>Page</p> },
+      { path: '/pages/:id', element: <FragmentOnPage id={id} /> },
     ],
     { initialEntries: [entry(id)] },
   );
@@ -117,7 +129,7 @@ async function mount(mdx: string, options: MountOptions = {}) {
       </ThemeProvider>
     </QueryClientProvider>,
   );
-  return { router, id };
+  return { router, id, client };
 }
 
 /** The key of the replica open for `id` in `locale`: the fake numbers each open. */
@@ -602,10 +614,115 @@ describe('FragmentEditor bound to a shared doc', () => {
   });
 });
 
+/** Shows the fragment on a page, then opens it from there, as Open fragment editor does. */
+async function openFromPage(mdx: string, shows: string, options?: MountOptions) {
+  const mounted = await mount(mdx, { ...options, entry: () => '/pages/home' });
+  await waitFor(() => expect(canvasText()).toBe(shows));
+  await act(() => mounted.router.navigate(`/fragments/${mounted.id}?from=page&pageId=home`));
+  return mounted;
+}
+
+async function openLiveFromPage(options?: MountOptions) {
+  const mounted = await openFromPage('Starter\n', 'Starter', options);
+  const { editor } = await rootEditor();
+  docKey = openKey(mounted.id, 'en');
+  return { ...mounted, editor };
+}
+
+const canvasText = () => screen.queryByRole('region', { name: 'Canvas' })?.textContent;
+
+function goBackToPage(): void {
+  fireEvent.click(screen.getByRole('button', { name: 'Back to page' }));
+}
+
+describe('back on the page after editing its fragment live', () => {
+  it('shows the edited text without a reload', async () => {
+    const { editor } = await openLiveFromPage();
+    typeAtEnd(editor, ', edited');
+    goBackToPage();
+    await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
+  });
+
+  it("shows a teammate's change made while the fragment was open", async () => {
+    await openLiveFromPage();
+    fake.parentEdit(docKey, (doc) => doc.getText('body').insert(0, 'Their '));
+    goBackToPage();
+    await waitFor(() => expect(canvasText()).toBe('Their Starter'));
+  });
+
+  it('shows each locale as it was left', async () => {
+    const { id, router, editor } = await openLiveFromPage({ locales: { en: 'Starter\n', nl: 'Begin\n' } });
+    typeAtEnd(editor, ', edited');
+    await chooseLocale('nl');
+    await waitFor(() => expect(openKey(id, 'nl')).not.toBe(''));
+    fake.parentEdit(openKey(id, 'nl'), (doc) => {
+      const text = doc.getText('body');
+      text.delete(0, text.length);
+      text.insert(0, 'Begin, bewerkt\n');
+    });
+    await waitFor(async () => expect((await rootEditor()).root.textContent).toBe('Begin, bewerkt'));
+    goBackToPage();
+    await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
+    await act(() => router.navigate('/pages/home?locale=nl'));
+    await waitFor(() => expect(canvasText()).toBe('Begin, bewerkt'));
+  });
+
+  it('keeps the edited text when a read sent before the last edit answers late', async () => {
+    const { client, id, editor } = await openLiveFromPage();
+    const before = await testApi.getLocalized(id, 'en');
+    const { promise, resolve } = Promise.withResolvers<LocalizedEntry | null>();
+    const read = spyOn(getContentAPIClient(), 'getLocalized').mockImplementationOnce(() => promise);
+    void client.invalidateQueries({ queryKey: ['content'] });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    typeAtEnd(editor, ', edited');
+    goBackToPage();
+    await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
+    await act(async () => {
+      resolve(before);
+      // Long enough for the answer to reach the canvas, if it still could.
+      await new Promise((done) => setTimeout(done, 50));
+    });
+    expect(canvasText()).toBe('Starter, edited');
+  });
+
+  it('reads the stored text again when the last edits were refused', async () => {
+    const { id, editor } = await openLiveFromPage();
+    typeAtEnd(editor, ', refused');
+    act(() => fake.channel.live(docKey)?.hold('Too large'));
+    const etag = (await testApi.getLocalized(id, 'en'))?.localized.etag ?? '';
+    await testApi.updateLocalized({ id, locale: 'en', etag, data: { content: { mdx: 'Stored\n' } } });
+    goBackToPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave anyway' }));
+    await waitFor(() => expect(canvasText()).toBe('Stored'));
+  });
+
+  it('does not show an edit the save check held back', async () => {
+    await openFromPage(CALLOUT_INTRO, 'Hi\nIntro');
+    renameComponent((await rootEditor()).editor, 'Callout', 'Unknown');
+    await screen.findByRole('alert');
+    goBackToPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave anyway' }));
+    await waitFor(() => expect(canvasText()).toBe('Hi\nIntro'));
+  });
+});
+
 describe('FragmentEditor without a doc channel', () => {
   it('saves with Save edits', async () => {
     await mount('Hello\n', { channel: false });
     expect(await screen.findByRole('button', { name: 'Save edits' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Page draft' })).toBeNull();
+  });
+
+  it('stores a saved edit and shows it back on the page without a reload', async () => {
+    const { id } = await openFromPage('Starter\n', 'Starter', { channel: false });
+    typeAtEnd((await rootEditor()).editor, ', edited');
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(async () =>
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content.mdx?.trim()).toBe('Starter, edited'),
+    );
+    goBackToPage();
+    await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
   });
 });

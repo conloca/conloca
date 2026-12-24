@@ -78,6 +78,7 @@ import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
+import { useLiveFragmentBody } from './use-live-fragment-body.js';
 
 type PersistStatus = 'saved' | 'conflict' | 'error';
 
@@ -171,6 +172,7 @@ function LiveFragmentEditor({
   if (mdx !== lastMdx) setLastMdx(mdx);
   const liveDoc = useLiveDoc(mdx ? { kind: 'mdx', id, locale: currentLocale } : null);
   const live = liveDoc.state === 'ready' ? liveDoc.live : undefined;
+  useLiveFragmentBody(id || '', currentLocale, live);
   const channel = useDocChannel();
   const [editorRoot, setEditorRoot] = useState<HTMLElement | null>(null);
   usePeerBlockOutlines(live?.docKey ?? '', editorRoot);
