@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import matter from 'gray-matter';
@@ -1014,8 +1014,6 @@ export class FileSystemContentAPI implements ContentAPI {
         locales: {},
       };
 
-      const contentCache: Record<string, ContentData> = {};
-
       // Create files for each locale
       for (const [locale, localeData] of Object.entries(data.locales)) {
         const content = localeData.content;
@@ -1055,13 +1053,6 @@ export class FileSystemContentAPI implements ContentAPI {
 
         // Add locale to manifest
         manifest.locales[locale] = localeVersion;
-        contentCache[locale] = content;
-      }
-
-      // Add each locale to the index
-      for (const localeVersion of localesOf(manifest)) {
-        const { locale } = localeVersion;
-        this.contentIndex.addContent(manifest, localeVersion, contentCache[locale]);
       }
 
       // The first locale's tag, as the in-memory API returns, so the creator can save its next edit against it.
@@ -1076,7 +1067,7 @@ export class FileSystemContentAPI implements ContentAPI {
   }
 
   /**
-   * Writes a locale of `manifest` to a new file where a create puts it and returns its version;
+   * Writes a locale of `manifest` to a new file where a create puts it, indexes it and returns its version;
    * null when a file is already there, which is left as it is.
    */
   private async writeNewLocale(
@@ -1173,7 +1164,7 @@ export class FileSystemContentAPI implements ContentAPI {
     this.markOwnWrite(filePath, { etag: createdEtag, text: fileText }, fileText, createdEtag);
 
     // Build locale manifest using shared function
-    return buildLocaleVersion({
+    const localeVersion = buildLocaleVersion({
       ...at,
       etag,
       created: now,
@@ -1183,6 +1174,10 @@ export class FileSystemContentAPI implements ContentAPI {
       publishAt,
       unpublishAt,
     });
+    // Before the next locale is written, so a reindex finds this one and can follow its file. A file moved or deleted
+    // since the write is left to the reindex that reports it: indexing it here would put its old address back.
+    if (existsSync(filePath)) this.contentIndex.addContent(manifest, localeVersion, content);
+    return localeVersion;
   }
 
   async addLocale(input: AddLocaleInput): Promise<AddLocaleResult> {
@@ -1212,7 +1207,6 @@ export class FileSystemContentAPI implements ContentAPI {
         const filePath = this.fileReader.getFilePath(manifest, at);
         return { success: false, reason: 'locale_exists', error: new Error(`${filePath} already exists`) };
       }
-      this.contentIndex.addContent(manifest, localeVersion, content);
       return { success: true, id, etag: localeVersion.etag };
     } catch (error) {
       return { success: false, reason: 'write_error', error: ensureError(error) };
@@ -2232,13 +2226,10 @@ export class FileSystemContentAPI implements ContentAPI {
           // entry's new home and must keep merging).
           const claimant = this.contentIndex.getManifest(manifest.id);
           const claimedLocale = claimant?.locales[localeVersion.locale];
-          if (claimant && claimedLocale) {
-            const claimantPath = this.fileReader.getFilePath(claimant, claimedLocale);
-            const claimantOnDisk = await access(claimantPath).then(
-              () => true,
-              () => false,
-            );
-            if (claimantPath !== filePath && claimantOnDisk) {
+          const claimantPath = claimant && claimedLocale && this.fileReader.getFilePath(claimant, claimedLocale);
+          if (claimantPath && claimantPath !== filePath) {
+            // Checked without awaiting: another reindex must not take the claim between this check and the add below.
+            if (existsSync(claimantPath)) {
               this.recordIndexProblem(
                 filePath,
                 'duplicate-id',
@@ -2247,6 +2238,8 @@ export class FileSystemContentAPI implements ContentAPI {
               filesSkipped++;
               continue;
             }
+            // The old name goes with the old file. A site index moves a page itself, keeping its old address as a redirect.
+            if (claimant.kind !== 'page') this.contentIndex.removeLocale(claimant.id, localeVersion.locale);
           }
 
           // Add to index
