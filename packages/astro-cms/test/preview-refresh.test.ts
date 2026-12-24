@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { EDITOR_DESCRIPTORS_ENV_VAR } from '../src/editor-descriptors.js';
@@ -17,8 +18,9 @@ let loaderRuns: number | undefined;
 beforeEach(() => {
   env = envNames.map((name) => process.env[name]);
   loaderRuns = globalThis.conlocaLoaderRuns;
-  // Inside the package, so the project's modules resolve its dependencies.
-  root = mkdtempSync(join(packageRoot, 'tmp-preview-refresh-'));
+  // Outside the package: with the link below, a site inside it would make the package contain itself, an endless loop
+  // for any other test that walks it. Real path: Vite resolves symlinks (macOS's /var).
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'preview-refresh-')));
   const files = {
     // Named, because an Nx run that reads the workspace meanwhile fails on a package without a name.
     'package.json': JSON.stringify({
@@ -58,6 +60,7 @@ const [about] = await getCollection('general');
   }
   mkdirSync(join(root, 'node_modules/@conloca'), { recursive: true });
   symlinkSync(packageRoot, join(root, 'node_modules/@conloca/astro-cms'));
+  symlinkSync(join(packageRoot, 'node_modules/astro'), join(root, 'node_modules/astro'));
   process.chdir(root);
 });
 
