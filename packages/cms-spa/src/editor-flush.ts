@@ -6,6 +6,9 @@ type DirtyGetter = () => boolean;
 let handler: FlushHandler | null = null;
 let dirtyGetter: DirtyGetter | null = null;
 
+/** The temporary addresses of pasted pictures on their way up: the picture itself exists nowhere else. */
+export const uploadingPictures = new Set<string>();
+
 /** A host's save control and its Cmd+S handler listen for this to re-read {@link isOpenEditorDirty}. */
 export const EDITOR_DIRTY_CHANGED_EVENT = 'conloca:editor-dirty-changed';
 
@@ -33,9 +36,9 @@ export function registerEditorFlushHandler(fn: FlushHandler, options?: { isDirty
   };
 }
 
-/** True when the mounted editor has in-memory edits not yet flushed. */
+/** True when the mounted editor has in-memory edits not yet flushed, or a pasted picture still uploads. */
 export function isOpenEditorDirty(): boolean {
-  return dirtyGetter?.() === true;
+  return dirtyGetter?.() === true || uploadingPictures.size > 0;
 }
 
 /** Host calls before commit. No editor open → success no-op. */

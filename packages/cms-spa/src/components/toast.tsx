@@ -7,8 +7,8 @@ import {
   Spinner,
   XCircle01Icon,
 } from '@conloca/ui';
-import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { Toaster as SonnerToaster, type ToasterProps } from 'sonner';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { Toaster as SonnerToaster, type ToasterProps, toast } from 'sonner';
 import { cn } from '../utils/cn.js';
 
 /**
@@ -65,6 +65,13 @@ import { cn } from '../utils/cn.js';
 
 export type { ExternalToast, ToastClassnames, ToasterProps, ToastT } from 'sonner';
 export { toast } from 'sonner';
+
+/**
+ * The window event whose `detail` the page's `Toaster` shows as an error. The MDX editor raises it, importing only this
+ * type: it loads on its own, and importing the toasts there would change what a page loads at start.
+ */
+export type ToastErrorEvent = 'conloca:toast-error';
+const TOAST_ERROR: ToastErrorEvent = 'conloca:toast-error';
 
 /** The `@conloca/ui` icons in place of Sonner's own, for every toast type. */
 const TOAST_ICONS: ToasterProps['icons'] = {
@@ -130,6 +137,13 @@ function subscribeToPhone(onChange: () => void) {
 }
 
 export function Toaster({ mobileTopOffset = '0.5rem', ...props }: ToasterProps & { mobileTopOffset?: string }) {
+  useEffect(() => {
+    const show = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'string') toast.error(event.detail);
+    };
+    window.addEventListener(TOAST_ERROR, show);
+    return () => window.removeEventListener(TOAST_ERROR, show);
+  }, []);
   const viewport = useSyncExternalStore(
     subscribeToPhone,
     () =>

@@ -6,6 +6,7 @@ import {
   type FragmentVocabulary,
   fragmentPropSpec,
 } from '@conloca/mdx/render';
+import { holdsUnfinishedPicture } from '../../live/pasted-pictures.js';
 import { getMdxComponents } from '../../mdx-components.js';
 import { isJsxDescriptor, type MdxComponents } from '../../mdx-components-define.js';
 import { getSiteRender } from '../../site-render.js';
@@ -20,6 +21,13 @@ export function checkDocumentSave(mdx: string): FragmentMdxProblem | undefined {
     fragmentPropSpecs(descriptors),
     fragmentDisallow(descriptors),
   );
+}
+
+/** Why Save keeps `mdx` back while a pasted picture in it is not uploaded: the site would show a broken image. */
+export function checkPicturesSave(mdx: string): FragmentMdxProblem | undefined {
+  return holdsUnfinishedPicture(mdx)
+    ? { message: 'A pasted picture is not uploaded yet. Wait until it is, or delete it, then save again.' }
+    : undefined;
 }
 
 /** The prop specs the save check reads from the editor's JSX descriptors. */

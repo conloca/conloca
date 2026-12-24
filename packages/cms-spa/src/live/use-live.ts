@@ -4,7 +4,12 @@ import type { ContentData } from '@conloca/content-api';
 import { applyAnchorValue, deepEqual, valueAtAnchor } from '@conloca/content-api/merge';
 import { applyContentDiff, serializeDoc } from '@conloca/content-api/ydoc';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { type EditorFlushResult, flushOpenEditor } from '../editor-flush.js';
+import {
+  EDITOR_DIRTY_CHANGED_EVENT,
+  type EditorFlushResult,
+  flushOpenEditor,
+  uploadingPictures,
+} from '../editor-flush.js';
 import { getUIConfig } from '../ui-config.js';
 import { type DocChannel, EDIT_ORIGIN, type FrameLiveDoc, openFailureMessage, useDocChannel } from './doc-channel.js';
 import {
@@ -148,9 +153,13 @@ export function usePresencePeers(docKey: string): PresencePeer[] {
 
 /**
  * Pushes pending work: held work answers not ok with its notice, otherwise the parent answers; without a channel the
- * open editor's own save runs.
+ * open editor's own save runs. A pasted picture still uploading is pending too: its link is in the text once it ends.
  */
 export async function flushLive(): Promise<EditorFlushResult> {
+  while (uploadingPictures.size > 0) {
+    // oxlint-disable-next-line no-await-in-loop -- one end after another, until none runs.
+    await new Promise((resolve) => window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, resolve, { once: true }));
+  }
   const channel = getUIConfig().docChannel;
   return channel ? channel.flush() : flushOpenEditor();
 }

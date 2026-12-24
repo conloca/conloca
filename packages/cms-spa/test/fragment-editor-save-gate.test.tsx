@@ -109,6 +109,20 @@ test('the Save button refuses, names the component and lists the vocabulary', as
   expect(writes).not.toHaveBeenCalled();
 });
 
+test('a pasted picture that is not uploaded yet refuses, and its link saves', async () => {
+  const { surface, writes } = await openFragment();
+  const waiting = 'Text\n\n![Blue](/api/v1/assets/serve/pasted-picture-0b9f3c1e-77aa.png)';
+  fireEvent.change(surface, { target: { value: waiting } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+  await expectRefused(surface, waiting, 'A pasted picture is not uploaded yet.');
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.change(surface, { target: { value: 'Text\n\n![Blue](/assets/blue.png)' } });
+  await act(async () => {
+    expect(await flushOpenEditor()).toEqual({ ok: true });
+  });
+  expect(writes).toHaveBeenCalledTimes(1);
+});
+
 test('Cmd+S refuses', async () => {
   const { surface, writes } = await openFragment();
   fireEvent.change(surface, { target: { value: '<Unknown />' } });

@@ -74,6 +74,7 @@ import {
   syncEditorReplica,
   writeEditorEdit,
 } from './markdown-binding.js';
+import { followPastedPictures } from './pasted-pictures.js';
 import { createLocalUndo, type UndoScope } from './undo.js';
 
 export const HTML_COMMENT_NOTICE =
@@ -146,7 +147,7 @@ function writeBody(body: LexicalEditor): void {
  * mdxeditor writes a cell with the handler Tab, Enter and blur leave it by, which also makes no cell active: the cell
  * the user is still in is made active again, as focusing it does.
  */
-function writeCell(cell: LexicalEditor): void {
+export function writeCell(cell: LexicalEditor): void {
   cell.dispatchCommand(NESTED_EDITOR_UPDATED_COMMAND, undefined);
   if (cell.getRootElement()?.contains(document.activeElement)) {
     cell.dispatchCommand(FOCUS_COMMAND, new FocusEvent('focus'));
@@ -679,6 +680,7 @@ export function markdownLivePlugin(input: {
         // Cleared where a prop's text is taken back or held because its component went: undo would put back what this
         // user erased in it, as stray text where the component was.
         const undo = createLocalUndo(input.undoScope);
+        const stopPictures = followPastedPictures(text, undo);
         // The toolbar's Undo and Redo follow this history: the editor's own never runs here, so it never gains a redo
         // step. A held edit is undone by showing the text last sent; never written, it adds no redo step, and the redo
         // steps from before it stay.
@@ -1562,6 +1564,7 @@ export function markdownLivePlugin(input: {
           window.removeEventListener('pagehide', leave);
           document.removeEventListener('visibilitychange', hidden);
           stopUndo();
+          stopPictures();
           // Destroying the manager drops its stack listeners.
           undo.destroy();
           stopHistory();

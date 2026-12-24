@@ -826,6 +826,31 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
   margin-bottom: 0;
 }
 
+/* A pasted picture that is not uploaded: a box that says so, drawn on the empty image `imagePreview`
+ * (CMSMDXEditor.tsx) shows for it. Outside the layers, as the image styles probed from the site are. */
+[data-editor-block-type="image"] img:is([src$="#uploading-picture"], [src$="#missing-picture"]) {
+  width: 320px;
+  height: 120px;
+  border: 1px dashed rgb(118 118 118);
+  border-radius: 8px;
+  background: rgb(118 118 118 / 0.1);
+}
+[data-editor-block-type="image"]:has(img:is([src$="#uploading-picture"], [src$="#missing-picture"]))::after {
+  content: "Picture not uploaded yet";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font:
+    14px system-ui,
+    sans-serif;
+  color: rgb(118 118 118);
+  pointer-events: none;
+}
+[data-editor-block-type="image"]:has(img[src$="#uploading-picture"])::after {
+  content: "Uploading picture…";
+}
+
 /* MDX editor content column — sits between the chrome header and the
  * right-side props panel. Paints the host page's body bg (set via the
  * `--conloca-host-body-bg` bridge in useInjectHostStyles) so the area

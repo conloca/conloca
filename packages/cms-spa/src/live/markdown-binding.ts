@@ -348,11 +348,16 @@ export function deleteStranded(
    */
   const cut = (from: Y.Item, side: 'left' | 'right'): boolean => {
     for (let item = from[side]; item !== null; item = item[side]) {
-      const { client: by, clock } = item.id;
-      if (clock >= Y.getState(replica.doc.store, by) || Y.isDeleted(shown, item.id)) continue;
-      if (by === client && !item.deleted) continue;
+      if (!shows(item)) continue;
+      if (item.id.client === client && !item.deleted) continue;
       return item.deleted;
     }
+    return false;
+  };
+  /** Whether the replica shows any of `item`: Yjs joins deleted neighbours, so only part of one can be its own delete. */
+  const shows = ({ id, length }: Y.Item): boolean => {
+    const end = Math.min(id.clock + length, Y.getState(replica.doc.store, id.client));
+    for (let clock = id.clock; clock < end; clock++) if (!Y.isDeleted(shown, Y.createID(id.client, clock))) return true;
     return false;
   };
   // Back to front, so deleting one keeps the offsets of those before it.

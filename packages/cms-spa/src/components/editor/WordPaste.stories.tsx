@@ -1,3 +1,4 @@
+import { ContentAPIClient, getContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import type { MDXEditorMethods } from '@mdxeditor/editor';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -11,7 +12,8 @@ import { CMSMDXEditor } from './CMSMDXEditor.js';
 /**
  * A whole article pasted from Word for the web into a co-edited fragment, with the browser's own copy and paste. The
  * markup is what Word web puts on the clipboard, shortened: aligned paragraphs that end in a space for the paragraph
- * mark, each list item in a list of its own, styles on the outer of two spans, headings and the title as paragraphs.
+ * mark, each list item in a list of its own, styles on the outer of two spans, headings and the title as paragraphs, a
+ * picture as image data.
  */
 
 const run = (text: string, style = '') =>
@@ -24,6 +26,10 @@ const heading = (level: number, text: string) => block(paragraph(run(text), `rol
 const item = (tag: 'ul' | 'ol', level: number, text: string, start = 1) =>
   `<div class="ListContainerWrapper" style="white-space: pre-wrap;"><${tag} role="list" start="${start}">` +
   `<li data-aria-level="${level}" role="listitem">${paragraph(run(text))}</li></${tag}></div>`;
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const picture =
+  '<span class="WACImageContainer NoPadding" role="presentation"><img class="WACImage" unselectable="on" ' +
+  `alt="Blue test picture" src="data:image/png;base64,${PIXEL}" style="border: medium; white-space: pre !important;"></span>`;
 const cell = (text: string) => `<td><div class="TableCellContent">${block(paragraph(run(text)))}</div></td>`;
 
 const ARTICLE = [
@@ -47,6 +53,7 @@ const ARTICLE = [
   item('ol', 2, 'Part of step two'),
   item('ol', 1, 'Step three', 3),
   `<table><tbody><tr>${cell('Plan')}${cell('Seats')}</tr><tr>${cell('Small')}${cell('3')}</tr></tbody></table>`,
+  block(paragraph(picture)),
   block(paragraph(run('Closing words.'))),
 ].join('');
 
@@ -73,12 +80,17 @@ Text with **bold**, <u>a line</u> and [a link](https://example.com/guide).
 | ----- | ----- |
 | Small | 3     |
 
+![Blue test picture](/assets/blue-test-picture.png)
+
 Closing words.`;
 
 function copyArticle(event: ClipboardEvent) {
   event.preventDefault();
   event.clipboardData?.setData('text/html', ARTICLE);
 }
+
+/** The server: it stores what is uploaded under the picture's name. */
+const store = async () => Response.json({ filename: 'blue-test-picture.png', folder: '/' });
 
 const queryClient = new QueryClient();
 const editorRef = createRef<MDXEditorMethods>();
@@ -87,6 +99,11 @@ let text: Y.Text;
 const meta = {
   title: 'Editor/WordPaste',
   parameters: { layout: 'fullscreen' },
+  beforeEach: () => {
+    const client = getContentAPIClient();
+    setContentAPIClient(new ContentAPIClient({ fetch: Object.assign(store, { preconnect: fetch.preconnect }) }));
+    return () => setContentAPIClient(client);
+  },
   render: () => {
     text = new Y.Doc().getText('body');
     return (

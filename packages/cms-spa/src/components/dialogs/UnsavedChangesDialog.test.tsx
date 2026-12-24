@@ -3,7 +3,12 @@
 import { afterEach, expect, it, mock } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createFakeDocChannel } from '../../../test/fake-doc-channel.js';
-import { type EditorFlushResult, registerEditorFlushHandler } from '../../editor-flush.js';
+import {
+  type EditorFlushResult,
+  notifyEditorDirtyChanged,
+  registerEditorFlushHandler,
+  uploadingPictures,
+} from '../../editor-flush.js';
 import type { LiveStatus } from '../../live/messages.js';
 import { configureUI } from '../../ui-config.js';
 import { UnsavedChangesDialog } from './UnsavedChangesDialog.js';
@@ -60,6 +65,25 @@ it('leaves when the answer predates the ack that already landed (#673 waits for 
   render(<UnsavedChangesDialog live onSave={() => {}} onDiscard={onDiscard} onCancel={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
   await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1), { timeout: 1000 });
+});
+
+it('leaves only once a pasted picture is uploaded, with its link sent', async () => {
+  const flush = mock(async (): Promise<EditorFlushResult> => ({ ok: true }));
+  const fake = createFakeDocChannel({ mdx: 'Hello\n' }, { flush });
+  configureUI({ docChannel: fake.channel });
+  await act(() => fake.channel.receive('live.status', status(false, 'connected')));
+  uploadingPictures.add('a').add('b');
+  const onDiscard = mock(() => {});
+  render(<UnsavedChangesDialog live onSave={() => {}} onDiscard={onDiscard} onCancel={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
+  for (const picture of ['a', 'b']) {
+    expect(flush).not.toHaveBeenCalled();
+    uploadingPictures.delete(picture);
+    // oxlint-disable-next-line no-await-in-loop -- one upload ends after the other.
+    await act(async () => notifyEditorDirtyChanged());
+  }
+  await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1));
+  expect(flush).toHaveBeenCalledTimes(1);
 });
 
 it('syncs once more, not forever, when the session owes nothing yet never answers ok', async () => {

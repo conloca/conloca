@@ -8,9 +8,11 @@ import { BaseMDXEditor, type BaseMDXEditorProps } from '@conloca/mdx';
 import '@conloca/mdx/style.css';
 import type { JsxComponentDescriptor, MDXEditorMethods, RealmPlugin } from '@mdxeditor/editor';
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
+import { uploadingPictures } from '../../editor-flush.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
 import { type HostColumn, useProbedHostStyles } from '../../host-style-probe.js';
+import { holdsUnfinishedPicture } from '../../live/pasted-pictures.js';
 import { isJsxDescriptor, toJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
 import { prepareImageUpload } from '../../media/prepare-image-upload.js';
 import { deriveProseSurfaceStyles } from '../../prose-surface-css.js';
@@ -26,7 +28,7 @@ import {
 import { getUIConfig, inEditorFrame } from '../../ui-config.js';
 import { assetRefOf } from '../../utils/asset-url.js';
 import { bodySyncPlugin } from './body-sync-plugin.js';
-import { draftImagePreview } from './draft-media-config.js';
+import { DRAFT_IMAGE_PLACEHOLDER, draftImagePreview } from './draft-media-config.js';
 import { FragmentBlockTypeSelect, fragmentBlockEnterPlugin } from './FragmentBlockTypeSelect.js';
 import { FragmentComponentBlock } from './FragmentComponentBlock.js';
 import { GenericBlock } from './GenericBlock.js';
@@ -38,10 +40,21 @@ import { mdxComponentsPlugin } from './insert-menu/mdx-components-plugin.js';
 import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
 import { nestedCaretPlugin } from './nested-caret-plugin.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
+import { pastedPicturesPlugin } from './pasted-pictures-plugin.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
 import { wordPastePlugin } from './word-paste-plugin.js';
 
 const EDITOR_CSS: string = import.meta.env.CONLOCA_EDITOR_CSS || '';
+
+/**
+ * What the canvas shows for an image. The site does not serve branch drafts: draft images show their loaded bytes, draft
+ * addresses a placeholder until then. A pasted picture that is not uploaded shows the placeholder too, named by its
+ * fragment for main.css, which draws a box with words around it.
+ */
+async function imagePreview(src: string): Promise<string> {
+  if (!holdsUnfinishedPicture(src)) return draftImagePreview(src);
+  return `${DRAFT_IMAGE_PLACEHOLDER}#${uploadingPictures.has(src) ? 'uploading' : 'missing'}-picture`;
+}
 
 /** The widest text the editor shows on its own: main.css's 72rem column less the padding in it. */
 const EDITOR_COLUMN = 1080;
@@ -270,6 +283,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         softBreakPlugin(),
         inlineStylePlugin(),
         wordPastePlugin(),
+        pastedPicturesPlugin(),
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
         nestedCaretPlugin(),
@@ -302,13 +316,17 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       [registeredMdxComponents, siteComponents],
     );
 
+    // One file decoded at a time: decoding every photo of a pasted article at once can exhaust a phone's memory.
+    const preparing = useRef<Promise<unknown>>(Promise.resolve());
     // Wire paste/drop image uploads to the same backend mutation that powers
     // the asset library's UploadModal. The library expects a Promise<string>
     // resolving to the image src; we hand back the link `assetRefOf` stores,
     // so it round-trips identically to a path picked from the asset browser.
     const imageUploadHandler = useCallback(
       async (file: File) => {
-        const formData = buildUploadFormData(await prepareImageUpload(file, DEFAULT_MAX_FILE_SIZE), undefined, '/');
+        const prepared = preparing.current.then(() => prepareImageUpload(file, DEFAULT_MAX_FILE_SIZE));
+        preparing.current = prepared.catch(() => undefined);
+        const formData = buildUploadFormData(await prepared, undefined, '/');
         const asset = await uploadAsset.mutateAsync(formData);
         return assetRefOf(asset);
       },
@@ -325,8 +343,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
           // Insert offers the picture, table, divider line and code block.
           insertButtons={false}
           imageUploadHandler={imageUploadHandler}
-          // The site does not serve branch drafts: draft images show their loaded bytes, draft addresses a placeholder until then.
-          imagePreviewHandler={draftImagePreview}
+          imagePreviewHandler={imagePreview}
           jsxComponentDescriptors={jsxComponentDescriptors}
           extraPlugins={extraPlugins}
           extraToolbarItems={<InsertMdxComponentButton />}

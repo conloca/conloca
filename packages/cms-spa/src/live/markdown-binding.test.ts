@@ -7,6 +7,7 @@ import {
   caretAtAnchor,
   componentDeleted,
   createEditorReplica,
+  deleteStranded,
   markdownBlockRanges,
   syncEditorReplica,
   writeEditorEdit,
@@ -44,6 +45,27 @@ describe('componentDeleted', () => {
   it('counts a component gone when the replica has another number of blocks than the editor', () => {
     const text = textWith(page);
     expect(componentDeleted(createEditorReplica(text), text, 3, 0, 0)).toBe(true);
+  });
+});
+
+describe('deleteStranded', () => {
+  // Yjs joins deleted neighbours into one item, here `a` (deleted first, and known to be) with `b` and `c`.
+  it('takes out text whose surroundings were deleted together with text the replica had deleted itself', () => {
+    const text = textWith('Keep. abc End.');
+    text.delete(text.toJSON().indexOf('a'), 1);
+    const replica = createEditorReplica(text);
+    const before = Y.encodeStateVector(replica.doc);
+    replica.text.insert(replica.text.toJSON().indexOf('c'), 'NEW');
+    if (!text.doc) throw new Error('no doc');
+    Y.applyUpdate(text.doc, Y.encodeStateAsUpdate(replica.doc, before));
+    const at = text.toJSON().indexOf('b');
+    text.doc.transact(() => {
+      text.delete(at + 'bNEW'.length, 1);
+      text.delete(at, 1);
+    });
+    expect(text.toJSON()).toBe('Keep. NEW End.');
+    deleteStranded(replica, text, () => true, LOCAL);
+    expect(text.toJSON()).toBe('Keep.  End.');
   });
 });
 

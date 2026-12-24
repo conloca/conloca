@@ -522,7 +522,9 @@ function SavedFragmentEditor({
         }
         if (forceEtag === undefined && newContent === savedContentRef.current) return Promise.resolve('saved');
         const committed = flushRef.current;
-        const refusal = mdxEditor.checkFragmentSave(newContent, committed.vocabulary, committed.descriptors);
+        const refusal =
+          mdxEditor.checkPicturesSave(newContent) ??
+          mdxEditor.checkFragmentSave(newContent, committed.vocabulary, committed.descriptors);
         if (refusal) {
           setErrorOperation('save');
           reportSaveError(refusal.message);

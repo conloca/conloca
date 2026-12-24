@@ -862,7 +862,8 @@ function SavedMdxPageEditor({
   const persist = async (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
     saveRefusal.current = undefined;
     if (!id || refused || !mdxEditor) return 'error';
-    const problem = nativeDocument ? mdxEditor.checkDocumentSave(newContent) : undefined;
+    const problem =
+      mdxEditor.checkPicturesSave(newContent) ?? (nativeDocument ? mdxEditor.checkDocumentSave(newContent) : undefined);
     if (problem) {
       saveRefusal.current = problem.message;
       reportSaveError(problem.message);
