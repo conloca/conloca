@@ -85,6 +85,9 @@ const SOURCE_WRITE_DELAY_MS = 300;
 const STALE_FIX =
   'A teammate changed this page while you were fixing it in the Source view, so what you typed there is not written. Copy it to redo your fix on their version.';
 
+const TYPED_AT_LOCK =
+  'Not saved: the page stopped taking changes while you were typing. Copy your text before reloading.';
+
 // Stable, so the store is not resubscribed on each render of an editor that has no hold to watch.
 const noSubscribe = () => () => {};
 const notHeld = () => null;
@@ -384,6 +387,9 @@ export function markdownLivePlugin(input: {
   const notice$ = Cell<string | null>(null);
   // The notice of an edit held unsent because it fails `check`.
   const unsent$ = Cell<string | null>(null);
+  // This user's latest text the page never took, once a hold locked the editor: the held replica lacks it, so it is
+  // offered to copy on its own, beside the page's.
+  const leftOut$ = Cell<string | null>(null);
   // A body the editor cannot import: the Source view is open, editable, to fix it in.
   const fix$ = Cell<string | null>(null);
   // Keys typed for a body that went before they could be typed into it, now at the end of the page: said, to copy.
@@ -402,6 +408,7 @@ export function markdownLivePlugin(input: {
   function LiveNotice() {
     const notice = useCellValue(notice$);
     const unsent = useCellValue(unsent$);
+    const leftOut = useCellValue(leftOut$);
     const fix = useCellValue(fix$);
     const unplaced = useCellValue(unplaced$);
     const setUnplaced = usePublisher(unplaced$);
@@ -424,6 +431,16 @@ export function markdownLivePlugin(input: {
         ...(held && notice !== null && heldNotice !== null
           ? { action: { label: 'Copy changes', run: () => void navigator.clipboard.writeText(held.content()) } }
           : {}),
+      });
+    }
+    if (unsent !== null && leftOut !== null) {
+      notices.push({
+        id: 'markdown-left-out',
+        kind: 'unsaved',
+        tone: 'warning',
+        alert: true,
+        text: unsent,
+        action: { label: 'Copy text', run: () => void navigator.clipboard.writeText(leftOut) },
       });
     }
     // One notice at a time: a held edit's comes first.
@@ -1398,7 +1415,13 @@ export function markdownLivePlugin(input: {
         // Held from the open, the editor is read-only before the Source view a text it cannot read opens mounts.
         const lockIfHeld = () => {
           const notice = held?.notice();
-          if (notice != null && realm.getValue(notice$) === null) lock(notice);
+          if (notice == null || realm.getValue(notice$) !== null) return;
+          // Source text still in its typing pause is newer than any refused edit, and nothing writes it from here on. A
+          // stale fix has a notice of its own; text taken back to the page's leaves nothing to keep.
+          if (source === shadow) setUnsent(null);
+          else if (source !== null && !staleFix) setUnsent(TYPED_AT_LOCK, source);
+          realm.pub(leftOut$, heldText);
+          lock(notice);
         };
         lockIfHeld();
         settleImport(input.nativeDocument ? opened : shadow);

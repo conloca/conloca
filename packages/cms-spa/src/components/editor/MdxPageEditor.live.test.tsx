@@ -39,7 +39,7 @@ import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
-import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
+import { dropHeldFragmentEdits, heldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { HTML_COMMENT_NOTICE } from '../../live/markdown-live-plugin.js';
 import type { LiveStatus } from '../../live/messages.js';
 import { configureUI } from '../../ui-config.js';
@@ -201,6 +201,43 @@ const unsynced: LiveStatus = {
   readOnly: null,
   deletedExport: null,
 };
+
+/** The parent refuses a change as too large to keep, which locks the editor. */
+function lock(): void {
+  act(() => {
+    fake.channel.receive('live.status', {
+      connection: 'read-only',
+      pending: true,
+      persisted: true,
+      readOnly: { status: 413, code: 'update-too-large-unsaved' },
+      deletedExport: null,
+    });
+  });
+}
+
+/** What each copy button on screen puts on the clipboard, by its label. */
+async function offeredCopies(): Promise<Record<string, string>> {
+  const copies: Record<string, string> = {};
+  for (const button of screen.queryAllByRole('button', { name: /^Copy (changes|text)$/ })) {
+    const writeText = async (text: string) => {
+      copies[button.textContent ?? ''] = text;
+    };
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    // oxlint-disable-next-line no-await-in-loop -- one clipboard, read after each click.
+    await act(async () => {
+      fireEvent.click(button);
+    });
+  }
+  return copies;
+}
+
+/** Past the typing pause: the held page still reads `page`, and nothing was sent. */
+async function expectNothingWritten(page: string): Promise<void> {
+  await act(() => Bun.sleep(400));
+  expect(fake.updates()).toHaveLength(0);
+  expect(body().toJSON()).toBe(page);
+  expect(fake.channel.live(docKey)?.doc.getText('body').toJSON()).toBe(page);
+}
 
 describe('document page Source view', () => {
   it.each([false, true])('keeps imported source intact so the author can remove it (live: %s)', async (live) => {
@@ -599,6 +636,90 @@ describe('MdxPageEditor bound to a shared doc', () => {
     fireEvent.click(copy);
     await Promise.resolve();
     expect(copied).toBe('a\n\n<!-- note -->\n\nb\n');
+  });
+
+  describe('locked by a refused update while Source text is not written', () => {
+    const IMPORT = "import Bad from './Bad.astro'\n\n# Old\n";
+    const REFUSED = '<OnlyInDocs />\n\nMy words\n';
+    const peerRepair = () => fake.parentEdit(docKey, (doc) => doc.getText('body').delete(0, IMPORT.indexOf('#')));
+
+    /** Opens a native document its import keeps in the Source view; `type` replaces its whole text, as typing does. */
+    async function openNativeSource() {
+      onTestFinished(dropHeldFragmentEdits);
+      const { id } = await openPage(IMPORT, { mdxPageSource: 'native' });
+      const view = await waitFor(() => {
+        const node = document.querySelector<HTMLElement>('.cm-content');
+        const source = node && EditorView.findFromDOM(node);
+        if (!source || source.state.doc.toString() !== IMPORT) throw new Error('The stored source is not shown');
+        return source;
+      });
+      const type = (text: string) =>
+        act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+      const typeRefused = async () => {
+        type(REFUSED);
+        await screen.findByText(/^Not saved: .*OnlyInDocs/);
+      };
+      return { entry: `${id}:en`, type, typeRefused };
+    }
+
+    it.each([
+      ['a correction that passes', '# Mine\n'],
+      ['another refused text', `${REFUSED}\nAnd more\n`],
+      ['text that does not parse yet', '# Mine\n\n<Cal'],
+    ])('offers %s typed after the refusal, beside the page a teammate repaired', async (_, latest) => {
+      const { entry, type, typeRefused } = await openNativeSource();
+      await typeRefused();
+      type(latest);
+      peerRepair();
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': latest });
+      await expectNothingWritten('# Old\n');
+      // Reopened, the held page offers the same text.
+      expect(heldFragmentEdit(entry)).toBe(latest);
+    });
+
+    it('offers the refused text itself when nothing was typed after it', async () => {
+      const { typeRefused } = await openNativeSource();
+      await typeRefused();
+      peerRepair();
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': REFUSED });
+      await expectNothingWritten('# Old\n');
+    });
+
+    it('offers text still in its typing pause that no check refused', async () => {
+      const { type } = await openNativeSource();
+      type('# Mine\n');
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': IMPORT, 'Copy text': '# Mine\n' });
+      await expectNothingWritten(IMPORT);
+    });
+
+    it('offers a fix a teammate change made stale once, not twice', async () => {
+      const { type } = await openNativeSource();
+      type('# Mine\n');
+      peerRepair();
+      await screen.findByText(/A teammate changed this page/);
+      lock();
+      expect(screen.getAllByRole('button', { name: 'Copy text' })).toHaveLength(1);
+      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': '# Mine\n' });
+    });
+
+    it('offers only the page once the refused text was taken back to it', async () => {
+      const { entry, type, typeRefused } = await openNativeSource();
+      await typeRefused();
+      type(IMPORT);
+      peerRepair();
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n' });
+      expect(heldFragmentEdit(entry)).toBeUndefined();
+    });
+
+    it('offers only the page when nothing was typed', async () => {
+      await openNativeSource();
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': IMPORT });
+    });
   });
 
   it('leaves the shadow alone after a remote text that differs only in trailing whitespace', async () => {
