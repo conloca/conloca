@@ -18,7 +18,7 @@ import {
   Textarea,
 } from '@conloca/ui';
 import cn from 'clsx';
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { reportNoPage } from '../../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
@@ -104,11 +104,17 @@ const LIVE_PATHNAME_NOTE = "The URL path can't be changed while the page is edit
 
 /** A replaced replica cannot replay an unsent edit onto the replacement. Keep the original available to copy. */
 function DocumentRecovery({ entry, docKey, children }: { entry: string; docKey: string; children: ReactNode }) {
-  const [held, setHeld] = useState(() => heldFragmentEdit(entry));
+  // Null until read. The replaced editor records text still in its typing pause as it closes, which is after this first
+  // renders: read in a layout effect, that text is there, and no editor opens here before it is shown.
+  const [left, setLeft] = useState<{ held: string | undefined } | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read once per document; a locale switch changes `entry` before its document opens.
+  useLayoutEffect(() => setLeft({ held: heldFragmentEdit(entry) }), []);
+  if (left === null) return null;
+  const { held } = left;
   if (held === undefined) return children;
   const release = () => {
     setHeldFragmentEdit(entry, docKey, null, null);
-    setHeld(undefined);
+    setLeft({ held: undefined });
   };
   return (
     <div role="alert" className="space-y-3 p-4">

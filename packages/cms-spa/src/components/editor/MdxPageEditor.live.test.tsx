@@ -39,6 +39,7 @@ import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
+import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
 import { HTML_COMMENT_NOTICE } from '../../live/markdown-live-plugin.js';
 import type { LiveStatus } from '../../live/messages.js';
 import { configureUI } from '../../ui-config.js';
@@ -68,6 +69,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dropHeldFragmentEdits();
   configureUI({ docChannel: undefined });
   testApi?.clear();
 });
@@ -252,6 +254,100 @@ describe('document page Source view', () => {
       }
     },
   );
+});
+
+const unsent = () => screen.queryByLabelText<HTMLTextAreaElement>('Your unsent edit')?.value ?? null;
+
+/** Opens the Source view of the document on screen; answers what replaces its whole text, as typing does. */
+async function openSource(): Promise<(text: string) => void> {
+  fireEvent.click(await screen.findByLabelText('Source mode'));
+  const view = await waitFor(() => {
+    const node = document.querySelector<HTMLElement>('.cm-content');
+    const source = node && EditorView.findFromDOM(node);
+    if (!source) throw new Error('Source editor not mounted');
+    return source;
+  });
+  return (text) => act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+}
+
+/** A discard replaces the open document; the screen is as it is right after, with nothing run in between. */
+function replaceDocument(mdx: string): void {
+  act(() => {
+    docKey = fake.replace(docKey, { mdx });
+  });
+}
+
+describe('a refused Source edit when the document is replaced', () => {
+  const notice = 'Not saved: ';
+
+  it.each(['before', 'after'] as const)('shows it instead of the new document, replaced %s its pause', async (when) => {
+    await openPage('Hello\n', { mdxPageSource: 'native' });
+    const type = await openSource();
+    type('<OnlyInDocs />\n\nMy words\n');
+    if (when === 'after') await waitFor(() => expect(fake.channel.held()).toStartWith(notice));
+    else expect(fake.channel.held()).toBeNull();
+
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBe('<OnlyInDocs />\n\nMy words\n');
+    // The new document takes no edit yet, and leaving still asks.
+    expect(document.querySelector('[contenteditable]') === null).toBe(true);
+    expect(fake.channel.held()).toStartWith(notice);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard unsent edit' }));
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Discarded'));
+    expect(unsent()).toBeNull();
+    expect(fake.channel.held()).toBeNull();
+    expect(body().toJSON()).toBe('Discarded\n');
+  });
+
+  it('keeps each of two refused edits until it is copied, through a replacement while one is shown', async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => void copied.push(text) },
+      configurable: true,
+    });
+    await openPage('Hello\n', { mdxPageSource: 'native' });
+    (await openSource())('<First />\n\nOne\n');
+    replaceDocument('Second document\n');
+    expect(unsent()).toBe('<First />\n\nOne\n');
+    replaceDocument('Third document\n');
+    expect(unsent()).toBe('<First />\n\nOne\n');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Third document'));
+
+    (await openSource())('<Second />\n\nTwo\n');
+    replaceDocument('Fourth document\n');
+    expect(unsent()).toBe('<Second />\n\nTwo\n');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Fourth document'));
+    expect(copied).toEqual(['<First />\n\nOne\n', '<Second />\n\nTwo\n']);
+    expect(fake.channel.held()).toBeNull();
+    expect(body().toJSON()).toBe('Fourth document\n');
+  });
+
+  it('shows the latest text when typing went on after the refusal', async () => {
+    await openPage('Hello\n', { mdxPageSource: 'native' });
+    const type = await openSource();
+    type('<OnlyInDocs />\n');
+    await waitFor(() => expect(fake.channel.held()).toStartWith(notice));
+    type('<OnlyInDocs />\n\nAnd more\n');
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBe('<OnlyInDocs />\n\nAnd more\n');
+  });
+
+  it('opens the new document at once when the last edit was accepted, and sends that edit to the old one', async () => {
+    await openPage('Hello\n', { mdxPageSource: 'native' });
+    const type = await openSource();
+    type('<OnlyInDocs />\n');
+    await waitFor(() => expect(fake.channel.held()).toStartWith(notice));
+    type('# Fixed\n');
+    const oldKey = docKey;
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBeNull();
+    expect(fake.channel.held()).toBeNull();
+    expect(fake.parent(oldKey).getText('body').toJSON()).toBe('# Fixed\n');
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Discarded'));
+  });
 });
 
 describe('MdxPageEditor bound to a shared doc', () => {
