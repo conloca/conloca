@@ -79,6 +79,27 @@ describe('the draft tools', () => {
   });
 });
 
+describe('the unsaved data edits', () => {
+  test('are read from init, without the malformed ones', () => {
+    const edit = { values: { name: 'Anna', email: undefined }, before: { email: 'a@example.test' }, etag: null };
+    const kept = { id: 'vx-1', locale: 'en', edit };
+    const malformed = [
+      null,
+      { ...kept, id: 1 },
+      { ...kept, locale: undefined },
+      { ...kept, edit: 'Anna' },
+      { ...kept, edit: { ...edit, values: ['Anna'] } },
+      { ...kept, edit: { ...edit, before: undefined } },
+      { ...kept, edit: { ...edit, etag: 1 } },
+    ];
+    expect(readControlMessage({ ...BASE_INIT, unsavedData: [kept, ...malformed] })).toMatchObject({
+      kind: 'init',
+      unsavedData: [kept],
+    });
+    expect(readControlMessage(BASE_INIT)).not.toHaveProperty('unsavedData');
+  });
+});
+
 describe('the host chrome', () => {
   test('reads hostChrome from init and ignores it when absent', () => {
     expect(readControlMessage({ ...BASE_INIT, hostChrome: true })).toMatchObject({ kind: 'init', hostChrome: true });

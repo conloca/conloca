@@ -3,7 +3,7 @@
  * messages on their shared port, the methods either side may call, and the
  * parent origins the page accepts. Both sides import it from here.
  */
-import type { ContentAPIClient } from '@conloca/content-api-client';
+import type { ContentAPIClient, DataCollectionEntry } from '@conloca/content-api-client';
 import { type PageConversionFacts, readPageConversionFacts } from '../convert-pages.js';
 import type { StaleEditorQueries } from '../editor-queries.js';
 import type { DocOpenResult, LiveMessage, LiveStatus, PresencePeer } from '../live/messages.js';
@@ -73,6 +73,24 @@ export interface Init {
   draftTools?: boolean;
   /** The parent shows the page editor's header actions in its own toolbar (`chrome.*` events); absent, the page keeps its header. */
   hostChrome?: true;
+  /** What earlier pages in this frame held unsaved (`data.unsaved`) for this account, branch and site; absent for none. */
+  unsavedData?: UnsavedData[];
+}
+
+/** What a data entry's form holds in one language that only its Save stores. */
+export interface UnsavedDataEdit {
+  values: DataCollectionEntry['data'];
+  /** The fields the user changed, each with its value before the first change. */
+  before: DataCollectionEntry['data'];
+  /** The version it was typed over, which its Save checks; null while that is not known. */
+  etag: string | null;
+}
+
+export interface UnsavedData {
+  id: string;
+  locale: string;
+  /** Null once nothing is unsaved: it was saved, or the user left without it. */
+  edit: UnsavedDataEdit | null;
 }
 
 export interface Ready {
@@ -176,6 +194,8 @@ export interface ChromeState {
 /** Each event name and its payload. */
 export interface FrameEventPayloads {
   'editor.dirty': { dirty: boolean };
+  /** A data entry's unsaved edit changed; the parent hands it to the page that replaces this one. */
+  'data.unsaved': UnsavedData;
   /** Whether an editable inside the child document owns focus. */
   'editor.focus': { editable: boolean };
   'shortcut.save': null;
@@ -367,6 +387,25 @@ export function isWriteRefusal(value: unknown): value is EditorWriteRefusal {
   return typeof value === 'object' && value !== null && 'reason' in value && typeof value.reason === 'string';
 }
 
+function isFieldValues(value: unknown): value is DataCollectionEntry['data'] {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isUnsavedDataEdit(value: unknown): value is UnsavedDataEdit {
+  if (typeof value !== 'object' || value === null) return false;
+  if (!('values' in value) || !isFieldValues(value.values)) return false;
+  if (!('before' in value) || !isFieldValues(value.before)) return false;
+  return 'etag' in value && (value.etag === null || typeof value.etag === 'string');
+}
+
+/** Whether `value` is a well-formed `data.unsaved` payload. */
+export function isUnsavedData(value: unknown): value is UnsavedData {
+  if (typeof value !== 'object' || value === null || !('edit' in value)) return false;
+  if (!('id' in value) || typeof value.id !== 'string') return false;
+  if (!('locale' in value) || typeof value.locale !== 'string') return false;
+  return value.edit === null || isUnsavedDataEdit(value.edit);
+}
+
 function readLocales(value: unknown): Init['locales'] | undefined {
   if (typeof value !== 'object' || value === null || !('list' in value) || !('defaultLocale' in value))
     return undefined;
@@ -406,6 +445,7 @@ interface ControlMessageFields {
   mediaEnabled?: unknown;
   locales?: unknown;
   pageConversion?: unknown;
+  unsavedData?: unknown;
   protocol?: unknown;
   repo?: unknown;
   siteId?: unknown;
@@ -420,6 +460,9 @@ function readInitOptions(data: ControlMessageFields, init: Init): Init | undefin
   if ('docChannel' in data && data.docChannel === true) init.docChannel = true;
   if ('draftTools' in data && data.draftTools === true) init.draftTools = true;
   if ('hostChrome' in data && data.hostChrome === true) init.hostChrome = true;
+  if ('unsavedData' in data && Array.isArray(data.unsavedData)) {
+    init.unsavedData = data.unsavedData.filter(isUnsavedData);
+  }
   if (!('locales' in data) || data.locales === undefined) return init;
   const locales = readLocales(data.locales);
   return locales ? { ...init, locales } : undefined;

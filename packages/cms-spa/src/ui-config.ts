@@ -3,7 +3,7 @@ import type { ContentAPIClient, EditorDataBindings, PageStatus } from '@conloca/
 import type { QueryClientConfig } from '@tanstack/react-query';
 import type { PageConversionFacts } from './convert-pages.js';
 import type { DraftToolsHost } from './draft-tools.js';
-import type { MediaLoadInput, PreviewOpenResult } from './frame/protocol.js';
+import type { MediaLoadInput, PreviewOpenResult, UnsavedDataEdit } from './frame/protocol.js';
 import type { DocChannel } from './live/doc-channel.js';
 import type { MediaBridge } from './media/types.js';
 
@@ -247,6 +247,14 @@ export interface UIConfig {
   pageConversion?: PageConversionFacts;
   /** The parent carries co-edited docs; absent, the editors keep their save path. */
   docChannel?: DocChannel;
+  /**
+   * Set by a parent frame, which keeps what a data entry's form holds unsaved while this page may be replaced: `set`
+   * reports it (null: nothing any more), `get` answers what an earlier page left. Absent, it goes with the page.
+   */
+  unsavedData?: {
+    get(id: string, locale: string): UnsavedDataEdit | null;
+    set(id: string, locale: string, edit: UnsavedDataEdit | null): void;
+  };
   /** Set by a host that serves draft tools (conflicts, discard, earlier versions); absent, the editor offers none. */
   draftTools?: DraftToolsHost;
   /** Set by a host that explains when a dated page goes live: the note page settings shows under the publish dates. */

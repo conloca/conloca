@@ -6,13 +6,15 @@ import {
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import { Banner, Button, Input, SaveIcon, Skeleton, SkeletonGroup, Spinner } from '@conloca/ui';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
+import type { UnsavedDataEdit } from '../../frame/protocol.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
 import { dropHeldDataValues, type LiveDataValues, useLiveDataValues } from '../../live/data-binding.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { useLiveDoc, useLiveStatus } from '../../live/use-live.js';
+import { getUIConfig } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { entryFieldErrors, heldProblems, validateEntryData } from '../../utils/data-entry-validation.js';
 import { fieldsOfHostSchema, formatFieldLabel, isReadOnlyField, readOnlySummary } from '../../utils/schema-fields.js';
@@ -125,8 +127,10 @@ interface DataEditorProps {
 export function DataEditor(props: DataEditorProps) {
   // The entry's id: a new entry gets one once created, and from then on is bound like any other.
   const [id, setId] = useState(props.id);
-  // Typed during the create of an entry made here and stored by nothing yet; see `EntryEditor`'s `takeCarried`.
-  const [carrying, setCarrying] = useState(false);
+  // Left unsaved by the page this one replaced, for this very entry and language.
+  const [left] = useState(() => getUIConfig().unsavedData?.get(props.id, props.locale) ?? null);
+  // Stored by nothing yet: `left`, or typed during the create of an entry made here (see `EntryEditor`'s `takeCarried`).
+  const [carrying, setCarrying] = useState(left !== null);
   // Above the loading and error screens too: a locale switch reloads, and the old doc may still owe work.
   const bound = useDocChannel() !== null && id !== '';
   return (
@@ -135,6 +139,7 @@ export function DataEditor(props: DataEditorProps) {
       <EntryEditor
         {...props}
         id={id}
+        left={left}
         carrying={carrying}
         onCreated={(created, carried) => {
           setId(created);
@@ -162,25 +167,30 @@ function EntryEditor({
   onDiscarded,
   draftMenu = true,
   fieldNotes,
+  left,
   carrying,
   onCreated,
   onCarried,
 }: DataEditorProps & {
+  /** What the form opens with, unsaved, in place of the stored values. */
+  left: UnsavedDataEdit | null;
   carrying: boolean;
   /** The entry was created; `carried` when it holds typing the create did not store. */
   onCreated: (id: string, carried: boolean) => void;
   onCarried: () => void;
 }) {
   // null: the version is not known (nothing loaded, or a create that returned no tag); '' is a real, loaded tag.
-  const [currentEtag, setCurrentEtag] = useState<string | null>(null);
+  const [currentEtag, setCurrentEtag] = useState(left?.etag ?? null);
 
   // Track saved values to detect changes
   const savedValuesRef = useRef<Record<string, unknown>>({});
   // The values as typed, current even inside a save's await (state is only current after the next render).
-  const latestValuesRef = useRef(savedValuesRef.current);
+  const latestValuesRef = useRef(left?.values ?? savedValuesRef.current);
+  // What each field the user changed here held before the first change, for the page that replaces this one.
+  const beforeRef = useRef(left?.before ?? {});
   // Typed during the create of an entry made here, not stored yet: the form keeps it, with Save, until the entry's
   // doc opens and takes it, once; a doc that fails to open leaves it to Save.
-  const carryingRef = useRef(false);
+  const carryingRef = useRef(carrying);
   const takeCarried = (shared: LiveDataValues['values']) => {
     if (!carryingRef.current) return null;
     carryingRef.current = false;
@@ -215,10 +225,10 @@ function EntryEditor({
   }, [gone, id, currentLocale]);
   // Local state for form values
   // The same object the refs hold, so a save of untouched values is not taken for typing during it.
-  const [values, setValues] = useState(savedValuesRef.current);
+  const [values, setValues] = useState(latestValuesRef.current);
   // The values before the entry loads stand for nothing, so they are not reported.
-  const [unloaded] = useState(values);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [unloaded] = useState(savedValuesRef.current);
+  const [hasChanges, setHasChanges] = useState(left !== null);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Once Save refuses the values, each field the schema refuses says why on it, as it is typed.
   const [checkFields, setCheckFields] = useState(false);
@@ -232,7 +242,9 @@ function EntryEditor({
   // and one whose collection has no form never takes one of the frame's few docs.
   const channel = useDocChannel();
   const docWanted = channel !== null && id !== '' && isHostSchema(schema);
-  const liveDoc = useLiveDoc(docWanted ? { kind: 'data', id, locale: currentLocale } : null);
+  // What an earlier page left goes nowhere but through Save, so the doc waits for that.
+  const leftToSave = left !== null && carrying;
+  const liveDoc = useLiveDoc(docWanted && !leftToSave ? { kind: 'data', id, locale: currentLocale } : null);
   // Opening the live form writes what is carried, which waits for write access.
   const bound = docWanted && (!carrying || (writable && liveDoc.state === 'ready'));
 
@@ -253,7 +265,10 @@ function EntryEditor({
 
   // Track changes
   const handleChange = (newValues: Record<string, unknown>) => {
-    onInput?.(newValues, latestValuesRef.current, currentLocale);
+    const previous = latestValuesRef.current;
+    onInput?.(newValues, previous, currentLocale);
+    const changed = Object.keys({ ...previous, ...newValues }).filter((key) => previous[key] !== newValues[key]);
+    beforeRef.current = { ...Object.fromEntries(changed.map((key) => [key, previous[key]])), ...beforeRef.current };
     latestValuesRef.current = newValues;
     setValues(newValues);
     setHasChanges(true);
@@ -388,6 +403,18 @@ function EntryEditor({
       { isDirty: () => hasChangesRef.current },
     );
   }, [bound]);
+  // Layout effects, so a host hears an edit is saved before any effect reports the form clean.
+  const unsaved = !bound && hasChanges && !gone && id !== '';
+  useLayoutEffect(() => {
+    const edit = unsaved ? { values, before: beforeRef.current, etag: currentEtag } : null;
+    getUIConfig().unsavedData?.set(id, currentLocale, edit);
+  }, [id, currentLocale, unsaved, values, currentEtag]);
+  // The user left a form that closes here; one whose page is replaced never gets to say so.
+  useLayoutEffect(() => () => getUIConfig().unsavedData?.set(id, currentLocale, null), [id, currentLocale]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, as the input it was in the page before this one.
+  useEffect(() => {
+    if (left) onInput?.(left.values, { ...left.values, ...left.before }, currentLocale);
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: The dependency change is the event; handlers read current state through refs.
   useEffect(() => {
     notifyEditorDirtyChanged();

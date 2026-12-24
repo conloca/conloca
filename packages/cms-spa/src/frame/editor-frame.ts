@@ -445,8 +445,18 @@ function start(
     );
   }
 
+  const unsavedData = new Map(init.unsavedData?.map(({ id, locale, edit }) => [`${id}:${locale}`, edit]));
   const config: Partial<UIConfig> = {
     contentClient: new RpcContentClient(channel),
+    unsavedData: {
+      get: (id, locale) => unsavedData.get(`${id}:${locale}`) ?? null,
+      set: (id, locale, edit) => {
+        const entry = `${id}:${locale}`;
+        if (edit) unsavedData.set(entry, edit);
+        else if (!unsavedData.delete(entry)) return;
+        emit('data.unsaved', { id, locale, edit });
+      },
+    },
     // Always present, so `configureUI` replaces a refusal left from before.
     readOnly: init.readOnly ?? undefined,
     previewCapability: init.previewCapability,
