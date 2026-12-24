@@ -312,9 +312,19 @@ This is a hero fragment without ID or timestamps.`;
         },
       };
 
+      // Each removal waits until all three have started: a delete that works one file at a time never gets past the first.
+      const allStarted = Promise.withResolvers<void>();
+      let deleting = false;
+      let started = 0;
       contentApi = await FileSystemContentAPI.create({
         contentRoot: join(tempDir, 'content'),
         canvasDir: join(tempDir, 'canvas'),
+        testAfterLink: async () => {
+          if (!deleting) return;
+          started += 1;
+          if (started === 3) allStarted.resolve();
+          await allStarted.promise;
+        },
       });
 
       const result = await contentApi.createContent(createData);
@@ -325,11 +335,10 @@ This is a hero fragment without ID or timestamps.`;
       assertDefined(content);
       const etag = content.locales.en.etag;
 
-      // Time the deletion - parallel should be fast even without mocking
-      const startTime = Date.now();
+      deleting = true;
       const deleteResult = await contentApi.deleteContent(id, etag);
-      const totalTime = Date.now() - startTime;
 
+      expect(started).toBe(3);
       expect(deleteResult.success).toBe(true);
 
       // Verify content no longer exists
@@ -342,10 +351,8 @@ This is a hero fragment without ID or timestamps.`;
         const filePath = join(tempDir, 'content', 'shop', 'pages', `test-delete.${locale}.vxjson`);
         await expect(stat(filePath)).rejects.toThrow();
       }
-
-      // Even without mocking, parallel deletion should be reasonably fast
-      expect(totalTime).toBeLessThan(100); // 100ms is generous for 3 file deletes
-    });
+      // This project runs without a test timeout: a delete that starts them one at a time must fail here, not hang.
+    }, 10_000);
   });
 
   describe('Atomic file writes', () => {
