@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { EDITOR_DESCRIPTORS_ENV_VAR } from '../src/editor-descriptors.js';
 import { conlocaCMS } from '../src/plugin-spa.js';
@@ -20,7 +20,12 @@ beforeEach(() => {
   // Inside the package, so the project's modules resolve its dependencies.
   root = mkdtempSync(join(packageRoot, 'tmp-preview-refresh-'));
   const files = {
-    'package.json': JSON.stringify({ type: 'module', dependencies: { '@conloca/astro-cms': '*' } }),
+    // Named, because an Nx run that reads the workspace meanwhile fails on a package without a name.
+    'package.json': JSON.stringify({
+      name: basename(root),
+      type: 'module',
+      dependencies: { '@conloca/astro-cms': '*' },
+    }),
     'content/sites.json': JSON.stringify({
       sites: { main: { locales: ['en'], defaultLocale: 'en' } },
       globalLocales: ['en'],
