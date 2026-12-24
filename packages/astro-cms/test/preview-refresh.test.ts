@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { EDITOR_DESCRIPTORS_ENV_VAR } from '../src/editor-descriptors.js';
 import { conlocaCMS } from '../src/plugin-spa.js';
@@ -91,6 +91,11 @@ async function devSite(refreshContent: Refresh) {
   const plugins: { name: string; configureServer?: (vite: typeof server) => Promise<void> }[] = [];
   const warnings: string[] = [];
   const logger = { info() {}, debug() {}, error() {}, warn: (message: string) => warnings.push(message) };
+  let onRefresh: (() => void) | undefined;
+  const refresh: Refresh = (options) => {
+    onRefresh?.();
+    return refreshContent(options);
+  };
   const { hooks } = conlocaCMS({ contentRoot: './content', puckConfigPath: './src/puck.config.tsx' });
   const url = Bun.pathToFileURL(`${root}/`);
   // SAFETY: the setup hook reads only the members stubbed here.
@@ -112,10 +117,20 @@ async function devSite(refreshContent: Refresh) {
   await plugins.find((plugin) => plugin.name === 'conloca-content-watcher')?.configureServer?.(server);
   // SAFETY: the server hook reads only the logger and refreshContent.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
-  await hooks['astro:server:setup']?.({ logger, refreshContent } as never);
+  await hooks['astro:server:setup']?.({ logger, refreshContent: refresh } as never);
+  const save = async () => saves.get('change')?.(resolve(FRAGMENT));
   return {
     warnings,
-    save: async () => saves.get('change')?.(resolve(FRAGMENT)),
+    save,
+    /** Starts a save and waits for the refresh it asks for, however long its file reads take. */
+    async startSave() {
+      const asked = Promise.withResolvers<void>();
+      onRefresh = asked.resolve;
+      const ended = save();
+      // A save that ends without asking must fail the test, not hang it.
+      await Promise.race([asked.promise, ended]);
+      return { ended };
+    },
     close: () =>
       // SAFETY: the done hook reads none of its arguments.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
@@ -123,12 +138,12 @@ async function devSite(refreshContent: Refresh) {
   };
 }
 
-/** Lets `seconds` pass for the integration, with the file reads in between finishing. */
+/** Lets `seconds` pass for a refresh that has been asked for: from then on it waits for timers only, not for files. */
 async function pass(seconds: number) {
   for (let step = 0; step < seconds * 10; step++) {
     jest.advanceTimersByTime(100);
     // oxlint-disable-next-line eslint/no-await-in-loop -- each step may schedule the next timer.
-    await readFile(FRAGMENT);
+    await nextTurn();
   }
 }
 
@@ -170,7 +185,7 @@ describe('when no loader answers a refresh', () => {
       context.conlocaLoaderRan = loaded;
     });
     jest.useFakeTimers();
-    const saves = [site.save(), site.save(), site.save()];
+    const saves = [await site.startSave(), await site.startSave(), await site.startSave()];
     await pass(15);
     expect(site.warnings).toHaveLength(1);
     const early = calls;
@@ -178,7 +193,7 @@ describe('when no loader answers a refresh', () => {
     expect(calls - early).toBeLessThan(early);
     loaded = true;
     await pass(30);
-    await Promise.all(saves);
+    await Promise.all(saves.map(({ ended }) => ended));
     expect(site.warnings).toHaveLength(1);
     const settled = calls;
     await pass(60);
@@ -194,11 +209,11 @@ describe('when no loader answers a refresh', () => {
       context.conlocaLoaderRan = loaded;
     });
     jest.useFakeTimers();
-    const first = site.save();
+    const first = await site.startSave();
     await pass(100);
     loaded = true;
     const before = calls;
-    await Promise.all([first, site.save()]);
+    await Promise.all([first.ended, site.save()]);
     expect(calls).toBe(before + 1);
   });
 
@@ -229,14 +244,15 @@ describe('when no loader answers a refresh', () => {
     let calls = 0;
     const site = await devSite(async () => void calls++);
     jest.useFakeTimers();
-    const save = site.save();
+    const save = await site.startSave();
     await pass(1);
     const beforeClose = calls;
     expect(beforeClose).toBeGreaterThan(1);
     await site.close();
     await pass(15);
-    await save;
+    // Before the save's end, which never comes if the integration goes on asking.
     expect(calls).toBe(beforeClose);
+    await save.ended;
     expect(site.warnings).toEqual([]);
   });
 });
