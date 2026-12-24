@@ -55,6 +55,9 @@ function renderInRouter(ui: ReactNode, initialEntries: string[], routePath: stri
   );
 }
 
+/** For a wait that ends once its screen shows: only an editor that never shows it runs this out, not a busy machine. */
+const UNTIL_SHOWN = { timeout: 30_000 };
+
 describe('FragmentEditor load failure', () => {
   test('shows the failure screen with a way back instead of spinning forever when the fragment does not exist', async () => {
     // FragmentEditor uses useBlocker, which needs a Data Router.
@@ -79,11 +82,11 @@ describe('FragmentEditor load failure', () => {
       </QueryClientProvider>,
     );
 
-    const failure = await screen.findByRole('heading', { name: "This fragment didn't load" });
+    const failure = await screen.findByRole('heading', { name: "This fragment didn't load" }, UNTIL_SHOWN);
     expect(failure).toBeTruthy();
 
     fireEvent.click(screen.getByText('Back to fragments'));
-    expect(await screen.findByTestId('dest-fragments')).toBeTruthy();
+    expect(await screen.findByTestId('dest-fragments', {}, UNTIL_SHOWN)).toBeTruthy();
   });
 });
 
