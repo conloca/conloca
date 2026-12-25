@@ -7,6 +7,7 @@ import { type ReactElement, Suspense } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { setupTestAPI, testApi } from '../../../test/test-utils.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
+import { configureUI } from '../../ui-config.js';
 import * as media from '../pages/MediaPage.js';
 import { MediaRoute } from '../pages/MediaRoute.js';
 import { RouteErrorPage } from '../RouteErrorPage.js';
@@ -20,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   mock.restore();
+  configureUI({});
   testApi.clear();
 });
 
@@ -47,7 +49,8 @@ it('starts the MDX editor and page read without waiting for either', () => {
   expect(read).toHaveBeenCalledWith('page', 'en');
 });
 
-it('starts the visual editor alongside the localized page read', async () => {
+it('starts the visual editor alongside the localized page read in a host app', async () => {
+  configureUI({ hosted: true });
   const page = await testApi.createContent({
     kind: 'page',
     site: 'default',

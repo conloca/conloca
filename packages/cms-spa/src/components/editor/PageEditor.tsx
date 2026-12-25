@@ -61,6 +61,8 @@ import type { PutWriter, WriterState } from './put-writer.js';
 import { useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { usePagePreview } from './usePagePreview.js';
 
+export { usePutWriter } from './use-put-writer.js';
+
 interface PageEditorProps {
   entry: LocalizedEntry; // The full localized entry
   config: Config; // Puck config

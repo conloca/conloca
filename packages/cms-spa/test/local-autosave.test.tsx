@@ -12,6 +12,8 @@ import { ContentAPIClient, getContentAPIClient } from '@conloca/content-api-clie
 import type { Data } from '@puckeditor/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import { editorModules } from '../src/components/editor/editor-modules.js';
+import * as pageEditor from '../src/components/editor/PageEditor.js';
 import { createPutWriter, PUT_WRITER_DEBOUNCE_MS } from '../src/components/editor/put-writer.js';
 import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { definePageSchema } from '../src/page-schema-define.js';
@@ -165,6 +167,26 @@ describe('a visual page on local files', () => {
     await waitFor(() => expect(writes).toEqual([200]), AFTER_PAUSE);
     expect((await onDisk()).block).toBeUndefined();
     await screen.findByText('Saved', { selector: '[role="status"] *' });
+  });
+
+  test('opens for typing only once the code that saves it is there, then saves the first change', async () => {
+    const code = Promise.withResolvers<typeof pageEditor>();
+    const load = spyOn(editorModules, 'pageEditor').mockReturnValue(code.promise);
+    try {
+      const opened = openPage();
+      await waitFor(() => expect(load).toHaveBeenCalled());
+      // Long enough for the editor to open if it did not wait.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      expect(isEditorOpen()).toBe(false);
+
+      code.resolve(pageEditor);
+      await opened;
+      edit();
+      await waitFor(() => expect(writes).toEqual([200]), AFTER_PAUSE);
+      expect((await onDisk()).block).toBeUndefined();
+    } finally {
+      load.mockRestore();
+    }
   });
 
   test('written by hand without an id, it stays as written when opened and saves on under the id of its path', async () => {

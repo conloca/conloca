@@ -55,7 +55,7 @@ import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
 import { PageBodyVersions, useOpenEditorDirty, usePageBody } from './use-page-body.js';
-import { usePutWriter } from './use-put-writer.js';
+import type { usePutWriter as UsePutWriter } from './use-put-writer.js';
 
 interface PageEditorWrapperProps {
   puckConfig: Config;
@@ -570,7 +570,7 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
                     existingLocales={pageLocales}
                   />
                 ) : (
-                  <PuckPageEditorInner
+                  <PuckPageEditor
                     key={`${editorKey}#${openAttempt}`}
                     manifest={ready.content}
                     onRetry={openAfresh}
@@ -703,18 +703,35 @@ function getPuckPageLoadScreen(
   return null;
 }
 
+interface PuckPageEditorProps extends PageEditorWrapperProps {
+  manifest: ContentManifest;
+  locale: string;
+  availableLocales: string[];
+  onRetry: () => void;
+}
+
+const useNoPutWriter: typeof UsePutWriter = () => null;
+
+/**
+ * Where pages save by themselves, the page opens once the code that does so is there: no change is made unwatched. It
+ * comes with the page editor, as a file of its own would split the start of an app that embeds this into more files.
+ */
+function PuckPageEditor(props: PuckPageEditorProps) {
+  const autosaves = usePagesAutosave();
+  const pageEditor = useEditorModule(editorModules.pageEditor());
+  const usePutWriter = autosaves ? pageEditor?.usePutWriter : useNoPutWriter;
+  if (!usePutWriter) return <HoldPageSkeleton header={puckHeader()} />;
+  return <PuckPageEditorInner {...props} usePutWriter={usePutWriter} />;
+}
+
 function PuckPageEditorInner({
   puckConfig,
   locale: currentLocale,
   manifest,
   availableLocales,
   onRetry,
-}: PageEditorWrapperProps & {
-  manifest: ContentManifest;
-  locale: string;
-  availableLocales: string[];
-  onRetry: () => void;
-}) {
+  usePutWriter,
+}: PuckPageEditorProps & { usePutWriter: typeof UsePutWriter }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
