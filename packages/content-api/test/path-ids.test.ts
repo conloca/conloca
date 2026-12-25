@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs/promises';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -512,21 +513,38 @@ test('readers find every other page while an id changes hands', async () => {
   await put(PLACE, page(null, 'Newcomer'));
   const api = await open();
   await put(MOVED, page(PATH_ID, 'Saved'));
-  const change = { settled: false };
-  const reindexed = watch(api)
-    .onAdd(at(MOVED))
-    .finally(() => {
-      change.settled = true;
-    });
-  let reads = 0;
-  while (!change.settled) {
+  const missing = () => {
     const listed = new Set(Array.from(api.listAllContent(), ({ id }) => id));
-    expect(others.filter((id) => !listed.has(id))).toEqual([]);
-    reads++;
-    // oxlint-disable-next-line no-await-in-loop -- reads again at each turn of the event loop.
+    return others.filter((id) => !listed.has(id));
+  };
+  // The rebuild waits at each file it reads until a reader has listed the pages, on a turn of its own.
+  const read: unknown[] = [];
+  const lost: string[] = [];
+  const letReaderList = async (file: unknown) => {
     await setImmediate();
+    read.push(file);
+    lost.push(...missing());
+  };
+  const { open: openFile, readFile: readWhole } = fs;
+  const opening = spyOn(fs, 'open').mockImplementation(async (path, ...rest) => {
+    await letReaderList(path);
+    return openFile(path, ...rest);
+  });
+  const heldRead = async (...args: Parameters<typeof readWhole>) => {
+    await letReaderList(args[0]);
+    return readWhole(...args);
+  };
+  // SAFETY: heldRead hands the arguments and the result of every overload through unchanged.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
+  const reading = spyOn(fs, 'readFile').mockImplementation(heldRead as typeof readWhole);
+  try {
+    await watch(api).onAdd(at(MOVED));
+  } finally {
+    opening.mockRestore();
+    reading.mockRestore();
   }
-  await reindexed;
-  expect(reads).toBeGreaterThan(1);
+  // Held both as the new page is parsed and as the id is taken from the page that has it.
+  expect(read).toEqual(expect.arrayContaining([at(MOVED), at(PLACE)]));
+  expect([...lost, ...missing()]).toEqual([]);
   expect(must(await api.getLocalized(PATH_ID, 'en')).localized.pathname).toBe('/b');
 });
