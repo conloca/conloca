@@ -15,7 +15,7 @@ import { type HostColumn, useProbedHostStyles } from '../../host-style-probe.js'
 import { holdsUnfinishedPicture } from '../../live/pasted-pictures.js';
 import { isJsxDescriptor, toJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
 import { prepareImageUpload } from '../../media/prepare-image-upload.js';
-import { deriveProseSurfaceStyles } from '../../prose-surface-css.js';
+import { BROWSER_LISTS_AND_LINKS_CSS, deriveProseSurfaceStyles } from '../../prose-surface-css.js';
 import { useSiteRender } from '../../site-render.js';
 import {
   type SiteStyles,
@@ -202,9 +202,10 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // Only a preview page the site chose has a say in the column; the build's `/` default does not.
     const column = fragment && getUIConfig().dataBindings?.fragmentPreviewRoute ? probe.column : null;
     const probedStack = useMemo<SiteStyles>(() => {
-      const stack = probedStyles ? [probedStyles] : [];
+      const prose = probedStyles || (probeSettled ? BROWSER_LISTS_AND_LINKS_CSS : '');
+      const stack = prose ? [prose] : [];
       return column && column.width < EDITOR_COLUMN ? [...stack, columnStyles(column)] : stack;
-    }, [probedStyles, column]);
+    }, [probedStyles, probeSettled, column]);
     // Injected here, AFTER the probe has been read, so the bridge inside this
     // hook can be gated on it. Head order is unchanged: this tier still lands
     // before `conloca-host-defaults` below, and the two never compete anyway —

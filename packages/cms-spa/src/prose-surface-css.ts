@@ -50,6 +50,18 @@ export const PROSE_SURFACE_BASE_CSS = `
 `.trim();
 
 /**
+ * How a browser draws lists and links, for a page the probe could not measure: the admin preflight takes their markers,
+ * indent and underline away, and nothing else gives them back. In the layer under the site's CSS, so a site that hides
+ * or restyles them still does. The link keeps the ink of its text, which is readable on whatever paper the editor has.
+ */
+export const BROWSER_LISTS_AND_LINKS_CSS = `
+@layer conloca-host-defaults {
+  :where(.conloca-prose--editor) :is(ul, ol) { list-style: revert; padding-inline-start: revert; }
+  :where(.conloca-prose--editor) a { text-decoration: revert; }
+}
+`.trim();
+
+/**
  * Derive the tier from the current siteStyles registry content: filtered
  * prose rules first, paper base last (platform floor wins ties). Empty
  * registry → empty tier — the surface keeps its defaults and, deliberately,

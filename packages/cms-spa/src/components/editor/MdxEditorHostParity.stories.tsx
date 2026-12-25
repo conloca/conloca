@@ -942,6 +942,110 @@ export const SiteLinkWithoutUnderlineStaysPlain: Story = {
   play: ({ canvasElement }) => expectLinkDecoration(canvasElement, 'none'),
 };
 
+const LISTS_MARKDOWN =
+  '- [Read the guide](https://example.com/guide)\n- Plain item\n  - Nested bullet\n\n1. Step one\n2. Step two\n   1. Part of step two\n';
+/** That fragment as the site publishes it. */
+const LISTS_HTML =
+  '<ul><li><a href="https://example.com/guide">Read the guide</a></li><li>Plain item<ul><li>Nested bullet</li></ul></li></ul><ol><li>Step one</li><li>Step two<ol><li>Part of step two</li></ol></li></ol>';
+
+/** What tells a list and a link from plain text: each list's marker and how far its items are indented, and the link's line. */
+function listsAndLink(root: ParentNode | null | undefined): string[] {
+  const lists = ['ul', 'ul ul', 'ol', 'ol ol'].map((list) => {
+    const item = root?.querySelector(`${list} > li`);
+    if (!item?.parentElement) throw new Error(`no ${list} rendered`);
+    const indent = item.getBoundingClientRect().left - item.parentElement.getBoundingClientRect().left;
+    return `${list}: ${getComputedStyle(item).listStyleType} ${indent}px`;
+  });
+  const link = root?.querySelector('a');
+  if (!link) throw new Error('no link rendered');
+  return [...lists, `a: ${getComputedStyle(link).textDecorationLine}`];
+}
+
+/** The editor in a parent frame beside the published fragment, on a site page the editor measures; `null`: no page to measure. */
+function ListsHarness({ css = '', page }: { css?: string; page: ((fragment: string) => string) | null }) {
+  const [pageUrl, setPageUrl] = useState<string>();
+  const [ready, setReady] = useState(false);
+  const html = (fragment: string) =>
+    `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${page ? page(fragment) : fragment}</body></html>`;
+  const siteHtml = page && html('');
+  useEffect(() => {
+    const previous = getUIConfig();
+    configureUI({
+      ...previous,
+      memoryRouter: { initialPath: '/', onNavigate() {}, subscribe: () => () => {} },
+    });
+    const url = siteHtml === null ? undefined : URL.createObjectURL(new Blob([siteHtml], { type: 'text/html' }));
+    setPageUrl(url);
+    setReady(true);
+    return () => {
+      configureUI(previous);
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [siteHtml]);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <iframe title="published" srcDoc={html(LISTS_HTML)} style={{ width: '100%', height: 200, border: 0 }} />
+        <div className="conloca-mdx-editor-surround" style={{ height: 320 }}>
+          {ready && <CMSMDXEditor value={LISTS_MARKDOWN} onChange={() => {}} previewRouteUrl={pageUrl} fragment />}
+        </div>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** The published fragment looks like `published`, and the editor shows the same once the page has been read. */
+async function expectPublishedLists(canvasElement: HTMLElement, published: string[]): Promise<void> {
+  const editable = await waitForElement<HTMLElement>(canvasElement, '.conloca-prose--editor', 'contenteditable');
+  const page = await waitForElement<HTMLIFrameElement>(canvasElement, 'iframe[title="published"]', 'published page');
+  await waitFor(() => expect(listsAndLink(page.contentDocument)).toEqual(published), { timeout: 5000 });
+  // The probe's frame is gone once it has read the page; without a page there never is one.
+  await waitFor(() => expect(document.querySelector('[data-conloca-probe-iframe]')).toBeNull(), { timeout: 5000 });
+  await waitFor(() => expect(listsAndLink(editable)).toEqual(published), { timeout: 5000 });
+}
+
+const BROWSER_LISTS = [
+  'ul: disc 40px',
+  'ul ul: circle 40px',
+  'ol: decimal 40px',
+  'ol ol: decimal 40px',
+  'a: underline',
+];
+const HIDDEN_LISTS = ['ul: none 0px', 'ul ul: none 0px', 'ol: none 0px', 'ol ol: none 0px', 'a: none'];
+
+/** A page with no content element to measure and no list or link styles: the browser draws them there, and here. */
+export const ListsAndLinksShowOnASiteWithoutItsOwnStyles: Story = {
+  render: () => <ListsHarness page={(fragment) => `<h1>Site</h1>${fragment}`} />,
+  play: ({ canvasElement }) => expectPublishedLists(canvasElement, BROWSER_LISTS),
+};
+
+export const ListsAndLinksShowWithoutAPageToMeasure: Story = {
+  render: () => <ListsHarness page={null} />,
+  play: ({ canvasElement }) => expectPublishedLists(canvasElement, BROWSER_LISTS),
+};
+
+/** The same page on a site that takes the markers, the indent and the underline away: the editor does not add them. */
+export const ListsAndLinksASiteHidesStayHidden: Story = {
+  render: () => (
+    <ListsHarness
+      css="ol, ul { list-style: none; margin: 0; padding: 0; } a { text-decoration: none; }"
+      page={(fragment) => `<h1>Site</h1>${fragment}`}
+    />
+  ),
+  play: ({ canvasElement }) => expectPublishedLists(canvasElement, HIDDEN_LISTS),
+};
+
+/** Hidden by rules that do not reach the editor, on a page it does measure. */
+export const ListsAndLinksAMeasuredPageHidesStayHidden: Story = {
+  render: () => (
+    <ListsHarness
+      css="article :is(ol, ul) { list-style: none; margin: 0; padding: 0; } article a { text-decoration: none; }"
+      page={(fragment) => `<article><main>${fragment}</main></article>`}
+    />
+  ),
+  play: ({ canvasElement }) => expectPublishedLists(canvasElement, HIDDEN_LISTS),
+};
+
 /**
  * A site whose theme uses the names the editor used to define on `:root` (`--color-accent`, `--color-muted`), a
  * Tailwind colour name the editor's Tailwind also knows (stone 800) and its own `Inter Variable` face.
