@@ -200,8 +200,6 @@ export function usePageBody(id: string, locale: string, keepsRemoved = false) {
   };
   return {
     data,
-    /** Whether the open editor holds edits not yet saved. */
-    dirty,
     settings,
     acknowledgeSettings,
     reconciled: settled?.id === id && settled.locale === locale ? settled.response : null,

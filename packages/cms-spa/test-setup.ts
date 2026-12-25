@@ -5,6 +5,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { Data } from '@puckeditor/core';
 import React from 'react';
 import { intersectionEntry } from './test/intersection-entry.js';
+import { puckHook } from './test/puck-hook.js';
 
 // Configure Happy DOM before importing jest-dom. Its testing-library dependency
 // binds `screen` to the global document at module evaluation time.
@@ -119,13 +120,8 @@ void mock.module('@puckeditor/core', () => ({
   RichTextMenu: {},
   registerOverlayPortal: () => undefined,
   resolveAllData: async (data: unknown) => data,
-  // The editor reads Puck's state through a selector hook; the mock editor has no blocks and nothing may be inserted.
-  createUsePuck:
-    () =>
-    <Selected>(
-      select: (state: { config: { components: object }; getPermissions: () => { insert: boolean } }) => Selected,
-    ): Selected =>
-      select({ config: { components: {} }, getPermissions: () => ({ insert: false }) }),
+  // The editor reads Puck's state through a selector hook.
+  createUsePuck: () => (select: Parameters<typeof puckHook.read>[0]) => puckHook.read(select),
   useGetPuck: () => () => ({
     appState: {
       data: {

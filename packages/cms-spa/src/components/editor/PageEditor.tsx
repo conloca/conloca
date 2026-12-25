@@ -38,6 +38,7 @@ import { withDraftMediaRendering } from './draft-media-config.js';
 import { CanvasPageContext, EditorFrameBoundary } from './EditorFrame.js';
 import { PUCK_LAYOUT_GEOMETRY_CLASS } from './editor-layout.js';
 import { PageEditorHeaderActions } from './PageEditorHeaderActions.js';
+import { BoundDataProvider, PuckBoundDataBridge } from './PuckBoundData.js';
 import { PuckUndoRedo } from './PuckUndoRedo.js';
 import { PuckWithUntouchedMetadata } from './PuckWithUntouchedMetadata.js';
 import {
@@ -63,6 +64,7 @@ interface PageEditorProps {
   entry: LocalizedEntry; // The full localized entry
   config: Config; // Puck config
   metadata?: DataContext; // The page's data context, for every block's resolveData and render
+  resolvedWith?: DataContext; // The data context the entry's blocks were resolved with
   availableLocales: string[];
   onSave: (data: any, forceEtag?: string) => Promise<UpdateResult>;
   onBack: () => void;
@@ -162,15 +164,16 @@ function RightPanelFollowsSelection() {
 }
 
 /**
- * Inside <Puck>, beside its UI: the bridges of the live binding and of the autosave (inert without one), the right
- * panel's selection rule and the canvas's Undo and Redo with `embeddedChrome`, and, with draft tools, the notices above it. Without draft
- * tools the layout stays exactly as it was.
+ * Inside <Puck>, beside its UI: the bridges of the live binding and of the autosave (inert without one), the bridge that
+ * shows changed bound data, the right panel's selection rule and the canvas's Undo and Redo with `embeddedChrome`, and,
+ * with draft tools, the notices above it. Without draft tools the layout stays exactly as it was.
  */
 const livePuck = ({ children }: { children: React.ReactNode }) => {
   const { draftTools, embeddedChrome } = getUIConfig();
   const bridges = (
     <>
       <PuckLiveBridge />
+      <PuckBoundDataBridge />
       <PuckAutosaveBridge />
       {embeddedChrome && (
         <>
@@ -452,6 +455,7 @@ export function PageEditor({
   entry,
   config,
   metadata,
+  resolvedWith = metadata,
   availableLocales,
   onSave,
   onBack,
@@ -524,6 +528,29 @@ export function PageEditor({
   // causing the memoized overrides to invalidate and Puck to remount field components.
   const dataRef = useRef(data);
   dataRef.current = data;
+  // Counts the author's edits: new bound data changes `data` too, and leaves nothing to save.
+  const editsRef = useRef(0);
+  const showingBoundData = useRef(false);
+  const boundData = useMemo(
+    () => ({
+      config,
+      metadata,
+      resolvedWith,
+      withoutEdit(show: () => void) {
+        if (puckAutosave) {
+          puckAutosave.show(() => {
+            show();
+            return dataRef.current;
+          });
+          return;
+        }
+        showingBoundData.current = true;
+        show();
+        showingBoundData.current = false;
+      },
+    }),
+    [config, metadata, resolvedWith, puckAutosave],
+  );
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
 
@@ -554,10 +581,11 @@ export function PageEditor({
         try {
           // Snapshot the payload we send. Later keystrokes must not be marked saved when this response lands.
           const sent = dataRef.current;
+          const sentEdits = editsRef.current;
           const result = await onSave(sent, forceEtag);
           if (result.success) {
             setConflict(null);
-            if (dataRef.current === sent) {
+            if (editsRef.current === sentEdits) {
               setSaveState('saved');
               setIsDirty(false);
               isDirtyRef.current = false;
@@ -645,10 +673,15 @@ export function PageEditor({
         return;
       }
       setData(newData);
+      // Not left to the next render: a save starting before it must send the data its edit count stands for.
+      dataRef.current = newData;
       if (puckAutosave) {
         puckAutosave.change(newData);
         return;
       }
+      // Puck hands a change over while it takes it.
+      if (showingBoundData.current) return;
+      editsRef.current += 1;
       setIsDirty(true);
       setSaveState('idle');
     },
@@ -827,18 +860,20 @@ export function PageEditor({
               <PageSettingTargetsProvider onOpen={onOpenMetadata}>
                 <PuckAutosaveContext.Provider value={puckAutosave}>
                   <PuckBindingProvider binding={binding}>
-                    {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
-                    <PuckWithUntouchedMetadata
-                      config={renderConfig}
-                      data={binding?.shadow ?? data}
-                      metadata={metadata}
-                      onChange={handleDataChange}
-                      headerTitle={entry.localized.meta.title || 'Untitled Page'}
-                      viewports={viewports}
-                      overrides={overrides}
-                      iframe={CANVAS_IFRAME}
-                      permissions={held ? NO_EDITS : undefined}
-                    />
+                    <BoundDataProvider value={boundData}>
+                      {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
+                      <PuckWithUntouchedMetadata
+                        config={renderConfig}
+                        data={binding?.shadow ?? data}
+                        metadata={metadata}
+                        onChange={handleDataChange}
+                        headerTitle={entry.localized.meta.title || 'Untitled Page'}
+                        viewports={viewports}
+                        overrides={overrides}
+                        iframe={CANVAS_IFRAME}
+                        permissions={held ? NO_EDITS : undefined}
+                      />
+                    </BoundDataProvider>
                   </PuckBindingProvider>
                 </PuckAutosaveContext.Provider>
               </PageSettingTargetsProvider>

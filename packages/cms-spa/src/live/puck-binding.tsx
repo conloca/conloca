@@ -91,6 +91,11 @@ export interface PuckBinding {
   /** The data to show after a change Puck did not make, or null while held (the view stays as the user left it). */
   reseed(): Data | null;
   /**
+   * Has Puck show `resolved`, what resolveData made of the doc's blocks `stored`, as a load does: nothing is written.
+   * False when the doc has changed since `stored` was read, so that `resolved` lacks a change. A held view stays.
+   */
+  showResolved(stored: Data, resolved: Data): boolean;
+  /**
    * A field change starts resolveData (trigger `replace`) for block `id` (root: `''`) with the props Puck built at the
    * keystroke. Called then, synchronously, so the binding knows which props the user changed; the returned function
    * takes what resolveData answered, or null when it threw (Puck then hands nothing over).
@@ -264,7 +269,9 @@ export function createPuckBinding(
   prepare: (data: Data) => Data = (data) => data,
 ): PuckBinding {
   const shape = (data: Data) => withPuckRoot(prepare(data));
-  const unstored = unstoredProps(withPuckRoot(shown), readPuckData(live.doc));
+  let unstored = unstoredProps(withPuckRoot(shown), readPuckData(live.doc));
+  /** What `showResolved` took, for the re-seed it asks for. */
+  let resolvedView: { stored: Data; shown: Data } | null = null;
   let shadow = heldViews.get(live) ?? withPuckRoot(shown);
   /** The ids of `shadow`'s list items; lists the doc does not hold (resolved defaults) have none. */
   let shadowIds = readItemIds(live.doc);
@@ -358,11 +365,23 @@ export function createPuckBinding(
     },
     reseed() {
       if (live.held) return null;
-      const next = shape(keepUnstoredProps(readPuckData(live.doc), unstored));
-      shadow = next;
+      const stored = readPuckData(live.doc);
+      shadow =
+        resolvedView && same(resolvedView.stored, stored)
+          ? resolvedView.shown
+          : shape(keepUnstoredProps(stored, unstored));
+      resolvedView = null;
       typed = null;
       shadowIds = readItemIds(live.doc);
       return shadow;
+    },
+    showResolved(stored, resolved) {
+      if (live.held) return true;
+      if (!same(stored, readPuckData(live.doc))) return false;
+      resolvedView = { stored, shown: withPuckRoot(resolved) };
+      unstored = unstoredProps(resolvedView.shown, stored);
+      live.doc.transact(() => {}, RESHOW_ORIGIN);
+      return true;
     },
     fieldResolveStarted(id, props, parentId) {
       // Puck resolves a slot child again during its parent's update, with the child as the parent held it at the

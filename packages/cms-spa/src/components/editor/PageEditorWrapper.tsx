@@ -2,6 +2,7 @@ import {
   APIClientError,
   type ContentListResult,
   type ContentManifest,
+  type DataContext,
   getContentAPIClient,
   isRetryableReadFailure,
   localesOf,
@@ -747,7 +748,7 @@ function PuckPageEditorInner({
   const [metadataFocusField, setMetadataFocusField] = useState<string>();
 
   // Pre-resolved Puck data (resolved BEFORE passing to Puck)
-  const [resolvedPuckData, setResolvedPuckData] = useState<Data | null>(null);
+  const [resolved, setResolved] = useState<{ puckData: Data; context?: DataContext } | null>(null);
   const [isResolving, setIsResolving] = useState(false);
 
   // The editor's last own save: the page read back after it, and whether that page also holds a teammate's change the
@@ -791,10 +792,10 @@ function PuckPageEditorInner({
   const blocks = channel ? (contentQuery.error ? undefined : live) : savedPuckData;
 
   // Resolving again replaces the editor, unsaved block edits included, so it
-  // runs when the blocks change other than by the editor's own save, or the
-  // data their route binds changes, and reads the page when it runs: a Page
-  // settings save changes only the page, which the canvas takes from
-  // `metadata` without remounting.
+  // runs when the blocks change other than by the editor's own save. When the
+  // data their route binds changes, the open editor resolves its own blocks
+  // (PuckBoundDataBridge). A Page settings save changes only the page, which
+  // the canvas takes from `metadata` without remounting.
   //
   // The editor's own save puts the page it read back into the cache, but the
   // editor already holds that page, and anything typed while the save was
@@ -817,55 +818,51 @@ function PuckPageEditorInner({
   const blockChanges = blocksRef.current.changes;
   const dataContextRef = useRef(dataContext);
   dataContextRef.current = dataContext;
-  // Newer bound data waits for unsaved edits: the canvas shows it, the blocks resolve against it after the save. Live,
-  // no save ends the wait, and a new editor would drop the author's selection and undo: the open editor takes newer
-  // data and fragments as they are, and the blocks resolve against them when the page opens again. Only the first
-  // fragments to arrive still count, as the open blocks were resolved without any.
-  const openLive = live !== undefined && resolvedPuckData !== null;
-  const resolvedContextRef = useRef(dataContext);
-  if (!contentQuery.dirty && !openLive) resolvedContextRef.current = dataContext;
+  // Live, a new editor would drop the author's selection and undo: the open editor takes newer fragments as they are,
+  // and the blocks resolve against them when the page opens again. Only the first fragments to arrive still count, as
+  // the open blocks were resolved without any.
+  const openLive = live !== undefined && resolved !== null;
   const resolvedConfigRef = useRef(enhancedConfig);
   if (!openLive || resolvedConfigRef.current === puckConfig) resolvedConfigRef.current = enhancedConfig;
   const resolvedConfig = resolvedConfigRef.current;
-  const routeCollections = resolvedContextRef.current?.collections;
-  const routePages = resolvedContextRef.current?.pages;
   // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
   const dataContextReady = !dataContextLoading && !dataContextFailure;
 
   // Pre-resolve component data using resolveAllData.
   // This runs each component's resolveData with the data context as its
   // metadata, ensuring data-bound components have their data BEFORE Puck mounts.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes and the route's bound data are the events; the page and its data context are read when it runs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes, and bound data to resolve them with, are the events; the page and its data context are read when it runs.
   useEffect(() => {
     let cancelled = false;
     // From here on the editor that saved is gone, and the next one opens on what this run resolves. Only an open one
     // that hides a merged change may still stay, until the loading screen above.
     const hidesMerge = ownSaveRef.current?.hidesMerge;
-    if (!hidesMerge || !resolvedPuckData || !blocks || !enhancedConfig || !dataContextReady) {
+    if (!hidesMerge || !resolved || !blocks || !enhancedConfig || !dataContextReady) {
       ownSaveRef.current = null;
       if (hidesMerge && content) setCurrentEtag(content.localized.etag);
     }
 
     if (!blocks || !enhancedConfig || !dataContextReady) {
-      setResolvedPuckData(null);
+      setResolved(null);
       return;
     }
 
     const from = writer?.data() ?? (live ? readPuckData(live.doc) : savedPuckData);
     const mergedData = mergeDefaultProps(from, enhancedConfig);
+    const context = dataContextRef.current ?? undefined;
     const open = (data: Data) => {
       // Edited, or changed elsewhere, meanwhile: Puck loads what those blocks need itself.
       const opened = writer && writer.data() !== from ? mergeDefaultProps(writer.data(), enhancedConfig) : data;
       writer?.change(opened, false);
-      setResolvedPuckData(opened);
+      setResolved({ puckData: opened, context });
     };
 
     // Always resolve — pass the data context when available, matching the production pattern in page-handler.astro
     setIsResolving(true);
-    resolveAllData(mergedData, enhancedConfig, dataContextRef.current ?? undefined)
-      .then((resolved) => {
+    resolveAllData(mergedData, enhancedConfig, context)
+      .then((resolvedData) => {
         if (!cancelled) {
-          open(resolved);
+          open(resolvedData);
         }
       })
       .catch((err) => {
@@ -883,7 +880,7 @@ function PuckPageEditorInner({
     return () => {
       cancelled = true;
     };
-  }, [blockChanges, resolvedConfig, routeCollections, routePages, dataContextReady]);
+  }, [blockChanges, resolvedConfig, dataContextReady]);
 
   const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
@@ -896,7 +893,7 @@ function PuckPageEditorInner({
   if (liveDoc.state === 'failed') {
     return <PageLoadFailure message={liveDoc.message} onRetry={onRetry} />;
   }
-  if (!resolvedPuckData || !pageEditor) {
+  if (!resolved || !pageEditor) {
     return <HoldPageSkeleton header={puckHeader()} />;
   }
 
@@ -911,7 +908,7 @@ function PuckPageEditorInner({
       ...content.localized,
       content: {
         ...content.localized.content,
-        puckData: resolvedPuckData,
+        puckData: resolved.puckData,
       },
     },
   };
@@ -939,6 +936,7 @@ function PuckPageEditorInner({
         // The data context for Puck's internal resolveData (field changes, etc.)
         // and for every block's render, as `puck.metadata`
         metadata={dataContext ?? undefined}
+        resolvedWith={resolved.context}
         availableLocales={availableLocales}
         onLocaleChange={(locale) => {
           const nextParams = new URLSearchParams(searchParams);
