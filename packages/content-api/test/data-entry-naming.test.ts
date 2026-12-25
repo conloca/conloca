@@ -12,7 +12,7 @@ import * as browserEntry from '../src/index.js';
 
 describe('dataEntryId — the ID a new data entry gets from its title', () => {
   it('lowercases and joins words with hyphens', () => expect(dataEntryId('John Doe', []).id).toBe('john-doe'));
-  it('writes Georgian in Latin letters', () => expect(dataEntryId('ნიკო წიკლაური', []).id).toBe('niko-tsiklauri'));
+  it('writes Georgian in Latin letters', () => expect(dataEntryId('ნინო წულაკაური', []).id).toBe('nino-tsulakauri'));
   it('writes Russian in Latin letters', () => expect(dataEntryId('Привет мир', []).id).toBe('privet-mir'));
   it('writes Ukrainian and capital letters in Latin letters', () =>
     expect(dataEntryId('Їжак Єва Щука', []).id).toBe('yizhak-yeva-shchuka'));

@@ -96,7 +96,7 @@ export const PuckDrawerItemShowsTheFocusRole: Story = {
   ),
   play: async ({ canvasElement }) => {
     const draggable = await within(canvasElement).findByTestId('drawer-item:Blog');
-    // The override's role=button stop, the one skeptic #4 found with no ring.
+    // The override's role=button stop, the one review finding 4 found with no ring.
     const item = within(draggable).getByRole('button');
     await inBothThemes(async () => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

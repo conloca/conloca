@@ -441,13 +441,13 @@ describe('a new entry', () => {
     openData('/data/authors?locale=ka');
     fireEvent.click(await screen.findByRole('button', { name: 'New entry in Authors' }));
     const panel = await openPanel();
-    fireEvent.change(await nameField(panel), { target: { value: 'ნიკო' } });
+    fireEvent.change(await nameField(panel), { target: { value: 'ნინო' } });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
 
     await waitFor(() => {
       const made = Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' })).find(
-        (entry) => entry.locales.ka?.name === 'niko',
+        (entry) => entry.locales.ka?.name === 'nino',
       );
       expect(made && Object.keys(made.locales)).toEqual(['ka']);
     });
@@ -460,7 +460,7 @@ describe('a site of one language', () => {
     openData('/data/authors?locale=ka');
     fireEvent.click(await screen.findByRole('button', { name: 'New entry in Authors' }));
     const panel = await openPanel();
-    fireEvent.change(await nameField(panel), { target: { value: 'Niko' } });
+    fireEvent.change(await nameField(panel), { target: { value: 'Nino' } });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
 

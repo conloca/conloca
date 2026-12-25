@@ -563,7 +563,7 @@ function over(top: string, bottom: string): string {
 /**
  * Puck's outline is inset in the block and the outer halo lies outside it, so only the tone on the inner edge touches
  * the block's fill: an inset halo when one is drawn, else the outline. That tone at 3:1 (WCAG 1.4.11) against the
- * block's computed fill under Puck's overlay (skeptic #14 measured the bare outline at 1.9:1 on this block).
+ * block's computed fill under Puck's overlay (review finding 14 measured the bare outline at 1.9:1 on this block).
  */
 async function expectSelectionReadsOnTheBlockFill(canvasElement: HTMLElement): Promise<void> {
   await waitFor(
@@ -596,7 +596,7 @@ async function expectSelectionReadsOnTheBlockFill(canvasElement: HTMLElement): P
   );
 }
 
-/** A site block with a mid-tone fill on the dark canvas, the skeptic #14 case. */
+/** A site block with a mid-tone fill on the dark canvas, the case of review finding 14. */
 export const DarkCanvasSelectionReadsOnATintedBlock: Story = {
   name: 'a selected tinted block on the dark canvas keeps a 3:1 edge against its fill',
   beforeEach: siteInAdminWithCanvas(`${SCHEME_SITE}h2{background:rgb(157, 160, 148)}`, 'dark', 'dark'),

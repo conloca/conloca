@@ -50,7 +50,7 @@ describe('folderPathError — folders git can hold and a link can name', () => {
     'a*b',
     'a:b',
     'a|b',
-    "Niko's",
+    "Nino's",
     '2026 (old)',
     'a<b>',
     'a`b',

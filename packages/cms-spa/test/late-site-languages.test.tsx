@@ -342,10 +342,10 @@ describe('a new entry typed in a language the page showed', () => {
   test("is kept when the address's language turns out not to be on the site", async () => {
     const list = branchList();
     open('/data/authors?new=authors&locale=ka');
-    await typeName('ნიკო');
+    await typeName('ნინო');
 
     await list.answer(branchIn('en', 'fr'));
-    expect((await nameField()).value).toBe('ნიკო');
+    expect((await nameField()).value).toBe('ნინო');
     create();
 
     expect(await screen.findByText("Georgian isn't one of your site's languages")).toBeDefined();
