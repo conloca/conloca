@@ -231,9 +231,9 @@ async function saveMerged(surface: Surface, duringSave?: string) {
   return surface.resume();
 }
 
-/** Until the running save ended, and React Query told its readers on a later task. */
+/** Until the running save ended, which an editor's status tells, and React Query told its readers on a later task. */
 async function idle() {
-  await waitFor(() => expect(screen.queryByRole('button', { name: /^Saving/ }) === null).toBe(true));
+  await waitFor(() => expect(screen.queryByText(/^Saving/) === null).toBe(true));
   await act(() => Bun.sleep(20));
 }
 
@@ -314,7 +314,8 @@ describe("a block page saved over a teammate's new block", () => {
   test('keeps it through the next save, changed during the first', async () => {
     const id = await saveOverNewBlock({ duringSave: () => fireEvent.click(screen.getByTestId('mock-puck-change')) });
     expect(isOpenEditorDirty()).toBe(true);
-    await act(() => flushOpenEditor());
+    // Typing took "Saving…" off the status, so the first save may still run: a flush then answers that text is unsaved.
+    await waitFor(async () => expect(await flushOpenEditor()).toEqual({ ok: true }));
     expect(writes).toEqual([200, 200]);
     expect(await storedBlocks(id)).toEqual(['changed', 'teammate']);
   });

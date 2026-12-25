@@ -170,6 +170,12 @@ const linkAddress = () => document.querySelector<HTMLInputElement>('form input[n
 
 const save = () => fireEvent.click(screen.getByRole('button', { name: /^Save( edits)?$/ }));
 
+/**
+ * Until the running save ended. Save is disabled meanwhile, so a click then does nothing, and the text being saved
+ * still counts as unsaved. Only the status says so: the button keeps its name.
+ */
+const saveEnded = () => waitFor(() => expect(screen.queryByText(/^Saving/) === null).toBe(true));
+
 /** The two paragraphs in the file. */
 async function onDisk() {
   const body = (await readFile(file, 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '');
@@ -253,7 +259,7 @@ describe.each(['page', 'fragment'] as const)('a text %s open while another progr
     type('Mine again');
     readGate = undefined;
     resolve();
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Saving/ }) === null).toBe(true));
+    await saveEnded();
     await shows({ ...TEXT, mine: 'Mine again' });
 
     save();
@@ -352,6 +358,7 @@ describe.each(['page', 'fragment'] as const)('a side-panel field of a text %s, t
     await typeInPanel('Typed');
     readGate = undefined;
     resolve();
+    await saveEnded();
     await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
 
     save();
@@ -373,7 +380,7 @@ describe.each(['page', 'fragment'] as const)(
       await typeFilename('app.ts');
       fireEvent.keyDown(document.activeElement ?? document, { key: 's', metaKey: true });
       await waitFor(() => expect(writes).toEqual([200]));
-      await waitFor(() => expect(screen.queryByRole('button', { name: /^Saving/ }) === null).toBe(true));
+      await saveEnded();
       expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Code block filename' }).value).toBe('app.ts');
       expect(isOpenEditorDirty()).toBe(true);
 
@@ -417,7 +424,7 @@ describe.each(['page', 'fragment'] as const)('a link address not confirmed yet i
     await typeInLinkDialog('https://example.com/');
     fireEvent.keyDown(document.activeElement ?? document, { key: 's', metaKey: true });
     await waitFor(() => expect(writes).toEqual([200]));
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^Saving/ }) === null).toBe(true));
+    await saveEnded();
     expect(linkAddress()?.value).toBe('https://example.com/');
 
     fireEvent.submit(linkAddress()?.form ?? document);
