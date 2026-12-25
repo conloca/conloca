@@ -67,8 +67,25 @@ describe('the details panel of the media library', () => {
     render(<MediaPage />, {
       wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
     });
-    fireEvent.click(await screen.findByTitle('beach.png'));
-    return screen.findByLabelText('Alt Text');
+    await repliesShown();
+    fireEvent.click(screen.getByTitle('beach.png'));
+    return screen.getByLabelText('Alt Text');
+  }
+
+  /**
+   * Waits for the replies themselves, not for a fixed time: a save and the listing it refreshes come one after the
+   * other, which on a busy machine takes longer than the second `findBy` waits. A held listing is not waited for.
+   */
+  async function repliesShown() {
+    await act(async () => {
+      let waiting = true;
+      while (waiting) {
+        // Read before the timer: React Query hands a reply to the page in a timer of its own, so the last round lets it run
+        waiting = queryClient.isMutating() > 0 || (!listingHeld && queryClient.isFetching() > 0);
+        // oxlint-disable-next-line no-await-in-loop -- each round looks again at what is still on its way.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
   }
 
   function holdListings() {
@@ -175,12 +192,14 @@ describe('the details panel of the media library', () => {
     fireEvent.change(alt, { target: { value: 'Golden sand' } });
     fireEvent.blur(alt);
     // The grid shows the saved text once the folder's listing comes back
-    await screen.findAllByAltText('Golden sand');
+    await repliesShown();
+    screen.getAllByAltText('Golden sand');
 
     fireEvent.change(alt, { target: { value: 'Yellow sand' } });
     fireEvent.blur(alt);
 
-    await waitFor(async () => expect((await savedBeach())?.alt).toBe('Yellow sand'));
+    await repliesShown();
+    expect((await savedBeach())?.alt).toBe('Yellow sand');
   });
 
   test('keeps and then saves what is typed again in a field while its last save comes back', async () => {
@@ -188,16 +207,19 @@ describe('the details panel of the media library', () => {
     holdListings();
     fireEvent.change(alt, { target: { value: 'Golden sand' } });
     fireEvent.blur(alt);
-    await waitFor(async () => expect((await savedBeach())?.alt).toBe('Golden sand'));
+    await repliesShown();
+    expect((await savedBeach())?.alt).toBe('Golden sand');
 
     fireEvent.focus(alt);
     fireEvent.change(alt, { target: { value: 'Golden sand at dusk' } });
     await releaseListings();
-    await screen.findAllByAltText('Golden sand');
+    await repliesShown();
+    screen.getAllByAltText('Golden sand');
     expect(alt).toHaveValue('Golden sand at dusk');
 
     fireEvent.blur(alt);
-    await waitFor(async () => expect((await savedBeach())?.alt).toBe('Golden sand at dusk'));
+    await repliesShown();
+    expect((await savedBeach())?.alt).toBe('Golden sand at dusk');
   });
 
   test('keeps tags being typed while an alt text save comes back', async () => {
@@ -206,7 +228,8 @@ describe('the details panel of the media library', () => {
     fireEvent.blur(alt);
     fireEvent.change(screen.getByLabelText('Tags'), { target: { value: 'beach, sea' } });
 
-    await screen.findAllByAltText('Golden sand');
+    await repliesShown();
+    screen.getAllByAltText('Golden sand');
 
     expect(screen.getByLabelText('Tags')).toHaveValue('beach, sea');
   });
@@ -217,7 +240,8 @@ describe('the details panel of the media library', () => {
     fireEvent.blur(alt);
     fireEvent.click(screen.getByText('Move to Folder'));
 
-    await screen.findAllByAltText('Golden sand');
+    await repliesShown();
+    screen.getAllByAltText('Golden sand');
 
     expect(screen.queryByTestId('move-folder-dialog')).not.toBeNull();
   });
