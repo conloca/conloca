@@ -7,7 +7,7 @@
  * entry closed unsaved, or saved with a required field empty or a wrong format, broke the site's
  * build. The editor now writes only on Save and only data the schema accepts.
  */
-import { afterEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, jest, onTestFinished, spyOn, test } from 'bun:test';
 import { type DataCollectionEntry, getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -343,6 +343,85 @@ describe('typing while a new data entry is created', () => {
     await waitFor(async () => expect(await storedData(entry.id)).toEqual({ name: 'Anna Typed' }));
     expect(authors()).toHaveLength(1);
   });
+});
+
+/** Presses Save and, once the read of the entry's text has started, lets the wait for its answer run out. */
+async function saveWaitingOut(read: Promise<void>) {
+  await act(async () => {
+    jest.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await read;
+      jest.advanceTimersByTime(5000);
+    } finally {
+      // Timers queued under fake time would be dropped with it, and React Query's batching then stalls: run them, and
+      // leave fake time before what follows the wait queues more.
+      jest.runOnlyPendingTimers();
+      jest.useRealTimers();
+    }
+  });
+}
+
+describe('a save the server took, when the read after it never answers', () => {
+  test('ends as saved with the text on screen', async () => {
+    setupSite();
+    const id = await createAuthor({ name: 'Anna' });
+    const email = await openAuthor(id);
+    const reading = Promise.withResolvers<void>();
+    const read = spyOn(getContentAPIClient(), 'getLocalized').mockImplementation(() => {
+      reading.resolve();
+      return new Promise(() => {});
+    });
+    onTestFinished(() => read.mockRestore());
+    fireEvent.change(email, { target: { value: 'anna@example.com' } });
+
+    await saveWaitingOut(reading.promise);
+
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+    expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-busy')).toBe('false');
+    expect(await storedData(id)).toEqual({ name: 'Anna', email: 'anna@example.com' });
+    expect(email).toHaveProperty('value', 'anna@example.com');
+  });
+});
+
+describe('a new data entry the editor could never read', () => {
+  for (const met of ['fails', 'never answers'] as const) {
+    test(`is saved when every read ${met}, its form stays, and the next save lands`, async () => {
+      setupSite();
+      const name = await openNewAuthor();
+      const release = holdCreates();
+      let reading = Promise.withResolvers<void>();
+      const read = spyOn(getContentAPIClient(), 'getLocalized').mockImplementation(() => {
+        reading.resolve();
+        return met === 'fails' ? Promise.reject(new Error('Unavailable')) : new Promise(() => {});
+      });
+      onTestFinished(() => read.mockRestore());
+      fireEvent.change(name, { target: { value: 'Anna' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      fireEvent.change(name, { target: { value: 'Anna Typed' } });
+      release();
+      await screen.findByRole('button', { name: 'Save' });
+      const [entry] = authors();
+      if (!entry) throw new Error('the entry was not created');
+
+      for (const typed of ['Anna Typed', 'Anna Again']) {
+        fireEvent.change(name, { target: { value: typed } });
+        reading = Promise.withResolvers();
+        // oxlint-disable-next-line no-await-in-loop -- the second save is made from what the first returned.
+        if (met === 'never answers') await saveWaitingOut(reading.promise);
+        else fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+        // oxlint-disable-next-line no-await-in-loop -- as above.
+        await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+        // oxlint-disable-next-line no-await-in-loop -- as above.
+        expect(await storedData(entry.id)).toEqual({ name: typed });
+        expect(screen.queryByText(/Unavailable|Failed/) === null).toBe(true);
+        expect(name.isConnected).toBe(true);
+        expect(name).toHaveProperty('value', typed);
+      }
+      expect(authors()).toHaveLength(1);
+    });
+  }
 });
 
 describe('typing while a new data entry is created by a server that returns no tag', () => {

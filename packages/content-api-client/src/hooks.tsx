@@ -22,6 +22,7 @@ import type {
   UpdateLocaleInput,
   UpdateResult,
 } from '@conloca/content-api';
+import { ErrorCodes } from '@conloca/content-api';
 import { type Query, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
@@ -231,8 +232,50 @@ function writtenEntry(
   };
 }
 
-/** `networkMode: 'always'`: the server is on this computer, so a save is sent also while the browser is offline. */
+/** How long a save the server accepted waits for the read after it. */
+const SAVED_READ_WAIT_MS = 5000;
+
+/** Reads a locale back after an accepted write; rejects when no answer came in time. */
+async function readSaved(client: ContentAPIClient, { id, locale }: UpdateLocaleInput): Promise<LocalizedEntry | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    const late = new APIClientError('The saved version took too long to load', ErrorCodes.FETCH_ERROR, {
+      kind: 'network',
+    });
+    timer = setTimeout(reject, SAVED_READ_WAIT_MS, late);
+  });
+  try {
+    return await Promise.race([client.getLocalized(id, locale), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Reads the page, fragment and data lists again whose item for entry `id` is `outdated`. */
+function refetchLists(queryClient: QueryClient, id: string, outdated: (item: ContentManifest) => boolean) {
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey, state }) =>
+      (queryKey[0] === 'sites' || queryKey[0] === 'fragments' || queryKey[0] === 'data') &&
+      isContentListResult(state.data) &&
+      state.data.items.some((item) => item.id === id && outdated(item)),
+  });
+}
+
+/** Has everything that shows a locale read again, after an accepted write whose result could not be read. */
+function refetchUnread(queryClient: QueryClient, { id, locale }: UpdateLocaleInput) {
+  const saved = { queryKey: queryKeys.localized(id, locale), exact: true };
+  // A read sent before the write would still answer with the version the write replaced.
+  void queryClient.cancelQueries(saved).then(() => queryClient.invalidateQueries(saved));
+  void queryClient.invalidateQueries({ queryKey: queryKeys.content(id), exact: true });
+  refetchLists(queryClient, id, () => true);
+}
+
+/**
+ * `networkMode: 'always'`: the server is on this computer, so a save is sent also while the browser is offline. Its
+ * caller saves by itself and learns from the read after a save what another program wrote, so it waits for that read.
+ */
 export function useUpdateLocalized(options: { networkMode?: 'always' } = {}) {
+  const awaitsRead = options.networkMode === 'always';
   const client = getContentAPIClient();
   const queryClient = useQueryClient();
 
@@ -242,17 +285,20 @@ export function useUpdateLocalized(options: { networkMode?: 'always' } = {}) {
       const result = await client.updateLocalized(input);
       if (result.success) {
         // Fetch the updated localized content to get server-processed data
-        const updatedContent = await client.getLocalized(input.id, input.locale).catch((error: Error) => {
+        const read = awaitsRead ? client.getLocalized(input.id, input.locale) : readSaved(client, input);
+        const updatedContent = await read.catch((error: Error) => {
           const held = queryClient.getQueryData<LocalizedEntry | null>(queryKeys.localized(input.id, input.locale));
           const written = writtenEntry(held, input, result);
-          if (!written) throw error;
+          // With no version held, nothing here can differ from the stored one but by a merge.
+          if (!written && (awaitsRead || held || result.merged)) throw error;
           return written;
         });
-        return { ...result, updatedContent };
+        return updatedContent === undefined ? result : { ...result, updatedContent };
       }
       return result;
     },
     onSuccess: (result, variables) => {
+      if (result.success && !('updatedContent' in result)) refetchUnread(queryClient, variables);
       if (result.success && 'updatedContent' in result && result.updatedContent) {
         cacheSavedLocale(queryClient, variables.id, variables.locale, result.updatedContent);
 
@@ -294,12 +340,7 @@ export function useUpdateLocalized(options: { networkMode?: 'always' } = {}) {
 
         queryClient.setQueriesData({ queryKey: ['data'], exact: false }, updateListQueries);
 
-        void queryClient.invalidateQueries({
-          predicate: ({ queryKey, state }) =>
-            (queryKey[0] === 'sites' || queryKey[0] === 'fragments' || queryKey[0] === 'data') &&
-            isContentListResult(state.data) &&
-            state.data.items.some((item) => item.id === variables.id && !Object.hasOwn(item.locales, variables.locale)),
-        });
+        refetchLists(queryClient, variables.id, (item) => !Object.hasOwn(item.locales, variables.locale));
       }
     },
   });
@@ -704,9 +745,9 @@ export function useBatchUpdate() {
         const updatedContents = await Promise.all(
           result.operations.map(async (opResult, index) => {
             if (opResult.updated) {
-              const op = operations[index];
-              const updated = await client.getLocalized(op.id, op.locale);
-              return { index, content: updated };
+              // The batch is stored whether or not it can be read back.
+              const content = await readSaved(client, operations[index]).catch(() => undefined);
+              return content === undefined ? null : { index, content };
             }
             return null;
           }),
@@ -770,6 +811,11 @@ export function useBatchUpdate() {
         queryClient.setQueriesData({ queryKey: ['fragments'], exact: false }, updateListQueries);
 
         queryClient.setQueriesData({ queryKey: ['data'], exact: false }, updateListQueries);
+
+        const read = new Set(result.updatedContents.map(({ index }) => index));
+        result.operations.forEach(({ updated }, index) => {
+          if (updated && !read.has(index)) refetchUnread(queryClient, variables[index]);
+        });
       }
     },
   });

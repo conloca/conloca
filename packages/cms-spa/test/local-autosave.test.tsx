@@ -3,12 +3,12 @@
  * A visual page on local files saves by itself. The whole app runs here over the real client, router and files, so
  * what a test expects of a save is read from the file.
  */
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
-import { ContentAPIClient } from '@conloca/content-api-client';
+import { ContentAPIClient, getContentAPIClient } from '@conloca/content-api-client';
 import type { Data } from '@puckeditor/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
@@ -283,6 +283,60 @@ describe('a visual page on local files', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(writes).toEqual([status]));
     expect(JSON.parse(await readFile(file, 'utf8')).meta).toEqual({ title: 'Before', ...stored });
+  });
+
+  test.each([
+    ['right after a save', false],
+    ['that asks whether a merged save is still there', true],
+  ])('a read %s, answered after ten seconds, still tells of what another program wrote', async (_, merged) => {
+    await openPage();
+    const stored = JSON.parse(await readFile(file, 'utf8'));
+    // Another program writes the page from the copy it had before the change made here.
+    const writtenElsewhere = (note: string) =>
+      writeFile(file, JSON.stringify({ ...stored, content: { puckData: page('Before', { note }) } }));
+    if (merged) await writtenElsewhere('Earlier');
+    const client = getContentAPIClient();
+    const [update, read] = [client.updateLocalized.bind(client), client.getLocalized.bind(client)];
+    const handled = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    spyOn(client, 'updateLocalized').mockImplementationOnce(async (input) => {
+      const answer = await update(input);
+      // Not before: the server's file locks wait on the clock.
+      jest.useFakeTimers();
+      return answer;
+    });
+    spyOn(client, 'getLocalized').mockImplementation(async (...asked) => {
+      if (writes.length !== 1 || (asked[2]?.ownWrite !== undefined) !== merged) return read(...asked);
+      await writtenElsewhere('Elsewhere');
+      const answer = await read(...asked);
+      handled.resolve();
+      await late.promise;
+      return answer;
+    });
+
+    edit();
+    await act(async () => {
+      pressSave();
+      try {
+        await handled.promise;
+        jest.advanceTimersByTime(10_000);
+      } finally {
+        // As in data-entry-save.test.tsx: what is queued under fake time would be dropped with it.
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+      }
+    });
+    // Still open, so leaving the page now asks.
+    expect(isOpenEditorDirty()).toBe(true);
+    expect(writes).toEqual([200]);
+
+    late.resolve();
+    await waitFor(
+      async () =>
+        expect(await onDisk()).toEqual({ pageTitle: 'Before', block: undefined, root: { note: 'Elsewhere' } }),
+      AFTER_PAUSE,
+    );
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
   });
 
   test('answers a change another program made itself, so that the editor is not loaded again', async () => {

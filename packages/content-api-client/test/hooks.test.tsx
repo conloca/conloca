@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -517,7 +517,12 @@ describe('Content API Hooks', () => {
     let server: FileSystemContentAPI;
     let routes: ReturnType<typeof createContentAPIRouter>;
     let client: ContentAPIClient;
-    let readsFail: boolean;
+    /** What a read of `url` meets. */
+    let readsOf: (url: string) => 'answer' | 'fail' | 'hang';
+    /** Resolves once a read that never answers has started. */
+    let hanging = Promise.withResolvers<void>();
+    /** Stops the clock once the next write landed: before that the server's file locks wait on it. */
+    let stopClock: boolean;
     let writes: number[];
 
     beforeEach(async () => {
@@ -529,13 +534,21 @@ describe('Content API Hooks', () => {
         JSON.stringify({ sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
       );
       await serveFiles();
-      readsFail = false;
+      readsOf = () => 'answer';
+      hanging = Promise.withResolvers();
+      stopClock = false;
       writes = [];
       const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
-        const write = init?.method === 'PUT';
-        if (readsFail && !write) return jsonResponse({}, { status: 503 });
+        const write = init?.method === 'PUT' || init?.method === 'POST';
+        const met = write ? 'answer' : readsOf(new Request(input).url);
+        if (met === 'fail') return jsonResponse({}, { status: 503 });
+        if (met === 'hang') {
+          hanging.resolve();
+          return new Promise<Response>(() => {});
+        }
         const response = await routes.request(input, init);
         if (write) writes.push(response.status);
+        if (write && stopClock) jest.useFakeTimers();
         return response;
       };
       client = new ContentAPIClient({
@@ -573,17 +586,35 @@ describe('Content API Hooks', () => {
       return held;
     }
 
-    /** Saves `data` over `held` while every read fails. */
-    async function saveUnread(held: LocalizedEntry, data: LocaleUpdateData) {
+    /** Runs `save` and, once a read that never answers started and `other` answered, lets the wait for it run out. */
+    async function waitingOut<T>(save: () => Promise<T>, other?: () => Promise<LocalizedEntry | null>) {
+      stopClock = true;
+      const saving = save();
+      try {
+        await Promise.race([saving, hanging.promise]);
+        await other?.();
+        jest.advanceTimersByTime(5000);
+      } finally {
+        stopClock = false;
+        jest.runOnlyPendingTimers();
+        jest.useRealTimers();
+      }
+      const { promise: stuck, reject } = Promise.withResolvers<never>();
+      const timer = setTimeout(() => reject(new Error('The save still waits')), 1000);
+      return Promise.race([saving, stuck]).finally(() => clearTimeout(timer));
+    }
+
+    /** Saves `data` over `held` while every read fails, or never answers. */
+    async function saveUnread(held: LocalizedEntry, data: LocaleUpdateData, met: 'fail' | 'hang' = 'fail') {
       const { result } = renderHook(() => useUpdateLocalized(), { wrapper });
-      readsFail = true;
-      const saved = await act(() =>
+      readsOf = () => met;
+      const save = () =>
         result.current
           .mutateAsync({ id: held.id, locale: 'en', data, etag: held.localized.etag })
           .then((answer) => ('updatedContent' in answer ? answer.updatedContent : undefined))
-          .catch((error: Error) => error),
-      );
-      readsFail = false;
+          .catch((error: Error) => error);
+      const saved = await act(() => (met === 'hang' ? waitingOut(save) : save()));
+      readsOf = () => 'answer';
       return saved;
     }
 
@@ -608,6 +639,123 @@ describe('Content API Hooks', () => {
         });
       }
     }
+
+    it('stops waiting for a read that never answers, and keeps what was saved', async () => {
+      const held = await openEntry('an MDX page');
+
+      const saved = await saveUnread(held, { content: KINDS['an MDX page'].saved }, 'hang');
+
+      expect(writes).toEqual([200]);
+      expect(saved).toEqual(await client.getLocalized(held.id, 'en'));
+      expect(saved).toEqual(queryClient.getQueryData<LocalizedEntry>(['content', held.id, 'en']));
+    });
+
+    describe.each(['fail', 'hang'] as const)('of an entry never loaded here (reads %s)', (met) => {
+      it('is saved, and a first read sent before the save never brings the old text back', async () => {
+        const kind = KINDS['a data entry'];
+        const old = await openEntry('a data entry');
+        const key = ['content', old.id, 'en'];
+        queryClient.removeQueries({ queryKey: key });
+        queryClient.setQueryData(['content', old.id], await client.getContentManifest(old.id));
+        const first = Promise.withResolvers<LocalizedEntry>();
+        const read = spyOn(client, 'getLocalized').mockImplementationOnce(() => first.promise);
+        const { result } = renderHook(
+          () => ({ entry: useLocalizedContent(old.id, 'en'), list: useData(), save: useUpdateLocalized() }),
+          { wrapper },
+        );
+        await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+        expect(read).toHaveBeenCalledTimes(1);
+
+        readsOf = (url) => (url.endsWith('/en') ? met : 'answer');
+        const save = () =>
+          result.current.save.mutateAsync({
+            id: old.id,
+            locale: 'en',
+            data: { content: kind.saved, meta: { title: 'New title' } },
+            etag: old.localized.etag,
+          });
+        const saved = await act(() => (met === 'hang' ? waitingOut(save) : save()));
+        expect(saved.success).toBe(true);
+        expect(writes).toEqual([200]);
+        await act(async () => first.resolve(old));
+        expect(result.current.entry.data).toBeUndefined();
+
+        readsOf = () => 'answer';
+        const stored = await client.getLocalized(old.id, 'en');
+        expect(stored?.localized).toMatchObject({ etag: saved.etag, content: kind.saved });
+        await waitFor(() => expect(result.current.list.data?.items[0]?.locales.en?.etag).toBe(saved.etag));
+        expect(queryClient.getQueryState(['content', old.id])?.isInvalidated).toBe(true);
+        const next = await act(() =>
+          result.current.save.mutateAsync({
+            id: old.id,
+            locale: 'en',
+            data: { content: { data: { name: 'Next' } } },
+            etag: saved.etag ?? '',
+          }),
+        );
+        expect(next).toMatchObject({ success: true });
+        expect(next).not.toHaveProperty('merged');
+        expect((await client.getLocalized(old.id, 'en'))?.localized.content.data).toMatchObject({ name: 'Next' });
+      });
+
+      it("still reports a save merged with a teammate's change", async () => {
+        const held = await openEntry('a block page');
+        queryClient.removeQueries({ queryKey: ['content', held.id, 'en'] });
+        const theirs = { id: held.id, locale: 'en', etag: held.localized.etag, data: { meta: { title: 'Theirs' } } };
+        expect((await server.updateLocalized(theirs)).success).toBe(true);
+
+        expect(await saveUnread(held, { content: { puckData: NEW_PUCK } }, met)).toBeInstanceOf(APIClientError);
+
+        expect(writes).toEqual([200]);
+      });
+    });
+
+    it('keeps a batch the server took when one read after it fails and another never answers', async () => {
+      const failing = await openEntry('a data entry');
+      const silent = await openEntry('a fragment');
+      const read = await openEntry('an MDX page');
+      const batch = [failing, silent, read].map(({ id, localized: { etag } }) => ({
+        id,
+        locale: 'en',
+        etag,
+        data: { meta: { title: `New ${id}` } },
+      }));
+      const { result } = renderHook(
+        () => ({ list: useData(), entry: useLocalizedContent(failing.id, 'en'), batch: useBatchUpdate() }),
+        { wrapper },
+      );
+      await waitFor(() => expect(result.current.list.isSuccess && !result.current.entry.isFetching).toBe(true));
+      let failures = 1;
+      readsOf = (url) => {
+        if (url.includes(silent.id)) return 'hang';
+        return url.includes(failing.id) && failures-- > 0 ? 'fail' : 'answer';
+      };
+
+      const getLocalized = client.getLocalized.bind(client);
+      let readBack: Promise<LocalizedEntry | null> = Promise.resolve(null);
+      spyOn(client, 'getLocalized').mockImplementation((id, locale) => {
+        const reading = getLocalized(id, locale);
+        if (id === read.id) readBack = reading;
+        return reading;
+      });
+      const saved = await act(() =>
+        waitingOut(
+          () => result.current.batch.mutateAsync(batch),
+          () => readBack,
+        ),
+      );
+
+      const updatedContents = [{ index: 2, content: { id: read.id, localized: batch[2].data } }];
+      expect(saved).toMatchObject({ success: true, updated: 3, failed: 0, updatedContents });
+      readsOf = () => 'answer';
+      const stored = await Promise.all(batch.map(({ id }) => client.getLocalized(id, 'en')));
+      expect(stored.map((entry) => entry?.localized.meta.title)).toEqual(batch.map(({ data }) => data.meta.title));
+      const title = `New ${failing.id}`;
+      await waitFor(() => expect(result.current.entry.data?.localized.meta.title).toBe(title));
+      await waitFor(() => expect(result.current.list.data?.items[0]?.locales.en?.meta.title).toBe(title));
+      expect(queryClient.getQueryState(['content', silent.id, 'en'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['content', read.id, 'en'])?.isInvalidated).toBe(false);
+    });
 
     it('keeps a save made while the data list is refused, and still sends no new entry until the list is read', async () => {
       const held = await openEntry('a data entry');
@@ -642,14 +790,17 @@ describe('Content API Hooks', () => {
       expect((await server.getLocalized(id, 'en'))?.localized.content).toEqual(content);
     });
 
+    /** Opens a block page a teammate then changes; saving `data` over it merges the two. */
+    async function openMerged() {
+      const held = await openEntry('a block page');
+      const theirs = { id: held.id, locale: 'en', etag: held.localized.etag, data: { meta: { title: 'Theirs' } } };
+      expect((await server.updateLocalized(theirs)).success).toBe(true);
+      return { held, data: { content: { puckData: NEW_PUCK } } };
+    }
+
     /** Saves whose stored result only the server knows. */
     const unknown = Object.entries({
-      "merged with a teammate's change": async () => {
-        const held = await openEntry('a block page');
-        const theirs = { id: held.id, locale: 'en', etag: held.localized.etag, data: { meta: { title: 'Theirs' } } };
-        expect((await server.updateLocalized(theirs)).success).toBe(true);
-        return { held, data: { content: { puckData: NEW_PUCK } } };
-      },
+      "merged with a teammate's change": openMerged,
       'that moved the page': async () => ({ held: await openEntry('a block page'), data: { pathname: '/moved' } }),
       'that renamed the entry': async () => ({ held: await openEntry('a fragment'), data: { name: 'header' } }),
       'made from another version than the one held': async () => {
@@ -678,6 +829,14 @@ describe('Content API Hooks', () => {
         expect(before).toBe(queryClient.getQueryData(['content', held.id, 'en']));
       });
     }
+
+    it("stops waiting for a read that never answers after a save merged with a teammate's change", async () => {
+      const { held, data } = await openMerged();
+
+      expect(await saveUnread(held, data, 'hang')).toBeInstanceOf(APIClientError);
+
+      expect(writes).toEqual([200]);
+    });
   });
 
   describe('useAddLocale', () => {

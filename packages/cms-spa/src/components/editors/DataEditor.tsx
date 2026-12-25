@@ -240,6 +240,8 @@ function EntryEditor({
   // The values before the entry loads stand for nothing, so they are not reported.
   const [unloaded] = useState(savedValuesRef.current);
   const [hasChanges, setHasChanges] = useState(left !== null);
+  // A save stored what the form holds, so the form stays even if no read of the entry ever answered.
+  const [stored, setStored] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Once Save refuses the values, each field the schema refuses says why on it, as it is typed.
   const [checkFields, setCheckFields] = useState(false);
@@ -364,6 +366,7 @@ function EntryEditor({
         return false;
       }
       savedValuesRef.current = values;
+      setStored(true);
       if (result.etag) {
         setCurrentEtag(result.etag);
       }
@@ -443,12 +446,12 @@ function EntryEditor({
 
   // Loading state; an entry just created here keeps its unsaved form while it loads. A bound entry shows its own
   // row at once, with the form's skeleton under it until the doc is ready.
-  if (isLoading && !hasChanges && !bound) {
+  if (isLoading && !hasChanges && !stored && !bound) {
     return <DataEditorSkeleton toolbar />;
   }
 
   // Error state - show if we have an error and no entry loaded; what was typed during Create stays, with Save
-  if (loadError && !entry && !hasChanges) {
+  if (loadError && !entry && !hasChanges && !stored) {
     return (
       <div className="text-center py-8 text-red-04 dark:text-red-08">
         <p>Failed to load entry: {loadError.message}</p>
