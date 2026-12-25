@@ -1,5 +1,27 @@
-import { expect, test } from 'bun:test';
-import { fragmentPropSpecs } from '../src/components/editor/fragment-save-check.js';
+import { afterEach, expect, test } from 'bun:test';
+import { EMPTY_FRAGMENT_VOCABULARY } from '@conloca/mdx/render';
+import {
+  checkDocumentSave,
+  checkFragmentSave,
+  fragmentPropSpecs,
+} from '../src/components/editor/fragment-save-check.js';
+import { setSiteRender } from '../src/site-render.js';
+
+afterEach(() => {
+  Reflect.deleteProperty(window, '__SITE_RENDER_STATE__');
+});
+
+test("while the site's components do not load, only text that uses one is refused, with the reason", () => {
+  setSiteRender({ loadError: 'src/fragment-components.tsx:5:17: Unexpected token' });
+  const reason = "The site's component list could not be loaded: src/fragment-components.tsx:5:17: Unexpected token";
+
+  expect(checkFragmentSave('Closed on Monday.\n', EMPTY_FRAGMENT_VOCABULARY, [])).toBeUndefined();
+  expect(checkFragmentSave('<Callout />\n', EMPTY_FRAGMENT_VOCABULARY, [])?.message).toBe(
+    `Fragments can't use <Callout> (line 1). ${reason}`,
+  );
+  expect(checkDocumentSave('Closed on Monday.\n')).toBeUndefined();
+  expect(checkDocumentSave('<Callout />\n')?.message).toBe(`Document pages can't use <Callout> (line 1). ${reason}`);
+});
 
 test('fragmentPropSpecs maps every prop type to its spec and string options to their values', () => {
   expect(

@@ -170,6 +170,9 @@ function checkFields(
   return undefined;
 }
 
+/** The components a site offers, or why its list did not load: then every component is refused with that reason. */
+export type FragmentComponentNames = ReadonlySet<string> | { readonly loadError: string };
+
 /**
  * Why the published renderer would refuse or change `mdx`, or undefined when it renders as written. Pure: it parses,
  * never evaluates. `propSpecs` checks only declared props of components it names. `componentNames` undefined (the
@@ -178,7 +181,7 @@ function checkFields(
  */
 export function checkFragmentMdx(
   mdx: string,
-  componentNames: ReadonlySet<string> | undefined,
+  componentNames: FragmentComponentNames | undefined,
   propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>>,
   disallow: Readonly<Record<string, readonly string[]>> = {},
 ): FragmentMdxProblem | undefined {
@@ -188,7 +191,7 @@ export function checkFragmentMdx(
 /** Native pages allow Markdown and registered components only. An unavailable vocabulary cannot authorize JSX. */
 export function checkDocumentMdx(
   mdx: string,
-  componentNames: ReadonlySet<string> | undefined,
+  componentNames: FragmentComponentNames | undefined,
   propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>> = {},
   disallow: Readonly<Record<string, readonly string[]>> = {},
 ): FragmentMdxProblem | undefined {
@@ -197,7 +200,7 @@ export function checkDocumentMdx(
 
 function checkMdx(
   mdx: string,
-  componentNames: ReadonlySet<string> | undefined,
+  componentNames: FragmentComponentNames | undefined,
   propSpecs: Readonly<Record<string, Readonly<Record<string, FragmentPropSpec>>>>,
   disallow: Readonly<Record<string, readonly string[]>>,
   document: boolean,
@@ -234,21 +237,25 @@ function checkMdx(
   }
 
   if (document || componentNames) {
+    const { names, loadError } =
+      componentNames && 'loadError' in componentNames
+        ? { names: undefined, loadError: componentNames.loadError }
+        : { names: componentNames, loadError: undefined };
     const unknown = new Set<string>();
     let line: number | undefined;
     for (const node of all) {
       if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') continue;
-      if (node.name && isFragmentComponentName(node.name) && componentNames?.has(node.name)) continue;
+      if (node.name && isFragmentComponentName(node.name) && names?.has(node.name)) continue;
       if (!document && (!node.name || !isFragmentComponentName(node.name))) continue;
       unknown.add(`<${node.name ?? ''}>`);
       line ??= lineOf(node);
     }
     if (line !== undefined) {
       const where = document ? 'document pages' : 'fragments';
-      const offered = !componentNames
-        ? "The site's component list could not be loaded."
-        : componentNames.size > 0
-          ? `Components this site offers in ${where}: ${[...componentNames].join(', ')}.`
+      const offered = !names
+        ? `The site's component list could not be loaded${loadError === undefined ? '.' : `: ${loadError}`}`
+        : names.size > 0
+          ? `Components this site offers in ${where}: ${[...names].join(', ')}.`
           : `This site offers no components in ${where}.`;
       return { message: `${subject} can't use ${[...unknown].join(', ')} (line ${line}). ${offered}`, line };
     }

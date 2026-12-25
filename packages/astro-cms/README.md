@@ -387,6 +387,10 @@ components, element overrides and JSON props are in the `@conloca/mdx` README.
 
 In the fragment editor:
 
+- **When the module does not load.** A fragment without components still saves. Saving one that uses a component is
+  refused with the reason, for example the file and line that does not compile. An open local editor keeps the
+  components it has until the module loads again. It also keeps them when the module starts to use a new library: load
+  the editor again to see that change and those after it.
 - **Descriptors join by name.** The editor offers the vocabulary's components only, and uses the `mdxComponents`
   descriptor of the same name (from `schemasPath`, see below) for its label, insert hint and props. A descriptor with no
   vocabulary component stays available on external documentation pages only. A vocabulary component without a descriptor

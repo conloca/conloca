@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { createRoot } from 'react-dom/client';
 import App from './App.js';
+import { ReloadHold } from './components/ReloadHold.js';
 import { Toaster } from './components/toast.js';
 import { CanvasThemeProvider } from './hooks/useCanvasTheme.js';
 import { ThemeProvider } from './hooks/useTheme.js';
@@ -64,6 +65,7 @@ export function mountSpa(): void {
         </CanvasThemeProvider>
       </ThemeProvider>
       <Toaster />
+      <ReloadHold />
       {config.enableDevtools && <ReactQueryDevtools initialIsOpen={false} />}
     </QueryClientProvider>,
   );

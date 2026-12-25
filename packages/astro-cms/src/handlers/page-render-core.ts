@@ -38,6 +38,7 @@ import { isFragmentIsland, islandVocabulary } from '../components/FragmentIsland
 import { describeEntryIssues } from '../internal/entry-issues.js';
 import type { EntryParser } from '../internal/entry-validation.js';
 import { isSlotContent, type PuckItem } from '../lib/unknown-components.js';
+import { FRAGMENT_COMPONENTS_FAILED } from '../lib/virtual-module-generators.js';
 import type { DataCollectionEntry, DataContext, PageReference, ResolvedRoutingConfig } from '../types.js';
 import { builtRecordOf } from './collection-content-api.js';
 import { ALL_FRAGMENTS_COLLECTION } from './collection-names.js';
@@ -329,7 +330,7 @@ export async function loadFragmentVocabulary(
         }
       },
       (error: unknown) => {
-        throw new Error(`[Conloca] The module named by fragmentComponentsPath failed to load: ${String(error)}`);
+        throw new Error(`${FRAGMENT_COMPONENTS_FAILED} ${String(error)}`);
       },
     );
     fragmentVocabularies.set(load, loading);

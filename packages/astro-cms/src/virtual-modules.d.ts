@@ -88,13 +88,12 @@ declare module 'virtual:conloca-fragment-components' {
 /**
  * Virtual module: virtual:conloca-site-render (dev only)
  *
- * The site's fragment vocabulary, its editor frames (route name → frame) and
- * the fragment renderer, handed to cms-spa's `setSiteRender`.
+ * The site's fragment vocabulary and its editor frames (route name → frame),
+ * handed to cms-spa's `setSiteRender`.
  */
 declare module 'virtual:conloca-site-render' {
   export const fragmentComponents: unknown;
   export const editorFrames: unknown;
-  export { evaluateMDXToComponent } from '@conloca/mdx/render';
 }
 
 /**

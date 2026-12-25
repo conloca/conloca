@@ -5,7 +5,7 @@ import { defineFragmentComponents, evaluateMDXToComponent } from '@conloca/mdx/r
 import { cleanup, fireEvent } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { fragmentRenderErrorHelper, MDXContent } from '../src/components/puck/MDXContent.js';
-import { setSiteRender } from '../src/site-render.js';
+import { getSiteRender, setSiteRender } from '../src/site-render.js';
 import { renderWithProviders, screen, setupTestAPI } from './test-utils.js';
 
 function createFragmentEntry(mdx: string, etag = 'etag-1'): LocalizedEntry {
@@ -106,6 +106,22 @@ describe('MDXContent', () => {
     test('renders plain markdown inline', async () => {
       renderEntry('# Plain heading');
       expect(await screen.findByRole('heading', { name: 'Plain heading' })).toBeTruthy();
+    });
+
+    test('renders with its own renderer when another copy of the registry supplied only components', async () => {
+      setSiteRender({ vocabulary: defineFragmentComponents({ components: { Callout } }) });
+      // The local editor's dev entry sets the registry from a copy whose own renderer does not load in a browser.
+      getSiteRender().evaluate = () => Promise.reject(new Error('no default export'));
+      renderEntry('<Callout>inline callout</Callout>');
+      expect((await screen.findByText('inline callout')).closest('aside.site-callout')).toBeTruthy();
+    });
+
+    test('says why a site component is unknown when the components of the site did not load', async () => {
+      setSiteRender({ loadError: 'the price list is missing' });
+      renderEntry('<Callout>x</Callout>');
+      const card = (await screen.findByText('Cannot Render Fragment Content')).parentElement;
+      expect(card?.textContent).toContain('could not be loaded: the price list is missing');
+      expect(card?.textContent).not.toContain('Declare it');
     });
 
     test('shows the unknown-component card for a site component', async () => {

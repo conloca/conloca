@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { type EvaluatedFragment, type SiteRender, useSiteRender } from '../../site-render.js';
+import { type EvaluatedFragment, evaluateInEditor, type SiteRender, useSiteRender } from '../../site-render.js';
 import { withShownImages } from '../editor/draft-media-config.js';
 
 export type FragmentRender = { status: 'pending' } | ({ status: 'done' } & EvaluatedFragment);
@@ -33,6 +33,8 @@ function renderOf(render: SiteRender, mdx: string, mounted: CacheEntry | undefin
     entries.set(key, hit);
     return hit;
   }
+  // The local editor fills the registry from a second, unbundled copy of its module, whose own fallback cannot load.
+  const evaluate = render.source === 'site' ? render.evaluate : evaluateInEditor;
   // An entry a mounted fragment still shows, evicted by others: put it back instead of evaluating again.
   const entry: CacheEntry =
     mounted?.render === render && mounted.key === key
@@ -40,7 +42,7 @@ function renderOf(render: SiteRender, mdx: string, mounted: CacheEntry | undefin
       : {
           render,
           key,
-          promise: render.evaluate(mdx, vocabulary).catch((error: unknown) => ({
+          promise: evaluate(mdx, vocabulary).catch((error: unknown) => ({
             Component: null,
             error: error instanceof Error ? error : new Error(String(error)),
             outline: [],

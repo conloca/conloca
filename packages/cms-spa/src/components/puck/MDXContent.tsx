@@ -1,11 +1,14 @@
 import type { LocalizedEntry } from '@conloca/content-api-client';
 import React from 'react';
+import { getSiteRender } from '../../site-render.js';
 import { preventLinkNavigation } from '../editor/InlinePreviewFrame.js';
 import { useFragmentRender } from './use-fragment-render.js';
 
 /** The helper line under a fragment that cannot render: what to do about it. */
 export function fragmentRenderErrorHelper(error: Error): string {
   if (error.message.startsWith('Unknown component <')) {
+    const { loadError } = getSiteRender();
+    if (loadError !== undefined) return `${error.message} The site's component list could not be loaded: ${loadError}`;
     return `${error.message} Declare it in the site's fragmentComponentsPath module.`;
   }
   return `This fragment cannot be rendered: ${error.message}`;

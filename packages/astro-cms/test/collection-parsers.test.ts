@@ -159,7 +159,6 @@ describe('generateSiteRenderModule', () => {
     expect(source).toContain('import * as fragmentRender from "/a/fragments.tsx"');
     expect(source).toContain('import * as frame0 from "/a/f.tsx"');
     expect(source).toContain('export const editorFrames = { "blog": frame0.default }');
-    expect(source).toContain('export { evaluateMDXToComponent } from');
   });
 
   test('a site with neither imports no render module and has no frames', () => {

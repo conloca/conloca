@@ -9,6 +9,7 @@ export { evaluateMDXToComponent, fragmentHeadingIds, parseFragmentMdx } from './
 export {
   checkDocumentMdx,
   checkFragmentMdx,
+  type FragmentComponentNames,
   type FragmentMdxProblem,
   type FragmentPropField,
   type FragmentPropSpec,

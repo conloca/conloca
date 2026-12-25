@@ -1,6 +1,8 @@
-import { fileURLToPath } from 'node:url';
 import type { ResolvedRoutingConfig, RoutingConfig } from '../types.js';
 import type { FragmentIslandDiscovery, HydrationDiscovery } from './hydration-scanner.js';
+
+/** How the error of a site page starts when the site's `fragmentComponentsPath` module does not load. */
+export const FRAGMENT_COMPONENTS_FAILED = '[Conloca] The module named by fragmentComponentsPath failed to load:';
 
 /** One `key: () => import(module).then((m) => m[export])` loader per island, so each island module is its own chunk. */
 function islandLoaders(islands: readonly FragmentIslandDiscovery[]): string {
@@ -159,8 +161,8 @@ initHydration(componentRegistry, fragmentRegistry)
 
 /**
  * Generate the virtual:conloca-site-render module the dev editor's site-render
- * entry reads: the site's fragment vocabulary, its editor frames and the
- * fragment renderer, for `setSiteRender` in cms-spa.
+ * entry reads: the site's fragment vocabulary and its editor frames, for
+ * `setSiteRender` in cms-spa.
  *
  * @param fragmentComponentsPath - Absolute path of the render module, or undefined when the site names none
  * @param editorFrames - Route name → absolute path of that route's frame module
@@ -171,14 +173,11 @@ export function generateSiteRenderModule(
   editorFrames: Record<string, string>,
 ): string {
   const frames = Object.entries(editorFrames);
-  // Resolved from astro-cms, so a site need not depend on @conloca/mdx itself.
-  const renderPath = fileURLToPath(import.meta.resolve('@conloca/mdx/render'));
   return [
     fragmentComponentsPath === undefined
       ? 'export const fragmentComponents = undefined;'
       : `import * as fragmentRender from ${JSON.stringify(fragmentComponentsPath)};\nexport const fragmentComponents = fragmentRender.fragmentComponents;`,
     ...frames.map(([, path], i) => `import * as frame${i} from ${JSON.stringify(path)};`),
     `export const editorFrames = { ${frames.map(([name], i) => `${JSON.stringify(name)}: frame${i}.default`).join(', ')} };`,
-    `export { evaluateMDXToComponent } from ${JSON.stringify(renderPath)};`,
   ].join('\n');
 }

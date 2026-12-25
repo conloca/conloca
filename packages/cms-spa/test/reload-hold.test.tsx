@@ -1,0 +1,135 @@
+/// <reference lib="dom" />
+/** The local dev server wants the editor to load again while a window is open: typed text in it comes first. */
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { type ReactNode, useState } from 'react';
+import { CreatePageDialog } from '../src/components/dialogs/CreatePageDialog.js';
+import { PageMetadataDialog } from '../src/components/dialogs/PageMetadataDialog.js';
+import { AssetDetailSidebar } from '../src/components/media/AssetDetailSidebar.js';
+import { ReloadHold } from '../src/components/ReloadHold.js';
+
+const NOTICE = 'The editor will load again once you close this window.';
+
+/** How the server answers a write; a read finds nothing in use and every path free. */
+let answerWrite: () => Response | Promise<Response>;
+
+beforeEach(() => {
+  answerWrite = () => Response.json({});
+  const answer = async (_url: URL | RequestInfo, init?: RequestInit) =>
+    init?.method === 'PATCH' ? answerWrite() : Response.json({ usage: [], available: true });
+  setContentAPIClient(
+    new ContentAPIClient({ baseUrl: '/__cms/api', fetch: Object.assign(answer, { preconnect() {} }) }),
+  );
+});
+
+afterEach(cleanup);
+
+/** An editor with the window `show` makes open, until that closes itself. */
+function openWindow(show: (close: () => void) => ReactNode) {
+  function Editor() {
+    const [open, setOpen] = useState(true);
+    return open && show(() => setOpen(false));
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Editor />
+      <ReloadHold />
+    </QueryClientProvider>,
+  );
+}
+
+const pageSettings = (close: () => void) => (
+  <PageMetadataDialog
+    open
+    onOpenChange={close}
+    onSave={() => {}}
+    page={{ title: 'Home', description: '', pathname: '/', publishDate: null, unpublishDate: null }}
+  />
+);
+
+const mediaDetails = (close: () => void) => (
+  <AssetDetailSidebar
+    asset={{
+      filename: 'hero.png',
+      originalName: 'hero.png',
+      mimeType: 'image/png',
+      size: 1,
+      folder: '/',
+      uploadedAt: '2026-01-01T00:00:00.000Z',
+    }}
+    onClose={close}
+  />
+);
+
+/** Asks to load the editor again as astro-cms does, and answers whether it may by now. */
+async function askToReload() {
+  const waitingFor: Promise<void>[] = [];
+  act(() => void window.dispatchEvent(new CustomEvent('conloca:before-reload', { detail: waitingFor })));
+  let allowed = false;
+  void Promise.all(waitingFor).then(() => {
+    allowed = true;
+  });
+  await act(() => Promise.resolve());
+  return () => allowed;
+}
+
+/** Longer than the editor takes to notice that a window has closed. */
+const aWhile = () => act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+
+test.each([
+  ['Page settings', pageSettings, 'Description', 'Cancel'],
+  ['a new page', (close: () => void) => <CreatePageDialog open onOpenChange={close} />, 'Title', 'Cancel'],
+  ['media details', mediaDetails, 'Alt Text', 'Close'],
+])(
+  'a reload waits while %s holds typed text, says so there, and goes on once it closes',
+  async (_, show, field, end) => {
+    openWindow(show);
+    fireEvent.input(await screen.findByLabelText(field), { target: { value: 'Everything we bake' } });
+
+    const isAllowed = await askToReload();
+    await aWhile();
+    expect(isAllowed()).toBe(false);
+    expect(screen.getByRole('dialog').textContent).toContain(NOTICE);
+
+    fireEvent.click(screen.getByRole('button', { name: end }));
+    await waitFor(() => expect(isAllowed()).toBe(true));
+    expect(screen.queryByText(NOTICE) === null).toBe(true);
+  },
+);
+
+test('a saved window lets the reload go on', async () => {
+  openWindow(pageSettings);
+  fireEvent.input(await screen.findByLabelText('Description'), { target: { value: 'Everything we bake' } });
+  const isAllowed = await askToReload();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(isAllowed()).toBe(true));
+});
+
+test('a window that was only opened does not hold a reload', async () => {
+  openWindow(pageSettings);
+  await screen.findByLabelText('Description');
+
+  expect((await askToReload())()).toBe(true);
+  expect(screen.queryByText(NOTICE) === null).toBe(true);
+});
+
+test('a reload waits for a save under way when the window closes', async () => {
+  const save = Promise.withResolvers<Response>();
+  answerWrite = () => save.promise;
+  openWindow(mediaDetails);
+  const alt = await screen.findByLabelText('Alt Text');
+  fireEvent.input(alt, { target: { value: 'Our team at work' } });
+  const isAllowed = await askToReload();
+
+  fireEvent.blur(alt);
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+  await aWhile();
+  expect(isAllowed()).toBe(false);
+
+  save.resolve(Response.json({}));
+  await waitFor(() => expect(isAllowed()).toBe(true));
+});

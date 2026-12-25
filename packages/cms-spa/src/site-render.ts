@@ -31,6 +31,8 @@ export interface SiteRender {
   vocabulary: FragmentVocabulary;
   frames: Readonly<Record<string, EditorFrame>>;
   source: 'site' | 'editor';
+  /** Why the site's components and frames did not load; unset when they did, and for a site that has none. */
+  loadError?: string;
 }
 
 interface SharedSiteRenderState {
@@ -44,9 +46,12 @@ declare global {
   }
 }
 
+/** The editor's own renderer. Imported on use: a site with its own evaluator never needs it. */
+export const evaluateInEditor: FragmentEvaluate = async (mdx, vocabulary) =>
+  (await import('@conloca/mdx/render')).evaluateMDXToComponent(mdx, vocabulary);
+
 const FALLBACK: SiteRender = {
-  // A site with its own evaluator never needs the fallback parser.
-  evaluate: async (mdx, vocabulary) => (await import('@conloca/mdx/render')).evaluateMDXToComponent(mdx, vocabulary),
+  evaluate: evaluateInEditor,
   vocabulary: EMPTY_FRAGMENT_VOCABULARY,
   frames: {},
   source: 'editor',
@@ -76,7 +81,12 @@ const isEditorFrame = (value: unknown): value is EditorFrame =>
  * comes from site code: a malformed one is replaced by the fallback and named
  * in one warning.
  */
-export function setSiteRender(input: { evaluate?: unknown; vocabulary?: unknown; frames?: unknown }): void {
+export function setSiteRender(input: {
+  evaluate?: unknown;
+  vocabulary?: unknown;
+  frames?: unknown;
+  loadError?: string;
+}): void {
   const siteEvaluate = isFragmentEvaluate(input.evaluate) ? input.evaluate : undefined;
   if (input.evaluate !== undefined && siteEvaluate === undefined) {
     console.warn('[conloca] evaluate is not a function; using the editor renderer');
@@ -98,6 +108,7 @@ export function setSiteRender(input: { evaluate?: unknown; vocabulary?: unknown;
     vocabulary,
     frames,
     source: siteEvaluate ? 'site' : 'editor',
+    ...(input.loadError === undefined ? {} : { loadError: input.loadError }),
   };
   const state = getSharedState();
   state.render = render;

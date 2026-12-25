@@ -27,6 +27,7 @@ import {
 import { resolveLocale } from './lib/resolve-locale.js';
 import { resolveSiteName } from './lib/resolve-site-name.js';
 import { normalizeRoutingConfig, resolveRouteConfig, toEditorDataBindings } from './lib/routing-config.js';
+import { importsIn, siteRenderPlugin, VIRTUAL_SITE_RENDER } from './lib/site-render-plugin.js';
 import { nonDefaultLocalesOf, type StaticPageRoutesInput } from './lib/static-page-routes.js';
 import { createStaticRoutesEndpoint } from './lib/static-routes-endpoint.js';
 import type { ConlocaLocales } from './locales-helpers.js';
@@ -70,6 +71,7 @@ const ACORN_DEFAULT_SHIM_PATH = join(__dirname, '..', '..', 'internal', 'acorn-d
 const TIPTAP_HTML_SHIM_PATH = join(__dirname, 'tiptap-html-static.js');
 
 import {
+  FRAGMENT_COMPONENTS_FAILED,
   generateContentSchemasModule,
   generateFragmentComponentsModule,
   generateHydrationEntryModule,
@@ -77,7 +79,6 @@ import {
   generateLayoutModule,
   generatePuckConfigModule,
   generateRoutingConfigModule,
-  generateSiteRenderModule,
 } from './lib/virtual-module-generators.js';
 import type { EditorDataBindings, ResolvedRoutingConfig, RoutingConfigInput, TemplateConfig } from './types.js';
 
@@ -113,6 +114,11 @@ const OWN_SAVE_EVENT = 'conloca:own-save';
  * `useChangedElsewhere` in cms-spa.
  */
 const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
+/**
+ * The window event an open editor gets before it loads again. It loads once the promises put in the event's `detail`
+ * resolve: see `ReloadHold` in cms-spa.
+ */
+const BEFORE_RELOAD_EVENT = 'conloca:before-reload';
 /** How an open editor tells the dev server apart from site pages which connection is its own. */
 const EDITOR_PAGE_EVENT = 'conloca:editor-page';
 
@@ -176,10 +182,6 @@ export function createEditorReloadGate(files: WatchedFiles, now: () => number = 
 // Virtual module for CMS SPA source loading (dev only)
 const VIRTUAL_CMS_SPA_ENTRY = 'virtual:conloca-cms-spa-entry';
 const RESOLVED_CMS_SPA_ENTRY = `\0${VIRTUAL_CMS_SPA_ENTRY}`;
-
-// The site's fragment vocabulary, editor frames and renderer (dev only)
-const VIRTUAL_SITE_RENDER = 'virtual:conloca-site-render';
-const RESOLVED_SITE_RENDER = `\0${VIRTUAL_SITE_RENDER}`;
 
 /** How long a saved change waits for Astro to load the content config before the site's developer hears of it. */
 const CONFIG_LOAD_WARNING_MS = 10_000;
@@ -412,6 +414,18 @@ if (import.meta.hot) {
   });
 
   import.meta.hot.send('${EDITOR_PAGE_EVENT}');
+  // Resolves once no window of the editor holds typed text.
+  const mayReload = () => {
+    const waitingFor = [];
+    window.dispatchEvent(new CustomEvent('${BEFORE_RELOAD_EVENT}', { detail: waitingFor }));
+    // An error over the editor would go with the reload, and must not cover the text until then.
+    if (waitingFor.length > 0) for (const error of document.querySelectorAll('vite-error-overlay')) error.close();
+    return Promise.all(waitingFor);
+  };
+  // Vite waits for its listeners before it loads the page again: for a full reload, and once the server is back after a
+  // restart.
+  import.meta.hot.on('vite:beforeFullReload', mayReload);
+  import.meta.hot.on('vite:ws:disconnect', mayReload);
   // Read the open content again. One change sends several events.
   let reading;
   const readAgain = () => {
@@ -423,8 +437,9 @@ if (import.meta.hot) {
   // Another program's change: an open visual page, and a text page or fragment with unsaved edits, takes it in beside
   // them, and says so by canceling the event. Any other screen loads again.
   import.meta.hot.on('${CHANGED_ELSEWHERE_EVENT}', () => {
-    if (window.dispatchEvent(new Event('${CHANGED_ELSEWHERE_EVENT}', { cancelable: true }))) window.location.reload();
-    else readAgain();
+    if (window.dispatchEvent(new Event('${CHANGED_ELSEWHERE_EVENT}', { cancelable: true }))) {
+      void mayReload().then(() => window.location.reload());
+    } else readAgain();
   });
 }
 
@@ -592,23 +607,28 @@ export default {};
 };
 
 // Template for the site render loader virtual module: hands the site's
-// fragment renderer, vocabulary and editor frames to cms-spa's site-render
-// registry. The preamble comes first because frames and fragment components
-// are React modules.
+// fragment vocabulary and editor frames to cms-spa's site-render registry, or
+// why they did not load. The preamble comes first because frames and fragment
+// components are React modules. The editor renders with its own copy of the
+// fragment renderer: Vite would serve one imported here unbundled, and its
+// CommonJS dependencies do not load in a browser that way.
 const siteRenderLoader = (cmsSpaDistDir?: string) => {
   const siteRenderImport = cmsSpaDistDir ? `${cmsSpaDistDir}/ts/site-render.js` : '@conloca/cms-spa/site-render';
   return `
 import '${VIRTUAL_REFRESH_PREAMBLE}';
 import { setSiteRender } from '${siteRenderImport}';
-import * as site from '${VIRTUAL_SITE_RENDER}';
 
-setSiteRender({ evaluate: site.evaluateMDXToComponent, vocabulary: site.fragmentComponents, frames: site.editorFrames });
+const install = (site) => setSiteRender({ vocabulary: site.fragmentComponents, frames: site.editorFrames });
+
+// A static import would fail this module too, and say nothing to the author.
+import('${VIRTUAL_SITE_RENDER}').then(install, (error) => {
+  console.error('[conloca] The fragment components or editor frames of this site did not load:', error);
+  setSiteRender({ loadError: String(error?.message ?? error) });
+});
 
 if (import.meta.hot) {
   import.meta.hot.accept('${VIRTUAL_SITE_RENDER}', (next) => {
-    if (next) {
-      setSiteRender({ evaluate: next.evaluateMDXToComponent, vocabulary: next.fragmentComponents, frames: next.editorFrames });
-    }
+    if (next) install(next);
   });
 }
 
@@ -1211,6 +1231,25 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
               rolldownOptions: {
                 plugins: [
                   {
+                    // One file of the site that does not parse ends Vite's whole scan, and every dependency is then
+                    // found late. The scan sees only its imports; whoever loads the file hears what is wrong with it.
+                    name: 'conloca-scan-past-errors',
+                    transform: {
+                      filter: { id: /\.[cm]?[jt]sx?$/ },
+                      handler(code, id) {
+                        if (!isPathWithinBase(astroRoot, id) || id.includes('node_modules')) return null;
+                        try {
+                          this.parse(code, { lang: /\.[cm]?ts$/.test(id) ? 'ts' : 'tsx' });
+                          return null;
+                        } catch {
+                          return importsIn(code)
+                            .map((source) => `import ${JSON.stringify(source)};`)
+                            .join('\n');
+                        }
+                      },
+                    },
+                  },
+                  {
                     name: 'conloca-dependency-order',
                     options: ({ input, ...rest }) =>
                       typeof input === 'object' && !Array.isArray(input)
@@ -1252,6 +1291,10 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                   return resolved;
                 },
               },
+              siteRenderPlugin(
+                options.fragmentComponentsPath ? resolve(options.fragmentComponentsPath) : undefined,
+                Object.fromEntries(frameEntries),
+              ),
               {
                 name: 'conloca-dev-virtual-modules',
                 resolveId(id, importer) {
@@ -1283,9 +1326,6 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                   }
                   if (id === `${cmsRoute}/site-render-entry.js`) {
                     return id;
-                  }
-                  if (id === VIRTUAL_SITE_RENDER) {
-                    return RESOLVED_SITE_RENDER;
                   }
                   if (id === VIRTUAL_CMS_SPA_ENTRY) {
                     return RESOLVED_CMS_SPA_ENTRY;
@@ -1338,12 +1378,6 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                   }
                   if (id === `${cmsRoute}/site-render-entry.js`) {
                     return siteRenderLoader(cmsSpaDistDir);
-                  }
-                  if (id === RESOLVED_SITE_RENDER) {
-                    return generateSiteRenderModule(
-                      options.fragmentComponentsPath ? resolve(options.fragmentComponentsPath) : undefined,
-                      Object.fromEntries(frameEntries),
-                    );
                   }
                   if (id === RESOLVED_CMS_SPA_ENTRY) {
                     const cmsSpaImport = `import '${cmsSpaEntry}';`;
@@ -1575,6 +1609,19 @@ if (import.meta.hot) {
                         editorFolders.some((folder) => isPathWithinBase(folder, file))),
                     bundledDeps: () => server.environments?.client?.depsOptimizer?.metadata.browserHash,
                   });
+                  /** Whether the last error was a site page's whose fragment components do not load. */
+                  let componentsFailed = false;
+                  /** The file whose change the watcher is reporting at this moment. */
+                  let reporting: string | undefined;
+                  const noteReport = (file: string) => {
+                    reporting = file;
+                    queueMicrotask(() => {
+                      reporting = undefined;
+                    });
+                  };
+                  server.watcher.prependListener('change', noteReport);
+                  server.watcher.prependListener('add', noteReport);
+                  server.watcher.prependListener('unlink', noteReport);
                   server.watcher.on('change', gate.noteChange);
                   server.watcher.on('add', gate.noteChange);
                   server.watcher.on('unlink', gate.noteChange);
@@ -1610,15 +1657,28 @@ if (import.meta.hot) {
                       if (payloadOrEvent.type === 'full-reload' && payloadOrEvent.path === '*') {
                         for (const change of contentChanged) change();
                       }
-                      const changed = gate.contentReload(payloadOrEvent);
-                      if (!changed) {
+                      // A site page that fails because its fragment components do: Astro covers every open page with the
+                      // error, and from then on loads them all again the moment any file changes. Not the editor, which
+                      // works without the components and says itself why they are missing. A change of Astro's own data
+                      // store is another matter: that reload is for changed content.
+                      if (payloadOrEvent.type === 'error') {
+                        componentsFailed = payloadOrEvent.err.message.startsWith(FRAGMENT_COMPONENTS_FAILED);
+                      }
+                      const forSiteOnly =
+                        componentsFailed &&
+                        (payloadOrEvent.type === 'error' ||
+                          (payloadOrEvent.type === 'full-reload' &&
+                            reporting !== undefined &&
+                            !reporting.split(/[\\/]/).includes('.astro')));
+                      const changed = forSiteOnly ? undefined : gate.contentReload(payloadOrEvent);
+                      if (!changed && !forSiteOnly) {
                         origSend(payloadOrEvent);
                         return;
                       }
                       const editorEvent = changed === 'own-save' ? OWN_SAVE_EVENT : CHANGED_ELSEWHERE_EVENT;
                       for (const client of server.ws.clients) {
-                        if (editorPages.has(client)) client.send(editorEvent);
-                        else client.send(payloadOrEvent);
+                        if (!editorPages.has(client)) client.send(payloadOrEvent);
+                        else if (changed) client.send(editorEvent);
                       }
                     }
 

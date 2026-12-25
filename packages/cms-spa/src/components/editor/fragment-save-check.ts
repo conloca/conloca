@@ -1,6 +1,7 @@
 import {
   checkDocumentMdx,
   checkFragmentMdx,
+  type FragmentComponentNames,
   type FragmentMdxProblem,
   type FragmentPropSpec,
   type FragmentVocabulary,
@@ -11,16 +12,17 @@ import { getMdxComponents } from '../../mdx-components.js';
 import { isJsxDescriptor, type MdxComponents } from '../../mdx-components-define.js';
 import { getSiteRender } from '../../site-render.js';
 
+/** The components the save check lets through, or why the site's own did not load. */
+function offeredNames(vocabulary: FragmentVocabulary): FragmentComponentNames {
+  const { loadError } = getSiteRender();
+  return loadError === undefined ? new Set(Object.keys(vocabulary.components)) : { loadError };
+}
+
 /** Check a document page against the current site's renderer, including edits from Source view. */
 export function checkDocumentSave(mdx: string): FragmentMdxProblem | undefined {
   const { vocabulary } = getSiteRender();
   const descriptors = getMdxComponents();
-  return checkDocumentMdx(
-    mdx,
-    new Set(Object.keys(vocabulary.components)),
-    fragmentPropSpecs(descriptors),
-    fragmentDisallow(descriptors),
-  );
+  return checkDocumentMdx(mdx, offeredNames(vocabulary), fragmentPropSpecs(descriptors), fragmentDisallow(descriptors));
 }
 
 /** Why Save keeps `mdx` back while a pasted picture in it is not uploaded: the site would show a broken image. */
@@ -52,10 +54,5 @@ export function checkFragmentSave(
   vocabulary: FragmentVocabulary,
   descriptors: MdxComponents,
 ): FragmentMdxProblem | undefined {
-  return checkFragmentMdx(
-    mdx,
-    new Set(Object.keys(vocabulary.components)),
-    fragmentPropSpecs(descriptors),
-    fragmentDisallow(descriptors),
-  );
+  return checkFragmentMdx(mdx, offeredNames(vocabulary), fragmentPropSpecs(descriptors), fragmentDisallow(descriptors));
 }
