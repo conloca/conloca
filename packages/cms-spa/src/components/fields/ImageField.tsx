@@ -1,5 +1,5 @@
 import { FolderIcon } from '@conloca/ui';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
 import { assetRefOf } from '../../utils/asset-url.js';
 import { ImagePicker } from '../media/ImagePicker.js';
@@ -21,6 +21,7 @@ interface ImageFieldRenderProps {
  * - URL text input with a Browse icon button beside it
  * - Clicking Browse opens ImagePicker for asset selection
  * - Uses local state, reported on blur and on Enter, to prevent Puck re-render focus loss
+ * - Text being typed stays when a new value arrives; a field with none shows that value at once
  * - No thumbnail preview (canvas already shows the image in the component)
  */
 export function ImageFieldRender({
@@ -34,12 +35,16 @@ export function ImageFieldRender({
 
   // Local state for text input to prevent Puck re-render focus loss
   // Initialize from prop value, commit to Puck on blur or Enter
-  const [localValue, setLocalValue] = useState(value || '');
+  const given = value || '';
+  const [localValue, setLocalValue] = useState(given);
 
-  // Sync local state when prop value changes externally (e.g., picker selection)
-  useEffect(() => {
-    setLocalValue(value || '');
-  }, [value]);
+  // The value the text last came from: text that differs from it is still being typed, so a new value waits for it.
+  // Taken while rendering, since an effect runs after the value shows and would replace what was typed in between.
+  const [taken, setTaken] = useState(given);
+  if (given !== taken && (localValue === taken || localValue === given)) {
+    setTaken(given);
+    setLocalValue(given);
+  }
 
   const handleSelect = (asset: AssetEntry) => {
     const assetPath = assetRefOf(asset);
