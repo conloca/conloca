@@ -7,7 +7,16 @@ import {
   useCellValue,
   useCodeBlockEditorContext,
 } from '@mdxeditor/editor';
-import { type ChangeEvent, createElement, type ReactElement, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type ChangeEvent,
+  createElement,
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useKeptMounted } from './kept-mounted.js';
 
 /**
@@ -41,6 +50,13 @@ import { useKeptMounted } from './kept-mounted.js';
  * wrapper with no host inheritance — "looks plain but not broken."
  */
 export const codeBlockWrapperInfo$ = Cell<{ tagName: string; className: string }[] | null>(null);
+
+/**
+ * Realm-published cell with the host's way to learn of text that a field writes only once it is left, null without one.
+ * `commit` writes that text now and answers whether there was any; the call returns the release. cms-spa's
+ * `bodySyncPlugin` publishes its `trackDraft` here, as this package cannot import it.
+ */
+export const trackDraft$ = Cell<((commit: () => boolean) => () => void) | null>(null);
 
 const TITLE_META_RE = /\btitle=(?:"([^"]*)"|'([^']*)'|(\S+))/;
 // First-line filename comment, the convention ExpressiveCode's frames
@@ -125,9 +141,14 @@ function CopyButton({ code }: { code: string }) {
  * the new value is written as `title=` meta AND the original comment
  * line is stripped, so the editor's input becomes the single source of
  * truth without breaking the published render.
+ *
+ * The meta is written once the field is left. Until then the typed name is
+ * a draft (see `trackDraft$`), so that whoever is about to replace the
+ * editor can have it written first.
  */
 function FilenameInput({ meta, code }: { meta: string; code: string }) {
-  const { setMeta, setCode } = useCodeBlockEditorContext();
+  const { parentEditor, setMeta, setCode } = useCodeBlockEditorContext();
+  const trackDraft = useCellValue(trackDraft$);
   const parsed = useMemo(() => parseMeta(meta), [meta]);
   const detectedFromComment = useMemo(() => (parsed.title ? '' : detectFilenameComment(code)), [parsed.title, code]);
   const displayed = parsed.title || detectedFromComment;
@@ -143,30 +164,41 @@ function FilenameInput({ meta, code }: { meta: string; code: string }) {
     setInteracted(false);
   }, [displayed]);
 
-  const commit = useCallback(
-    (next: string) => {
-      if (!interacted) return;
-      if (next === parsed.title) return;
-      setMeta(buildMeta(next, parsed.rest));
-      // If the pre-fill came from a leading filename comment and the
-      // author has now committed an explicit title, strip the comment
-      // so EC doesn't render the title twice (once as the tab, once as
-      // a stray code comment) on the published page.
-      if (detectedFromComment) {
-        const lines = code.split('\n');
-        if (lines[0] && FILENAME_COMMENT_RE.test(lines[0])) {
-          setCode(lines.slice(1).join('\n').replace(/^\n+/, ''));
-        }
+  /** Writes the typed name, and answers whether there was one to write. */
+  const commit = () => {
+    const next = buildMeta(title, parsed.rest);
+    // Compared as written: spaces around the name are not, so they alone are nothing to write.
+    if (!interacted || next === buildMeta(parsed.title, parsed.rest)) return false;
+    setMeta(next);
+    // If the pre-fill came from a leading filename comment and the
+    // author has now committed an explicit title, strip the comment
+    // so EC doesn't render the title twice (once as the tab, once as
+    // a stray code comment) on the published page.
+    if (detectedFromComment) {
+      const lines = code.split('\n');
+      if (lines[0] && FILENAME_COMMENT_RE.test(lines[0])) {
+        setCode(lines.slice(1).join('\n').replace(/^\n+/, ''));
       }
-    },
-    [interacted, parsed.title, parsed.rest, detectedFromComment, code, setMeta, setCode],
+    }
+    return true;
+  };
+  const latestCommit = useRef(commit);
+  latestCommit.current = commit;
+  useEffect(
+    () =>
+      trackDraft?.(() => {
+        if (!latestCommit.current()) return false;
+        // At once: the editor may be on its way out.
+        parentEditor.update(() => {}, { discrete: true });
+        return true;
+      }),
+    [trackDraft, parentEditor],
   );
 
   const onChange = (e: ChangeEvent<HTMLInputElement>) => {
     setInteracted(true);
     setTitle(e.target.value);
   };
-  const onBlur = () => commit(title);
 
   return (
     <input
@@ -176,7 +208,7 @@ function FilenameInput({ meta, code }: { meta: string; code: string }) {
       placeholder="filename"
       spellCheck={false}
       onChange={onChange}
-      onBlur={onBlur}
+      onBlur={commit}
       aria-label="Code block filename"
     />
   );

@@ -25,6 +25,7 @@ import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../edit
 import type { ChromeState } from '../../frame/protocol.js';
 import { useSiteBaseUrl } from '../../hooks/index.js';
 import { useErrorModal } from '../../hooks/useErrorModal.js';
+import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
@@ -32,7 +33,7 @@ import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
-import { setSelectedBlock } from '../../selected-block.js';
+import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
@@ -55,6 +56,7 @@ import { loadFailureMessage } from './load-failure-message.js';
 import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
 import { PagePreviewButton } from './PageEditorHeaderActions.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
+import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
 import { PageBodyVersions, usePageBody, useReadPageLocale } from './use-page-body.js';
@@ -766,6 +768,8 @@ function SavedMdxPageEditor({
   // has been written into state — MDXEditorLib only consumes its `markdown`
   // prop on first mount, so a placeholder empty value would never update.
   const [isContentLoaded, setIsContentLoaded] = useState(false);
+  const contentRef = useRef(content);
+  contentRef.current = content;
   // Mirror of the saved-on-disk content, used only as the dirty-check anchor.
   // Force Save persists the current editor content.
   const savedContentRef = useRef<string>('');
@@ -795,31 +799,41 @@ function SavedMdxPageEditor({
     isRetrying,
     reconciled,
     acknowledgeSettings,
-  } = usePageBody(id || '', currentLocale);
+  } = usePageBody(id || '', currentLocale, usePagesAutosave());
   const refused = error && !isRetryableReadFailure(error);
   const closed = useClosedDraft(refused ? error : null, retry, isRetrying);
   const isDirty = isContentLoaded && content !== savedContentRef.current;
   const seenReconciliation = useRef<typeof reconciled>(null);
+  const { newer, unseen } = useChangedElsewhere({
+    read: settings,
+    etag: currentEtag,
+    dirty: isDirty,
+    busy: isDirty || saveState === 'saving' || metadataDialogOpen,
+  });
 
-  useEffect(() => {
-    // A background cache update must not reinitialize the editor. Only the explicit entry reconciliation may
-    // replace the initial read, and never after the author has started editing that read.
+  // Before the browser takes the next key, which would otherwise go into the text being replaced.
+  useLayoutEffect(() => {
+    // A background cache update must not reinitialize the editor. Only the explicit entry reconciliation and, on local
+    // files, a newer version may replace the text, and never while the author has unsaved edits in it.
     const newReconciliation = reconciled && reconciled !== seenReconciliation.current;
     seenReconciliation.current = reconciled;
-    if (isContentLoaded && (!newReconciliation || reconciled !== loadedContent || isDirty)) return;
+    if (isContentLoaded && !newer && (!newReconciliation || reconciled !== loadedContent || isDirty)) return;
+    if (isContentLoaded && newer && commitDrafts()) return;
+    const version = (isContentLoaded && newer) || loadedContent;
     // A large file can have no indexed etag. The localized payload, not its etag, proves arrival.
-    if (!loadedContent?.localized?.content || !mdxEditor) return;
-    const { mdx = '' } = loadedContent.localized.content;
+    if (!version?.localized?.content || !mdxEditor) return;
+    const { mdx = '' } = version.localized.content;
     setSourceProblem(
-      loadedContent.localized.mdxPageSource === 'native' ? mdxEditor.checkDocumentSave(mdx)?.message : undefined,
+      version.localized.mdxPageSource === 'native' ? mdxEditor.checkDocumentSave(mdx)?.message : undefined,
     );
+    // With the same text, as after a change to the front matter alone, the caret and the undo steps stay.
+    if (isContentLoaded && mdx !== contentRef.current) setDiscardVersion((count) => count + 1);
     savedContentRef.current = mdx;
     setContent(mdx);
-    setNativeDocument(loadedContent.localized.mdxPageSource === 'native');
-    setCurrentEtag(loadedContent.localized.etag);
-    if (isContentLoaded) setDiscardVersion((version) => version + 1);
-    else setIsContentLoaded(true);
-  }, [loadedContent, isContentLoaded, isDirty, reconciled, mdxEditor]);
+    setNativeDocument(version.localized.mdxPageSource === 'native');
+    setCurrentEtag(version.localized.etag);
+    setIsContentLoaded(true);
+  }, [loadedContent, isContentLoaded, isDirty, reconciled, mdxEditor, newer]);
 
   const blocker = useUnsavedChangesGuard(isDirty);
   const blockerRef = useRef(blocker);
@@ -925,8 +939,6 @@ function SavedMdxPageEditor({
     }
   };
 
-  const contentRef = useRef(content);
-  contentRef.current = content;
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
   const persistRef = useRef(persist);
@@ -1158,6 +1170,7 @@ function SavedMdxPageEditor({
             onSave={handleSaveClick}
           />
           <DraftNoticeStrip id={id} locale={currentLocale} />
+          {unseen && <ChangedElsewhereNotice what="page" />}
           {retryableError && <PageBodyRetryNotice retry={retry} isRetrying={isRetrying} />}
           {localeLoadError && (
             <p role="alert" className="px-4 py-2 text-sm text-red-04 dark:text-red-08">

@@ -135,6 +135,14 @@ async function dataEntry(): Promise<Surface> {
   };
 }
 
+/** The text editor on screen; a merged save opens the text in another. */
+function openText() {
+  const root = document.querySelector<HTMLElement>('[contenteditable="true"]');
+  const found = root && getNearestEditorFromDOMNode(root);
+  if (!found) throw new Error('the editor did not open');
+  return found;
+}
+
 async function richText(kind: 'fragment' | 'page'): Promise<Surface> {
   const mdx = 'Their paragraph\n\nMiddle\n\nMy paragraph\n';
   const id =
@@ -142,17 +150,12 @@ async function richText(kind: 'fragment' | 'page'): Promise<Surface> {
       ? await create({ kind, collection: 'fragments', type: 'mdx', name: 'footer' }, { mdx })
       : await create({ kind, site: 'default', collection: 'pages', type: 'mdx' }, { mdx }, '/guide');
   mountApp(`/${kind}s/${id}`);
-  const editor = await waitFor(() => {
-    const root = document.querySelector<HTMLElement>('[contenteditable="true"]');
-    const found = root && getNearestEditorFromDOMNode(root);
-    if (!found) throw new Error('the editor did not open');
-    return found;
-  });
+  await waitFor(openText);
   return {
     id,
     type: (text) =>
       act(() =>
-        editor.update(
+        openText().update(
           () => {
             $getRoot().getLastDescendant()?.selectStart();
             const selection = $getSelection();

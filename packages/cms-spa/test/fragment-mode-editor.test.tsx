@@ -1659,6 +1659,25 @@ describe('the Insert menu', () => {
     });
   });
 
+  test('typing in a table cell reaches the document at once, and is one undo step of it once the cell is left', async () => {
+    const table = '| a | b |\n| - | - |\n| c | d |\n';
+    const { container, ref } = renderEditor(table);
+    place(await editorIn(container), () => $getRoot().selectEnd());
+    const cell = await editorIn(container, 'td');
+    act(() => cell.getRootElement()?.focus());
+    for (const typed of ['cd', 'cde']) {
+      act(() => cell.update(() => void $getRoot().getAllTextNodes()[0]?.setTextContent(typed), { discrete: true }));
+      expect(ref.current?.getMarkdown()).toContain(`| ${typed}`);
+      expect(cell.getRootElement()?.contains(document.activeElement)).toBe(true);
+    }
+    act(() => cell.getRootElement()?.blur());
+    act(
+      () =>
+        void lexicalOf(container.querySelector('[contenteditable="true"]')).dispatchCommand(UNDO_COMMAND, undefined),
+    );
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(table));
+  });
+
   test('read-only disables every row', async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>

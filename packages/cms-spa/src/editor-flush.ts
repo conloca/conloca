@@ -12,6 +12,12 @@ export const uploadingPictures = new Set<string>();
 /** A host's save control and its Cmd+S handler listen for this to re-read {@link isOpenEditorDirty}. */
 export const EDITOR_DIRTY_CHANGED_EVENT = 'conloca:editor-dirty-changed';
 
+/**
+ * Sent to the window by astro-cms's dev server (`contentChangeListener` in its plugin-spa.ts) when another program
+ * changed content. Unless it is canceled, the editor loads again.
+ */
+export const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
+
 export function notifyEditorDirtyChanged(): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new Event(EDITOR_DIRTY_CHANGED_EVENT));

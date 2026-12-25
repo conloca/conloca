@@ -3,7 +3,7 @@ import { Checkbox, Combobox, Select, Trash01Icon } from '@conloca/ui';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { shiftedOffset } from '../../live/markdown-binding.js';
 import { containsMarkdownMarkers, type MdxComponentProp } from '../../mdx-components.js';
-import { getSelectedBlock, isLiveEditing, useSelectedBlock } from '../../selected-block.js';
+import { getSelectedBlock, isLiveEditing, trackDraft, useSelectedBlock } from '../../selected-block.js';
 import { HintForm } from '../forms/HintForm.js';
 import { normalizeFieldValue, propFieldHint } from './prop-field-hint.js';
 
@@ -309,19 +309,30 @@ function useWrittenDraft<D>(
     atFocus.current = value;
     send(value);
   };
+  const windowBlur = () => {
+    windowBlurred.current = true;
+    if (!typedThisVisit.current) return;
+    edited.current = false;
+    atFocus.current = draft;
+    if (record(draft) || isLiveEditing()) onLeave?.(draft, visit.current);
+  };
+  // Not left yet, the field writes as it does when the window loses focus: the visit goes on.
+  const writeHeld = useRef((): boolean => false);
+  writeHeld.current = () => {
+    const key = keyOf(draft);
+    if (!edited.current || key === undefined || key === shownKey) return false;
+    if (onLeave) windowBlur();
+    else commit();
+    return true;
+  };
+  useEffect(() => trackDraft(() => writeHeld.current()), []);
   return {
     draft,
     change,
     commit,
     /** The window lost focus, the field keeping it (as a click on Save around the editor's frame does): what is typed
      * goes to `onLeave` with what follows from it, to be saved or published as it is, and the visit goes on. */
-    windowBlur: () => {
-      windowBlurred.current = true;
-      if (!typedThisVisit.current) return;
-      edited.current = false;
-      atFocus.current = draft;
-      if (record(draft) || isLiveEditing()) onLeave?.(draft, visit.current);
-    },
+    windowBlur,
     /** The author is done with the field (Enter, or focus moved on). Writes at once, inside that event: a co-edited
      * field's undo step closes as focus leaves. */
     leave: () => {

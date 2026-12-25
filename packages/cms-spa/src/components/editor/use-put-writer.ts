@@ -8,18 +8,13 @@ import {
 } from '@conloca/content-api-client';
 import type { Config, Data } from '@puckeditor/core';
 import { useEffect, useRef } from 'react';
+import { CHANGED_ELSEWHERE_EVENT } from '../../editor-flush.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { ContentWriteRefusedError } from '../../write-access.js';
 import { createPutWriter, type PageOnDisk, type PutWriter, type WriteAnswer } from './put-writer.js';
 
 const SAVE_FAILED = 'The page could not be saved.';
-
-/**
- * Sent to the window by astro-cms's dev server (`contentChangeListener` in its plugin-spa.ts) when another program
- * changed content. Unless it is canceled, the editor loads again.
- */
-const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
 
 function versionOf(entry: LocalizedEntry | null | undefined): PageOnDisk | undefined {
   const data: Data | undefined = entry?.localized.content.puckData;

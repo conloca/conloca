@@ -286,6 +286,17 @@ describe('FragmentEditor bound to a shared doc', () => {
     expect(puts).toBe(0);
   });
 
+  it('writes a filename still being typed above a code block before the page is left', async () => {
+    await openLive('```ts\nconst a = 1;\n```\n\nText\n');
+    const field = await screen.findByRole('textbox', { name: 'Code block filename' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: 'app.ts' } });
+    expect(body().toJSON()).not.toContain('app.ts');
+    act(() => void window.dispatchEvent(new Event('pagehide')));
+    // Read at once: a page can end right after this event.
+    expect(body().toJSON()).toContain('```ts title="app.ts"\nconst a = 1;');
+  });
+
   it("shows a teammate's change and keeps the caret in its block", async () => {
     const { editor, root } = await openLive('hello world\n');
     typeAtEnd(editor, 'X');

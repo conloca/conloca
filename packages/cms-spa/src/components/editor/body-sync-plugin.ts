@@ -1,12 +1,25 @@
+import { externalHistory$, trackDraft$ } from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
+  addComposerChild$,
   addNestedEditorChild$,
+  addTableCellEditorChild$,
+  linkDialogState$,
   NESTED_EDITOR_UPDATED_COMMAND,
   realmPlugin,
   useNestedEditorContext,
+  useRealm,
 } from '@mdxeditor/editor';
-import { $addUpdateTag, COMMAND_PRIORITY_CRITICAL, HISTORIC_TAG, HISTORY_MERGE_TAG } from 'lexical';
+import {
+  $addUpdateTag,
+  COMMAND_PRIORITY_CRITICAL,
+  getNearestEditorFromDOMNode,
+  HISTORIC_TAG,
+  HISTORY_MERGE_TAG,
+} from 'lexical';
 import { useEffect } from 'react';
+import { writeCell } from '../../live/markdown-live-plugin.js';
+import { trackDraft } from '../../selected-block.js';
 
 /**
  * Writes a component's body back to the document on each edit. The library writes it back only when the body loses
@@ -58,8 +71,51 @@ function BodySync() {
   return null;
 }
 
+/**
+ * Writes a table cell to the document on each edit too: the library waits for Tab, Enter or the caret leaving the cell,
+ * so a save by the shortcut, or another program's change to the file, missed what was typed in it.
+ */
+function CellSync() {
+  const realm = useRealm();
+  const [cell] = useLexicalComposerContext();
+  useEffect(
+    () =>
+      cell.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
+        if (tags.has(HISTORY_MERGE_TAG) || (dirtyElements.size === 0 && dirtyLeaves.size === 0)) return;
+        // Co-edited, `markdownLivePlugin` writes the cell.
+        if (realm.getValue(externalHistory$) !== null) return;
+        // Out of the document's history, as a body's copy is: leaving the cell makes the one undo step.
+        getNearestEditorFromDOMNode(cell.getRootElement()?.parentElement ?? null)?.update(
+          () => {
+            $addUpdateTag(HISTORIC_TAG);
+            writeCell(cell);
+          },
+          { discrete: true },
+        );
+      }),
+    [cell, realm],
+  );
+  return null;
+}
+
+/**
+ * An open link dialog counts as a draft: its address reaches the text only by the dialog's own Save, and is lost with
+ * the editor. Nothing is written for it, as the author has not confirmed it.
+ */
+function LinkDialogDraft() {
+  const realm = useRealm();
+  useEffect(() => trackDraft(() => realm.getValue(linkDialogState$).type === 'edit'), [realm]);
+  return null;
+}
+
+/** Has what is typed in the text's own fields reach the document before the editor is saved, replaced or reloaded. */
 export const bodySyncPlugin = realmPlugin({
   init(realm) {
-    realm.pubIn({ [addNestedEditorChild$]: BodySync });
+    realm.pubIn({
+      [addNestedEditorChild$]: BodySync,
+      [addTableCellEditorChild$]: CellSync,
+      [addComposerChild$]: LinkDialogDraft,
+      [trackDraft$]: trackDraft,
+    });
   },
 });

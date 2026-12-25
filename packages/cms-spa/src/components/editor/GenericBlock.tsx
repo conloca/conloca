@@ -248,11 +248,15 @@ function wireInlinePropEditors(
  * A field that commits on blur holds typed text only while focused: tracked then, so co-editing can commit it first.
  * A field that left the page without a blur is released unwritten: its commit holds a stale snapshot of the block.
  */
-function trackDraftWhileFocused(field: HTMLElement, commit: () => void): void {
+function trackDraftWhileFocused(field: HTMLElement, commit: () => boolean): void {
   let release: (() => void) | undefined;
   field.addEventListener('focus', () => {
     release?.();
-    release = trackDraft(() => (field.isConnected ? commit() : release?.()));
+    release = trackDraft(() => {
+      if (field.isConnected) return commit();
+      release?.();
+      return false;
+    });
   });
   field.addEventListener('blur', () => release?.());
 }
@@ -311,10 +315,10 @@ function bindInlinePropEditor(
   let atFocus = committed;
   const commit = () => {
     const next = (target.textContent ?? '').trim();
-    if (next !== committed) {
-      committed = next;
-      onPropChange(propName, next);
-    }
+    if (next === committed) return false;
+    committed = next;
+    onPropChange(propName, next);
+    return true;
   };
   target.addEventListener('focus', () => {
     atFocus = (target.textContent ?? '').trim();
@@ -663,7 +667,7 @@ function wireListItemEditors(
     const itemIndex = i;
     const commit = () => {
       const next = (li.textContent ?? '').trim();
-      if (next === committed) return;
+      if (next === committed) return false;
       committed = next;
       // Build a fresh listItem with a single paragraph of plain text.
       // Future enhancement: parse inline markdown so `**bold**` round-
@@ -671,6 +675,7 @@ function wireListItemEditors(
       // affordance authors see (no formatting toolbar in the li).
       const newListChildren = found.list.children.map((it, idx) => (idx === itemIndex ? buildListItem(next) : it));
       writeListChildren(newListChildren);
+      return true;
     };
     /**
      * Insert an empty list item BELOW this one and ask the next

@@ -38,7 +38,7 @@ import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from '../../live/held-fragment-edits.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { useMdxComponents } from '../../mdx-components.js';
-import { setSelectedBlock } from '../../selected-block.js';
+import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
 import { useSiteLanguages } from '../../site-languages.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
@@ -77,6 +77,7 @@ import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
+import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLiveFragmentBody } from './use-live-fragment-body.js';
@@ -450,6 +451,25 @@ function SavedFragmentEditor({
     pendingRef: pendingSaveRef,
     blocksExit,
   } = useFragmentSaveQueue(saveIdentityRef.current, saveState, isDirty);
+  const { newer, unseen } = useChangedElsewhere({
+    read: loadedContent,
+    etag: currentEtagRef.current,
+    dirty: isDirty,
+    busy: blocksExit,
+  });
+  // Counts the versions put in place of the text on screen: the editor reads its text only as it mounts.
+  const [replaced, setReplaced] = useState(0);
+  // Before the browser takes the next key, which would otherwise go into the text being replaced.
+  useLayoutEffect(() => {
+    if (!isContentLoaded || !isMdxFragment(newer, id, currentLocale) || commitDrafts()) return;
+    const { mdx } = newer.localized.content;
+    currentEtagRef.current = newer.localized.etag;
+    savedContentRef.current = mdx;
+    // With the same text, as after a change to the front matter alone, the caret and the undo steps stay.
+    if (mdx === content) return;
+    setContent(mdx);
+    setReplaced((count) => count + 1);
+  }, [newer, isContentLoaded, id, currentLocale, content]);
 
   useEffect(() => {
     if (!isDirty && saveState === 'error') setSaveState('idle');
@@ -829,11 +849,12 @@ function SavedFragmentEditor({
         />
       </FragmentHostChrome>
       <DraftNoticeStrip id={id} locale={currentLocale} />
+      {unseen && <ChangedElsewhereNotice what="fragment" />}
       <SharedFragmentBanner fromPage={fromPage} />
       <FragmentEditorSurface
         EditorComponent={EditorComponent}
         propsPanel={<mdxEditor.JsxPropsPanel />}
-        editorKey={`${id}-${currentLocale}`}
+        editorKey={`${id}-${currentLocale}-${replaced}`}
         content={content}
         savedContent={savedContentRef.current}
         resolvedTheme={resolvedTheme}

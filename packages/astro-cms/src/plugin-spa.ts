@@ -109,7 +109,8 @@ const RESOLVED_HYDRATION_ENTRY = `\0${VIRTUAL_HYDRATION_ENTRY}`;
 const OWN_SAVE_EVENT = 'conloca:own-save';
 /**
  * What an open editor is told instead of a reload for content another program changed. It passes that on as a window
- * event of this name, which an open visual page answers: see `usePutWriter` in cms-spa.
+ * event of this name, which an open visual page and a text with unsaved edits answer: see `usePutWriter` and
+ * `useChangedElsewhere` in cms-spa.
  */
 const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
 /** How an open editor tells the dev server apart from site pages which connection is its own. */
@@ -419,8 +420,8 @@ if (import.meta.hot) {
   };
   // A save by an editor of this server, maybe in another tab.
   import.meta.hot.on('${OWN_SAVE_EVENT}', readAgain);
-  // Another program's change: an open visual page takes it in beside what is not saved yet, and says so by canceling the
-  // event. Any other screen loads again.
+  // Another program's change: an open visual page, and a text page or fragment with unsaved edits, takes it in beside
+  // them, and says so by canceling the event. Any other screen loads again.
   import.meta.hot.on('${CHANGED_ELSEWHERE_EVENT}', () => {
     if (window.dispatchEvent(new Event('${CHANGED_ELSEWHERE_EVENT}', { cancelable: true }))) window.location.reload();
     else readAgain();
