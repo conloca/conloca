@@ -252,8 +252,15 @@ async function load(frame: HTMLIFrameElement) {
   Object.defineProperty(frame, 'contentDocument', {
     value: doc('<style>.page { color: red; }</style><main><p>Page</p></main>'),
   });
-  frame.dispatchEvent(new Event('load'));
-  await waitFor(() => expect(frame.parentElement).toBeNull());
+  // The probe reads the page two paints after its load. The frame is gone before React shows the answer, so waiting
+  // for the frame alone can read an editor too early; `act` ends only once every waiting editor has shown it.
+  const painted = Promise.withResolvers<number>();
+  await act(async () => {
+    frame.dispatchEvent(new Event('load'));
+    requestAnimationFrame(() => requestAnimationFrame(painted.resolve));
+    await painted.promise;
+  });
+  expect(frame.parentElement).toBeNull();
 }
 
 describe('probe cache', () => {
@@ -273,6 +280,21 @@ describe('probe cache', () => {
     const renders: (HostProbe & { settled: boolean })[] = [];
     renderHook(() => renders.push(useProbedHostStyles('/reuse', 'prose', { theme: 'light', discover: true })));
     expect(renders[0]?.settled).toBe(true);
+    expect(renders[0]?.styles).toEqual(['.page { color: red; }']);
+    expect(frames).toHaveLength(1);
+  });
+
+  test('an editor opened before the first one shows the answer has the styles from its first render', async () => {
+    const frames = captureFrames();
+    const first = editor('/unshown', null, { discover: true });
+    const renders: HostProbe[] = [];
+    // React shows nothing until the outer `act` ends: the page is read, the first editor still has no styles.
+    await act(async () => {
+      await load(frames[0]);
+      expect(first.result.current.styles).toEqual([]);
+      renderHook(() => renders.push(useProbedHostStyles('/unshown', null, { discover: true })));
+    });
+    expect(first.result.current.styles).toEqual(['.page { color: red; }']);
     expect(renders[0]?.styles).toEqual(['.page { color: red; }']);
     expect(frames).toHaveLength(1);
   });
