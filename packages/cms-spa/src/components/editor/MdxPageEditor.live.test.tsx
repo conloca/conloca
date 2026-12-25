@@ -8,6 +8,7 @@ import {
   getContentAPIClient,
   type UpdateResult,
 } from '@conloca/content-api-client';
+import { defineFragmentComponents } from '@conloca/mdx/render';
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -27,6 +28,7 @@ import {
   type LexicalEditor,
   UNDO_COMMAND,
 } from 'lexical';
+import type { ReactNode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import type * as Y from 'yjs';
 import {
@@ -40,8 +42,11 @@ import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { HELD_TOO_LARGE } from '../../live/doc-channel.js';
 import { dropHeldFragmentEdits, heldFragmentEdit } from '../../live/held-fragment-edits.js';
+import { hasHeldWork } from '../../live/held-work.js';
 import { HTML_COMMENT_NOTICE } from '../../live/markdown-live-plugin.js';
 import type { LiveStatus } from '../../live/messages.js';
+import { setMdxComponents } from '../../mdx-components.js';
+import { setSiteRender } from '../../site-render.js';
 import { configureUI } from '../../ui-config.js';
 import { MdxPageEditor } from './MdxPageEditor.js';
 import { PageBodyVersions } from './use-page-body.js';
@@ -384,6 +389,209 @@ describe('a refused Source edit when the document is replaced', () => {
     expect(fake.channel.held()).toBeNull();
     expect(fake.parent(oldKey).getText('body').toJSON()).toBe('# Fixed\n');
     await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Discarded'));
+  });
+});
+
+const Callout = ({ children }: { children?: ReactNode }) => <aside>{children}</aside>;
+
+/** Offers a Callout whose preview comes at once, or, from `hold` until `release`, only then. */
+function offerCallout() {
+  setSiteRender({ vocabulary: defineFragmentComponents({ components: { Callout } }) });
+  setMdxComponents([
+    {
+      name: 'Callout',
+      kind: 'flow',
+      hasChildren: true,
+      import: { from: 'site' },
+      props: [{ name: 'title', type: 'string' }],
+    },
+  ]);
+  onTestFinished(() => {
+    setSiteRender({});
+    setMdxComponents([]);
+  });
+  const inner = global.fetch;
+  let answered = Promise.resolve();
+  let release: (() => void) | undefined;
+  const answer = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    if (!url.endsWith('/api/render')) return inner(input, init);
+    await answered;
+    return new Response('<p>Callout</p><conloca-slot></conloca-slot>');
+  };
+  global.fetch = Object.assign(answer, { preconnect: inner.preconnect });
+  return {
+    hold: () => {
+      const waiting = Promise.withResolvers<void>();
+      answered = waiting.promise;
+      release = waiting.resolve;
+    },
+    release: () => release?.(),
+  };
+}
+
+/** From here on the page's frames run only on `run`, one at a time. */
+function stepFrames() {
+  const queued: FrameRequestCallback[] = [];
+  const raf = spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => -queued.push(callback));
+  onTestFinished(() => raf.mockRestore());
+  return () => {
+    for (const callback of queued.splice(0)) callback(performance.now());
+  };
+}
+
+/** The Callout's body on screen, once it shows `content`. */
+function calloutBody(content: string): Promise<LexicalEditor> {
+  return waitFor(() => {
+    const element = [...document.querySelectorAll<HTMLElement>('[contenteditable] [contenteditable="true"]')].find(
+      (found) => found.textContent === content,
+    );
+    const nested = element && getNearestEditorFromDOMNode(element);
+    if (!nested) throw new Error(`no Callout body showing ${content}`);
+    return nested;
+  });
+}
+
+// Previews are cached by title for the whole file, so each page's Callout has its own.
+let callouts = 0;
+
+/**
+ * Opens a page, types `!` in its Callout's body, then types `keys` after a teammate's change rebuilt the Callout, whose
+ * body is not back yet: the editor holds them, in no document.
+ */
+async function holdKeys(keys: string[], page?: PageOptions) {
+  const previews = offerCallout();
+  callouts += 1;
+  const { id } = await openPage(`<Callout title="Note ${callouts}">\n\nHello\n\n</Callout>\n\nOther\n`, page);
+  const nested = await calloutBody('Hello');
+  act(() => {
+    nested.getRootElement()?.focus();
+    typeAtEnd(nested, '!');
+  });
+  await waitFor(() => expect(body().toJSON()).toContain('Hello!'));
+  previews.hold();
+  const runFrame = stepFrames();
+  act(() =>
+    fake.parentEdit(docKey, (doc) => {
+      const text = doc.getText('body');
+      text.insert(text.toJSON().indexOf('Hello'), 'Hey ');
+      text.insert(text.toJSON().indexOf('Note'), 'A ');
+    }),
+  );
+  act(runFrame);
+  // A plain boolean: a failing toBe(element) makes bun's expect pretty-print both, which blocks for seconds.
+  expect(document.activeElement === document.body).toBe(true);
+  act(() => {
+    for (const key of keys)
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  });
+  expect(hasHeldWork()).toBe(true);
+  const oldKey = docKey;
+  const sent = fake.updates().length;
+  const text = body().toJSON();
+  expect(text).toContain('\n\nHey Hello!\n\n');
+  return {
+    entry: `${id}:en`,
+    previews,
+    runFrame,
+    typed: (added: string) => text.replace('Hey Hello!', `Hey Hello!${added}`),
+    /** Nothing more was sent: the replaced document is as it was, and the open one holds `mdx`. */
+    expectNothingSent: (mdx: string) => {
+      expect(fake.updates()).toHaveLength(sent);
+      expect(fake.parent(oldKey).getText('body').toJSON()).toBe(text);
+      expect(body().toJSON()).toBe(mdx);
+    },
+  };
+}
+
+const shownText = () => document.querySelector('[contenteditable]')?.textContent;
+
+describe('text typed while a component comes back, when the document is replaced', () => {
+  it.each(['external', 'native'] as const)('is offered to copy, sent to no document (%s page)', async (source) => {
+    const { entry, typed, expectNothingSent } = await holdKeys(['x'], { mdxPageSource: source });
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBe(typed('x'));
+    expect(heldFragmentEdit(entry)).toBe(typed('x'));
+    // The new document takes no edit yet, and leaving still asks.
+    expect(document.querySelector('[contenteditable]') === null).toBe(true);
+    expect(fake.channel.held()).toStartWith('Not saved: ');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard unsent edit' }));
+    await waitFor(() => expect(shownText()).toBe('Discarded'));
+    expect(unsent()).toBeNull();
+    expect(fake.channel.held()).toBeNull();
+    expect(hasHeldWork()).toBe(false);
+    expectNothingSent('Discarded\n');
+  });
+
+  it.each(['before', 'after'] as const)(
+    'stays offered until copied when a second replacement comes %s it is shown',
+    async (when) => {
+      const { typed, expectNothingSent } = await holdKeys(['x', 'y']);
+      if (when === 'after') {
+        replaceDocument('Second document\n');
+        expect(unsent()).toBe(typed('xy'));
+        replaceDocument('Third document\n');
+      } else {
+        act(() => {
+          docKey = fake.replace(docKey, { mdx: 'Second document\n' });
+          docKey = fake.replace(docKey, { mdx: 'Third document\n' });
+        });
+      }
+      expect(unsent()).toBe(typed('xy'));
+      expect(await offeredCopies()).toEqual({ 'Copy changes': typed('xy') });
+      await waitFor(() => expect(shownText()).toBe('Third document'));
+      expect(fake.channel.held()).toBeNull();
+      expectNothingSent('Third document\n');
+    },
+  );
+
+  it('is offered, not sent, when the component is back in a frame right after the replacement', async () => {
+    const { previews, runFrame, typed, expectNothingSent } = await holdKeys(['x']);
+    await act(async () => previews.release());
+    await calloutBody('Hey Hello!');
+    act(() => {
+      docKey = fake.replace(docKey, { mdx: 'Discarded\n' });
+      runFrame();
+    });
+    expect(unsent()).toBe(typed('x'));
+    expectNothingSent('Discarded\n');
+  });
+
+  it("is offered, not sent, when a teammate's removal of the component shows right after the replacement", async () => {
+    const { runFrame, typed } = await holdKeys(['x']);
+    const sent = fake.updates().length;
+    act(() => {
+      fake.parentEdit(docKey, (doc) => {
+        const text = doc.getText('body');
+        text.delete(0, text.toJSON().indexOf('Other'));
+      });
+      docKey = fake.replace(docKey, { mdx: 'Discarded\n' });
+      runFrame();
+    });
+    expect(unsent()).toBe(typed('x'));
+    expect(fake.updates()).toHaveLength(sent);
+    expect(body().toJSON()).toBe('Discarded\n');
+  });
+
+  it('is not offered when its keys took each other back', async () => {
+    const { expectNothingSent } = await holdKeys(['x', 'Backspace']);
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBeNull();
+    await waitFor(() => expect(shownText()).toBe('Discarded'));
+    expect(fake.channel.held()).toBeNull();
+    expectNothingSent('Discarded\n');
+  });
+
+  it('goes into the component once it is back, and is not offered by a later replacement', async () => {
+    const { previews, runFrame, typed } = await holdKeys(['x']);
+    await act(async () => previews.release());
+    await calloutBody('Hey Hello!');
+    act(runFrame);
+    expect(body().toJSON()).toBe(typed('x'));
+    replaceDocument('Discarded\n');
+    expect(unsent()).toBeNull();
+    await waitFor(() => expect(shownText()).toBe('Discarded'));
   });
 });
 

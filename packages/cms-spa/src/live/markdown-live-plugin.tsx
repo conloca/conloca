@@ -89,6 +89,8 @@ const STALE_FIX =
 const TYPED_AT_LOCK =
   'Not saved: the page stopped taking changes while you were typing. Copy your text before reloading.';
 
+const TYPED_AT_REPLACE = 'Not saved: the page was replaced while you were typing.';
+
 // Stable, so the store is not resubscribed on each render of an editor that has no hold to watch.
 const noSubscribe = () => () => {};
 const notHeld = () => null;
@@ -364,6 +366,11 @@ export function markdownLivePlugin(input: {
   check?: (markdown: string) => string | null;
   /** Document pages must expose even a pre-existing import for correction; only documentation hides ESM. */
   nativeDocument?: boolean;
+  /**
+   * Whether the text's document was replaced. Keys still held for a body then go into neither document: as the editor
+   * closes, the page with them in it goes to `onHeld`.
+   */
+  replaced?: () => boolean;
   /** The held edit's notice and text on each held edit, or nulls once nothing is held. */
   onHeld?(notice: string | null, markdown: string | null): void;
 }): RealmPlugin {
@@ -777,9 +784,18 @@ export function markdownLivePlugin(input: {
             } else if (!heldTexts.has(key)) hold(key, keys);
           }
         };
+        // The editor is closing on a replaced document: what its held keys make of the page is kept, never sent.
+        let keepUnsent = false;
         /** Sends a local edit, or holds it while it makes a passing body fail. */
         const takeEdit = (next: string) => {
           takes++;
+          if (keepUnsent) {
+            if (next === (heldText ?? shadow)) return;
+            // As the document would have stored it: the editor's own form adds imports and reformats untouched blocks.
+            applyMarkdownEdit(replica.text, shadow, next, LOCAL_ORIGIN);
+            setUnsent(TYPED_AT_REPLACE, bodyOf(replica.text.toJSON()));
+            return;
+          }
           const active = document.activeElement;
           const root = editor.getRootElement();
           if (active instanceof HTMLElement && root && isOutsideField(active, root)) panelWrote = true;
@@ -1016,6 +1032,11 @@ export function markdownLivePlugin(input: {
           restoring = requestAnimationFrame(() => {
             restoring = 0;
             if (!pending) return;
+            // Typed into the body now, the held keys would go to the replaced document: they wait for the close.
+            if (input.replaced?.()) {
+              restoreBody();
+              return;
+            }
             const { key, at } = pending;
             const focusMoved = document.activeElement !== null && document.activeElement !== document.body;
             if (focusMoved && heldKeys.length === 0) {
@@ -1067,7 +1088,8 @@ export function markdownLivePlugin(input: {
 
         function showRemote(afterUi: boolean) {
           frame = 0;
-          if (realm.getValue(notice$) !== null) return;
+          // A replaced document's editor is closing: a change shown now could only place held keys in that document.
+          if (realm.getValue(notice$) !== null || input.replaced?.()) return;
           if (realm.getValue(unsent$) !== null) {
             remotePending = true;
             return;
@@ -1539,6 +1561,7 @@ export function markdownLivePlugin(input: {
           writeInput();
           flushSource();
           cancelAnimationFrame(restoring);
+          keepUnsent = input.replaced?.() === true;
           // Before `stopMarkdown`, which writes held keys placed through the editor.
           writeHeldToText();
           heldKeyLists.delete(heldKeys);

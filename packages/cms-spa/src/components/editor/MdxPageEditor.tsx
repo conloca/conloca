@@ -449,10 +449,13 @@ function LiveMdxPageEditor({
         ? {
             nativeDocument: true,
             check: (markdown: string) => mdxEditor.checkDocumentSave(markdown)?.message ?? null,
-            onHeld: (notice: string | null, markdown: string | null) =>
-              setHeldFragmentEdit(entryKey, live.docKey, notice, markdown),
           }
         : {}),
+      replaced: () => live.replaced,
+      onHeld: (notice, markdown) => {
+        // Without a save check, only what a replacement left unsent is offered to copy (see `DocumentRecovery`).
+        if (nativeDocument || live.replaced) setHeldFragmentEdit(entryKey, live.docKey, notice, markdown);
+      },
       onSelectionBlock: (block) => channel?.setSelection(live.docKey, block === null ? null : `block:${block}`),
       onRootElement: setEditorRoot,
       held: channel

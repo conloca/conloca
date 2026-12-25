@@ -38,6 +38,8 @@ export interface FrameLiveDoc {
   user: { id: string; name: string };
   /** Its work is not in the parent: kept, read-only, until the page reloads. */
   readonly held: boolean;
+  /** The parent replaced this doc (a discard or restore): text not sent to it yet belongs to no document any more. */
+  readonly replaced: boolean;
   /** A binding whose write threw holds its replica with that notice. */
   hold(message: string): void;
   /** Destroys the replica, then closes its key in the parent; a held replica stays. */
@@ -84,6 +86,7 @@ export interface FrameDocChannel extends DocChannel {
 interface Replica extends FrameLiveDoc {
   pageId: string;
   heldMessage: string | null;
+  replaced: boolean;
   /** `close` ran: it sends nothing more, and is destroyed once the parent answers, unless a refusal holds it first. */
   closing: boolean;
 }
@@ -201,6 +204,7 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
       user: result.user,
       pageId,
       heldMessage: null,
+      replaced: false,
       closing: false,
       get held() {
         return replica.heldMessage !== null;
@@ -284,6 +288,7 @@ export function createDocChannel(channel: FrameChannel): FrameDocChannel {
         if (!replica || !result) return true;
         // The binding stays on the held replica; the new key stays open so the parent keeps the page owed.
         if (replica.heldMessage !== null) return true;
+        replica.replaced = true;
         emit('replaced', { docKey: replica.docKey, live: build(result, replica.pageId) });
         return true;
       }

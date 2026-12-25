@@ -14,6 +14,7 @@ const heldLive: FrameLiveDoc = {
   doc: hydrateDoc({ puckData: page }),
   user: { id: 'u1', name: 'Maria Lopez' },
   held: true,
+  replaced: false,
   hold: () => undefined,
   close: () => undefined,
 };
