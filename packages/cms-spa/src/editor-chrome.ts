@@ -15,6 +15,9 @@ export const EDITOR_CHROME_CHANGED_EVENT = 'conloca:editor-chrome-changed';
 
 const CLOSED: ChromeState = { page: null, save: null, preview: null, locale: null, peers: [], drafts: false };
 
+/** The header of a page editor that shows a failure in place of its page: the toolbar gets no actions from it. */
+export const NO_PAGE: ChromeState = { ...CLOSED, noPage: true };
+
 let current: ChromeState = CLOSED;
 const requestListeners = new Set<(request: EditorChromeRequest) => void>();
 
@@ -32,7 +35,7 @@ let noPages = 0;
  */
 export function reportNoPage(): () => void {
   noPages += 1;
-  reportEditorChrome({ ...CLOSED, noPage: true });
+  reportEditorChrome(NO_PAGE);
   return () => {
     noPages -= 1;
     if (noPages === 0 && current.noPage) reportEditorChrome(null);

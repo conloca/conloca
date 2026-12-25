@@ -22,7 +22,7 @@ import { Button, EmptyState } from '@conloca/ui';
 import type { ComponentConfig, Config, Data, PuckComponent } from '@puckeditor/core';
 import { resolveAllData } from '@puckeditor/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { reportNoPage } from '../../editor-chrome.js';
 import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
@@ -38,6 +38,7 @@ import { type ContentFragmentOption, ContentFragmentSelectorField } from '../fie
 import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
 import type { FrameNotice } from '../notices/frame-notices.js';
 import { useFragmentRender } from '../puck/use-fragment-render.js';
+import { useClosedDraft, useHoldsUnsavedEdits } from './closed-draft.js';
 import {
   HoldPageSkeleton,
   PageRouteSkeleton,
@@ -393,12 +394,17 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
   const readyRouteKey = readyRoute?.key;
   const routeReady = readyRouteKey === editorKey;
   const entryDeadline = useEntryDeadline(editorKey, !routeReady && isFetching);
-  // Try again on a failed open mounts the Puck editor afresh, which opens the page's doc again.
+  // Counts the page's fresh openings: Try again on a failed open, which opens the page's doc again, and the drop of
+  // unsaved edits another account must not see.
   const [openAttempt, setOpenAttempt] = useState(0);
+  const openAfresh = useCallback(() => setOpenAttempt((count) => count + 1), []);
   const localeRefresh = useRef<{ key: string; request: ReturnType<typeof refetch> } | null>(null);
   const [settledLocaleRefresh, setSettledLocaleRefresh] = useState<ReturnType<typeof refetch> | null>(null);
   const retryableFailure = isRetryableReadFailure(error);
   const fatalRefreshError = !!error && !retryableFailure;
+  // The open editor closes the page itself then, and keeps the edits.
+  const holdsUnsavedEdits = useHoldsUnsavedEdits();
+  const closesOverEdits = fatalRefreshError && routeReady && holdsUnsavedEdits;
   // A previous visit's recoverable error is not the result of this entry's refresh.
   const currentRefreshFailed = retryableFailure && isFetchedAfterMount;
   const refreshUnavailable = currentRefreshFailed || refreshPaused;
@@ -489,8 +495,10 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
       readHint: listManifest,
       takeBody: opening?.takeBody,
       checkingList: !!listManifest && !manifest && isFetching,
+      ...(closesOverEdits && error ? { refusal: { error, retry: () => void refetch(), isRetrying: isFetching } } : {}),
+      dropDraft: openAfresh,
     }),
-    [isFetchedAfterMount, error, manifest, listManifest, isFetching, opening],
+    [isFetchedAfterMount, error, manifest, listManifest, isFetching, opening, closesOverEdits, refetch, openAfresh],
   );
 
   const retryManifest = () => {
@@ -513,7 +521,7 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
   // editor keeps its draft; a known cached locale can open with an explicit stale-versions notice.
   if (
     shouldShowPageEntryFailure({
-      fatalRefreshError,
+      fatalRefreshError: fatalRefreshError && !closesOverEdits,
       routeReady,
       refreshUnavailable,
       hasContent: !!content,
@@ -557,7 +565,7 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
               {ready &&
                 (ready.content.type === 'mdx' ? (
                   <MdxPageEditor
-                    key={editorKey}
+                    key={`${editorKey}#${openAttempt}`}
                     initialLocale={ready.readyRoute.locale}
                     existingLocales={pageLocales}
                   />
@@ -565,7 +573,7 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
                   <PuckPageEditorInner
                     key={`${editorKey}#${openAttempt}`}
                     manifest={ready.content}
-                    onRetry={() => setOpenAttempt((count) => count + 1)}
+                    onRetry={openAfresh}
                     puckConfig={puckConfig}
                     locale={ready.readyRoute.locale}
                     availableLocales={pageLocales}
@@ -738,7 +746,12 @@ function PuckPageEditorInner({
   // Once read, the bound data outlasts a later read that fails, and so does the open editor. Only a refusal ends both.
   const dataContextRefused =
     dataContextError instanceof APIClientError && [401, 403].includes(dataContextError.details?.status);
-  const dataContextFailure = dataContext && !dataContextRefused ? null : dataContextError;
+  const closed = useClosedDraft(
+    contentQuery.error ?? (dataContextRefused ? dataContextError : null),
+    contentQuery.error ? contentQuery.retry : () => void dataContextQuery.refetch(),
+    contentQuery.isRetrying || dataContextQuery.isFetching,
+  );
+  const dataContextFailure = dataContext && (!dataContextRefused || closed) ? null : dataContextError;
 
   // Store current ETag for optimistic locking
   const [currentEtag, setCurrentEtag] = useState<string>('');
@@ -778,7 +791,7 @@ function PuckPageEditorInner({
     return enhancePuckConfigWithFragments(puckConfig, fragmentsData.items, currentLocale);
   }, [puckConfig, fragmentsData, currentLocale]);
   // On local files the page saves by itself, and a version saved elsewhere goes to its writer, which merges it.
-  const writer = usePutWriter(autosaves && content ? content : null, enhancedConfig);
+  const writer = usePutWriter(autosaves && content ? content : null, enhancedConfig, closed !== null);
   const storedEtag = settings?.localized.etag;
   useEffect(() => {
     if (storedEtag !== undefined) writer?.observe(storedEtag);
@@ -889,7 +902,7 @@ function PuckPageEditorInner({
     { error: dataContextFailure, isLoading: dataContextLoading },
     isResolving,
   );
-  if (loadScreen) return loadScreen;
+  if (loadScreen && !closed) return loadScreen;
   if (liveDoc.state === 'failed') {
     return <PageLoadFailure message={liveDoc.message} onRetry={onRetry} />;
   }
@@ -918,7 +931,8 @@ function PuckPageEditorInner({
       {contentQuery.retryableError ? (
         <PageBodyRetryNotice retry={contentQuery.retry} isRetrying={contentQuery.isRetrying} />
       ) : (
-        dataContextError && (
+        dataContextError &&
+        !closed && (
           <PageBodyRetryNotice
             unchecked="the pages and data this page shows"
             retry={() => void dataContextQuery.refetch()}
@@ -992,6 +1006,7 @@ function PuckPageEditorInner({
           }
         }}
         onBack={() => navigate('/pages')}
+        closed={closed}
         onOpenMetadata={(field) => {
           const open = () => {
             setMetadataFocusField(field);
@@ -1008,7 +1023,7 @@ function PuckPageEditorInner({
       />
 
       <PageMetadataDialog
-        open={metadataDialogOpen}
+        open={metadataDialogOpen && !closed}
         onOpenChange={setMetadataDialogOpen}
         focusField={metadataFocusField}
         page={pageMetadata!}

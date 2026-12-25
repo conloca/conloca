@@ -19,6 +19,10 @@ export const PageBodyVersions = createContext<{
   cached?: ContentManifest;
   checkingList?: boolean;
   takeBody?: (id: string, locale: string) => Promise<LocalizedEntry | null> | undefined;
+  /** The refused read of the page's versions, while the open editor is kept for its unsaved edits. */
+  refusal?: { error: Error; retry: () => void; isRetrying: boolean };
+  /** Opens the page afresh, without the unsaved edits. */
+  dropDraft?: () => void;
 }>({});
 
 function matchesVersion(
@@ -63,7 +67,7 @@ export function useReadPageLocale(id: string) {
     return hint ? api.getLocalizedWithManifest(hint, locale) : api.getLocalized(id, locale);
   };
 }
-function subscribeDirty(notify: () => void) {
+export function subscribeDirty(notify: () => void) {
   window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
   return () => window.removeEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
 }
@@ -149,11 +153,13 @@ export function usePageBody(id: string, locale: string, keepsRemoved = false) {
   // Only protect a body actually admitted in this mount. Null and terminal refusals always withdraw it.
   const keepDraft = !!admitted && (dirty || (!!live && checking)) && (!!query.data || keepRemoved) && !error;
   const accepted = offline || (query.isFetchedAfterMount && !checking) || (admitted && query.data === admitted);
-  const data = keepDraft ? admitted : !error && accepted ? query.data : undefined;
+  // Closed by `error`, unsaved edits still belong to the body they were made on: it is what they are saved against later.
+  const closedDraft = dirty && !live && !!error;
+  const data = keepDraft || closedDraft ? (admitted ?? undefined) : !error && accepted ? query.data : undefined;
   useEffect(() => {
     if (data !== undefined && data !== baseline) setBaseline(data);
-    else if (error && !removed && baseline) setBaseline(null);
-  }, [data, baseline, error, removed]);
+    else if (error && !removed && baseline && !closedDraft) setBaseline(null);
+  }, [data, baseline, error, removed, closedDraft]);
   const waitingForVersions = checkingList && data === null;
   const waiting = (!data && !error && (query.isFetching || checking)) || !!waitingForVersions;
   const deadline = useEntryDeadline(`${id}:${locale}`, waiting);

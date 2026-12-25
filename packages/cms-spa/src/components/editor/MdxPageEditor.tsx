@@ -41,11 +41,11 @@ import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
-import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { shouldBlockLeave } from '../dialogs/unsaved-guard.js';
+import { ClosedPageDraft, useClosedDraft } from './closed-draft.js';
 import { DocsPreviewButton } from './DocsPreviewButton.js';
 import { HoldPageSkeleton } from './EditorBodySkeleton.js';
 import { EditorHeader, PublishedPageLink, SaveButton, SaveStatusSlot } from './EditorHeader.js';
@@ -797,6 +797,7 @@ function SavedMdxPageEditor({
     acknowledgeSettings,
   } = usePageBody(id || '', currentLocale);
   const refused = error && !isRetryableReadFailure(error);
+  const closed = useClosedDraft(refused ? error : null, retry, isRetrying);
   const isDirty = isContentLoaded && content !== savedContentRef.current;
   const seenReconciliation = useRef<typeof reconciled>(null);
 
@@ -863,7 +864,7 @@ function SavedMdxPageEditor({
   const saveRefusal = useRef<string | undefined>(undefined);
   const persist = async (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
     saveRefusal.current = undefined;
-    if (!id || refused || !mdxEditor) return 'error';
+    if (!id || refused || closed || !mdxEditor) return 'error';
     const problem =
       mdxEditor.checkPicturesSave(newContent) ?? (nativeDocument ? mdxEditor.checkDocumentSave(newContent) : undefined);
     if (problem) {
@@ -1106,25 +1107,22 @@ function SavedMdxPageEditor({
     setPendingLocaleSwitch(null);
   };
 
+  if (closed)
+    return (
+      <ClosedPageDraft
+        closed={closed}
+        blocker={blocker}
+        onDownload={() => downloadText(`${id || 'page'}.mdx`, content)}
+        onBack={() => navigate('/pages')}
+      />
+    );
   if (timedOut || refused || (error && !isContentLoaded))
     return (
-      <>
-        <MdxPageLoadFailure
-          message={timedOut ? 'The page took too long to load.' : firstLoadFailureMessage(error, isPaused)}
-          onRetry={timedOut ? retry : undefined}
-          onBack={() => navigate('/pages')}
-        />
-        {blocker.state === 'blocked' && (
-          <DeleteConfirmDialog
-            isOpen
-            title="Discard unsaved changes?"
-            message="Leaving this page will discard your unsaved changes."
-            confirmLabel="Discard changes"
-            onCancel={blocker.reset}
-            onConfirm={blocker.proceed}
-          />
-        )}
-      </>
+      <MdxPageLoadFailure
+        message={timedOut ? 'The page took too long to load.' : firstLoadFailureMessage(error, isPaused)}
+        onRetry={timedOut ? retry : undefined}
+        onBack={() => navigate('/pages')}
+      />
     );
   return (
     <SavedMdxPageLoadState
@@ -1229,8 +1227,9 @@ function SavedMdxPageEditor({
                     // library's mdast→lexical→markdown pipeline (e.g. bullet style
                     // and trailing-newline normalization). Treat that as the new
                     // saved baseline rather than a user edit, otherwise isDirty
-                    // flips true the moment the editor mounts.
-                    if (initialNormalize) {
+                    // flips true the moment the editor mounts. Mounted again over
+                    // unsaved edits, once a closed page opens, it is no saved text.
+                    if (initialNormalize && !isDirtyRef.current) {
                       savedContentRef.current = next;
                     }
                   }}

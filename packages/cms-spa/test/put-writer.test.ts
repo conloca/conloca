@@ -512,6 +512,30 @@ describe('a save that fails', () => {
     expect(writer.state()).toMatchObject({ status: 'saved', refusal: null });
   });
 
+  it('is held back while the page is closed, and sent by itself afterwards, also when it was refused before', async () => {
+    make(page({ a: '' }));
+    type(page({ a: 'One' }));
+    writer.hold(true);
+    await tick(60_000);
+    expect(await writer.flush()).toBe(false);
+    expect(writes).toEqual([]);
+    expect(writer.state().pending).toBe(true);
+    writer.hold(false);
+    await tick(PUT_WRITER_DEBOUNCE_MS);
+    expect(writes).toHaveLength(1);
+
+    // This save was on its way when the page closed again.
+    writer.hold(true);
+    await answer(0, { kind: 'refused', message: 'No access' });
+    await tick(60_000);
+    expect(writes).toHaveLength(1);
+    writer.hold(false);
+    await tick(PUT_WRITER_DEBOUNCE_MS);
+    await answer(1, landed('e2'));
+    expect(writes.map(({ data }) => titles(data))).toEqual([{ a: 'One' }, { a: 'One' }]);
+    expect(writer.state()).toMatchObject({ status: 'saved', pending: false, refusal: null });
+  });
+
   it('says that the page is gone and keeps the text', async () => {
     make(page({ a: '' }));
     type(page({ a: 'One' }));

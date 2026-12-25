@@ -41,9 +41,9 @@ function answerOf(error: Error): WriteAnswer {
 
 /**
  * The writer that saves an opened visual page by itself: one per page and language, from the page as stored. Null until
- * there is an `entry`, and where pages are saved with Save.
+ * there is an `entry`, and where pages are saved with Save. While the page is `closed`, nothing is sent.
  */
-export function usePutWriter(entry: LocalizedEntry | null, config: Config): PutWriter | null {
+export function usePutWriter(entry: LocalizedEntry | null, config: Config, closed: boolean): PutWriter | null {
   const { mutateAsync } = useUpdateLocalized({ networkMode: 'always' });
   const latest = useRef({ save: mutateAsync, config });
   latest.current = { save: mutateAsync, config };
@@ -78,6 +78,9 @@ export function usePutWriter(entry: LocalizedEntry | null, config: Config): PutW
     });
   }
   const writer = made.current;
+
+  // Not undone on unmount: the flush below must not send what a closed page held, be it discarded or someone else's.
+  useEffect(() => writer?.hold(closed), [writer, closed]);
 
   const mounted = useRef(false);
   useEffect(() => {

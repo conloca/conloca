@@ -1,6 +1,6 @@
 import { createElement, type ReactElement, useEffect, useRef, useState } from 'react';
 import type { PageRef } from '../../draft-tools.js';
-import { onEditorChromeRequest, reportEditorChrome } from '../../editor-chrome.js';
+import { NO_PAGE, onEditorChromeRequest, reportEditorChrome } from '../../editor-chrome.js';
 import type { ChromeState } from '../../frame/protocol.js';
 import { getUIConfig } from '../../ui-config.js';
 import { RecentVersionsDialog } from '../conflicts/RecentVersionsDialog.js';
@@ -16,13 +16,16 @@ export type HostChromeHandlers = {
   discard?: () => void;
 };
 
-/** Reports `state` while mounted (null on unmount) and routes the shell's requests to the latest `handlers`. */
-export function useHostChrome(state: ChromeState | null, handlers: HostChromeHandlers): void {
+/**
+ * Reports `state` while mounted (null on unmount) and routes the shell's requests to the latest `handlers`. `closed`:
+ * the editor shows a failure in place of its page, so the shell gets no actions from it.
+ */
+export function useHostChrome(state: ChromeState | null, handlers: HostChromeHandlers, closed = false): void {
   const embedded = getUIConfig().embeddedChrome === true;
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
   // Compared as text, so a state rebuilt with the same values on every render is not reported again.
-  const reported = JSON.stringify(state);
+  const reported = JSON.stringify(closed ? NO_PAGE : state);
 
   useEffect(() => {
     if (embedded) reportEditorChrome(JSON.parse(reported));

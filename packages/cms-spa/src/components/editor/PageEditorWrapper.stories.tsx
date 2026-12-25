@@ -2506,6 +2506,15 @@ function refusesCachedPage(status: 401 | 403, editing?: 'typed' | 'embedded'): S
       await expect(openEditorChrome().page).toBeNull();
       await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
       await expect(canvas.queryByText(/Showing cached page versions/)).not.toBeInTheDocument();
+      if (editing !== 'typed') return;
+      // The author's text is offered, and is back in the editor once the page may be read again.
+      await expect(await canvas.findByRole('button', { name: 'Download my version' })).toBeVisible();
+      await userEvent.click(canvas.getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(read + 2));
+      manifestRecoveryApi.releaseManifest(read + 2, 'translated');
+      await expect(await canvas.findByRole('textbox', { name: 'title' }, { timeout: 5_000 })).toHaveValue(
+        'Draft before access was refused',
+      );
     },
   };
 }

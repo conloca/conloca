@@ -72,6 +72,8 @@ export interface PutWriter {
   resolve(anchor: string, choice: ConflictChoice): void;
   /** Sends what is not saved yet, also after a refusal; whether everything is on disk now. */
   flush(): Promise<boolean>;
+  /** While `on`, nothing is sent, also by a flush. Afterwards the page is sent by itself, also after a refusal. */
+  hold(on: boolean): void;
   dispose(): void;
 }
 
@@ -283,6 +285,7 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
   let refusal: string | null = null;
   /** The last save was refused; nothing is sent until the next edit or flush. */
   let paused = false;
+  let onHold = false;
   /** The server did not answer the last time. */
   let failing = false;
   /** Tries in a row that brought nothing, for the time to the next one. */
@@ -295,7 +298,7 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
 
   const dirty = () => edits !== saved;
   const awaitsChange = () => expected > 0 && !disposed;
-  const canSend = () => dirty() && open.length === 0 && !disposed;
+  const canSend = () => dirty() && open.length === 0 && !onHold && !disposed;
 
   function status(pending: boolean): SaveState {
     if (open.length > 0) return 'conflict';
@@ -398,7 +401,7 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
       start(look(dirty()));
       return;
     }
-    if (paused || !dirty() || open.length > 0) return;
+    if (paused || !canSend()) return;
     clearTimeout(timer);
     timer = undefined;
     if (!theirs && saved !== -1 && samePage(shown, filled)) {
@@ -595,6 +598,14 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
         if (failing || paused) return false;
       }
       return !published.pending;
+    },
+
+    hold(on) {
+      const released = onHold && !on;
+      onHold = on;
+      if (!released) return;
+      paused = false;
+      arm(PUT_WRITER_DEBOUNCE_MS);
     },
 
     dispose() {

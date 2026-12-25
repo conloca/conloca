@@ -33,6 +33,7 @@ import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
 import { decisionCount } from '../notices/frame-notices.js';
 import { toast } from '../toast.js';
+import { type ClosedDraft, ClosedPageDraft } from './closed-draft.js';
 import { DrawerItemOverride, PUCK_ROOT_DROP_ZONE } from './DrawerItemOverride.js';
 import { withDraftMediaRendering } from './draft-media-config.js';
 import { CanvasPageContext, EditorFrameBoundary } from './EditorFrame.js';
@@ -72,6 +73,8 @@ interface PageEditorProps {
   onOpenMetadata: (field?: string) => void;
   onLocaleChange?: (locale: string) => void;
   onReload?: () => void;
+  /** Set while the page is closed over its unsaved edits, which this editor keeps. */
+  closed?: ClosedDraft | null;
   onPublish?: () => void;
   /** The page's live replica: edits go into it as they happen, and there is no Save. */
   live?: FrameLiveDoc;
@@ -462,6 +465,7 @@ export function PageEditor({
   onOpenMetadata,
   onLocaleChange,
   onReload,
+  closed = null,
   onPublish,
   live,
   autosave,
@@ -563,9 +567,12 @@ export function PageEditor({
   const activeSaveRef = useRef<Promise<PersistStatus> | null>(null);
   // Why the latest save failed, for the conflict dialog to show when its overwrite is the save that failed.
   const saveFailureRef = useRef<string | null>(null);
+  const closedRef = useRef(closed);
+  closedRef.current = closed;
 
   const handleSave = useCallback(
     (forceEtag?: string): Promise<PersistStatus> => {
+      if (closedRef.current) return Promise.resolve('error');
       // Coalescing only holds while nothing new has been asked for. A forced
       // save carries an etag the in-flight one does not, so handing back that
       // promise would silently drop the override; queue behind it instead.
@@ -740,6 +747,7 @@ export function PageEditor({
       versions: draftActions.versions,
       discard: draftActions.discard,
     },
+    closed !== null,
   );
 
   // Store headerActions props in a ref so the overrides object can remain referentially stable.
@@ -842,6 +850,9 @@ export function PageEditor({
   }, [handleSave, autosave]);
   useAutosaveShortcut(document, autosave);
 
+  const downloadMine = () => downloadText(`${entry.id}.json`, JSON.stringify(dataRef.current, null, 2));
+  if (closed) return <ClosedPageDraft closed={closed} blocker={blocker} onDownload={downloadMine} onBack={onBack} />;
+
   return (
     <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-page">
       {binding && <PuckHeldNotice binding={binding} />}
@@ -939,7 +950,7 @@ export function PageEditor({
             }
             return status;
           }}
-          onDownload={() => downloadText(`${entry.id}.json`, JSON.stringify(dataRef.current, null, 2))}
+          onDownload={downloadMine}
           config={config}
           onCancel={() => {
             setConflict(null);
