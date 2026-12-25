@@ -202,6 +202,38 @@ describe('component outline', () => {
 
     expect(outline.map((h) => h.id)).toEqual(['same-1']);
   });
+
+  const bare = '<Section id="example-1">x</Section>';
+  const tag = '<div id="example-1">x</div>';
+  const inlineTag = 'Some <span id="example-1">text</span>.';
+  const headings = '## Example\n\n## Example\n\n## Beta';
+  test.each([
+    { anchor: 'a section without a label, before', mdx: `${bare}\n\n${headings}` },
+    { anchor: 'a section without a label, after', mdx: `${headings}\n\n${bare}` },
+    { anchor: 'a section with an empty label', mdx: `<Section id="example-1" label="">x</Section>\n\n${headings}` },
+    { anchor: 'an HTML tag, before', mdx: `${tag}\n\n${headings}` },
+    { anchor: 'an HTML tag, after', mdx: `${headings}\n\n${tag}` },
+    { anchor: 'an HTML tag inside a line', mdx: `${headings}\n\n${inlineTag}` },
+  ])('a repeated heading leaves its id to $anchor', async ({ mdx }) => {
+    const { Component, outline } = await evaluated(mdx);
+    if (!Component) throw new Error('no component');
+
+    expect(outline.map((h) => h.id)).toEqual(['example', 'example-2', 'beta']);
+    const ids = Array.from(renderToStaticMarkup(createElement(Component)).matchAll(/ id="([^"]*)"/g), ([, id]) => id);
+    expect(ids.toSorted()).toEqual(['beta', 'example', 'example-1', 'example-2']);
+  });
+
+  test('a heading inside a section without a label that has its id gets its own', async () => {
+    const { outline } = await evaluated('<Section id="alpha">\n\n## Alpha\n\n</Section>');
+
+    expect(outline.map((h) => h.id)).toEqual(['alpha-1']);
+  });
+
+  test('an id nothing is known to render leaves the heading id alone', async () => {
+    const { outline } = await evaluated('<Note id="alpha">x</Note>\n\n<Section label="alpha">x</Section>\n\n## Alpha');
+
+    expect(outline.map((h) => h.id)).toEqual(['alpha']);
+  });
 });
 
 describe('ordered fragment outline', () => {

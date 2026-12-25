@@ -204,12 +204,13 @@ The rules the renderer applies:
   component name to the props that hold the anchor id and the contents text, as in
   `outline: { Section: { id: 'id', text: 'label' } }`. `componentOutline` then lists every such component in document
   order as `{ component, id, text }`, read from its props after the JSON-props rules above; one whose id or text is not
-  a non-empty string is left out. It is a list of its own, so `outline` keeps only headings, and a generated heading id
-  never takes a listed component's id. The component renders the id itself. `defineFragmentComponents` throws for an
-  `outline` key that is not in `components`, or prop names that are not non-empty strings. `outlineIdFor(text, taken)`
-  gives an anchor id for an entry's text, slugged the way headings are, that is none of the `taken` ids. Pass it the
-  document's component ids and `fragmentHeadingIds(mdx, vocabulary)`, the ids `outline` gives the headings, so a new
-  anchor takes no heading's id either.
+  a non-empty string is left out. It is a list of its own, so `outline` keeps only headings. A generated heading id
+  never takes the id of a declared component, listed or not, or the `id` of an HTML tag in the fragment. The component
+  renders the id itself. `defineFragmentComponents` throws for an `outline` key that is not in `components`, or prop
+  names that are not non-empty strings. `outlineIdFor(text, taken)` gives an anchor id for an entry's text, slugged the
+  way headings are, that is none of the `taken` ids. Pass it the document's component ids and
+  `fragmentHeadingIds(mdx, vocabulary)`, the ids `outline` gives the headings, so a new anchor takes no heading's id
+  either.
 - **Combined outline.** `orderedOutline` interleaves headings (`kind: 'heading'`) and declared components
   (`kind: 'component'`) in authored order, with the anchors they render. Each entry has a zero-based source offset `at`
   and an `ancestors` path of `{ name, at }` from outermost to innermost. Match a wrapper to its entry by name, offset

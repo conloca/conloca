@@ -3,7 +3,7 @@ import GithubSlugger from 'github-slugger';
 import type { Root, RootContent } from 'mdast';
 import { componentPropValue } from './component-props.js';
 import { idFor } from './outline-id.js';
-import type { FragmentOutlineProps } from './vocabulary.js';
+import { type FragmentOutlineProps, isFragmentComponentName } from './vocabulary.js';
 
 /**
  * One heading of a fragment: the anchor target and the contents entry. Aliased
@@ -184,25 +184,32 @@ function lastAttribute(node: OutlineTree, name: string): OutlineAttribute | unde
   return undefined;
 }
 
-/** Read only declared entries with both props present after the attribute gate. */
+/** A prop's value after the attribute gate, when it is a non-empty string. */
+function textProp(node: OutlineTree, name: string): string | undefined {
+  const attribute = lastAttribute(node, name);
+  const value = attribute && componentPropValue({ ...attribute, name });
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+/** The anchor written on an HTML tag or a declared component. No other component is known to render its id. */
+function anchorOf(node: OutlineTree, declared: Readonly<Record<string, FragmentOutlineProps>>): string | undefined {
+  if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') return undefined;
+  const { name } = node;
+  if (typeof name !== 'string') return undefined;
+  if (Object.prototype.hasOwnProperty.call(declared, name)) return textProp(node, declared[name].id);
+  return isFragmentComponentName(name) ? undefined : textProp(node, 'id');
+}
+
+/** The contents entry of a declared component that has a contents text beside its anchor. */
 function componentOf(
   node: OutlineTree,
+  id: string,
   declared: Readonly<Record<string, FragmentOutlineProps>>,
 ): FragmentOutlineComponent | undefined {
-  if (node.type !== 'mdxJsxFlowElement' && node.type !== 'mdxJsxTextElement') return undefined;
   const component = node.name;
   if (typeof component !== 'string' || !Object.prototype.hasOwnProperty.call(declared, component)) return undefined;
-  const props = declared[component];
-  const propValue = (name: string) => {
-    const attribute = lastAttribute(node, name);
-    return attribute ? componentPropValue({ ...attribute, name }) : undefined;
-  };
-  const id = propValue(props.id);
-  const text = propValue(props.text);
-  if (typeof id === 'string' && id !== '' && typeof text === 'string' && text !== '') {
-    return { component, id, text };
-  }
-  return undefined;
+  const text = textProp(node, declared[component].text);
+  return text === undefined ? undefined : { component, id, text };
 }
 
 interface OutlineVisitor {
@@ -227,9 +234,11 @@ export function applyHeadingIds(
       if (id !== undefined) reserved.add(id);
       headings.push({ heading, id });
     } else {
-      const component = componentOf(node, declared);
+      const anchor = anchorOf(node, declared);
+      if (anchor === undefined) return;
+      reserved.add(anchor);
+      const component = componentOf(node, anchor, declared);
       if (!component) return;
-      reserved.add(component.id);
       visitor.component?.(component);
       const range = targets && sourceRange(node.position);
       if (targets && range) targets.set(range, { kind: 'component', ...component });
