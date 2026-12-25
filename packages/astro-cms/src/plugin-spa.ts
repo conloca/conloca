@@ -1226,7 +1226,8 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                 'react/jsx-runtime',
                 'react/jsx-dev-runtime',
                 '@puckeditor/core',
-                ...(editorFromSource ? [] : [cmsSpaEntry]),
+                // Named through this package: pnpm lets a site's root reach only what the site itself lists.
+                ...(editorFromSource ? [] : [`@conloca/astro-cms > ${cmsSpaEntry}`]),
               ],
             },
             plugins: [
@@ -1252,7 +1253,11 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
               },
               {
                 name: 'conloca-dev-virtual-modules',
-                resolveId(id) {
+                resolveId(id, importer) {
+                  // Vite looks up a virtual module's imports from the site's root, which may not reach the editor.
+                  if (importer === RESOLVED_CMS_SPA_ENTRY && id === cmsSpaEntry && !editorFromSource) {
+                    return this.resolve(id, fileURLToPath(import.meta.url), { skipSelf: true });
+                  }
                   // Dev-only config module for cms-handler.ts
                   if (id === VIRTUAL_CONFIG_MODULE) {
                     return RESOLVED_VIRTUAL_CONFIG;
