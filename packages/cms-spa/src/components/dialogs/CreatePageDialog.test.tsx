@@ -335,7 +335,7 @@ describe('CreatePageDialog pathname check', () => {
     const contact = await openCheck('/contact');
     typePath('/about');
     const about = await openCheck('/about');
-    expect(await screen.findByText(CHECKING_MESSAGE, {}, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText(CHECKING_MESSAGE)).toBeTruthy();
 
     await act(async () => contact.resolve(false));
 
@@ -365,7 +365,7 @@ describe('CreatePageDialog pathname check', () => {
     const contact = await openCheck('/contact');
     typePath('/about');
     const about = await openCheck('/about');
-    expect(await screen.findByText(CHECKING_MESSAGE, {}, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText(CHECKING_MESSAGE)).toBeTruthy();
 
     await act(async () => contact.reject(new Error('network down')));
 
@@ -402,7 +402,7 @@ describe('CreatePageDialog pathname check', () => {
     await waitFor(() => expect(createButton().disabled).toBe(true));
 
     expect(screen.queryByText(CHECKING_MESSAGE)).toBeNull();
-    expect(await screen.findByText(CHECKING_MESSAGE, {}, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText(CHECKING_MESSAGE)).toBeTruthy();
   });
 });
 

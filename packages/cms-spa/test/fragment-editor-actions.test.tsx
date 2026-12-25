@@ -387,7 +387,7 @@ test('an interrupted fragment render cannot invalidate the committed fragment sa
     expect(saveBadge().textContent).toBe('Saved');
     expect(screen.getByRole('button', { name: 'Save edits' }).getAttribute('aria-disabled')).toBe('true');
     // The Saved feedback ends; Save stays disabled with nothing to save.
-    await waitFor(() => expect(saveBadge().textContent).toBe(''), { timeout: 3000 });
+    await waitFor(() => expect(saveBadge().textContent).toBe(''));
     expect(screen.getByRole('button', { name: 'Save edits' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByLabelText('Fragment markdown')).toBe(surface);
     expect(save.mock.calls).toHaveLength(2);
@@ -1761,7 +1761,7 @@ for (const cancel of [false, true]) {
       });
       save.mockRestore();
     }
-  }, 12000);
+  });
 }
 
 test('a mismatched locale reply restores ownership of the visible draft without changing destination', async () => {
@@ -1853,7 +1853,7 @@ test('a pending navigation cancelled by conflict stays cancelled while its reset
     });
     save.mockRestore();
   }
-}, 12000);
+});
 
 for (const action of ['typing', 'Back then Stay', 'German then Stay'] as const) {
   test(`host ownership returns after locale Discard and ${action} before any flush`, async () => {

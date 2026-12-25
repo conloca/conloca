@@ -128,12 +128,12 @@ async function storedData(id: string): Promise<DataCollectionEntry['data'] | und
   return (await testApi.getLocalized(id, 'en'))?.localized.content.data;
 }
 
-const emailField = () => screen.findByLabelText<HTMLInputElement>(/^Email/, {}, { timeout: 5_000 });
+const emailField = () => screen.findByLabelText<HTMLInputElement>(/^Email/);
 const saveButton = () => screen.getByRole('button', { name: 'Save' });
 
 /** The Email field once it holds `value`. */
 async function emailReading(value: string) {
-  await waitFor(async () => expect((await emailField()).value).toBe(value));
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Email/).value).toBe(value));
   return emailField();
 }
 

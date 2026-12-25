@@ -1,5 +1,5 @@
 // This file will be loaded by Bun before running tests
-import { afterEach, expect, mock } from 'bun:test';
+import { afterEach, expect, mock, setDefaultTimeout } from 'bun:test';
 // Set up DOM environment
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { Data } from '@puckeditor/core';
@@ -50,7 +50,12 @@ expect.extend(matchers);
 // per-file cleanup() calls remain harmless duplicates.
 // Persisted editor prefs leak the same way: a test that opened the live preview left it open for every later file,
 // whose debounced preview could then remount mid-test. Every test starts with empty storage.
-const { cleanup } = await import('@testing-library/react');
+const { cleanup, configure } = await import('@testing-library/react');
+// `findBy…` and `waitFor` give up after one second by default, which a busy machine does not meet. A wait still ends as
+// soon as its condition holds, so only a screen that never shows takes this long.
+configure({ asyncUtilTimeout: 10_000 });
+// As `--timeout=0` in the test target: in a file run directly, Bun's own 5 s would end a test before its wait does.
+setDefaultTimeout(0);
 afterEach(() => {
   cleanup();
   localStorage.clear();

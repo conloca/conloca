@@ -121,13 +121,10 @@ describe('CMS Integration Tests', () => {
 
       // Check if dashboard loads
       console.log('[Integration Test] Waiting for dashboard to load');
-      await waitFor(
-        () => {
-          console.log('[Integration Test] Dashboard still loading...');
-          expect(screen.getByTestId('dashboard-title')).toBeInTheDocument();
-        },
-        { timeout: 5000 },
-      );
+      await waitFor(() => {
+        console.log('[Integration Test] Dashboard still loading...');
+        expect(screen.getByTestId('dashboard-title')).toBeInTheDocument();
+      });
 
       // Both pages show as recent-activity rows
       console.log('[Integration Test] Dashboard loaded, checking recent activity');
@@ -198,13 +195,10 @@ describe('CMS Integration Tests', () => {
       });
 
       // Then check for the actual page items
-      await waitFor(
-        () => {
-          expect(screen.getByText('Home')).toBeInTheDocument();
-          expect(screen.getByText('About')).toBeInTheDocument();
-        },
-        { timeout: 5000 },
-      );
+      await waitFor(() => {
+        expect(screen.getByText('Home')).toBeInTheDocument();
+        expect(screen.getByText('About')).toBeInTheDocument();
+      });
 
       // Should show locale indicators
       expect(screen.getAllByTestId('locale-indicator')).toHaveLength(3);
@@ -272,19 +266,16 @@ describe('CMS Integration Tests', () => {
 
       // Wait for validation to complete and button to be enabled
       let checkCount = 0;
-      await waitFor(
-        () => {
-          checkCount++;
-          const createButton = screen.getByTestId('create-page-submit') as HTMLButtonElement;
-          const checkTime = performance.now() - startTime;
-          console.log(`[Timing] Check #${checkCount} at ${checkTime.toFixed(2)}ms: disabled=${createButton.disabled}`);
-          // Create stays disabled until the path check answers, so this polls.
-          // A plain boolean keeps each miss cheap: toBeDisabled() prints the
-          // whole element tree on every miss, seconds per poll under Happy DOM.
-          expect(createButton.disabled).toBe(false);
-        },
-        { timeout: 5000 },
-      );
+      await waitFor(() => {
+        checkCount++;
+        const createButton = screen.getByTestId<HTMLButtonElement>('create-page-submit');
+        const checkTime = performance.now() - startTime;
+        console.log(`[Timing] Check #${checkCount} at ${checkTime.toFixed(2)}ms: disabled=${createButton.disabled}`);
+        // Create stays disabled until the path check answers, so this polls.
+        // A plain boolean keeps each miss cheap: toBeDisabled() prints the
+        // whole element tree on every miss, seconds per poll under Happy DOM.
+        expect(createButton.disabled).toBe(false);
+      });
       logTiming('Button enabled after validation');
 
       // Submit form
@@ -293,13 +284,10 @@ describe('CMS Integration Tests', () => {
       logTiming('Clicked submit button');
 
       // Wait for success - dialog should close and we should see the new page in the list
-      await waitFor(
-        () => {
-          // Plain booleans in this file's polls: a failing not.toBeInTheDocument() makes bun's expect pretty-print the element, which blocks for seconds.
-          expect(screen.queryByTestId('create-page-dialog') === null).toBe(true);
-        },
-        { timeout: 5000 },
-      );
+      await waitFor(() => {
+        // Plain booleans in this file's polls: a failing not.toBeInTheDocument() makes bun's expect pretty-print the element, which blocks for seconds.
+        expect(screen.queryByTestId('create-page-dialog') === null).toBe(true);
+      });
       logTiming('Dialog closed');
 
       // Verify the page was created in the API

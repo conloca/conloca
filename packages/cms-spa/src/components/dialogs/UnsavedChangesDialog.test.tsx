@@ -42,7 +42,7 @@ it('leaves once the server has the work, after a flush that answered while the s
   // The handshake resent the edit and the server acked it: the pill reads Connected.
   synced = true;
   await act(() => fake.channel.receive('live.status', status(false, 'connected')));
-  await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1), { timeout: 1000 });
+  await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1));
 });
 
 it('leaves when the answer predates the ack that already landed (#673 waits for persisted before it answers)', async () => {
@@ -64,7 +64,7 @@ it('leaves when the answer predates the ack that already landed (#673 waits for 
   const onDiscard = mock(() => {});
   render(<UnsavedChangesDialog live onSave={() => {}} onDiscard={onDiscard} onCancel={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: 'Sync and continue' }));
-  await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1), { timeout: 1000 });
+  await waitFor(() => expect(onDiscard).toHaveBeenCalledTimes(1));
 });
 
 it('leaves only once a pasted picture is uploaded, with its link sent', async () => {

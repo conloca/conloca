@@ -109,6 +109,20 @@ test('the Save button refuses, names the component and lists the vocabulary', as
   expect(writes).not.toHaveBeenCalled();
 });
 
+test('an editor that takes longer than a second to open still opens, and saves what the author typed', async () => {
+  const client = getContentAPIClient();
+  const read = client.getLocalized.bind(client);
+  spyOn(client, 'getLocalized').mockImplementationOnce(async (...args) => {
+    await Bun.sleep(1200);
+    return read(...args);
+  });
+  const { id, surface } = await openFragment();
+  fireEvent.change(surface, { target: { value: '# Typed after a slow opening' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
+  await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+  expect((await testApi.getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Typed after a slow opening' });
+});
+
 test('a pasted picture that is not uploaded yet refuses, and its link saves', async () => {
   const { surface, writes } = await openFragment();
   const waiting = 'Text\n\n![Blue](/api/v1/assets/serve/pasted-picture-0b9f3c1e-77aa.png)';
