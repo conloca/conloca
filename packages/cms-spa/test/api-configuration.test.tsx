@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { configureUI, getUIConfig } from '../src/ui-config.js';
 
@@ -7,7 +7,11 @@ import { configureUI, getUIConfig } from '../src/ui-config.js';
 const mockFetch = mock();
 // Add preconnect method to satisfy TypeScript
 (mockFetch as any).preconnect = () => {};
+const realFetch = global.fetch;
 global.fetch = mockFetch as any;
+afterAll(() => {
+  global.fetch = realFetch;
+});
 
 // Bun shares one Happy DOM window across files; keep this location stub local.
 const ORIGINAL_LOCATION = Object.getOwnPropertyDescriptor(window, 'location');

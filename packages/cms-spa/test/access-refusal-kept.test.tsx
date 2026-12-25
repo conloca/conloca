@@ -20,7 +20,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { editorModules } from '../src/components/editor/editor-modules.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
-import { configureUI, getUIConfig } from '../src/ui-config.js';
+import { getUIConfig } from '../src/ui-config.js';
 
 const version = {
   locale: 'en',
@@ -75,9 +75,6 @@ beforeAll(async () => {
   await editorModules.mdxEditor();
 });
 beforeEach(() => {
-  // The editor's own retry rule. The config is process-wide, and one an earlier test file left without that rule means
-  // three retries: the third read is good and hides both scripted failures.
-  configureUI({ readOnly: undefined });
   answers = { body: [], versions: [] };
   previous = getContentAPIClient();
   setContentAPIClient(new ScriptedClient());

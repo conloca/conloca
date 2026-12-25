@@ -1,3 +1,5 @@
+/* oxlint-disable no-underscore-dangle -- __UI_CONFIG__ is the browser global the editor reads its config from. */
+import { onTestFinished } from 'bun:test';
 import {
   type APIError,
   createContentAPIRouter,
@@ -15,6 +17,7 @@ import { routeElements } from '../src/App.js';
 import { useDataSchemas } from '../src/data-schemas.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { usePuckConfig } from '../src/puck-config.js';
+import type { UIConfig } from '../src/ui-config.js';
 
 export * from '@testing-library/react';
 
@@ -32,6 +35,22 @@ export { API_ROUTES };
 export function pressOption(option: HTMLElement) {
   fireEvent.pointerDown(option, { pointerType: 'mouse' });
   fireEvent.click(option);
+}
+
+let configReplaced = false;
+
+/** Puts the editor config back when the test ends: it is process-wide, so the next test file would inherit this one. */
+function replaceEditorConfig(config: UIConfig) {
+  // A test may call this again; only the first call sees the config the test found.
+  if (!configReplaced) {
+    const found = window.__UI_CONFIG__;
+    configReplaced = true;
+    onTestFinished(() => {
+      window.__UI_CONFIG__ = found;
+      configReplaced = false;
+    });
+  }
+  window.__UI_CONFIG__ = config;
 }
 
 export function setupTestAPI(baseUrl = '/__cms/api', sitesConfig?: SitesConfig) {
@@ -138,12 +157,7 @@ export function setupTestAPI(baseUrl = '/__cms/api', sitesConfig?: SitesConfig) 
   global.fetch = testFetch;
 
   // Also configure the UI config to use the correct API base URL
-  if (typeof window !== 'undefined') {
-    window.__UI_CONFIG__ = {
-      apiBaseUrl: baseUrl,
-      basename: '/__cms',
-    };
-  }
+  replaceEditorConfig({ apiBaseUrl: baseUrl, basename: '/__cms' });
 
   console.log(`[Test Setup] API setup complete in ${(performance.now() - setupStart).toFixed(2)}ms`);
   return testApi;
