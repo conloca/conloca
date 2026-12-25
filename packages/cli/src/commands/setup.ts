@@ -643,18 +643,20 @@ export default puckConfig;
 /**
  * Scaffold the Astro-side files into `projectPath`, recording `siteName` in sites.json, and report what was written.
  * `dataSchemas: false` leaves out the data schemas and their Typia transform, for a config that does not load them.
+ * `dryRun` returns the paths it would write, and writes and prints nothing.
  */
 export async function setup(
   projectPath = '.',
   siteName = DEFAULT_SITE_NAME,
-  options: { dataSchemas?: boolean } = {},
+  options: { dataSchemas?: boolean; dryRun?: boolean } = {},
 ): Promise<string[]> {
   const dataSchemas = options.dataSchemas !== false;
+  const dryRun = options.dryRun === true;
   try {
     const absolutePath = resolve(projectPath);
     const srcDir = join(absolutePath, 'src');
 
-    console.log('Setting up Conloca for Astro...\n');
+    if (!dryRun) console.log('Setting up Conloca for Astro...\n');
 
     // Create directories (routes are handled by the integration's routing option)
     const contentDir = join(absolutePath, 'content');
@@ -670,7 +672,7 @@ export async function setup(
       join(absolutePath, '.claude', 'skills', 'conloca'),
     ];
 
-    for (const dir of dirs) {
+    for (const dir of dryRun ? [] : dirs) {
       await mkdir(dir, { recursive: true });
     }
 
@@ -684,7 +686,7 @@ export async function setup(
         await readFile(filePath);
         skipped.push(description);
       } catch {
-        await writeFile(filePath, content, 'utf-8');
+        if (!dryRun) await writeFile(filePath, content, 'utf-8');
         created.push(description);
       }
     }
@@ -759,12 +761,13 @@ export async function setup(
 
     // 7. Sites config. Without it the CMS creates no page collections, which
     // looks exactly like a missing content config: every content page 404s.
-    const sites = await ensureSiteInSitesConfig(contentDir, siteName);
+    const sites = await ensureSiteInSitesConfig(contentDir, siteName, dryRun);
     if (sites.added) {
-      created.push(sites.existed ? `content/sites.json (added site: ${siteName})` : 'content/sites.json');
+      created.push(sites.existed && !dryRun ? `content/sites.json (added site: ${siteName})` : 'content/sites.json');
     } else {
       skipped.push('content/sites.json');
     }
+    if (dryRun) return created;
 
     // Summary
     console.log('Created:');

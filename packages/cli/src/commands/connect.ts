@@ -1,7 +1,7 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { promisify } from 'node:util';
 import { EDITOR_HOST_PROTOCOL } from '@conloca/content-api/editor-host';
@@ -512,6 +512,22 @@ async function siteIdOf(sitesPath: string): Promise<string> {
   }
 }
 
+/**
+ * The agent skill page conlocaCloud() adds the first time a build loads it: in the nearest `.claude/` from the project
+ * up to the repository root, none without one. Null when the page is there or has no place.
+ */
+function integrationSkillPage(projectDir: string, repoRoot: string | null, starter: boolean): string | null {
+  if (repoRoot === null) return null;
+  for (let home = projectDir; ; home = dirname(home)) {
+    // The starter files bring the project its own .claude/.
+    if (starter || existsSync(join(home, '.claude'))) {
+      const page = join(home, '.claude', 'skills', 'conloca-cloud', 'SKILL.md');
+      return existsSync(page) ? null : page;
+    }
+    if (home === repoRoot) return null;
+  }
+}
+
 /** Put package.json and the lockfile back as `journal` holds them; says how that went, for the end of a message. */
 async function undoInstall(journal: Map<string, Buffer | null>, projectDir: string): Promise<string> {
   const unrestored = await restoreJournal(journal);
@@ -577,7 +593,8 @@ export function exitCodeOf(report: { steps: { state: StepState }[] }): 0 | 1 | 2
 /**
  * Set up an Astro site's editor page: install the packages, wire astro.config, write the site's domain into
  * sites.json, let the workspace editor frame the page, prove it with a local build, and list old build-key lines.
- * Every change is shown as a diff before it is written. Never commits, pushes, deploys or contacts Conloca.
+ * Every change is shown as a diff, and every file that comes whole from a template by name, before it is written.
+ * Never commits, pushes, deploys or contacts Conloca.
  */
 export async function runConnect(path: string, options: ConnectOptions, io: ConnectIo): Promise<ConnectReport> {
   const start = resolve(path);
@@ -814,6 +831,22 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     for (const edit of step.result.edits) console.log(patchOf(edit, start));
     if (step.command !== undefined) console.log(`(made by: ${step.command})\n`);
   }
+  // A kept value (`differs`) is still a wired config, so the build proves it too.
+  const buildBlocker = () =>
+    options.update
+      ? undefined
+      : [packages, config].find((step) => !['done', 'changed', 'differs'].includes(step.result.state));
+  const starterFiles = starter ? await setup(projectDir, DEFAULT_SITE_NAME, { dataSchemas: false, dryRun: true }) : [];
+  const skillPage =
+    options.build && buildBlocker() === undefined ? integrationSkillPage(projectDir, repoRoot, starter) : null;
+  const shown = new Set(steps.flatMap((step) => step.result.edits.map((edit) => edit.path)));
+  const templates = [
+    ...starterFiles.map((file) => join(projectDir, file)),
+    ...(skillPage === null ? [] : [skillPage]),
+  ].filter((file) => !shown.has(file));
+  if (templates.length > 0) {
+    console.log(`Also writes:\n${templates.map((file) => `  ${relative(start, file)}`).join('\n')}\n`);
+  }
   const pending = steps.some((step) => step.result.edits.length > 0);
   const mayWrite = !options.dryRun && (options.yes || io.isTTY);
   let accepted = mayWrite && (!pending || options.yes || (await io.confirm('Write these changes?')));
@@ -959,10 +992,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   }
 
   const siteId = await siteIdOf(sitesPath);
-  // A kept value (`differs`) is still a wired config, so the build proves it too.
-  const blocked = options.update
-    ? undefined
-    : [packages, config].find((step) => !['done', 'changed', 'differs'].includes(step.result.state));
+  const blocked = buildBlocker();
   if (!options.build) build.result.message = 'not built (--no-build)';
   else if (!accepted) build.result.message = `not built: nothing was written (${why})`;
   else if (saved !== undefined) build.result.message = `not built: ${saved} changed meanwhile`;

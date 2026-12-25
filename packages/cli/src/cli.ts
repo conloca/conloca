@@ -219,10 +219,11 @@ a terminal, and --negotiate-404 sends every miss to the preview dispatcher.
 On Vercel and Netlify, an astro.config without site gets site proposed from
 sites.json (or --site-url) and asked for first, since site changes canonical,
 sitemap, RSS and Open Graph URLs; --yes never writes it.
-Every change is shown as a diff first; in a terminal it asks before it writes
-(and, for a static site previewing next to itself, once for your Cloudflare
-plan), --yes accepts, and without a terminal or --yes nothing is written. A
-value you set yourself is kept and reported as "differs".
+Every change is shown as a diff first, and every starter file and agent skill
+page it adds by name; in a terminal it asks before it writes (and, for a
+static site previewing next to itself, once for your Cloudflare plan), --yes
+accepts, and without a terminal or --yes nothing is written. A value you set
+yourself is kept and reported as "differs".
 Never commits, pushes or deploys. A site whose @conloca packages are older
 than this CLI is handed to 'conloca upgrade' with nothing written (exit 2).
 Exits 0 when done, 1 when a step failed, 2 when a step needs you.`,

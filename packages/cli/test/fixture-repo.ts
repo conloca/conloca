@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const PACKAGE_DIR = dirname(Bun.resolveSync('@conloca/cloud-astro/package.json', import.meta.dir));
+/** This repo's built @conloca/cloud-astro, which fixtures link in as the installed one. */
+export const PACKAGE_DIR = dirname(Bun.resolveSync('@conloca/cloud-astro/package.json', import.meta.dir));
 
 /** The workflow `conloca create` wrote while the build key was there. */
 export const OLD_WORKFLOW = `name: Conloca

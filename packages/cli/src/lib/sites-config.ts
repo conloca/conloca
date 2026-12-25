@@ -31,9 +31,14 @@ export type EnsureSiteResult = {
  * Record `siteName` in `<contentPath>/sites.json`, creating the file when it is
  * missing and migrating the older format that kept site entries at the top
  * level. A site that is already listed is left exactly as it is, so repeated
- * runs never clobber a hand-edited config.
+ * runs never clobber a hand-edited config. `dryRun` answers the same and
+ * writes nothing.
  */
-export async function ensureSiteInSitesConfig(contentPath: string, siteName: string): Promise<EnsureSiteResult> {
+export async function ensureSiteInSitesConfig(
+  contentPath: string,
+  siteName: string,
+  dryRun = false,
+): Promise<EnsureSiteResult> {
   const path = join(contentPath, 'sites.json');
   let sitesConfig: SitesConfig = { sites: {}, globalLocales: [...DEFAULT_LOCALES] };
   let existed = false;
@@ -58,7 +63,7 @@ export async function ensureSiteInSitesConfig(contentPath: string, siteName: str
   }
 
   sitesConfig.sites[siteName] = { locales: [...DEFAULT_LOCALES], defaultLocale: 'en' };
-  await writeFile(path, `${JSON.stringify(sitesConfig, null, 2)}\n`, 'utf-8');
+  if (!dryRun) await writeFile(path, `${JSON.stringify(sitesConfig, null, 2)}\n`, 'utf-8');
 
   return { path, existed, added: true };
 }

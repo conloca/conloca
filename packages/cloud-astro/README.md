@@ -46,10 +46,11 @@ A coding agent can do the whole setup from one line:
 package manager of the nearest lockfile, wires `astro.config` and the content config, writes the site's host into
 `sites.json` (step 2), adds a framing rule only where a committed header file forbids framing (step 3), builds the site
 once to check that the editor page is there, and removes old build key lines from workflows. Every change is shown as a
-diff first: in a terminal it asks once, `--yes` accepts without asking, and `--dry-run` writes nothing. A value you set
-yourself is kept and reported as `differs`. It exits `2` with the lines to add when a step needs you, such as a config
-that is not a plain `defineConfig({ integrations: [...] })`. A failed install, or a content config it cannot edit,
-leaves every file as it was. `npx @conloca/cli connect --help` lists every option.
+diff first, and the starter files and agent skill pages it adds by name: in a terminal it asks once, `--yes` accepts
+without asking, and `--dry-run` writes nothing. A value you set yourself is kept and reported as `differs`. It exits `2`
+with the lines to add when a step needs you, such as a config that is not a plain
+`defineConfig({ integrations: [...] })`. A failed install, or a content config it cannot edit, leaves every file as it
+was. `npx @conloca/cli connect --help` lists every option.
 
 The config it wires:
 

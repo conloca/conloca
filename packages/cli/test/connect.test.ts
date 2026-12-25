@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join, relative } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
+import { agentSkill } from '@conloca/cloud-astro';
 import { $ } from 'bun';
 import {
   type ConnectIo,
@@ -16,7 +17,7 @@ import {
 import { wireDataSchemas } from '../src/lib/connect/data-schemas.js';
 import * as projectModule from '../src/lib/project-module.js';
 import { readCliManifest } from '../src/lib/project-template.js';
-import { makeRepo as newRepo, OLD_WORKFLOW, treeHashes } from './fixture-repo.js';
+import { makeRepo as newRepo, OLD_WORKFLOW, PACKAGE_DIR, treeHashes } from './fixture-repo.js';
 import { unsatisfiablePeers } from './peer-ranges.js';
 
 const STATIC_CONFIG = `import { defineConfig } from 'astro/config';
@@ -309,6 +310,34 @@ function stateOf(report: ConnectReport, id: string): string | undefined {
   return report.steps.find((step) => step.id === id)?.state;
 }
 
+/** Connects `files` on a terminal that says yes; `build` also writes the skill page conlocaCloud() adds. */
+async function connectNaming(files: Record<string, string>, overrides: Partial<ConnectOptions> = {}) {
+  const dir = await makeRepo(files);
+  const before = await filesUnder(dir);
+  const fake = fakeIo(true);
+  let named = '';
+  const io: ConnectIo = {
+    ...fake.io,
+    confirm: async (question) => {
+      if (question === 'Write these changes?') named = printed.join('\n');
+      return true;
+    },
+    run: async (cmd, cwd, env) => {
+      const skill = cmd.endsWith(' build') ? agentSkill(cwd) : null;
+      if (skill !== null && !existsSync(skill.path)) {
+        await mkdir(dirname(skill.path), { recursive: true });
+        await writeFile(skill.path, skill.text);
+      }
+      return fake.io.run(cmd, cwd, env);
+    },
+  };
+  const report = await runConnect(dir, options({ yes: false, ...overrides }), io);
+  const written = [...(await filesUnder(dir))].flatMap(([path, text]) => (before.get(path) === text ? [] : [path]));
+  // A line of its own, not a mention inside another file's diff.
+  const names = new Set(named.split('\n').map((line) => line.replace('+++ ', '').trim()));
+  return { report, names, written, unnamed: written.filter((path) => !names.has(path)) };
+}
+
 describe('runConnect', () => {
   test('connects a fresh static site end to end with --yes', async () => {
     const dir = await makeRepo(FRESH_NPM);
@@ -352,6 +381,69 @@ describe('runConnect', () => {
     expect(await treeHashes(dir)).toEqual(before);
     expect(report.steps.every((step) => step.state === 'done')).toBe(true);
     expect(exitCodeOf(report)).toBe(0);
+  });
+
+  describe('names every file it writes before it asks', () => {
+    const INTEGRATION_SKILL = '.claude/skills/conloca-cloud/SKILL.md';
+
+    test('on a site without the CMS: the starter files and both skill pages', async () => {
+      const { report, written, unnamed } = await connectNaming(FRESH_NPM);
+      expect(exitCodeOf(report)).toBe(0);
+      expect(written).toContain('src/components/puck/Heading.tsx');
+      expect(written).toContain('src/layouts/Layout.astro');
+      expect(written).toContain('.claude/skills/conloca/SKILL.md');
+      expect(written).toContain(INTEGRATION_SKILL);
+      expect(unnamed).toEqual([]);
+    });
+
+    test('sites.json, when only the starter writes it', async () => {
+      const { 'astro.config.mjs': config } = FRESH_NPM;
+      const { written, unnamed } = await connectNaming({
+        ...FRESH_NPM,
+        'astro.config.mjs': config.replace("{ site: 'https://www.example.com' }", '{}'),
+      });
+      expect(written).toContain('content/sites.json');
+      expect(unnamed).toEqual([]);
+    });
+
+    test('but no file the site has already, which it keeps', async () => {
+      const own = { 'src/layouts/Layout.astro': '<slot />\n', 'src/components/Section.tsx': 'export {};\n' };
+      const { names, written, unnamed } = await connectNaming({ ...FRESH_NPM, ...own });
+      for (const path of Object.keys(own)) {
+        expect(names).not.toContain(path);
+        expect(written).not.toContain(path);
+      }
+      expect(unnamed).toEqual([]);
+    });
+
+    test('the skill page alone on a site with the CMS and a .claude folder, and only when it builds', async () => {
+      const files = { ...PNPM_WITH_CMS, '.claude/settings.json': '{}\n' };
+      const built = await connectNaming(files);
+      expect(built.written).toContain(INTEGRATION_SKILL);
+      expect(built.unnamed).toEqual([]);
+      expect(built.names).not.toContain('src/components/Section.tsx');
+      await rm(root, { recursive: true, force: true });
+
+      printed = [];
+      const unbuilt = await connectNaming(files, { build: false });
+      expect(unbuilt.written).not.toContain(INTEGRATION_SKILL);
+      expect(unbuilt.names).not.toContain(INTEGRATION_SKILL);
+      await rm(root, { recursive: true, force: true });
+
+      printed = [];
+      const plain = await connectNaming(PNPM_WITH_CMS);
+      expect(plain.written).not.toContain(INTEGRATION_SKILL);
+      expect(plain.names).not.toContain(INTEGRATION_SKILL);
+    });
+
+    test('with --dry-run too, which writes none of them', async () => {
+      const dir = await makeRepo(FRESH_NPM);
+      const before = await treeHashes(dir);
+      await runConnect(dir, options({ yes: false, dryRun: true }), fakeIo(true).io);
+      expect(await treeHashes(dir)).toEqual(before);
+      expect(printed.join('\n')).toContain('src/components/ComponentLayout.tsx');
+      expect(printed.join('\n')).toContain('.claude/skills/conloca/SKILL.md');
+    });
   });
 
   test('adds its collections to the content config a site has, shown before it is written, once', async () => {
@@ -737,6 +829,38 @@ console.log('added 5 packages for', process.argv.slice(2).join(' '));
       expect(output).toContain(`added 5 packages for install @conloca/astro-cms@${TO} `);
       expect(await readFile(join(dir, 'package.json'), 'utf8')).toBe(packageJson(ALL_PACKAGES));
       expect(await readFile(join(dir, 'package-lock.json'), 'utf8')).toBe('{"installed":true}');
+    });
+
+    test('allows framing with the @conloca/cloud-astro this run installed beside the site’s other packages', async () => {
+      const dir = await makeRepo(
+        { ...FRESH_NPM, 'public/_headers': SITE_WIDE_XFO, 'node_modules/astro/package.json': '{"name":"astro"}\n' },
+        [],
+      );
+      const child = await connectWith(
+        `const { mkdirSync, symlinkSync } = require('node:fs');
+writeFileSync('package.json', ${JSON.stringify(packageJson(ALL_PACKAGES))});
+mkdirSync('node_modules/@conloca', { recursive: true });
+symlinkSync(${JSON.stringify(PACKAGE_DIR)}, 'node_modules/@conloca/cloud-astro', 'dir');
+`,
+        dir,
+      );
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).not.toContain('install @conloca/cloud-astro first');
+      expect(output).toContain('framing: added the editor page rules to public/_headers');
+      expect(await readFile(join(dir, 'public/_headers'), 'utf8')).toContain('/_conloca/editor/*');
+    });
+
+    test('says to install @conloca/cloud-astro when the install did not bring it', async () => {
+      const dir = await makeRepo({ ...FRESH_NPM, 'public/_headers': SITE_WIDE_XFO }, []);
+      const child = await connectWith(
+        `writeFileSync('package.json', ${JSON.stringify(packageJson(ALL_PACKAGES))});\n`,
+        dir,
+      );
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).toContain('framing: install @conloca/cloud-astro first');
+      expect(await readFile(join(dir, 'public/_headers'), 'utf8')).toBe(SITE_WIDE_XFO);
     });
 
     test('an install that fails leaves every file as it was', async () => {

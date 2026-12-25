@@ -78,11 +78,12 @@ Run it in the site's folder or the repository holding it. In order, it:
 7. **Removes the old build key:** workflow lines that still pass `CONLOCA_BUILD_TOKEN`, which the editor page does not
    need.
 
-Every change is printed as a diff first. In a terminal `connect` asks before it writes (and, for a static site
-previewing next to itself, once for your Cloudflare plan); `--yes` accepts without asking; `--dry-run`, or no terminal
-and no `--yes`, writes nothing. A value you set yourself (another domain, your own `conlocaCloud()` options, your own
-`/_conloca/editor/` header rule) is kept and reported as `differs`; only an explicit answer in a terminal replaces it,
-never `--yes`. A second run on a connected site changes nothing.
+Every change is printed as a diff first, and the starter files and agent skill pages it adds are listed by name. In a
+terminal `connect` asks before it writes (and, for a static site previewing next to itself, once for your Cloudflare
+plan); `--yes` accepts without asking; `--dry-run`, or no terminal and no `--yes`, writes nothing. A value you set
+yourself (another domain, your own `conlocaCloud()` options, your own `/_conloca/editor/` header rule) is kept and
+reported as `differs`; only an explicit answer in a terminal replaces it, never `--yes`. A second run on a connected
+site changes nothing.
 
 When you save a file `connect` is about to change while it waits for your answer or installs, it keeps your save: it
 writes nothing, puts `package.json` and the lockfile back, names the file and exits `1`. Run it again. A save during a
