@@ -272,16 +272,27 @@ describe('parseContentHeader — pure parser', () => {
     expect(idOf('main/pages/docs/other.en.mdx')).not.toBe(id);
   });
 
-  it('only an MDX page gets an id from its path: id-less fragments, data and VXJSON pages keep none (#634)', () => {
-    expect(idOfFile('fragments/blocks/hero.en.mdx', '---\ntitle: Hero\n---\n\nBody.')).toBe('');
-    expect(idOfFile('fragments/blocks/hero.en.vxjson', '{"type":"puck","meta":{"title":"Hero"},"content":{}}')).toBe(
-      '',
-    );
-    expect(idOfFile('data/menus/main.en.json', '{"title":"Main","items":[]}')).toBe('');
-    expect(idOfFile('main/pages/docs/guide.en.vxjson', '{"type":"puck","meta":{"title":"Guide"},"content":{}}')).toBe(
-      '',
-    );
-    expect(idOfFile('main/pages/docs/guide.en.mdx', '---\ntitle: Guide\n---\n\nBody.')).toMatch(/^vx-[\w-]{8}$/);
+  it('every kind of file gets an id from its path, the same in either format', () => {
+    const visual = '{"type":"puck","meta":{"title":"Hero"},"content":{}}';
+    const mdx = '---\ntitle: Hero\n---\n\nBody.';
+    const ids = [
+      idOfFile('fragments/blocks/hero.en.mdx', mdx),
+      idOfFile('data/blocks/hero.en.json', '{"title":"Hero","items":[]}'),
+      idOfFile('main/pages/blocks/hero.en.mdx', mdx),
+    ];
+    for (const id of ids) expect(id).toMatch(/^vx-[\w-]{8}$/);
+    expect(new Set(ids).size).toBe(3);
+    expect(idOfFile('fragments/blocks/hero.en.vxjson', visual)).toBe(ids[0]);
+    expect(idOfFile('main/pages/blocks/hero.en.vxjson', visual)).toBe(ids[2]);
+  });
+
+  it('a data file that is not an object has no place for an id and is malformed', () => {
+    for (const text of ['[{"name":"Ada"}]', '"Ada"', '42', 'null']) {
+      const header = enc.encode(text);
+      const path = 'data/authors/ada.en.json';
+      const parsed = parseContentHeader({ path, header, size: header.byteLength, complete: true });
+      expect(parsed).toMatchObject({ ok: false, reason: 'malformed-vxjson' });
+    }
   });
 
   it('a header cut off inside the front matter gets no id from its path: the id may follow the cut', () => {

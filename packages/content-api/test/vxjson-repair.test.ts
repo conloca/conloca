@@ -242,16 +242,15 @@ describe('VXJSON read-repair functionality', () => {
     // crashed the repair — the file was skipped and never repaired.
     await mkdir(join(tempDir, 'fragments/general'), { recursive: true });
     const filePath = join(tempDir, 'fragments/general/proto.en.mdx');
-    await writeFile(filePath, '---\ntitle: Proto\n---\ntoString');
+    await writeFile(filePath, '---\nid: proto\ntitle: Proto\n---\ntoString');
 
-    // Recreate API to trigger indexing and repair (missing id/created/modified)
+    // Recreate API to trigger indexing and repair (missing created/modified)
     api = await FileSystemContentAPI.create({
       contentRoot: tempDir,
     });
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     const repaired = await readFile(filePath, 'utf-8');
-    expect(repaired).toContain('id:');
     expect(repaired).toContain('created:');
     expect(repaired).toContain('modified:');
     expect(repaired).toContain('toString');
@@ -265,7 +264,7 @@ describe('VXJSON read-repair functionality', () => {
     // preserved-verbatim behavior.
     await mkdir(join(tempDir, 'fragments/general'), { recursive: true });
     const filePath = join(tempDir, 'fragments/general/nested.en.mdx');
-    await writeFile(filePath, '---\ntitle: Outer\n---\n---\ninner: kept\n---\nBody text');
+    await writeFile(filePath, '---\nid: nested\ntitle: Outer\n---\n---\ninner: kept\n---\nBody text');
 
     api = await FileSystemContentAPI.create({
       contentRoot: tempDir,
@@ -273,7 +272,7 @@ describe('VXJSON read-repair functionality', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     const repaired = await readFile(filePath, 'utf-8');
-    expect(repaired).toContain('id:');
+    expect(repaired).toContain('created:');
     // The inner block stays in the BODY: its key must not surface as a
     // top-level frontmatter field, and the delimiters must survive.
     expect(repaired).toContain('---\ninner: kept\n---\nBody text');

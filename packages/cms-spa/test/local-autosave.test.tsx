@@ -63,6 +63,10 @@ function page(title: string, root: Record<string, string> = {}) {
   return { content: [{ type: 'Test', props: { id: 'changed', title } }], root: { props: root }, zones: {} };
 }
 
+/** A page file without an id or dates. */
+const byHand = (root?: Record<string, string>) =>
+  JSON.stringify({ type: 'puck', meta: { title: 'By hand' }, content: { puckData: page('Before', root) } });
+
 async function openPage(config: Parameters<typeof configureUI>[0] = {}) {
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -137,6 +141,30 @@ describe('a visual page on local files', () => {
     await waitFor(() => expect(writes).toEqual([200]), AFTER_PAUSE);
     expect((await onDisk()).block).toBeUndefined();
     await screen.findByText('Saved', { selector: '[role="status"] *' });
+  });
+
+  test('written by hand without an id, it stays as written when opened and saves on under the id of its path', async () => {
+    file = join(dir, 'content', 'default', 'pages', 'by-hand.en.vxjson');
+    await writeFile(file, byHand());
+    const { updated } = await files.reindex([file]);
+    id = updated[0]?.id ?? '';
+    expect(id).toMatch(/^vx-[\w-]{8}$/);
+    await openPage();
+    expect(await flushOpenEditor()).toEqual({ ok: true });
+    expect(await readFile(file, 'utf8')).toBe(byHand());
+
+    await writeFile(file, byHand({ note: 'Elsewhere' }));
+    edit();
+    await waitFor(() => expect(writes).toEqual([200]), AFTER_PAUSE);
+    expect(await onDisk()).toEqual({ pageTitle: 'By hand', block: undefined, root: { note: 'Elsewhere' } });
+    expect(JSON.parse(await readFile(file, 'utf8')).id).toBe(id);
+    // The dev server keeps the editor open over it, and its watcher finds the same page.
+    expect(files.isOwnWriteFile(file)).toBe(true);
+    await files.reindex([file]);
+
+    await savePageTitle('Renamed');
+    expect(await onDisk()).toEqual({ pageTitle: 'Renamed', block: undefined, root: { note: 'Elsewhere' } });
+    expect(JSON.parse(await readFile(file, 'utf8')).id).toBe(id);
   });
 
   test('saves at once with Cmd or Ctrl and S', async () => {

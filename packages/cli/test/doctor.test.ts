@@ -223,6 +223,36 @@ describe('conloca doctor', () => {
     }
   });
 
+  test('files without an id are healthy and stay as written; a .vxjson file under data is reported', async () => {
+    const dir = await makeProject('conloca-doctor-no-id-');
+    try {
+      const content = join(dir, 'content');
+      const visual = '{"type":"puck","meta":{"title":"By hand"},"content":{}}';
+      const files = {
+        [join(content, 'default', 'pages', 'by-hand.en.vxjson')]: visual,
+        [join(content, 'fragments', 'blocks', 'one.en.mdx')]: '---\ntitle: One\n---\n\nOne.\n',
+        [join(content, 'fragments', 'blocks', 'two.en.mdx')]: '---\ntitle: Two\n---\n\nTwo.\n',
+        [join(content, 'data', 'authors', 'ada.en.json')]: '{"data":{"name":"Ada"}}',
+        [join(content, 'data', 'authors', 'bob.en.json')]: '{"data":{"name":"Bob"}}',
+      };
+      await Promise.all(Object.entries(files).map(([path, source]) => Bun.write(path, source)));
+      const healthy = await $`${CLI} doctor --json ${dir}`.quiet().nothrow();
+      expect(JSON.parse(healthy.stdout.toString())).toEqual({ ok: true, problems: [] });
+
+      const misplaced = join(content, 'data', 'authors', 'eve.en.vxjson');
+      files[misplaced] = '{"data":{"name":"Eve"}}';
+      await Bun.write(misplaced, files[misplaced]);
+      const reported = await $`${CLI} doctor --json ${dir}`.quiet().nothrow();
+      expect(JSON.parse(reported.stdout.toString()).problems).toEqual([
+        expect.objectContaining({ check: 'C12', level: 'error', path: misplaced }),
+      ]);
+      const paths = Object.keys(files);
+      expect(await Promise.all(paths.map((path) => readFile(path, 'utf8')))).toEqual(Object.values(files));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('--json reports ok with no problems on a healthy project', async () => {
     const dir = await makeProject('conloca-doctor-json-ok-');
     try {

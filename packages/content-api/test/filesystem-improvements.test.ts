@@ -44,7 +44,7 @@ describe('FileSystemContentAPI Improvements', () => {
   });
 
   describe('Read-repair functionality', () => {
-    test('should assign stable IDs to files without IDs during indexing', async () => {
+    test('should give files without IDs a stable ID and leave them as written', async () => {
       // Create a content file without an ID
       const contentDir = join(tempDir, 'content', 'shop', 'pages');
       await mkdir(contentDir, { recursive: true });
@@ -72,12 +72,10 @@ describe('FileSystemContentAPI Improvements', () => {
         canvasDir: join(tempDir, 'canvas'),
       });
 
-      // Read the file and verify it now has an ID
-      const updatedContent = JSON.parse(await readFile(filePath, 'utf-8'));
-      expect(updatedContent.id).toBeDefined();
-      expect(updatedContent.created).toBeDefined();
-      expect(updatedContent.modified).toBeDefined();
-      expect(updatedContent.meta.title).toBe('Test Page');
+      const [first] = Array.from(contentApi.listAllContent());
+      expect(first.id).toMatch(/^vx-/);
+      expect(first.locales.en?.meta.title).toBe('Test Page');
+      expect(JSON.parse(await readFile(filePath, 'utf-8'))).toEqual(fileContent);
 
       // Verify the ID is stable by creating another API instance
       FileSystemContentAPI.clearCaches();
@@ -86,32 +84,32 @@ describe('FileSystemContentAPI Improvements', () => {
         canvasDir: join(tempDir, 'canvas'),
       });
 
-      // The second indexing should find the file with the ID already set
-      // Let's verify by getting all content and finding our item
+      // The second indexing should find the file under the same ID
       const allContent = Array.from(contentApi2.listAllContent());
       expect(allContent.length).toBe(1);
-      expect(allContent[0].id).toBe(updatedContent.id);
+      expect(allContent[0].id).toBe(first.id);
 
       // Also verify through direct lookup
-      const directLookup = await contentApi2.getContent(updatedContent.id);
+      const directLookup = await contentApi2.getContent(first.id);
       assertDefined(directLookup);
-      expect(directLookup.id).toBe(updatedContent.id);
+      expect(directLookup.id).toBe(first.id);
     });
 
     test('should repair MDX files missing frontmatter fields', async () => {
-      // Create an MDX file without ID/timestamps
+      // Create an MDX file without timestamps
       const contentDir = join(tempDir, 'content', 'fragments', 'hero');
       await mkdir(contentDir, { recursive: true });
 
       const filePath = join(contentDir, 'hero1.en.mdx');
       const mdxContent = `---
+id: hero-1
 title: Hero Fragment
 description: A hero component
 ---
 
 # Welcome to our site!
 
-This is a hero fragment without ID or timestamps.`;
+This is a hero fragment without timestamps.`;
 
       await writeFile(filePath, mdxContent);
 
@@ -123,7 +121,6 @@ This is a hero fragment without ID or timestamps.`;
 
       // Read the file and verify it has been repaired
       const updatedContent = await readFile(filePath, 'utf-8');
-      expect(updatedContent).toContain('id:');
       expect(updatedContent).toContain('created:');
       expect(updatedContent).toContain('modified:');
       expect(updatedContent).toContain('title: Hero Fragment');

@@ -13,7 +13,8 @@ import { testTempDir } from './test-temp-dir.js';
 
 /**
  * Data entries, content/data/<collection>/<name>.<locale>.json, are often written by hand: without an id, dates or
- * type, with keys of the author's own, and longer than the 4 KB the indexer reads of other files.
+ * type, with keys of the author's own, and longer than the 4 KB the indexer reads of other files. One that has an id
+ * gets its dates and type written in as it is read.
  */
 const SITES: SitesConfig = {
   sites: { main: { locales: ['en', 'de'], defaultLocale: 'en' } },
@@ -123,6 +124,7 @@ const handwritten = {
   meta: { title: 'Ada', tags: ['math'] },
   data: { name: 'Ada', bio: '', links: [{ url: 'https://example.com', label: '' }], empty: null },
 };
+const undated = { id: 'ada', ...handwritten };
 const complete = { id: 'ada', type: 'json', ...STAMPS, ...handwritten };
 const LONG = 'ä'.repeat(4000);
 
@@ -133,13 +135,13 @@ async function expectBothLanguagesServed(api: FileSystemContentAPI): Promise<voi
 }
 
 describe('repairing a data entry', () => {
-  test('fills id, created, modified and type and keeps every hand-written key', async () => {
-    await put(ADA, handwritten);
+  test('fills created, modified and type and keeps every hand-written key', async () => {
+    await put(ADA, undated);
     const api = await open();
-    const { id, created, modified, type, ...kept } = await json(ADA);
-    expect(kept).toEqual(handwritten);
+    const { created, modified, type, ...kept } = await json(ADA);
+    expect(kept).toEqual(undated);
     expect(type).toBe('json');
-    expect([id, created, modified].every((value) => typeof value === 'string' && value !== '')).toBe(true);
+    expect([created, modified].every((value) => typeof value === 'string' && value !== '')).toBe(true);
     await expectIndexedAsOnDisk(api, ADA);
   });
 
@@ -153,9 +155,16 @@ describe('repairing a data entry', () => {
     expect(await expectIndexedAsOnDisk(api, ADA)).toBe('ada');
   });
 
-  test('replaces a blank id and a wrong type, once each, and leaves nested keys of those names', async () => {
+  test('replaces a blank date and a wrong type, once each, and leaves nested keys of those names', async () => {
     const nested = { id: '', type: 'puck', created: null, list: [{ id: '', type: 'x' }] };
-    await put(ADA, { data: nested, id: '', type: 'puck', created: null, modified: MODIFIED, meta: { title: 'Ada' } });
+    await put(ADA, {
+      data: nested,
+      id: 'ada',
+      type: 'puck',
+      created: null,
+      modified: MODIFIED,
+      meta: { title: 'Ada' },
+    });
     const api = await open();
     const disk = await json(ADA);
     expect(disk.data).toEqual(nested);
@@ -165,7 +174,7 @@ describe('repairing a data entry', () => {
   });
 
   test('keeps numbers, escapes, line ends and a byte order mark as written', async () => {
-    const lines = ['{', '  "meta": { "title": "A\\u0064a \\"}{\\"" },'];
+    const lines = ['{', '  "id": "ada", "meta": { "title": "A\\u0064a \\"}{\\"" },'];
     lines.push('  "data": { "ratio": 0.1234567890123456789012, "price": 1.0, "10": 1, "2": 2 }', '}', '');
     await put(ADA, `\uFEFF${lines.join('\r\n')}`);
     const api = await open();
@@ -173,11 +182,11 @@ describe('repairing a data entry', () => {
     expect(after.startsWith('\uFEFF{')).toBe(true);
     for (const line of lines.slice(1, 3)) expect(after).toContain(`${line}\r\n`);
     expect(JSON.parse(after.slice(1))).toMatchObject({ type: 'json', data: { price: 1 } });
-    expect(must(find(api, ADA)).manifest.id).toBe(JSON.parse(after.slice(1)).id);
+    expect(must(find(api, ADA)).manifest.id).toBe('ada');
   });
 
   test('repairs a file once: the next start changes nothing', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     await open();
     const repaired = await text(ADA);
     const api = await open();
@@ -186,22 +195,34 @@ describe('repairing a data entry', () => {
     await expectIndexedAsOnDisk(api, ADA);
   });
 
+  test('repairs a file whose fields sit at the root, without data', async () => {
+    const source = { id: 'ada', name: 'Ada', born: 1815 };
+    await put(ADA, source);
+    const api = await open();
+    expect(await json(ADA)).toMatchObject({ ...source, type: 'json' });
+    expect(must(find(api, ADA)).manifest.id).toBe('ada');
+  });
+
   for (const [label, source] of [
+    ['a hand-written file', JSON.stringify(handwritten, null, 2)],
+    ['a file with a blank id', '{"id":"","data":{"name":"Ada"}}'],
     ['a file whose fields sit at the root, without data', '{"name":"Ada","born":1815}'],
     ['an empty object', '{ }'],
   ]) {
-    test(`repairs ${label}`, async () => {
+    test(`leaves ${label} as written: without an id it is served under the one its path gives`, async () => {
       await put(ADA, source);
       const api = await open();
-      const disk = await json(ADA);
-      expect(disk).toMatchObject({ ...JSON.parse(source), type: 'json' });
-      expect(must(find(api, ADA)).manifest.id).toBe(disk.id);
+      const { manifest } = must(find(api, ADA));
+      expect(manifest.id).toMatch(/^vx-[\w-]{8}$/);
+      const { content } = must(await api.getLocalized(manifest.id, 'en')).localized;
+      expect(content).toEqual({ data: JSON.parse(source).data ?? {} });
+      expect(await text(ADA)).toBe(source);
     });
   }
 
   test('repairs a file the watcher reports', async () => {
     const api = await open();
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     await createContentWatchHandlers(api, { contentRoot }, { send: () => {} }).onAdd(at(ADA));
     expect(await json(ADA)).toMatchObject(handwritten);
     await expectIndexedAsOnDisk(api, ADA);
@@ -210,6 +231,7 @@ describe('repairing a data entry', () => {
 
 test('repairs a file with a million escapes and deep nesting', async () => {
   const source = {
+    id: 'ada',
     meta: { title: 'Ada' },
     data: { text: '"{\n'.repeat(500_000), deep: JSON.parse('['.repeat(2000) + ']'.repeat(2000)) },
   };
@@ -305,7 +327,7 @@ describe('entries above 4 KB', () => {
   }
 
   test('repairs a long file and keeps its data', async () => {
-    const source = { ...handwritten, data: { ...handwritten.data, bio: LONG } };
+    const source = { ...undated, data: { ...handwritten.data, bio: LONG } };
     await put(ADA, source);
     const api = await open();
     expect(await json(ADA)).toMatchObject(source);
@@ -330,7 +352,7 @@ describe('JSON under data that is not an entry stays as written, and the entry b
         ['an id and dates', { ...complete, data: { bio: filler } }],
       ] as const) {
         test(`${place} ${size} 4 KB with ${kind}`, async () => {
-          const entry = { ...handwritten, data: { ...handwritten.data, bio: filler } };
+          const entry = { ...undated, data: { ...handwritten.data, bio: filler } };
           await put(path, source);
           await put(BOB, entry);
           const before = await text(path);
@@ -375,7 +397,7 @@ describe('a .vxjson file under data', () => {
     test(`${label} is reported and stays as written, and the entry beside it is repaired`, async () => {
       const BOB = 'data/authors/bob.en.json';
       await put(path, source);
-      await put(BOB, handwritten);
+      await put(BOB, { id: 'bob', ...handwritten });
       const before = await text(path);
 
       const api = await open();
@@ -463,7 +485,7 @@ describe('a file that is not a JSON object is refused and never rewritten', () =
 
 describe('a repair that was not written is not taken for saved', () => {
   test('a complete edit made during the repair stays and is what the index holds', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     const edit = { ...complete, id: 'by-hand', data: { name: 'edited' } };
     const api = await open(duringRepair(() => put(ADA, edit)));
     expect(await json(ADA)).toEqual(edit);
@@ -471,7 +493,7 @@ describe('a repair that was not written is not taken for saved', () => {
   });
 
   test('an edit without an id made during the repair stays and is served', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     const edit = { ...handwritten, data: { name: 'edited' } };
     const api = await open(duringRepair(() => put(ADA, edit)));
     expect(await json(ADA)).toEqual(edit);
@@ -481,7 +503,7 @@ describe('a repair that was not written is not taken for saved', () => {
   });
 
   test('an edit cut off during the repair stays and is reported', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     const api = await open(duringRepair(() => put(ADA, '{"data":{"name":"edi')));
     expect(await text(ADA)).toBe('{"data":{"name":"edi');
     expect(find(api, ADA)).toBeNull();
@@ -489,7 +511,7 @@ describe('a repair that was not written is not taken for saved', () => {
   });
 
   test('a file deleted during the repair stays deleted and is not indexed', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     const api = await open(duringRepair(() => rm(at(ADA))));
     expect(await text(ADA).catch((error) => error)).toBeInstanceOf(Error);
     expect(find(api, ADA)).toBeNull();
@@ -511,7 +533,7 @@ describe('a repair that was not written is not taken for saved', () => {
   });
 
   test('two dev servers starting at once leave one whole repaired file', async () => {
-    await put(ADA, handwritten);
+    await put(ADA, undated);
     let other: FileSystemContentAPI | undefined;
     const api = await open(
       duringRepair(async () => {
@@ -525,7 +547,7 @@ describe('a repair that was not written is not taken for saved', () => {
 });
 
 test('two starts sharing one index both serve the data that is on disk', async () => {
-  await put(ADA, handwritten);
+  await put(ADA, undated);
   FileSystemContentAPI.clearCaches();
   const options = { contentRoot, lockDir, versionLog: new VersionLog() };
   const [api] = await Promise.all([FileSystemContentAPI.create(options), FileSystemContentAPI.create(options)]);
@@ -593,10 +615,10 @@ describe('what stays as it was', () => {
 
   test('an MDX fragment is repaired as before', async () => {
     const path = 'fragments/general/hero.en.mdx';
-    await put(path, '---\ntitle: Hero\nnote: 1.0\n---\n\nBody text\n');
+    await put(path, '---\nid: hero\ntitle: Hero\nnote: 1.0\n---\n\nBody text\n');
     const api = await open();
     const after = await text(path);
-    expect(after).toMatch(/^---\ntitle: Hero\nnote: 1\.0\nid: .+\ncreated: .+\nmodified: .+\n---\n\nBody text\n$/);
+    expect(after).toMatch(/^---\nid: hero\ntitle: Hero\nnote: 1\.0\ncreated: .+\nmodified: .+\n---\n\nBody text\n$/);
     const { manifest } = must(find(api, path));
     expect(must(await api.getLocalized(manifest.id, 'en')).localized.content.mdx).toBe('Body text\n');
   });
@@ -621,7 +643,7 @@ describe('translations, deletions and locks', () => {
   });
 
   for (const [label, source] of [
-    ['repaired', handwritten],
+    ['hand-written', handwritten],
     ['long', { ...complete, data: { bio: LONG } }],
   ] as const) {
     test(`deleting a ${label} file is announced and leaves the other language`, async () => {

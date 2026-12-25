@@ -196,18 +196,21 @@ export class ContentIndex {
    * silently stops existing — for every pathname lookup, every build and every
    * editor list — while still being counted as indexed. A file that declares an
    * id claims it before one that only gets it from its path, whichever is listed
-   * first; a losing file is reported as duplicate-id.
+   * first; a losing file is reported as duplicate-id. `unreadable` maps each
+   * `id::locale` a file that cannot be parsed still names to that file: it keeps
+   * the id from a path, or the page would change once the file is fixed.
    */
   addAllClaimed(
     entries: readonly ClaimEntry[],
     onError?: (path: string, reason: string, message: string) => void,
+    unreadable?: ReadonlyMap<string, string>,
   ): { indexed: number; skipped: number } {
     let indexed = 0;
     let skipped = 0;
     const claimedBy = new Map<string, string>();
-    const addClaimed = ({ path, manifest, localeVersion, content }: ClaimEntry): void => {
+    const addClaimed = ({ path, manifest, localeVersion, content, idFromPath }: ClaimEntry): void => {
       const claim = `${manifest.id}::${localeVersion.locale}`;
-      const claimant = claimedBy.get(claim);
+      const claimant = claimedBy.get(claim) ?? (idFromPath ? unreadable?.get(claim) : undefined);
       if (claimant !== undefined && claimant !== path) {
         skipped++;
         onError?.(path, 'duplicate-id', duplicateIdMessage(manifest.id, localeVersion.locale, claimant));

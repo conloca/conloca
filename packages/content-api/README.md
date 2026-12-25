@@ -33,8 +33,9 @@ for (const page of api.getSite('default')?.listPages('en') ?? []) {
 }
 ```
 
-Opening a content folder can change files in it: a content file without an ID or dates gets them written in. Commit your
-work before you run a new script.
+Opening a content folder can change files in it: a content file that has an ID but no dates gets them written in. Commit
+your work before you run a new script. A file without an ID is left as it is: its ID comes from its path, and the first
+save writes that ID into the file.
 
 Import from `@conloca/content-api/node` in Node.js. The main entry, `@conloca/content-api`, holds the types and the
 helpers that also work in a browser.

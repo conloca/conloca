@@ -24,46 +24,75 @@ describe('front matter dates in files', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  test('the repair of a file without id or modified keeps its lines as written and adds the missing keys', async () => {
+  test('the repair of a file without modified keeps its lines as written and adds the missing key', async () => {
     const block =
-      "title: Notes\ncreated: 2024-01-01\ndate: 2024-01-01\nquoted: '2024-01-01'\nat: 2024-01-01T10:00:00Z\n";
+      "id: notes\ntitle: Notes\ncreated: 2024-01-01\ndate: 2024-01-01\nquoted: '2024-01-01'\nat: 2024-01-01T10:00:00Z\n";
     await writeFile(filePath, `---\n${block}---\n# One\n`);
     await FileSystemContentAPI.create({ contentRoot: tempDir });
 
     const repaired = frontMatterText(await readFile(filePath, 'utf-8'));
-    expect(repaired).toMatch(new RegExp(`^${block}id: \\S+\\nmodified: '\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z'\\n$`));
+    expect(repaired).toMatch(new RegExp(`^${block}modified: '\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z'\\n$`));
   });
 
-  test('the repair of a CRLF file without id or modified changes no line and adds the missing keys with CRLF', async () => {
-    const block = "# shown in lists\r\ntitle: Notes # name\r\ncreated: 2024-01-01\r\nquoted: '2024-01-01'\r\n";
+  test('the repair of a CRLF file without modified changes no line and adds the missing key with CRLF', async () => {
+    const block =
+      "# shown in lists\r\nid: notes\r\ntitle: Notes # name\r\ncreated: 2024-01-01\r\nquoted: '2024-01-01'\r\n";
     const body = '\r\n# One\r\n\r\nTwo';
     await writeFile(filePath, `---\r\n${block}---\r\n${body}`);
     const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
     const file = await readFile(filePath, 'utf-8');
-    const added = /id: (\S+)\r\nmodified: '(\d{4}-\d{2}-\d{2}T[\d:.]+Z)'\r\n/.exec(file);
+    const added = /modified: '\d{4}-\d{2}-\d{2}T[\d:.]+Z'\r\n/.exec(file);
     expect(file).toBe(`---\r\n${block}${added?.[0]}---\r\n${body}`);
-    const read = await api.getLocalized(added?.[1] ?? '', 'en');
+    const read = await api.getLocalized('notes', 'en');
     expect(read?.localized.content).toEqual({ mdx: body.trimStart() });
   });
 
   test.each([
-    ['a space after its closing line, LF', 'title: Guide\n', ' ', '\n'],
-    ['a space after its closing line, CRLF', 'title: Guide\n', ' ', '\r\n'],
-    ['no front matter keys, LF', '', '', '\n'],
-    ['no front matter keys, CRLF', '', '', '\r\n'],
-  ])('the repair of a file with %s, keeps the body above a later rule', async (_name, block, space, eol) => {
-    const body = '\nIntro\n\n---\n\nMore\n'.replaceAll('\n', eol);
-    await writeFile(filePath, `${`---\n${block}---${space}\n`.replaceAll('\n', eol)}${body}`);
-    await FileSystemContentAPI.create({ contentRoot: tempDir });
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+  ])(
+    'the repair of a file with a space after its closing line, %s, keeps the body above a later rule',
+    async (_name, eol) => {
+      const body = '\nIntro\n\n---\n\nMore\n'.replaceAll('\n', eol);
+      await writeFile(filePath, `${'---\nid: notes\ntitle: Guide\n--- \n'.replaceAll('\n', eol)}${body}`);
+      await FileSystemContentAPI.create({ contentRoot: tempDir });
 
-    const file = await readFile(filePath, 'utf-8');
-    const id = /^id: (\S+)/m.exec(file)?.[1] ?? '';
-    expect(file.endsWith(`${eol}---${eol}${space === '' ? '' : `${space}${eol}`}${body}`)).toBe(true);
-    // What a later start reads back from the file on disk.
-    const read = await (await FileSystemContentAPI.create({ contentRoot: tempDir })).getLocalized(id, 'en');
-    expect(read?.localized.content).toEqual({ mdx: space === '' ? body.trimStart() : `${space}${eol}${body}` });
-    expect(await readFile(filePath, 'utf-8')).toBe(file);
-  });
+      const file = await readFile(filePath, 'utf-8');
+      expect(file.endsWith(`${eol}---${eol} ${eol}${body}`)).toBe(true);
+      // What a later start reads back from the file on disk.
+      const read = await (await FileSystemContentAPI.create({ contentRoot: tempDir })).getLocalized('notes', 'en');
+      expect(read?.localized.content).toEqual({ mdx: ` ${eol}${body}` });
+      expect(await readFile(filePath, 'utf-8')).toBe(file);
+    },
+  );
+
+  /** The id the path of `filePath` gives a file that declares none. */
+  const PATH_ID = 'vx-6B6dF9L0';
+
+  test.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+  ])(
+    'the first save of a file with no front matter keys, %s, keeps the body above a later rule',
+    async (_name, eol) => {
+      const body = '\nIntro\n\n---\n\nMore\n'.replaceAll('\n', eol);
+      const seed = `---${eol}---${eol}${body}`;
+      await writeFile(filePath, seed);
+      const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
+      const current = await api.getLocalized(PATH_ID, 'en');
+      expect(await readFile(filePath, 'utf-8')).toBe(seed);
+      const data = { meta: { title: 'Guide' } };
+      const etag = current?.localized.etag ?? '';
+      expect((await api.updateLocalized({ id: PATH_ID, locale: 'en', data, etag })).success).toBe(true);
+
+      const file = await readFile(filePath, 'utf-8');
+      expect(file.endsWith(`'${eol}---${eol}${body}`)).toBe(true);
+      // What a later start reads back from the file on disk.
+      const read = await (await FileSystemContentAPI.create({ contentRoot: tempDir })).getLocalized(PATH_ID, 'en');
+      expect(read?.localized.content).toEqual({ mdx: body.trimStart() });
+      expect(await readFile(filePath, 'utf-8')).toBe(file);
+    },
+  );
 
   test('a read of a CRLF file without modified repairs it in place and answers with the file it wrote', async () => {
     const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
@@ -120,19 +149,18 @@ describe('front matter dates in files', () => {
     expect(await saveOver(seed, { meta: { title: 'Renamed' } })).toBe(seed.replace('Notes', 'Renamed'));
   });
 
-  test('a CRLF file with no front matter gets a CRLF one, and a save keeps its body CRLF', async () => {
+  test('a save of a CRLF file with no front matter gives it a CRLF one and keeps its body CRLF', async () => {
     const body = 'One\r\n\r\nTwo\r\n';
     await writeFile(filePath, body);
     const api = await FileSystemContentAPI.create({ contentRoot: tempDir });
-    const repaired = await readFile(filePath, 'utf-8');
-    const id = /^id: (\S+)/m.exec(repaired)?.[1] ?? '';
-    const current = await api.getLocalized(id, 'en');
-    expect(repaired.endsWith(`\r\n---\r\n${body}`)).toBe(true);
+    const current = await api.getLocalized(PATH_ID, 'en');
+    expect(await readFile(filePath, 'utf-8')).toBe(body);
     const data = { content: { mdx: 'One\n\nTwo!' }, meta: { title: 'Named' } };
-    const saved = await api.updateLocalized({ id, locale: 'en', data, etag: current?.localized.etag ?? '' });
+    const etag = current?.localized.etag ?? '';
+    const saved = await api.updateLocalized({ id: PATH_ID, locale: 'en', data, etag });
     expect(saved.success).toBe(true);
     const file = await readFile(filePath, 'utf-8');
-    expect(file.endsWith('\r\n---\r\nOne\r\n\r\nTwo!\r\n')).toBe(true);
+    expect(file.endsWith('\r\n---\r\n\r\nOne\r\n\r\nTwo!\r\n')).toBe(true);
     expect(file.replaceAll('\r\n', '')).not.toContain('\n');
   });
 

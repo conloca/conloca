@@ -12,8 +12,9 @@ export class BaseContentIndex {
   // Content cache: id -> locale -> content (for small files)
   protected contentCache: Map<string, Record<string, ContentData | null>> = new Map();
 
-  // Name index: collection -> name -> ContentManifest
-  protected nameIndex: Map<string, Map<string, ContentManifest>> = new Map();
+  // Name index: collection -> name -> locale -> ContentManifest
+  // By locale, because two files with one name in two languages may hold an id each
+  protected nameIndex: Map<string, Map<string, Map<string, ContentManifest>>> = new Map();
 
   // Collections used
   readonly collections: Set<string> = new Set();
@@ -30,7 +31,9 @@ export class BaseContentIndex {
     if (existing) {
       // Update single locale
       const existingLocale = existing.locales[locale];
-      if (!existingLocale || existingLocale.etag !== localeVersion.etag) {
+      const renamed = existingLocale !== undefined && existingLocale.name !== localeVersion.name;
+      if (renamed) this.removeName(existing, existingLocale);
+      if (!existingLocale || renamed || existingLocale.etag !== localeVersion.etag) {
         existing.locales[locale] = localeVersion;
       }
     } else {
@@ -64,11 +67,24 @@ export class BaseContentIndex {
     // Update name index
     const manifestToIndex = existing || this.index.get(identity.id)!;
     if (localeVersion.name) {
-      if (!this.nameIndex.has(identity.collection)) {
-        this.nameIndex.set(identity.collection, new Map());
+      let names = this.nameIndex.get(identity.collection);
+      if (!names) {
+        names = new Map();
+        this.nameIndex.set(identity.collection, names);
       }
-      this.nameIndex.get(identity.collection)!.set(localeVersion.name, manifestToIndex);
+      const byLocale = names.get(localeVersion.name);
+      if (byLocale) byLocale.set(locale, manifestToIndex);
+      else names.set(localeVersion.name, new Map([[locale, manifestToIndex]]));
     }
+  }
+
+  /** Frees the name of one locale of `manifest`, unless another entry's file has it by now. */
+  private removeName(manifest: ContentManifest, { name, locale }: LocaleVersion): void {
+    const names = this.nameIndex.get(manifest.collection);
+    const byLocale = name ? names?.get(name) : undefined;
+    if (!name || byLocale?.get(locale)?.id !== manifest.id) return;
+    byLocale.delete(locale);
+    if (byLocale.size === 0) names?.delete(name);
   }
 
   /**
@@ -79,17 +95,7 @@ export class BaseContentIndex {
     const localeVersion = manifest?.locales[locale];
     if (!manifest || !localeVersion) return;
 
-    if (
-      localeVersion.name &&
-      !Object.entries(manifest.locales).some(
-        ([otherLocale, otherVersion]) => otherLocale !== locale && otherVersion?.name === localeVersion.name,
-      )
-    ) {
-      const collectionMap = this.nameIndex.get(manifest.collection);
-      if (collectionMap?.get(localeVersion.name)?.id === id) {
-        collectionMap.delete(localeVersion.name);
-      }
-    }
+    this.removeName(manifest, localeVersion);
 
     // Remove locale from manifest
     manifest.locales[locale] = undefined;
@@ -115,15 +121,7 @@ export class BaseContentIndex {
     if (!manifest) return;
 
     // Remove from name index
-    for (const localeVersion of localesOf(manifest)) {
-      if (localeVersion.name) {
-        const collectionMap = this.nameIndex.get(manifest.collection);
-        if (collectionMap) {
-          collectionMap.delete(localeVersion.name);
-        }
-        break; // All locales have same name
-      }
-    }
+    for (const localeVersion of localesOf(manifest)) this.removeName(manifest, localeVersion);
 
     // Remove from primary index
     this.index.delete(id);
@@ -148,21 +146,19 @@ export class BaseContentIndex {
   }
 
   /**
-   * Find entry by name
+   * Find entry by name. With a `locale`, the entry whose file in that locale has the name comes first,
+   * then one that has the name in another locale and also exists in this one.
    */
   getByName(collection: string, name: string, locale?: string): ContentManifest | null {
-    const collectionMap = this.nameIndex.get(collection);
-    if (!collectionMap) return null;
+    const byLocale = this.nameIndex.get(collection)?.get(name);
+    if (!byLocale) return null;
 
-    const manifest = collectionMap.get(name);
-    if (!manifest) return null;
-
-    // If specific locale requested, check it exists
-    if (locale && !manifest.locales[locale]) {
-      return null;
+    const named = locale ? byLocale.get(locale) : undefined;
+    if (named) return named;
+    for (const manifest of byLocale.values()) {
+      if (!locale || manifest.locales[locale]) return manifest;
     }
-
-    return manifest;
+    return null;
   }
 
   /**
@@ -172,8 +168,8 @@ export class BaseContentIndex {
    */
   *getAllByNameInAnyCase(collection: string, name: string): Generator<ContentManifest> {
     const folded = name.toLowerCase();
-    for (const [other, manifest] of this.nameIndex.get(collection) ?? []) {
-      if (other.toLowerCase() === folded) yield manifest;
+    for (const [other, byLocale] of this.nameIndex.get(collection) ?? []) {
+      if (other.toLowerCase() === folded) yield* new Set(byLocale.values());
     }
   }
 

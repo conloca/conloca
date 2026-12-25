@@ -91,7 +91,7 @@ export function staticPathParams(pathname: string, pattern: string): Record<stri
 /**
  * Entry-id factory for Astro content loaders over Conloca-managed markdown.
  *
- * Conloca's read-repair writes a tracking `id: vx-*` into managed frontmatter,
+ * A save in Conloca writes a tracking `id: vx-*` into managed frontmatter,
  * and Astro's glob-style loaders prefer a frontmatter `id` over the file path
  * — which silently breaks filename-based slug lookups (a Starlight sidebar
  * entry like `slug: 'getting-started'` stops resolving). Pass this as the

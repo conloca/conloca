@@ -36,6 +36,7 @@ import {
 } from './filesystem-content-reader.js';
 import { Fragments } from './fragments.js';
 import { bodyGap, FRONT_MATTER, frontMatterBlock, frontMatterText, withBodyEnds } from './front-matter.js';
+import { idFromPlace } from './header-parser.js';
 import { createInstanceProvider } from './instance-provider.js';
 import { serializeMdxWithFrontmatter } from './mdx-frontmatter.js';
 import { valueAtAnchor } from './merge/apply.js';
@@ -142,7 +143,7 @@ function ensureError(error: unknown): Error {
  * Since files can be modified externally (git, editors), this implementation:
  *
  * 1. Repairs invalid VXJSON files (ensures "content" field is last)
- * 2. Adds missing required fields (id, created, modified)
+ * 2. Adds missing dates (created, modified) to a file that has an id; one without is named by its path and only read
  * 3. Handles files added after initial indexing
  * 4. Updates the index when files are repaired or discovered
  *
@@ -548,7 +549,7 @@ export class FileSystemContentAPI implements ContentAPI {
     // FileSystemContentAPI continues to hydrate via parseFileHeaderWithRepair
     // (legacy path), which performs read-repair side effects on disk (renaming
     // missing-locale files, rewriting non-canonical VXJSON, adding missing
-    // id/created/modified). ContentIndex.indexAll(backend) is the newer,
+    // created/modified). ContentIndex.indexAll(backend) is the newer,
     // backend-agnostic hydration path for content that is not on disk;
     // FileSystemContentAPI's behavior must stay identical, so this call site
     // keeps the legacy path until the repair side effects move behind a backend.
@@ -655,20 +656,47 @@ export class FileSystemContentAPI implements ContentAPI {
     );
   }
 
-  /** The indexed entry and locale whose file is `filePath`, by the id written in it. */
-  private async ownerOf(filePath: string): Promise<{ id: string; locale: string } | null> {
+  /** The id of the file at `filePath`, and whether it only comes from its path; null for one that cannot be read. */
+  private async fileIdOf(filePath: string): Promise<{ id: string; idFromPath: boolean } | null> {
     try {
       const text = await readFile(filePath, 'utf8');
       const fileId: unknown = filePath.endsWith('.mdx') ? matter(text, FRONT_MATTER).data.id : JSON.parse(text).id;
-      const manifest = typeof fileId === 'string' ? this.contentIndex.getManifest(fileId) : null;
-      if (!manifest) return null;
-      const localeVersion = Array.from(localesOf(manifest)).find(
-        (lv) => this.fileReader.getFilePath(manifest, lv) === filePath,
-      );
-      return localeVersion ? { id: manifest.id, locale: localeVersion.locale } : null;
+      if (fileId) return typeof fileId === 'string' ? { id: fileId, idFromPath: false } : null;
+      const layout = this.parseFilePath(filePath);
+      return layout && { id: idFromPlace(layout), idFromPath: true };
     } catch {
       return null;
     }
+  }
+
+  /** The indexed entry and locale whose file is `filePath`, by the file's id. */
+  private async ownerOf(filePath: string): Promise<{ id: string; locale: string } | null> {
+    const file = await this.fileIdOf(filePath);
+    const manifest = file && this.contentIndex.getManifest(file.id);
+    if (!manifest) return null;
+    const localeVersion = Array.from(localesOf(manifest)).find(
+      (lv) => this.fileReader.getFilePath(manifest, lv) === filePath,
+    );
+    return localeVersion ? { id: manifest.id, locale: localeVersion.locale } : null;
+  }
+
+  /** The indexed entry that holds the file at `filePath`, whatever id the file has now. */
+  private entryAt(filePath: string): ContentManifest | null {
+    const at = this.parseFilePath(filePath);
+    if (!at) return null;
+    let manifest: ContentManifest | null = null;
+    if (at.kind === 'fragment' && at.name) {
+      manifest = this.contentIndex.getFragmentByName(at.collection, at.name, at.locale);
+    } else if (at.kind === 'data' && at.name) {
+      manifest = this.contentIndex.getDataByName(at.collection, at.name, at.locale);
+    } else if (at.kind === 'page' && at.site && at.pathname) {
+      manifest = this.contentIndex.getByPathname(at.site, at.pathname, at.locale);
+    }
+    // A name finds an entry when any of its locales has it. A save that renames one locale
+    // writes its new file and then deletes the old one, whose name the other locales still
+    // carry: only a locale whose own name is the file's is at it.
+    const version = manifest?.locales[at.locale];
+    return manifest && version && this.fileReader.getFilePath(manifest, version) === filePath ? manifest : null;
   }
 
   /** A repair found while reading: written only if the lock is free at once and the file is still as read. */
@@ -1349,6 +1377,9 @@ export class FileSystemContentAPI implements ContentAPI {
       };
     }
 
+    // A file without an id may have no dates either; it was served with those of the index.
+    current.modified ||= localeVersion.modified;
+
     if (filePath.endsWith('.json') && !isUtf8(current.bytes)) {
       const error = new Error(`${filePath} is not UTF-8 text, so saving it would lose characters.`);
       return { success: false, reason: 'write_error', error };
@@ -1566,7 +1597,7 @@ export class FileSystemContentAPI implements ContentAPI {
       modified = data.modified;
     } else {
       // No changes and no explicit timestamp, keep current
-      modified = current.modified;
+      modified = current.modified || args.localeVersion.modified;
     }
 
     const {
@@ -1630,7 +1661,8 @@ export class FileSystemContentAPI implements ContentAPI {
           : undefined;
       const frontmatterData = {
         id: manifest.id,
-        created: current.created,
+        // Missing in a file that has no id yet: the date it was served with
+        created: current.created || localeVersion.created,
         modified,
         ...(publishAt && { publishAt }),
         ...(unpublishAt && { unpublishAt }),
@@ -1680,7 +1712,7 @@ export class FileSystemContentAPI implements ContentAPI {
       // (JSON.stringify drops the undefined key).
       const updatedFile = {
         ...fileContent, // Keys the author added
-        // Missing when the file could not be repaired
+        // Missing until the first save
         id: fileContent.id || manifest.id,
         type: 'json' as const,
         created: fileContent.created || localeVersion.created,
@@ -1700,9 +1732,9 @@ export class FileSystemContentAPI implements ContentAPI {
 
     // Build updated VXJSONFile structure
     const updatedFile: VXJSONFile = {
-      id: fileContent.id,
+      id: fileContent.id || manifest.id,
       type: fileContent.type,
-      created: fileContent.created,
+      created: fileContent.created || localeVersion.created,
       modified,
       publishAt: fileContent.publishAt,
       unpublishAt: fileContent.unpublishAt,
@@ -2080,21 +2112,7 @@ export class FileSystemContentAPI implements ContentAPI {
           // File doesn't exist - remove from index
           const parsed = this.parseFilePath(filePath);
           if (parsed) {
-            // Find the content ID to remove
-            let manifest: ContentManifest | null = null;
-            if (parsed.kind === 'fragment' && parsed.name) {
-              manifest = this.contentIndex.getFragmentByName(parsed.collection, parsed.name, parsed.locale);
-            } else if (parsed.kind === 'data' && parsed.name) {
-              manifest = this.contentIndex.getDataByName(parsed.collection, parsed.name, parsed.locale);
-            } else if (parsed.kind === 'page' && parsed.site && parsed.pathname) {
-              manifest = this.contentIndex.getByPathname(parsed.site, parsed.pathname, parsed.locale);
-            }
-            // A name finds an entry when any of its locales has it. A save that renames one locale
-            // writes its new file and then deletes the old one, whose name the other locales still
-            // carry: only a locale whose own name is the deleted file's has lost its file.
-            const version = manifest?.locales[parsed.locale];
-            if (manifest && (!version || this.fileReader.getFilePath(manifest, version) !== filePath)) manifest = null;
-
+            const manifest = this.entryAt(filePath);
             if (manifest) {
               // Track the deletion
               deleted.push({
@@ -2206,6 +2224,13 @@ export class FileSystemContentAPI implements ContentAPI {
       }
     }
 
+    // One changed file can free an id or take it from the file whose path gives it, so the files refused for an id
+    // are examined again: the index then holds what a start over the same files would.
+    const refused = paths
+      ? this.contentIndex.getProblems().flatMap(({ path, reason }) => (reason === 'duplicate-id' ? [path] : []))
+      : [];
+    for (const path of refused) if (!filesToIndex.includes(path) && existsSync(path)) filesToIndex.push(path);
+
     // Index the files
     const buffers = Array.from({ length: Math.min(filesToIndex.length, 100) }, () => new Uint8Array(4096));
 
@@ -2214,11 +2239,12 @@ export class FileSystemContentAPI implements ContentAPI {
     // file that is not already indexed — and a file with a problem is never
     // indexed — so it can start from an empty slate.
     if (paths) {
-      this.contentIndex.dropProblems(new Set(filesToIndex));
+      this.contentIndex.dropProblems(new Set([...filesToIndex, ...refused]));
     } else {
       this.contentIndex.clearProblems();
     }
 
+    const deferred = new Set<string>();
     for (let i = 0; i < filesToIndex.length; i++) {
       const filePath = filesToIndex[i];
       const bufferIndex = i % buffers.length;
@@ -2227,7 +2253,36 @@ export class FileSystemContentAPI implements ContentAPI {
         // oxlint-disable-next-line no-await-in-loop -- each file reuses a buffer slot and observes index claims from the previous file.
         const result = await this.fileReader.parseFileHeaderWithRepair(filePath, buffers[bufferIndex]);
         if (result) {
-          const { manifest, localeVersion, content } = result;
+          const { manifest, localeVersion, content, idFromPath } = result;
+          const { locale } = localeVersion;
+
+          // The file has another id than before: its old entry goes with the old id.
+          const previous = this.entryAt(filePath);
+          if (previous && previous.id !== manifest.id) this.contentIndex.removeLocale(previous.id, locale);
+
+          if (idFromPath) {
+            // After every other file, as one of them may declare the same id or, unreadable, still name it.
+            if (!deferred.has(filePath)) {
+              deferred.add(filePath);
+              filesToIndex.push(filePath);
+              continue;
+            }
+            // oxlint-disable-next-line no-await-in-loop -- reads the problems the files before this one left.
+            const holder = (await this.fileReader.unreadableClaims()).get(`${manifest.id}::${locale}`);
+            if (holder !== undefined) {
+              this.recordIndexProblem(filePath, 'duplicate-id', duplicateIdMessage(manifest.id, locale, holder));
+              filesSkipped++;
+              continue;
+            }
+          } else {
+            const holderPath = this.contentIndex.getLocaleVersion(manifest.id, locale)?.sourcePath;
+            // oxlint-disable-next-line no-await-in-loop -- each file observes index claims from the previous file.
+            if (holderPath && holderPath !== filePath && (await this.fileIdOf(holderPath))?.idFromPath) {
+              // This file declares the id the other one only gets from its path, so it takes it.
+              this.contentIndex.removeLocale(manifest.id, locale);
+              this.recordIndexProblem(holderPath, 'duplicate-id', duplicateIdMessage(manifest.id, locale, filePath));
+            }
+          }
 
           // A different file already claims this id+locale. Its file still
           // being on disk is what tells a stray copy (refuse, or it merges

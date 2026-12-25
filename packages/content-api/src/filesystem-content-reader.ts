@@ -2,8 +2,8 @@ import { isUtf8 } from 'node:buffer';
 import { mkdir, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import matter from 'gray-matter';
-import { type ContentIndex, duplicateIdMessage, unknownSiteMessage } from './content-index.js';
-import { checkMdxPagesPathname, generateContentId, type PathnameRefusal } from './content-operations.js';
+import { type ClaimEntry, type ContentIndex, unknownSiteMessage } from './content-index.js';
+import { checkMdxPagesPathname, type PathnameRefusal } from './content-operations.js';
 import {
   type ContentPathLayout,
   invalidLocaleMessage,
@@ -12,6 +12,7 @@ import {
 } from './content-path.js';
 import { calculateEtagsFromMdxBuffer, findMdxContentStartPosition } from './etag-utils.js';
 import { FRONT_MATTER, frontMatterBlock } from './front-matter.js';
+import { idFromPlace } from './header-parser.js';
 import { takeDocumentHistory } from './mdx-frontmatter.js';
 import type { VersionLog } from './served-versions.js';
 import type {
@@ -92,6 +93,9 @@ interface IndexedFileHeader {
   content?: ContentData;
 }
 
+/** The problems of a file whose content could not be parsed; its text may still name its id. */
+const UNREADABLE_REASONS = new Set(['parse-failed', 'malformed-json', 'repair-failed']);
+
 type ReadRepair = {
   content: ContentData;
   etag: string;
@@ -133,8 +137,8 @@ function parseDataFile(text: string): DataFile {
 const JSON_TOKEN = /("[^"\\]*(?:\\.[^"\\]*)*")(?:(\s*:\s*)("[^"\\]*(?:\\.[^"\\]*)*"|[^\s"{}[\],]+)?)?|[{}[\]]/g;
 
 /**
- * The text of a JSON object with `fields` set at its root and all else as its author wrote it: parsing and
- * serializing it instead would round long numbers and drop repeated keys.
+ * The text of a JSON object, which has an id, with `fields` set at its root and all else as its author wrote it:
+ * parsing and serializing it instead would round long numbers and drop repeated keys.
  */
 function withRootFields(text: string, fields: Record<string, string>): string {
   const added = new Map(Object.entries(fields));
@@ -154,8 +158,19 @@ function withRootFields(text: string, fields: Record<string, string>): string {
   const rest = replaced.slice(start);
   const gap = rest.slice(0, rest.length - rest.trimStart().length);
   const lines = Array.from(added, ([name, value]) => `${gap}${JSON.stringify(name)}: ${JSON.stringify(value)}`);
-  if (lines.length > 0 && !rest.trimStart().startsWith('}')) lines.push('');
+  if (lines.length > 0) lines.push('');
   return `${replaced.slice(0, start)}${lines.join(',')}${rest}`;
+}
+
+/** The id written at the top level of a file that does not parse. */
+function writtenId(filePath: string, text: string): string | undefined {
+  if (filePath.endsWith('.mdx')) return /^id:[ \t]*["']?([^\s"'#]+)/m.exec(text)?.[1];
+  let depth = 0;
+  for (const [token, key, , value] of text.matchAll(JSON_TOKEN)) {
+    if (key === undefined) depth += token === '{' || token === '[' ? 1 : -1;
+    else if (depth === 1 && key === '"id"' && value?.startsWith('"')) return value.slice(1, -1);
+  }
+  return undefined;
 }
 
 /** Whether this buffer window is the delimiter, without reading past its bytes. */
@@ -255,7 +270,7 @@ export class FileSystemContentReader {
    * Hydrate the content index for this FileSystemContentAPI by scanning the
    * content root and running parseFileHeaderWithRepair on each file. This is
    * the legacy hydration path that preserves the filesystem read-repair
-   * behavior (file renames, canonical-form rewrites, id/timestamp backfill).
+   * behavior (file renames, canonical-form rewrites, timestamp backfill).
    *
    * ContentIndex.indexAll(backend) is the backend-agnostic replacement for
    * content that is not on disk; this private method exists so FileSystemContentAPI
@@ -270,11 +285,9 @@ export class FileSystemContentReader {
     const OPTIMAL_BATCH_SIZE = 1000;
     console.debug(`Indexing ${files.length} content files...`);
 
-    // Which file claimed each id+locale — same guard ContentIndex.indexAll
-    // carries. Without it a duplicated file merges into the first one's
-    // locale slot and a page silently stops existing, and this legacy path
-    // is the one every local dev server and Astro build hydrates through.
-    const claimedBy = new Map<string, string>();
+    // Filed once every file is read: one that declares an id claims it before
+    // one whose path gives the same id, as in ContentIndex.indexAll.
+    const entries: ClaimEntry[] = [];
 
     // One 4KB buffer per file in a batch: the batch is read in parallel, so
     // two files sharing a buffer overwrite each other's bytes mid-parse.
@@ -306,24 +319,36 @@ export class FileSystemContentReader {
             this.context.recordIndexProblem(filePath, 'unknown-site', unknownSiteMessage(result.manifest.site));
             continue;
           }
-          const claim = `${result.manifest.id}::${result.localeVersion.locale}`;
-          const claimant = claimedBy.get(claim);
-          if (claimant !== undefined && claimant !== filePath) {
-            this.context.recordIndexProblem(
-              filePath,
-              'duplicate-id',
-              duplicateIdMessage(result.manifest.id, result.localeVersion.locale, claimant),
-            );
-            continue;
-          }
-          claimedBy.set(claim, filePath);
-          this.context.contentIndex.addContent(result.manifest, result.localeVersion, result.content);
+          entries.push({ path: filePath, ...result });
         } catch (error) {
           console.error(`Failed to index ${filePath}: ${messageOf(error)}`);
           this.context.recordIndexProblem(filePath, 'index-error', messageOf(error));
         }
       }
     }
+    this.context.contentIndex.addAllClaimed(
+      entries,
+      (path, reason, message) => {
+        if (reason === 'index-error') console.error(`Failed to index ${path}: ${message}`);
+        this.context.recordIndexProblem(path, reason, message);
+      },
+      await this.unreadableClaims(),
+    );
+  }
+
+  /** Each `id::locale` named by a file the index reports as not parseable, with that file's path. */
+  async unreadableClaims(): Promise<Map<string, string>> {
+    const claims = new Map<string, string>();
+    await Promise.all(
+      this.context.contentIndex.getProblems().map(async ({ path, reason }) => {
+        const locale = UNREADABLE_REASONS.has(reason) && this.parseFilePath(path)?.locale;
+        if (!locale) return;
+        // A file deleted since holds nothing.
+        const id = writtenId(path, await readFile(path, 'utf8').catch(() => ''));
+        if (id !== undefined) claims.set(`${id}::${locale}`, path);
+      }),
+    );
+    return claims;
   }
 
   async parseFileHeaderWithRepair(
@@ -335,12 +360,13 @@ export class FileSystemContentReader {
     localeVersion: LocaleVersion;
     bytesRead: number;
     content?: ContentData;
+    idFromPath: boolean;
   } | null> {
     let bytesRead = 0;
     let buffer = prefix;
     const filePath = originalFilePath;
 
-    // Other JSON kept under data/, such as a schema, is not an entry: reading it as one would add an id and dates to it.
+    // Other JSON kept under data/, such as a schema, is not an entry: reading it as one could add dates to it.
     if (filePath.endsWith('.json') && !this.parseFilePath(filePath)) {
       const message = 'Its path is not data/<collection>/<name>.<locale>.json, so it is not indexed.';
       console.warn(`Skipping ${filePath}: ${message}`);
@@ -400,13 +426,21 @@ export class FileSystemContentReader {
       if (!header) return null;
       const parsedData = header.metadata;
 
-      // Check if the file is missing required fields. A data file was already repaired as it was read; one that could
-      // not be is served from memory.
-      const needsRepair =
-        !filePath.endsWith('.json') && (!parsedData.id || !parsedData.created || !parsedData.modified);
+      let declaredId = parsedData.id;
+      if (!declaredId && filePath.endsWith('.vxjson') && bytesRead === prefix.byteLength) {
+        // Written after a long file's content, the id lies past the prefix.
+        const whole: Partial<VXJSONFile> = JSON.parse(await readFile(header.read.filePath, 'utf8'));
+        declaredId = whole.id;
+      }
 
-      // Extract or generate ID
-      const id = parsedData.id || generateContentId();
+      // Check if the file is missing its dates. A data file was already repaired as it was read; one that could not be
+      // is served from memory. A file without an id is only read: a save writes its id and dates. Its id comes from its
+      // place in the content layout, where data/ holds only .json files: repairedHeader reports any other.
+      const needsRepair =
+        !filePath.endsWith('.json') &&
+        (declaredId ? !parsedData.created || !parsedData.modified : header.layout.kind === 'data');
+
+      const id = declaredId || idFromPlace(header.layout);
       const localeVersion = this.localeVersionForHeader(header);
       if (header.layout.kind === 'page' && filePath.endsWith('.mdx')) {
         localeVersion.mdxPageSource = folder ? 'external' : 'native';
@@ -418,10 +452,10 @@ export class FileSystemContentReader {
       const manifest = this.manifestForHeader(header, id, localeVersion);
 
       // Check if we need to repair the file first (missing required fields)
-      if (needsRepair) {
-        return await this.repairedHeader(header, manifest, localeVersion);
-      }
-      return await this.completeHeader(header, buffer, manifest, localeVersion);
+      const indexed = needsRepair
+        ? await this.repairedHeader(header, manifest, localeVersion)
+        : await this.completeHeader(header, buffer, manifest, localeVersion);
+      return indexed && { ...indexed, idFromPath: !declaredId };
     } catch (error) {
       console.error(`Error indexing ${originalFilePath}: ${messageOf(error)}`);
       this.context.recordIndexProblem(originalFilePath, 'parse-failed', messageOf(error));
@@ -430,8 +464,8 @@ export class FileSystemContentReader {
   }
 
   /**
-   * Reads a data file whole, as no part of its JSON can be read alone. One without an id or dates gets them on disk;
-   * the bytes returned are the file's after that, so a repair that was not written is never indexed as saved.
+   * Reads a data file whole, as no part of its JSON can be read alone. One with an id but without its dates gets them
+   * on disk; the bytes returned are the file's after that, so a repair that was not written is never indexed as saved.
    */
   private async readDataFile(filePath: string): Promise<Uint8Array> {
     const bytes = await readFile(filePath);
@@ -442,11 +476,10 @@ export class FileSystemContentReader {
       return bytes; // dataHeader reports it.
     }
     // Text decoded from other encodings has lost characters, so writing it back would lose them on disk.
-    if ((data.id && data.created && data.modified) || !isUtf8(bytes)) return bytes;
+    if (!data.id || (data.created && data.modified) || !isUtf8(bytes)) return bytes;
 
     const now = new Date().toISOString();
     const fields: Record<string, string> = {};
-    if (!data.id) fields.id = generateContentId();
     if (data.type !== 'json') fields.type = 'json';
     if (!data.created) fields.created = now;
     if (!data.modified) fields.modified = now;
@@ -456,8 +489,8 @@ export class FileSystemContentReader {
   }
 
   /**
-   * Perform read-repair by writing back the file with missing fields
-   * This ensures stable IDs and timestamps across restarts
+   * Perform read-repair by writing back the file with missing dates, or with its content last.
+   * This ensures stable timestamps across restarts. An id is never written: see {@link idFromPlace}.
    */
   private async performReadRepair(
     filePath: string,
@@ -472,9 +505,9 @@ export class FileSystemContentReader {
       const now = new Date().toISOString();
 
       if (manifest.type === 'mdx') {
-        return await this.repairMdxFile(filePath, manifest, now);
+        return await this.repairMdxFile(filePath, now);
       }
-      return await this.repairVxjsonFile(filePath, manifest, now);
+      return await this.repairVxjsonFile(filePath, now);
     } catch (error) {
       console.error(`Failed to perform read-repair on ${filePath}:`, error);
       return null;
@@ -782,17 +815,13 @@ export class FileSystemContentReader {
     return null;
   }
 
-  private async repairMdxFile(filePath: string, manifest: ContentManifest, now: string): Promise<ReadRepair | null> {
+  private async repairMdxFile(filePath: string, now: string): Promise<ReadRepair | null> {
     let needsWrite = false;
     // Read the full MDX file
     const content = await readFile(filePath, 'utf-8');
     const parsed = matter(content, FRONT_MATTER);
 
     // Check for missing fields
-    if (!parsed.data.id) {
-      parsed.data.id = manifest.id;
-      needsWrite = true;
-    }
     if (!parsed.data.created) {
       parsed.data.created = now;
       needsWrite = true;
@@ -831,17 +860,13 @@ export class FileSystemContentReader {
     return null;
   }
 
-  private async repairVxjsonFile(filePath: string, manifest: ContentManifest, now: string): Promise<ReadRepair | null> {
+  private async repairVxjsonFile(filePath: string, now: string): Promise<ReadRepair | null> {
     let needsWrite = false;
     // Read the full JSON file
     const content = await readFile(filePath, 'utf-8');
     const data: VXJSONFile = JSON.parse(content);
 
     // Check for missing fields
-    if (!data.id) {
-      data.id = manifest.id;
-      needsWrite = true;
-    }
     if (!data.created) {
       data.created = now;
       needsWrite = true;

@@ -107,7 +107,7 @@ describe('pathnameFromSlug', () => {
 });
 
 describe('entryIdFromPath', () => {
-  // Conloca read-repair writes `id: vx-*` into managed frontmatter, and
+  // A save in Conloca writes `id: vx-*` into managed frontmatter, and
   // Astro glob-style loaders prefer a frontmatter id over the file path —
   // which silently breaks filename-based slugs (Starlight sidebars stop
   // resolving). This helper pins the entry id to the path so sites do not

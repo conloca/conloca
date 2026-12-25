@@ -76,6 +76,8 @@ function parseHeaderMetadataMdx(bytes: Uint8Array): ParsedHeaderMetadata | null 
 function parseHeaderMetadataJson(bytes: Uint8Array): ParsedHeaderMetadata | null {
   try {
     const data = JSON.parse(textDecoder.decode(bytes));
+    // Only an object has a place for an id; null throws below.
+    if (typeof data !== 'object' || Array.isArray(data)) return null;
     return {
       id: data.id,
       type: 'json',
@@ -147,8 +149,9 @@ function deriveType(path: string, parsed: ParsedHeaderMetadata): 'puck' | 'mdx' 
  * matter gets none: its `id` may follow the cut.
  * An id-less file later added at a place a saved page has left derives that page's id: the index keeps the page that
  * names it and reports the newcomer as a duplicate id until it is given an `id` of its own.
+ * Every reader, local mode included, names a file by this rule, so a reference made in one resolves in the others.
  */
-function idFromPlace(layout: ContentPathLayout): string {
+export function idFromPlace(layout: ContentPathLayout): string {
   const place = [layout.kind, layout.site ?? '', layout.collection, layout.pathname ?? layout.name ?? ''].join('\0');
   return `vx-${toUrlSafeBase64(createHash('sha256').update(place).digest()).slice(0, 8)}`;
 }
@@ -280,9 +283,9 @@ export function parseContentHeader(input: {
   // decoder drops a leading BOM, so six bytes hold the opening `---` either way.
   const frontMatterCut =
     !complete && parsedMeta.contentStartPos === -1 && textDecoder.decode(bytes.subarray(0, 6)).startsWith('---');
-  // shortcut: path ids only for MDX pages (#563); fragments and data keep id '' until #634 gives every reader the
-  // same id, else a saved reference could name an id the built site can't resolve.
-  const idFromPath = layout.kind === 'page' && path.endsWith('.mdx') && !parsedMeta.id && !frontMatterCut;
+  // Of the other formats, a cut JSON file does not parse, and a VXJSON header parses only once it reaches `content`,
+  // which follows all metadata.
+  const idFromPath = !parsedMeta.id && !frontMatterCut;
   const manifest: ContentManifest = {
     id: parsedMeta.id || (idFromPath ? idFromPlace(layout) : ''),
     type,

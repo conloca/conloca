@@ -37,7 +37,7 @@ import type {
  * ## Read-Repair
  *
  * For file-based implementations, read-repair should:
- * - Fix missing required fields (id, created, modified)
+ * - Fix missing dates (created, modified) of a file that has an id; a file without one is named by its path
  * - Ensure VXJSON files have "content" as the last field
  * - Update the index with repaired content
  * - Write the repaired file back to disk
