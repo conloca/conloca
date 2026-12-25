@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 import type { DataSchemas } from '../../data-schemas.js';
 import { dataCollectionHints, isHostSchema } from '../../host-schema.js';
 import { useDocChannel } from '../../live/doc-channel.js';
+import { useNewContentLocale } from '../../site-languages.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { editorWriteAccess } from '../../write-access.js';
 import { DataEditor, DataEditorSkeleton } from '../editors/DataEditor.js';
@@ -30,14 +31,7 @@ import {
   sortRows,
 } from './data-page-model.js';
 import { useDataUrl } from './data-url.js';
-import {
-  LanguageSelect,
-  offSiteReason,
-  pageLanguages,
-  UntranslatedEntry,
-  untranslated,
-  useFocusAfterAdd,
-} from './languages.js';
+import { LanguageSelect, UntranslatedEntry, untranslated, useFocusAfterAdd, usePageLanguages } from './languages.js';
 import { useRowDelete } from './row-delete.js';
 import { useRowValues } from './use-row-values.js';
 
@@ -61,13 +55,10 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
   // Without the shared doc a form saves with Save, whose row its skeleton draws.
   const savesWithSave = useDocChannel() === null;
   const createContent = useCreateContent();
-  const rowDelete = useRowDelete();
+  const newContentLocale = useNewContentLocale();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Pick<SortRowsOptions, 'by' | 'order'>>({ by: 'name', order: 'asc' });
   const [page, setPage] = useState(1);
-  const { pageLocale, defaultLocale } = pageLanguages(locale);
-  // Nothing new is made in a language the site does not have.
-  const offSite = offSiteReason(pageLocale);
   const offSiteId = useId();
   const { writable } = editorWriteAccess();
 
@@ -85,6 +76,10 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
   const rows = useMemo(() => groupDataRows(data?.items ?? []).get(collection) ?? [], [data, collection]);
   // A collection that holds one entry shows its form; two or more fall back to the table, with a warning.
   const formView = single && editable && rows.length < 2;
+  const languages = usePageLanguages(data !== undefined, formView && rows.length > 0);
+  // Nothing new is made in a language the site does not have.
+  const { pageLocale, defaultLocale, multilingual, known: languagesKnown, offSite } = languages;
+  const rowDelete = useRowDelete(pageLocale);
   const results = useMemo(
     () => sortRows(searchRows(rows, query), { ...sort, locale: pageLocale, defaultLocale }),
     [rows, query, sort, pageLocale, defaultLocale],
@@ -103,8 +98,7 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
     items: data?.items,
     dataSchemas,
     values: readValues,
-    pageLocale,
-    defaultLocale,
+    languages,
   });
 
   const search = (text: string) => {
@@ -127,8 +121,11 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
     return new Error(SET_UP_ELSEWHERE);
   };
 
+  // The language Set up made the collection's entry in.
+  const [setUpIn, setSetUpIn] = useState<{ collection: string; locale: string }>();
   /** Writes the collection's one entry, named after the collection, in the site's default language. */
   const createEntry = async (entryData: DataCollectionEntry['data']) => {
+    const newLocale = await newContentLocale(languagesKnown ? defaultLocale : undefined);
     const title = dataEntryStoredTitle(label);
     const result = await createContent
       .mutateAsync({
@@ -137,7 +134,7 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
         type: 'json',
         name: collection,
         meta: { title },
-        locales: { [defaultLocale]: { meta: { title }, content: { data: entryData } } },
+        locales: { [newLocale]: { meta: { title }, content: { data: entryData } } },
       })
       .catch((refusal: unknown) => {
         // The content API answers a name another entry has with an error status, which the client throws.
@@ -146,7 +143,10 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
           (refusal.code === ErrorCodes.NAME_TAKEN || refusal.code === ErrorCodes.ALREADY_EXISTS);
         throw taken ? setUpElsewhere() : refusal;
       });
-    if (result.success) return { id: result.id, etag: result.etag };
+    if (result.success) {
+      setSetUpIn({ collection, locale: newLocale });
+      return { id: result.id, etag: result.etag };
+    }
     throw result.reason === 'name_taken' || result.reason === 'already_exists'
       ? setUpElsewhere()
       : new Error(contentFailureMessage(result, 'Failed to create data entry'));
@@ -157,10 +157,18 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
   const [listedEntry, forgetEntry] = useListedRow(formView ? rows[0] : undefined);
   const entry = listedEntry?.collection === collection ? listedEntry : undefined;
   // Set up's empty form is open at `?new=<collection>`, so the overview's Set up opens it in one click.
-  const settingUp = useOpenForm(!offSite && newIn === collection ? collection : undefined) !== undefined;
+  const settingUp = useOpenForm(newIn === collection ? collection : undefined, offSite) !== undefined;
   // The form edits the page language; Set up's goes on in the language it made the entry in.
-  const formLocale = entry ? rowLocale(entry, pageLocale, defaultLocale) : defaultLocale;
-  const missing = entry !== undefined && !settingUp && untranslated(entry, pageLocale);
+  const madeIn = setUpIn?.collection === collection ? setUpIn.locale : undefined;
+  // Where Set up's form is open with nothing made yet. An entry set up elsewhere meanwhile does not replace it, or what
+  // was typed would be lost; closing it or choosing another language does.
+  const [draftAt, setDraftAt] = useState<string>();
+  const address = `${collection}:${locale ?? ''}`;
+  const drafting =
+    data !== undefined && formView && settingUp && madeIn === undefined && (!entry || draftAt === address);
+  if (draftAt !== (drafting ? address : undefined)) setDraftAt(drafting ? address : undefined);
+  const formLocale = entry && !drafting ? rowLocale(entry, pageLocale, defaultLocale) : (madeIn ?? defaultLocale);
+  const missing = entry !== undefined && !settingUp && untranslated(entry, languages);
   const focusAfterAdd = useFocusAfterAdd();
   const canAdd = writable && editable && !single;
   const newEntry = (variant: 'secondary' | 'link') => (
@@ -208,7 +216,7 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
           <h1 className="text-2xl leading-8 font-semibold text-foreground">{label}</h1>
           <div className="flex items-center gap-3">
             <LanguageSelect
-              value={pageLocale}
+              value={entry && !multilingual ? formLocale : pageLocale}
               entryLocales={formView && entry ? Object.keys(entry.locales) : undefined}
             />
             {canAdd && (loading || rows.length > 0) && newEntry('secondary')}
@@ -285,10 +293,10 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
               // or another language, gets its own form: the route keeps this component, and the editor takes its id once.
               <div className="mt-6" ref={focusAfterAdd.area}>
                 <DataEditor
-                  key={`${collection}:${formLocale}`}
+                  key={`${collection}:${entry && !drafting && formLocale !== madeIn ? formLocale : 'new'}`}
                   id={entry?.id ?? ''}
                   locale={formLocale}
-                  existingLocales={entry ? Object.keys(entry.locales) : [defaultLocale]}
+                  existingLocales={entry ? Object.keys(entry.locales) : [formLocale]}
                   schema={schema ?? null}
                   title={label}
                   create={createEntry}
@@ -334,6 +342,7 @@ export function DataCollectionPage({ dataSchemas }: { dataSchemas: DataSchemas }
                   values={values}
                   pageLocale={pageLocale}
                   defaultLocale={defaultLocale}
+                  multilingual={multilingual}
                   onOpen={open}
                   onDelete={writable && editable ? rowDelete.request : undefined}
                   sort={{ ...sort, onSort }}

@@ -3,11 +3,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { countHeldDataValues } from '../../live/data-binding.js';
 import { type DocChannel, useDocChannel } from '../../live/doc-channel.js';
+import { useSiteLanguages } from '../../site-languages.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { type DialogFailure, resultFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import type { DataRow } from './data-page-model.js';
-import { useDataUrl } from './data-url.js';
-import { type DeleteChoices, deleteChoices, pageLanguages } from './languages.js';
+import { type DeleteChoices, deleteChoices } from './languages.js';
 import { localeLabel } from './locale-label.js';
 
 /** Longer than a host takes to answer a flush (25 s), so its own reason shows when it has one. */
@@ -59,6 +59,8 @@ function retryable(failure: DialogFailure): DialogFailure {
 /** An entry being asked about: its row, what it is called, and what the last try found or is doing. */
 interface Deleting {
   row: DataRow;
+  /** What was on offer as it was asked: languages that arrive later must not change what a button deletes. */
+  choices: DeleteChoices;
   name: string;
   failure?: DialogFailure;
   /** What a try that did not go through asked to delete; trying again never takes in a change made since. */
@@ -74,11 +76,11 @@ interface Deleting {
  * when only that version went. Live, the delete first waits for the user's own edits to be stored, and refuses when
  * someone else changed the open version meanwhile. Leaving the page takes the question away: nothing is sent after.
  */
-export function useRowDelete(onDeleted?: (locale?: string) => void) {
+export function useRowDelete(pageLocale: string, onDeleted?: (locale?: string) => void) {
   const deleteContent = useDeleteContent();
   const queryClient = useQueryClient();
   const channel = useDocChannel();
-  const { pageLocale } = pageLanguages(useDataUrl().locale);
+  const site = useSiteLanguages();
   const [deleting, setDeleting] = useState<Deleting>();
   const left = useRef(false);
   useEffect(() => {
@@ -87,9 +89,7 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
       left.current = true;
     };
   }, []);
-  const { allLanguages, version }: DeleteChoices = deleting
-    ? deleteChoices(deleting.row, pageLocale)
-    : { allLanguages: false };
+  const { allLanguages, version }: DeleteChoices = deleting ? deleting.choices : { allLanguages: false };
 
   /** Deletes the entry's version in `locale`, or without one the whole entry. */
   const confirmDelete = async (locale?: string) => {
@@ -143,7 +143,7 @@ export function useRowDelete(onDeleted?: (locale?: string) => void) {
 
   const running = deleting?.running;
   return {
-    request: (row: DataRow, name: string) => setDeleting({ row, name }),
+    request: (row: DataRow, name: string) => setDeleting({ row, choices: deleteChoices(row, pageLocale, site), name }),
     dialog: (
       <DeleteConfirmDialog
         isOpen={deleting !== undefined}

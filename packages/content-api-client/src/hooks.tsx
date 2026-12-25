@@ -654,12 +654,13 @@ export function useUntranslatedContent(targetLocale: string, excludeSites?: stri
   });
 }
 
-export function useSitesConfig() {
+export function useSitesConfig({ enabled = true }: { enabled?: boolean } = {}) {
   const client = getContentAPIClient();
 
   return useQuery<SitesConfig>({
     queryKey: queryKeys.sitesConfig(),
     queryFn: () => client.getSitesConfig(),
+    enabled,
   });
 }
 

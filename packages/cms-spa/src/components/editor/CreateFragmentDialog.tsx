@@ -1,6 +1,6 @@
 import { APIClientError, ErrorCodes, getContentAPIClient, useCreateContent } from '@conloca/content-api-client';
 import { useEffect, useRef, useState } from 'react';
-import { getUIConfig } from '../../ui-config.js';
+import { useNewContentLocale } from '../../site-languages.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { untitledName, untitledNameNote } from '../../utils/entry-name.js';
 import { slugify } from '../../utils/slugify.js';
@@ -82,8 +82,7 @@ interface CreateFragmentDialogProps {
  */
 export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: CreateFragmentDialogProps) {
   const createContent = useCreateContent();
-  const localeConfig = getUIConfig().locales;
-  const initialLocale = locale ?? localeConfig?.defaultLocale ?? localeConfig?.list[0] ?? 'en';
+  const newContentLocale = useNewContentLocale();
   const [titleInput, setTitleInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -118,6 +117,7 @@ export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: Cre
 
     setSubmitting(true);
     try {
+      const initialLocale = locale ?? (await newContentLocale());
       // A title with no a–z or 0–9 (Фото, 照片) makes no name: take an untitled one no fragment has.
       name ||= untitledName((await getContentAPIClient().getFragments(collection)).items);
       const result = await createContent.mutateAsync({

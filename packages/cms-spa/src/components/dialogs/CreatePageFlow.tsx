@@ -18,9 +18,9 @@ interface CreatePageFlowProps {
 
 /** "New documentation page", for an editor who can write to a site with an external documentation folder. */
 export function NewDocumentationPage({ site }: { site: string }) {
-  const { data } = useSitesConfig();
+  const { data, isError } = useSitesConfig();
   const [open, setOpen] = useState(false);
-  const offered = !!data?.sites?.[site]?.mdxPages;
+  const offered = !isError && !!data?.sites?.[site]?.mdxPages;
   // A failed reread withdraws the offer, never a draft already open.
   if (!editorWriteAccess().writable || (!offered && !open)) return null;
   return (
@@ -55,7 +55,7 @@ export function CreatePageFlow({ open, onOpenChange, site, documentation }: Crea
   const { data: sites } = useSitesConfig();
   // Locally the integration's `locales` option wins over sites.json; in a frame the branch's own answer does.
   const answered = inEditorFrame() ? sites?.sites?.[site] : undefined;
-  // A failed reread arrives as an answer without sites: the last languages stay, so the shown one does not change.
+  // An older host answers a failed reread without sites: the last languages stay, so the shown one does not change.
   const [siteConfig, setSiteConfig] = useState(answered);
   if (answered && answered !== siteConfig) setSiteConfig(answered);
 

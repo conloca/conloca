@@ -39,6 +39,7 @@ import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { useMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
+import { useSiteLanguages } from '../../site-languages.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
@@ -1275,7 +1276,8 @@ function useFragmentRoute({ id, requested, search }: FragmentOpening): FragmentR
   // An opening must not join an older in-flight read or accept a warm cache as confirmation.
   const opening = useId();
   const client = getContentAPIClient();
-  const config = getUIConfig().locales;
+  // A list that arrives later changes what the picker offers, never the language already open.
+  const config = useSiteLanguages();
   const [initialLocale, setInitialLocale] = useState(requested);
   const [chosenLocale, setChosenLocale] = useState<string | null>(null);
   const [siteAttempt, setSiteAttempt] = useState(0);
@@ -1305,9 +1307,9 @@ function useFragmentRoute({ id, requested, search }: FragmentOpening): FragmentR
     if (!manifest.isSuccess) setManifestAttempt(manifestAttempt + 1);
   };
   const configured = config?.list?.length ? config.list : locales?.length ? locales : preferred ? [preferred] : [];
-  // A shared fragment can open outside the site's languages. Keep a way back to that version after switching.
-  const availableLocales =
-    initialLocale && !configured.includes(initialLocale) ? [...configured, initialLocale] : configured;
+  // A shared fragment can open outside the site's languages, and a list that arrives late may lack one chosen before it
+  // came. Keep a way back to those versions after switching.
+  const availableLocales = [...new Set([...configured, initialLocale, chosenLocale ?? ''])].filter(Boolean);
   let failure = null;
   if (!initialLocale) {
     const error = manifest.error ?? (!preferred && sites.error);

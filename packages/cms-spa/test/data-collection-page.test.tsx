@@ -317,14 +317,38 @@ describe('a single-entry collection page', () => {
     const owner = defineDataSchema({ ...requiredBio, label: 'Site owner', single: true });
     openPage({ owner }, '/data/owner?new=owner');
     const name = await screen.findByLabelText<HTMLInputElement>(/^Name/);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
     const id = await seed('owner', 'owner', { name: 'Bo' }, 'Site owner');
 
     fireEvent.change(name, { target: { value: 'Ann' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(await screen.findByText('This was just set up elsewhere — reload to edit it')).toBeTruthy();
+    // Cancel goes once the list read again has the other entry; the form, what was typed and the message stay.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann');
+    expect(screen.getByText('This was just set up elsewhere — reload to edit it')).toBeTruthy();
     expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'owner' }))).toHaveLength(1);
     expect(await storedData(id)).toEqual({ name: 'Bo' });
+
+    // The page loaded again at the same address edits the other entry, as the message says.
+    cleanup();
+    openPage({ owner }, '/data/owner?new=owner');
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Bo'));
+  });
+
+  test('keeps what was typed in Set up when the list read again has an entry set up elsewhere', async () => {
+    const owner = defineDataSchema({ ...requiredBio, label: 'Site owner', single: true });
+    const { queryClient } = openPage({ owner }, '/data/owner?new=owner');
+    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Ann' } });
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    await seed('owner', 'owner', { name: 'Bo' }, 'Site owner');
+
+    await act(() => queryClient.refetchQueries({ queryKey: ['data'] }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann');
+    expect(screen.getByRole('button', { name: 'Create' })).toBeTruthy();
   });
 
   test("edits each collection's own entry when the page moves to another collection", async () => {

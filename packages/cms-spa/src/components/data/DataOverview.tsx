@@ -18,7 +18,7 @@ import {
   rowLocale,
 } from './data-page-model.js';
 import { useDataUrl } from './data-url.js';
-import { LanguageSelect, offSiteReason, pageLanguages } from './languages.js';
+import { LanguageSelect, usePageLanguages } from './languages.js';
 import { useRowDelete } from './row-delete.js';
 import { SiteWideStrip } from './SiteWideStrip.js';
 import { useRowValues } from './use-row-values.js';
@@ -73,10 +73,10 @@ export function DataOverview({ dataSchemas }: { dataSchemas: DataSchemas }) {
   const loading = !data && !error && !isPaused;
   const { data: folders } = useDataCollections();
   const { locale, open, openNew } = useDataUrl();
-  const rowDelete = useRowDelete();
-  const { pageLocale, defaultLocale } = pageLanguages(locale);
+  const languages = usePageLanguages(data !== undefined);
   // Nothing new is made in a language the site does not have.
-  const offSite = offSiteReason(pageLocale);
+  const { pageLocale, defaultLocale, multilingual, offSite } = languages;
+  const rowDelete = useRowDelete(pageLocale);
   const offSiteId = useId();
   const { writable } = editorWriteAccess();
 
@@ -114,8 +114,7 @@ export function DataOverview({ dataSchemas }: { dataSchemas: DataSchemas }) {
     items: data?.items,
     dataSchemas,
     values: readValues,
-    pageLocale,
-    defaultLocale,
+    languages,
   });
 
   /** A collection's page; `setUp` opens its Set up form there. */
@@ -213,6 +212,7 @@ export function DataOverview({ dataSchemas }: { dataSchemas: DataSchemas }) {
                 values={values}
                 pageLocale={pageLocale}
                 defaultLocale={defaultLocale}
+                multilingual={multilingual}
                 onOpen={open}
                 onDelete={writable && editable ? rowDelete.request : undefined}
                 footer={

@@ -247,13 +247,16 @@ describe('Pages list load failure', () => {
 
 /** Serves these site settings to page creation; `reread` asks for them again, answered with `next`. */
 function serveSites(first: SitesConfig) {
-  let answer = first;
+  let answer: SitesConfig | Error = first;
   const client = new ContentAPIClient();
-  client.getSitesConfig = async () => answer;
+  client.getSitesConfig = async () => {
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
   client.isPathnameAvailable = async () => true;
   const created = spyOn(client, 'createContent').mockResolvedValue({ success: true, id: 'new' });
   setContentAPIClient(client);
-  const reread = async (queryClient: QueryClient, next: SitesConfig) => {
+  const reread = async (queryClient: QueryClient, next: SitesConfig | Error) => {
     answer = next;
     await act(() => queryClient.invalidateQueries({ queryKey: ['sites', 'config'] }));
   };
@@ -285,14 +288,17 @@ describe('Pages list page creation languages', () => {
     sites: { default: { locales: ['de', 'fr'], defaultLocale: 'de', mdxPages: './docs' } },
     globalLocales: ['de', 'fr'],
   };
-  /** What the content client answers when the read fails. */
-  const failedRead: SitesConfig = { sites: {}, globalLocales: ['en'] };
+  /** How a failed read reaches the page: as the error it is, or from an older host as an answer without sites. */
+  const failure = new Error('the read failed');
+  const siteless: SitesConfig = { sites: {}, globalLocales: ['en'] };
 
   test.each([
-    { kind: 'native', chosen: 'fr', created: 'fr' },
-    { kind: 'native', chosen: undefined, created: 'de' },
-    { kind: 'external', chosen: 'fr', created: 'fr' },
-  ])('a failed reread keeps an open $kind draft and its language: $created', async ({ kind, chosen, created }) => {
+    { kind: 'native', chosen: 'fr', created: 'fr', failedRead: failure },
+    { kind: 'native', chosen: undefined, created: 'de', failedRead: failure },
+    { kind: 'external', chosen: 'fr', created: 'fr', failedRead: failure },
+    { kind: 'native', chosen: undefined, created: 'de', failedRead: siteless },
+  ])('a failed reread keeps an open $kind draft and its language: $created', async (example) => {
+    const { kind, chosen, created, failedRead } = example;
     configureUI({ memoryRouter });
     const sites = serveSites(branch);
     const queryClient = await renderPageList();

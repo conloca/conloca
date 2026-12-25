@@ -10,7 +10,8 @@ import { ListSelect } from '@conloca/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dataCollectionHints, type HostSchema, isHostSchema } from '../../host-schema.js';
-import { getUIConfig } from '../../ui-config.js';
+import { offSiteReason, type SiteLanguages, useSiteLanguages } from '../../site-languages.js';
+import { inEditorFrame } from '../../ui-config.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { editorWriteAccess } from '../../write-access.js';
 import { ReadOnlyValues } from '../editors/DataEditor.js';
@@ -21,30 +22,60 @@ import { useDataUrl } from './data-url.js';
 import { localeLabel } from './locale-label.js';
 import { jsonFields } from './PanelSheet.js';
 
-/** The languages the site is set up in; an entry may still have files in one it no longer has. */
-const siteLanguages = (): string[] => getUIConfig().locales?.list ?? [];
-
-/**
- * The site's default language, and the page language: `?locale=` (`locale`) when given, else the default. A site of
- * one language has no other, so its page language is always the default, whatever the address says.
- */
-export function pageLanguages(locale: string | undefined) {
-  const { locales } = getUIConfig();
-  const defaultLocale = locales?.defaultLocale ?? locales?.list[0] ?? 'en';
-  return { pageLocale: (siteLanguages().length > 1 && locale) || defaultLocale, defaultLocale };
+/** What a Data page goes by for languages. */
+export interface PageLanguages {
+  /** `?locale=` when given, else the default. A site of one language has no other, whatever the address says. */
+  pageLocale: string;
+  defaultLocale: string;
+  /** The page language is one of several, so an entry may lack it: the site has several, or the address names one. */
+  multilingual: boolean;
+  /** Whether the languages are known; until then a page with no `?locale=` only guesses its language. */
+  known: boolean;
+  /** Why nothing new can be made in the page language. */
+  offSite: string | undefined;
 }
 
-/** Why nothing new can be made in `pageLocale`: the site does not have it (a page moved to an entry's leftover file). */
-export function offSiteReason(pageLocale: string): string | undefined {
-  const site = siteLanguages();
-  return site.length > 1 && !site.includes(pageLocale)
-    ? `${localeLabel(pageLocale)} isn't one of your site's languages`
-    : undefined;
+function pageLanguages(site: SiteLanguages | undefined, locale: string | undefined): PageLanguages {
+  const defaultLocale = site?.defaultLocale ?? site?.list[0] ?? 'en';
+  const multilingual = site ? site.list.length > 1 : inEditorFrame() && locale !== undefined;
+  const pageLocale = (multilingual && locale) || defaultLocale;
+  return {
+    pageLocale,
+    defaultLocale,
+    multilingual,
+    known: site !== undefined,
+    offSite: offSiteReason(pageLocale, site),
+  };
+}
+
+/**
+ * The Data page's languages. The site's may arrive, or change, while a form is open: an open entry (in its panel, or
+ * `formOnPage`) goes on in the language it opened in, and a new entry in the one the page showed; only a new entry
+ * begun before any were known takes the site's. A language chosen, or the form closed, ends that. `listed`: the data
+ * list has loaded, before which no form is open.
+ */
+export function usePageLanguages(listed: boolean, formOnPage = false): PageLanguages {
+  const { locale, entry, newIn } = useDataUrl();
+  const site = useSiteLanguages();
+  const formOpen = listed && (formOnPage || entry !== undefined || newIn !== undefined);
+  const [opened, setOpened] = useState({ site, locale, formOpen });
+  // A form that opens as the languages arrive opens in them.
+  const stays =
+    formOpen &&
+    opened.formOpen &&
+    opened.locale === locale &&
+    (formOnPage || entry !== undefined || opened.site !== undefined);
+  if (!stays && (opened.site !== site || opened.locale !== locale || opened.formOpen !== formOpen)) {
+    setOpened({ site, locale, formOpen });
+  }
+  return pageLanguages(stays ? opened.site : site, locale);
 }
 
 /** Whether `row` has no version in the page language; a site of one language never says so. */
-export const untranslated = (row: DataRow, pageLocale: string): boolean =>
-  siteLanguages().length > 1 && !row.locales[pageLocale];
+export const untranslated = (
+  row: DataRow,
+  { pageLocale, multilingual }: Pick<PageLanguages, 'pageLocale' | 'multilingual'>,
+): boolean => multilingual && !row.locales[pageLocale];
 
 /** What a delete of a row offers; nothing set is a plain delete. */
 export interface DeleteChoices {
@@ -56,10 +87,12 @@ export interface DeleteChoices {
 
 /**
  * What a delete of `row` offers on a site of several languages, when `row` has versions in two or more: the whole entry
- * in all of them, and the page language's version alone when `row` has one.
+ * in all of them, and the page language's version alone when `row` has one. While a frame does not know the site's
+ * languages, the row's own say it has several.
  */
-export function deleteChoices(row: DataRow, pageLocale: string): DeleteChoices {
-  const allLanguages = siteLanguages().length > 1 && Object.keys(row.locales).length > 1;
+export function deleteChoices(row: DataRow, pageLocale: string, site: SiteLanguages | undefined): DeleteChoices {
+  const several = site ? site.list.length > 1 : inEditorFrame();
+  const allLanguages = several && Object.keys(row.locales).length > 1;
   return { allLanguages, version: allLanguages && row.locales[pageLocale] ? pageLocale : undefined };
 }
 
@@ -70,7 +103,7 @@ export function deleteChoices(row: DataRow, pageLocale: string): DeleteChoices {
  */
 export function LanguageSelect({ value, entryLocales }: { value: string; entryLocales?: string[] }) {
   const { setLocale } = useDataUrl();
-  const site = siteLanguages();
+  const site = useSiteLanguages()?.list ?? [];
   if (site.length <= 1) return null;
   return (
     <ListSelect
@@ -152,8 +185,9 @@ export function UntranslatedEntry({
   }, [refetch]);
   const values = data?.localized.content.data;
   const { writable } = editorWriteAccess();
+  const site = useSiteLanguages();
   // Added only where a form can edit it, in one of the site's languages.
-  const canAdd = writable && isHostSchema(schema) && offSiteReason(pageLocale) === undefined;
+  const canAdd = writable && isHostSchema(schema) && site !== undefined && !offSiteReason(pageLocale, site);
 
   const add = async () => {
     setAdding(true);

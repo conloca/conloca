@@ -196,6 +196,8 @@ export interface DataTableProps {
   values: Map<string, RowValues>;
   pageLocale: string;
   defaultLocale: string;
+  /** The page language is one of several: a row with no version in it says so. */
+  multilingual?: boolean;
   onOpen: (id: string) => void;
   /** Deletes a row, given what the row is called; without it the rows have no actions. */
   onDelete?: (row: DataRow, name: string) => void;
@@ -218,6 +220,7 @@ export function DataTable({
   values,
   pageLocale,
   defaultLocale,
+  multilingual = false,
   onOpen,
   onDelete,
   footer,
@@ -243,7 +246,7 @@ export function DataTable({
             );
             const isOpen = row.id === entry;
             // Muted text, not see-through: the text keeps its contrast.
-            const muted = untranslated(row, pageLocale) && 'text-muted';
+            const muted = untranslated(row, { pageLocale, multilingual }) && 'text-muted';
             return (
               <TableRow key={row.id} className={cn('relative [transform:translate(0)]', isOpen && 'bg-selected')}>
                 <TableCell>

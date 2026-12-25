@@ -16,6 +16,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
+import { useNewContentLocale } from '../../site-languages.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { fieldsOfHostSchema } from '../../utils/schema-fields.js';
 import { Button, Input } from '../ui/index.js';
@@ -49,14 +50,14 @@ interface NewEntry {
 
 /**
  * A new entry of `collection` with the form's `values`: the ID its title gives (or the one typed after Change) and
- * the line that shows it, and Create, which writes the entry in the page language, tries the next free number once if
- * someone took the ID meanwhile, and hands `onStored` the entry's row.
+ * the line that shows it, and Create, which writes the entry in `chosen` or the site's default, tries the next free
+ * number once if someone took the ID meanwhile, and hands `onStored` the entry's row.
  */
 export function useNewEntry({
   collection,
   schema,
   items,
-  pageLocale,
+  chosen,
   values,
   onStored,
 }: {
@@ -64,11 +65,13 @@ export function useNewEntry({
   schema: HostSchema | undefined;
   /** The data list the page loaded: the names its entries already have. */
   items: ContentManifest[];
-  pageLocale: string;
+  /** The language the page shows; none while it only guesses one. */
+  chosen: string | undefined;
   values: DataCollectionEntry['data'];
   onStored: (row: DataRow) => void;
 }): NewEntry {
   const createContent = useCreateContent();
+  const newContentLocale = useNewContentLocale();
   const queryClient = useQueryClient();
   // The ID as the user typed it after Change; blank goes back to the one made from the name.
   const [typedId, setTypedId] = useState<string>();
@@ -88,6 +91,7 @@ export function useNewEntry({
   const base = id.replace(/-\d+$/, '');
 
   const create = async (data: DataCollectionEntry['data']) => {
+    const locale = await newContentLocale(chosen);
     // With no title in its data, an entry is titled by its name, as the CLI and the agents title it.
     const titleOf = (name: string) => dataEntryStoredTitle(titleIn(data) || name);
     const attempt = (name: string) =>
@@ -98,7 +102,7 @@ export function useNewEntry({
           type: 'json',
           name,
           meta: { title: titleOf(name) },
-          locales: { [pageLocale]: { meta: { title: titleOf(name) }, content: { data } } },
+          locales: { [locale]: { meta: { title: titleOf(name) }, content: { data } } },
         })
         .catch((thrown: unknown): CreateResult => {
           if (thrown instanceof APIClientError && nameTaken(thrown)) return { success: false, reason: 'name_taken' };
@@ -121,7 +125,7 @@ export function useNewEntry({
       );
     }
     const modified = new Date().toISOString();
-    onStored({ id: result.id, collection, name, locales: { [pageLocale]: { name, title: titleOf(name), modified } } });
+    onStored({ id: result.id, collection, name, locales: { [locale]: { name, title: titleOf(name), modified } } });
     return { id: result.id, etag: result.etag };
   };
 

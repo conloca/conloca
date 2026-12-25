@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, userEvent, within } from 'storybook/test';
 import '../../main.css';
@@ -19,9 +20,11 @@ const meta = {
   beforeEach: () => siteLanguages(['en', 'ka']),
   decorators: [
     (Story) => (
-      <MemoryRouter initialEntries={['/data?entry=anna']}>
-        <Story />
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/data?entry=anna']}>
+          <Story />
+        </MemoryRouter>
+      </QueryClientProvider>
     ),
   ],
 } satisfies Meta<typeof LanguageSelect>;

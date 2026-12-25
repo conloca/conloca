@@ -17,7 +17,7 @@ import { rowTitle } from './DataTable.js';
 import { titleFieldOf } from './data-columns.js';
 import { collectionLabel, type DataRow, dataRowOf, declaredSchema, rowLocale } from './data-page-model.js';
 import { useDataUrl } from './data-url.js';
-import { LanguageSelect, offSiteReason, UntranslatedEntry, untranslated, useFocusAfterAdd } from './languages.js';
+import { LanguageSelect, type PageLanguages, UntranslatedEntry, untranslated, useFocusAfterAdd } from './languages.js';
 import { useNewEntry } from './new-entry.js';
 import { jsonFields, PanelSheet } from './PanelSheet.js';
 import { useRowDelete } from './row-delete.js';
@@ -31,8 +31,7 @@ interface PanelSource {
   dataSchemas: DataSchemas;
   /** The page's row values, from its one `useRowValues` call. */
   values: Map<string, RowValues>;
-  pageLocale: string;
-  defaultLocale: string;
+  languages: PageLanguages;
 }
 
 /** The open entry's values as typed in its panel. */
@@ -65,13 +64,14 @@ function subscribeToAccess(changed: () => void) {
 }
 
 /**
- * `target`, a new entry's form the address opens, while it may be open: write access opens it, and losing that access
- * keeps one already open, which owns its pending Create and what was typed since.
+ * `target`, a new entry's form the address opens, while it may be open: write access and a page language the site has
+ * (no `offSite`) open it, and losing either keeps one already open, which owns its pending Create and what was typed
+ * since.
  */
-export function useOpenForm(target: string | undefined): string | undefined {
+export function useOpenForm(target: string | undefined, offSite: string | undefined): string | undefined {
   const [open, setOpen] = useState<string>();
   const writable = useSyncExternalStore(subscribeToAccess, () => editorWriteAccess().writable);
-  const now = target === open || writable ? target : undefined;
+  const now = target === open || (writable && !offSite) ? target : undefined;
   if (now !== open) setOpen(now);
   return now;
 }
@@ -83,24 +83,19 @@ export function useOpenForm(target: string | undefined): string | undefined {
  */
 export function useDataPanel({ items, values, ...source }: PanelSource) {
   const { entry, newIn } = useDataUrl();
+  const { pageLocale, defaultLocale, offSite } = source.languages;
   const [typed, setTyped] = useState<Typed>();
   // The entry a new-entry panel made: that panel goes on as it, so one sheet, one form and one live doc span Create.
   const [createdId, setCreatedId] = useState<string>();
   // Its row shows them only while read in their language; one not listed yet is named after them in its panel only.
   const typedRow = typed && dataRowOf(items ?? [], typed.id);
   const shown =
-    typed &&
-    typed.id === entry &&
-    (!typedRow || typed.locale === rowLocale(typedRow, source.pageLocale, source.defaultLocale))
+    typed && typed.id === entry && (!typedRow || typed.locale === rowLocale(typedRow, pageLocale, defaultLocale))
       ? new Map(values).set(typed.id, typed.values)
       : values;
   const newSchema = newIn === undefined ? undefined : declaredSchema(source.dataSchemas, newIn);
-  const makes =
-    entry === undefined &&
-    isHostSchema(newSchema) &&
-    dataCollectionHints(newSchema).single !== true &&
-    offSiteReason(source.pageLocale) === undefined;
-  const making = useOpenForm(makes ? newIn : undefined) !== undefined;
+  const makes = entry === undefined && isHostSchema(newSchema) && dataCollectionHints(newSchema).single !== true;
+  const making = useOpenForm(makes ? newIn : undefined, offSite) !== undefined;
   return {
     values: shown,
     panel: items && (entry !== undefined || making) && (
@@ -136,18 +131,9 @@ interface DataPanelProps extends Omit<PanelSource, 'items'> {
  * while open keeps its form, which says so. A new entry's form has its ID line under the title field and Create; once
  * created, the same sheet and form go on as that entry, before the list has it.
  */
-function DataPanel({
-  entryId,
-  newIn = '',
-  items,
-  dataSchemas,
-  values,
-  pageLocale,
-  defaultLocale,
-  onTyped,
-  onCreated,
-}: DataPanelProps) {
+function DataPanel({ entryId, newIn = '', items, dataSchemas, values, languages, onTyped, onCreated }: DataPanelProps) {
   const { collection: pageCollection, locale, close, openCreated } = useDataUrl();
+  const { pageLocale, defaultLocale, multilingual, known } = languages;
   const queryClient = useQueryClient();
   const access = editorWriteAccess();
   // The entry this panel made, as its row until the list has it.
@@ -172,7 +158,11 @@ function DataPanel({
   const titleField = schema && isHostSchema(schema) ? titleFieldOf(schema) : undefined;
   const entryLocale = row ? rowLocale(row, pageLocale, defaultLocale) : pageLocale;
   // No version in the page language: the panel offers to add it, or to move the page to one it has.
-  const missing = row !== undefined && untranslated(row, pageLocale);
+  const missing = row !== undefined && untranslated(row, languages);
+  // The language the panel shows: a page with one, or none known yet, shows an entry in whichever it has.
+  const shownLocale = multilingual ? pageLocale : entryLocale;
+  // A new entry's form goes on through Create, whatever language that writes it in; another language takes another.
+  const formKey = row === undefined || created?.locales[entryLocale] ? 'new' : entryLocale;
   const { area: formArea, added, shown: formShown } = useFocusAfterAdd();
   // A single entry's title is its collection's label, never its fields'.
   const takeInput = useTitleSync({ id: single ? undefined : id, field: titleField });
@@ -206,7 +196,7 @@ function DataPanel({
     collection,
     schema,
     items,
-    pageLocale,
+    chosen: known || multilingual ? pageLocale : undefined,
     values: typedValues,
     onStored: (made) => {
       stored.current = made;
@@ -221,16 +211,16 @@ function DataPanel({
   const [status, setStatus] = useState<PanelStatus>();
   // A form in another language says where its own edits stand and whether its version is gone, so the last one's
   // status goes with it.
-  const [statusLocale, setStatusLocale] = useState(entryLocale);
-  if (statusLocale !== entryLocale) {
-    setStatusLocale(entryLocale);
+  const [statusForm, setStatusForm] = useState(formKey);
+  if (statusForm !== formKey) {
+    setStatusForm(formKey);
     setStatus(undefined);
     setGone(false);
   }
   // The editor goes first, so its leave guard does not ask about edits to an entry just deleted.
   const [deleted, setDeleted] = useState(false);
   // One language gone leaves the entry: the panel stays, saying it has no version in the page language now.
-  const rowDelete = useRowDelete((version) => {
+  const rowDelete = useRowDelete(shownLocale, (version) => {
     // Values held back in it would make every later leave ask about a version that no longer exists.
     for (const code of version ? [version] : Object.keys(row?.locales ?? {})) dropHeldDataValues(`${id}:${code}`);
     if (version) setDropped((codes) => [...codes, version]);
@@ -287,7 +277,7 @@ function DataPanel({
         // the page language.
         row && (
           <>
-            <LanguageSelect value={pageLocale} entryLocales={Object.keys(row.locales)} />
+            <LanguageSelect value={shownLocale} entryLocales={Object.keys(row.locales)} />
             {(!single || draft) && (
               <MenuRoot>
                 <MenuTrigger
@@ -338,7 +328,7 @@ function DataPanel({
         // language takes another form, so a value typed in one never counts for the other.
         <div ref={formArea}>
           <DataEditor
-            key={entryLocale}
+            key={formKey}
             id={id ?? ''}
             locale={entryLocale}
             existingLocales={row ? Object.keys(row.locales) : [pageLocale]}
