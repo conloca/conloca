@@ -384,6 +384,63 @@ for (const timing of ['at once', 'later'] as const) {
       ]);
     });
 
+    for (const mode of ['with Save', 'that saves by itself', 'edited live'] as const) {
+      test(`a fragment created from a page ${mode} keeps its text, the text's selection and the new choice`, async () => {
+        const id = await createPage('stored', blocksWithSection('stored'));
+        const fake =
+          mode === 'edited live' ? createFakeDocChannel({ puckData: blocksWithSection('stored') }) : undefined;
+        configureUI({
+          dataBindings: DATA_BINDINGS,
+          ...(mode === 'with Save' ? { hosted: true } : {}),
+          ...(fake ? { docChannel: fake.channel } : {}),
+        });
+        const client = getContentAPIClient();
+        const list = client.getFragments.bind(client);
+        const listed = Promise.withResolvers<void>();
+        await open(id);
+        const input = field();
+        type('edited');
+        fireEvent.click(screen.getByRole('button', { name: 'Select ContentFragmentSection' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Create New Fragment' }));
+        fireEvent.change(await screen.findByTestId('fragment-title-input'), { target: { value: 'Welcome note' } });
+        const read = spyOn(client, 'getFragments').mockImplementation(async () => {
+          await listed.promise;
+          return list();
+        });
+        try {
+          fireEvent.click(screen.getByTestId('create-fragment-submit'));
+          await screen.findByRole('button', { name: 'Clear selection' });
+          await waitFor(() => expect(screen.queryByTestId('create-fragment-dialog')).toBeNull());
+          const picker = screen.getByRole('combobox', { name: 'Reusable Content Fragment' });
+          input.focus();
+          input.setSelectionRange(2, 4);
+
+          hold();
+          listed.resolve();
+          await settle();
+          expect(screen.queryByLabelText('Text')).toBe(input);
+          await answer();
+
+          expect(field()).toBe(input);
+          expect(document.activeElement).toBe(input);
+          expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(['edited', 2, 4]);
+          expect(screen.getByRole('combobox', { name: 'Reusable Content Fragment' })).toBe(picker);
+          expect(picker).toHaveValue('Welcome note');
+        } finally {
+          read.mockRestore();
+        }
+
+        const fragment = (await list()).items[0]?.id;
+        if (!fragment) throw new Error('the fragment was not created');
+        if (!fake) {
+          expect(isOpenEditorDirty()).toBe(true);
+          expect(await flushOpenEditor()).toEqual({ ok: true });
+        }
+        const stored = fake ? readPuckData(fake.parent(`puck:web:${id}:en#1`)).content : await storedBlocks(id);
+        expect([stored[0]?.props.text, stored[2]?.props.fragmentId]).toEqual(['edited', fragment]);
+      });
+    }
+
     for (const mode of ['saved', 'live'] as const) {
       test(`new bound data keeps text still being typed in the side panel of a ${mode} page`, async () => {
         const id = await createPage('stored', blocksWithSection('stored'));

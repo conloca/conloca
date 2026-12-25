@@ -3,14 +3,15 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { ContentManifest } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import type { ComponentConfig, Config, CustomField, PuckComponent } from '@puckeditor/core';
+import { useQueryClient } from '@tanstack/react-query';
 import { cleanup, waitFor } from '@testing-library/react';
 import { isValidElement, memo, type ReactElement, type ReactNode } from 'react';
 import { FragmentContentWrapper } from '../src/components/editor/FragmentWrappers.js';
 import {
   type ContentFragmentSectionProps,
   enhancePuckConfigWithFragments,
+  withFragmentSection,
 } from '../src/components/editor/PageEditorWrapper.js';
-import { ContentFragmentSelectorField } from '../src/components/fields/ContentFragmentSelectorField.js';
 import { setSiteRender } from '../src/site-render.js';
 import { API_ROUTES, mockAPIError, renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 
@@ -68,12 +69,17 @@ function memoised(section: ComponentConfig<ContentFragmentSectionProps>): Compon
 
 function enhancedSection(
   section: ComponentConfig<ContentFragmentSectionProps>,
-  manifest: ContentManifest[] = fragments,
   locale = 'en',
 ): ComponentConfig<ContentFragmentSectionProps> {
   const hostConfig: Config = { components: { ContentFragmentSection: section } as Config['components'] };
-  const enhanced = enhancePuckConfigWithFragments(hostConfig, manifest, locale);
+  const enhanced = withFragmentSection(hostConfig, locale);
   return enhanced.components.ContentFragmentSection as ComponentConfig<ContentFragmentSectionProps>;
+}
+
+/** Shows `children` where the editor has already read the site's fragments. */
+function WithFragmentsRead({ children }: { children: ReactNode }) {
+  useQueryClient().setQueryData(['fragments', undefined, undefined], { items: fragments, total: fragments.length });
+  return children;
 }
 
 function renderSection(section: ComponentConfig<ContentFragmentSectionProps>, fragmentId: string): string {
@@ -83,7 +89,11 @@ function renderSection(section: ComponentConfig<ContentFragmentSectionProps>, fr
 
   // A query client is required even when nothing is selected: the wrapper asks
   // for the fragment's outline, and that question is a query whatever the answer.
-  return renderWithProviders(<Section {...props} />).container.innerHTML;
+  return renderWithProviders(
+    <WithFragmentsRead>
+      <Section {...props} />
+    </WithFragmentsRead>,
+  ).container.innerHTML;
 }
 
 /** A host block that renders what it was handed, for the cases that want finished markup. */
@@ -116,7 +126,8 @@ describe('the editor hands the fragment to the host block', () => {
       value: inlineFragmentFixture,
       onChange: () => {},
     });
-    expect(picker.type).toBe(ContentFragmentSelectorField);
+    const view = renderWithProviders(<WithFragmentsRead>{picker}</WithFragmentsRead>);
+    expect(view.getByRole('combobox', { name: 'Reusable Content Fragment' })).toHaveValue('Edit what you see');
   });
 
   test('calls the host render with a fragment when one is selected', () => {
@@ -248,7 +259,7 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
   test('hands the host the outline compiled from the selected fragment', async () => {
     const manifest = await seedFragment({ en: '## First\n\n### Nested\n\n## Second' });
     const calls: ContentFragmentSectionProps[] = [];
-    const section = enhancedSection(hostSection(calls), manifest);
+    const section = enhancedSection(hostSection(calls));
     const Section = section.render;
     const props = { fragmentId: manifest[0].id, id: 'block-1' } as Parameters<typeof section.render>[0];
 
@@ -271,7 +282,7 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
   test('hands the host the outline of the fragment in the editing locale', async () => {
     const manifest = await seedFragment({ en: '## English heading', nl: '## Dutch heading' });
     const calls: ContentFragmentSectionProps[] = [];
-    const section = enhancedSection(hostSection(calls), manifest, 'nl');
+    const section = enhancedSection(hostSection(calls), 'nl');
     const Section = section.render;
     const props = { fragmentId: manifest[0].id, id: 'block-1' } as Parameters<typeof section.render>[0];
 
@@ -300,7 +311,7 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
         en: '<Section id="intro" label="Intro’s part">\n\n## Heading\n\n</Section>\n\n<Section id="next" label="Next">\n\nBody\n\n</Section>',
       });
       const calls: ContentFragmentSectionProps[] = [];
-      const Section = enhancedSection(hostSection(calls), manifest).render;
+      const Section = enhancedSection(hostSection(calls)).render;
 
       renderWithProviders(
         <Section
@@ -337,7 +348,7 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
   test('the host block preview reads the editing locale and says when that read fails', async () => {
     const manifest = await seedFragment({ en: '## English heading', nl: '## Dutch heading' });
     mockAPIError(API_ROUTES.LOCALIZED_CONTENT(manifest[0].id, 'nl'), 500, 'FETCH_ERROR', 'Server error');
-    const section = enhancedSection(hostSectionShowingFragment(), manifest, 'nl');
+    const section = enhancedSection(hostSectionShowingFragment(), 'nl');
     const Section = section.render;
     const props = { fragmentId: manifest[0].id, id: 'block-1' } as Parameters<typeof section.render>[0];
 
@@ -363,7 +374,7 @@ describe('a fragment is boxed exactly once whichever block holds it', () => {
 
   test('the host block boxes the fragment once, not once inside another', async () => {
     const manifest = await seedFragment();
-    const section = enhancedSection(hostSectionShowingFragment(), manifest);
+    const section = enhancedSection(hostSectionShowingFragment());
     const Section = section.render;
     const props = { fragmentId: manifest[0].id, id: 'block-1' } as Parameters<typeof section.render>[0];
 

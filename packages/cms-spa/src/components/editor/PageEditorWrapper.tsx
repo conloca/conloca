@@ -112,7 +112,6 @@ function useFragmentOutlines(fragmentId: string, locale: string) {
  */
 function withFragmentPreview(
   hostRender: PuckComponent<ContentFragmentSectionProps>,
-  resolvable: ReadonlySet<string>,
   locale: string,
 ): PuckComponent<ContentFragmentSectionProps> {
   // Rendered, never called: a site may ship its block as memo(...) or
@@ -121,13 +120,15 @@ function withFragmentPreview(
 
   return (props) => {
     const outlines = useFragmentOutlines(props.fragmentId, locale);
+    const { data: list } = useFragments();
+    const resolvable = list?.items.some(({ id, locales }) => id === props.fragmentId && locales[locale]);
 
     return (
       <HostBlock
         {...props}
         {...outlines}
         fragment={
-          resolvable.has(props.fragmentId) ? (
+          resolvable ? (
             <div
               className="mdx-content conloca-prose"
               data-conloca-content-root=""
@@ -144,111 +145,118 @@ function withFragmentPreview(
   };
 }
 
+function fragmentTitle({ id, locales }: ContentManifest): string {
+  const first = Object.values(locales)[0];
+  return first?.meta?.title || first?.name || id;
+}
+
+function fragmentOption(fragment: ContentManifest): ContentFragmentOption {
+  const meta = Object.values(fragment.locales)[0]?.meta;
+  return {
+    value: fragment.id,
+    label: fragmentTitle(fragment),
+    description: meta?.description,
+    category: metaString(meta?.category),
+  };
+}
+
+/** Reads the list itself: for an open field Puck keeps the first render it was given, and with it that list. */
+function FragmentPicker(field: { value: string; onChange: (value: string) => void; locale: string }) {
+  const { data: list } = useFragments();
+  const options = useMemo(() => list?.items.map(fragmentOption) ?? [], [list]);
+  return <ContentFragmentSelectorField {...field} options={options} />;
+}
+
+/**
+ * The site's Puck config with its `ContentFragmentSection` given the fragment picker as its `fragmentId` field, and the
+ * selected fragment for its own render. Both read the fragments as they render: a block made anew for each new list
+ * would mount afresh on the canvas and drop the caret in its text.
+ */
+export function withFragmentSection(puckConfig: Config, locale: string): Config {
+  const section = puckConfig.components.ContentFragmentSection;
+  if (!section) return puckConfig;
+  return {
+    ...puckConfig,
+    components: {
+      ...puckConfig.components,
+      ContentFragmentSection: {
+        ...section,
+        fields: {
+          ...section.fields,
+          fragmentId: {
+            type: 'custom',
+            label: 'Content Fragment',
+            render: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+              <FragmentPicker value={value} onChange={onChange} locale={locale} />
+            ),
+          },
+        },
+        render: withFragmentPreview(section.render, locale),
+      },
+    },
+  };
+}
+
+function fragmentBlock(id: string, label: string, locale: string): ComponentConfig<{ contentId: string }> {
+  return {
+    label,
+    fields: {
+      contentId: {
+        type: 'custom',
+        label: 'Content Fragment',
+        render: ({ value }: { value: string }) => <FragmentFieldWrapper contentId={value} locale={locale} />,
+      },
+    },
+    defaultProps: { contentId: id },
+    render: ({ contentId }: { contentId: string }) => (
+      <div
+        className="mdx-content conloca-prose"
+        data-conloca-content-root=""
+        onClickCapture={preventLinkNavigation}
+        onAuxClickCapture={preventLinkNavigation}
+        onSubmitCapture={preventLinkNavigation}
+      >
+        <FragmentContentWrapper contentId={contentId} locale={locale} />
+      </div>
+    ),
+  };
+}
+
 /**
  * Build the editor's Puck config for the page's locale: register every
- * fragment as its own block, swap the host `ContentFragmentSection`'s
- * `fragmentId` field for the fragment picker, and hand the selected fragment
- * to the host's own render.
+ * fragment as its own block, beside the site's.
  *
  * Either block sits the fragment in the same content-root element the
  * published page uses, so a fragment looks the same whichever one holds it.
  * Unlike the published page, the editor also previews fragments that are not
  * published yet: only a missing locale version counts as missing here.
+ *
+ * `blocks` holds them for as long as the page is open. A fragment keeps its block while its title stays, so the canvas
+ * keeps it mounted. One that is gone is no longer offered but keeps its block too: Puck fails on a drag that ends with a
+ * block it no longer knows.
  */
 export function enhancePuckConfigWithFragments(
   puckConfig: Config,
   fragments: ContentManifest[],
   locale: string,
+  blocks: Config['components'] = {},
 ): Config {
-  const fragmentOptions: ContentFragmentOption[] = fragments.map((fragment) => {
-    const locales = Object.keys(fragment.locales);
-    const firstLocale = locales.length > 0 ? fragment.locales[locales[0]] : null;
-    const label = firstLocale?.meta?.title || firstLocale?.name || fragment.id;
-
-    return {
-      value: fragment.id,
-      label,
-      description: firstLocale?.meta?.description,
-      category: metaString(firstLocale?.meta?.category),
-    };
-  });
-
-  const fragmentComponents: Record<string, ComponentConfig<{ contentId: string }>> = {};
-  const fragmentCategoryList: string[] = [];
-
-  fragments.forEach((fragment) => {
-    const componentKey = `Fragment_${fragment.id}`;
-    const locales = Object.keys(fragment.locales);
-    const firstLocale = locales.length > 0 ? fragment.locales[locales[0]] : null;
-    const fragmentTitle = firstLocale?.meta?.title || firstLocale?.name || fragment.id;
-
-    fragmentComponents[componentKey] = {
-      label: fragmentTitle,
-      fields: {
-        contentId: {
-          type: 'custom',
-          label: 'Content Fragment',
-          render: ({ value }: { value: string }) => <FragmentFieldWrapper contentId={value} locale={locale} />,
-        },
-      },
-      defaultProps: { contentId: fragment.id },
-      render: ({ contentId }: { contentId: string }) => (
-        <div
-          className="mdx-content conloca-prose"
-          data-conloca-content-root=""
-          onClickCapture={preventLinkNavigation}
-          onAuxClickCapture={preventLinkNavigation}
-          onSubmitCapture={preventLinkNavigation}
-        >
-          <FragmentContentWrapper contentId={contentId} locale={locale} />
-        </div>
-      ),
-    };
-    fragmentCategoryList.push(componentKey);
-  });
-
-  const existingCategories = puckConfig.categories || {};
-  const existingComponents = puckConfig.components || {};
-  const contentFragmentSection = existingComponents.ContentFragmentSection;
-  const resolvable = new Set(fragments.filter((fragment) => fragment.locales[locale]).map((fragment) => fragment.id));
-
-  const enhancedContentFragmentSection = contentFragmentSection
-    ? {
-        ...contentFragmentSection,
-        fields: {
-          ...contentFragmentSection.fields,
-          fragmentId: {
-            type: 'custom',
-            label: 'Content Fragment',
-            render: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
-              <ContentFragmentSelectorField
-                value={value}
-                onChange={onChange}
-                options={fragmentOptions}
-                locale={locale}
-              />
-            ),
-          },
-        },
-        render: withFragmentPreview(contentFragmentSection.render, resolvable, locale),
-      }
-    : undefined;
-
-  const components: Config['components'] = {
-    ...existingComponents,
-    ...(enhancedContentFragmentSection && { ContentFragmentSection: enhancedContentFragmentSection }),
-    ...fragmentComponents,
-  };
+  const offered = new Set<string>();
+  for (const fragment of fragments) {
+    const name = `Fragment_${fragment.id}`;
+    const label = fragmentTitle(fragment);
+    if (blocks[name]?.label !== label) blocks[name] = fragmentBlock(fragment.id, label, locale);
+    offered.add(name);
+  }
   return {
     ...puckConfig,
     categories: {
-      ...existingCategories,
-      fragments: {
-        title: 'Fragments',
-        components: fragmentCategoryList,
-      },
+      ...puckConfig.categories,
+      fragments: { title: 'Fragments', components: [...offered] },
+      // In no category, Puck would list them under "Other".
+      removedFragments: { visible: false, components: Object.keys(blocks).filter((name) => !offered.has(name)) },
     },
-    components,
+    components: { ...puckConfig.components, ...blocks },
   };
 }
 
@@ -803,10 +811,12 @@ function PuckPageEditorInner({
   }, [isResolving]);
 
   // Enhance Puck config with user-created fragments, read in the page's locale
+  const siteConfig = useMemo(() => withFragmentSection(puckConfig, currentLocale), [puckConfig, currentLocale]);
+  const fragmentBlocks = useRef<Config['components']>({});
   const enhancedConfig = useMemo(() => {
-    if (!puckConfig || !fragmentsData?.items) return puckConfig;
-    return enhancePuckConfigWithFragments(puckConfig, fragmentsData.items, currentLocale);
-  }, [puckConfig, fragmentsData, currentLocale]);
+    if (!fragmentsData?.items) return siteConfig;
+    return enhancePuckConfigWithFragments(siteConfig, fragmentsData.items, currentLocale, fragmentBlocks.current);
+  }, [siteConfig, fragmentsData, currentLocale]);
   // On local files the page saves by itself, and a version saved elsewhere goes to its writer, which merges it.
   const writer = usePutWriter(autosaves && content ? content : null, enhancedConfig, closed !== null);
   const storedEtag = settings?.localized.etag;
@@ -833,7 +843,8 @@ function PuckPageEditorInner({
   // when it is not that page: another etag, or another locale than the one the
   // editor holds. Once that editor is gone, the page counts as any other. Of
   // a page that saves by itself the writer takes in every version, so only its
-  // first blocks count.
+  // first blocks count. A new list of fragments changes no block: the open
+  // editor takes it as it is.
   const blocksRef = useRef({ blocks, locale: currentLocale, changes: 0 });
   if (blocks !== blocksRef.current.blocks) {
     const own = ownSaveRef.current;
@@ -848,20 +859,13 @@ function PuckPageEditorInner({
   const blockChanges = blocksRef.current.changes;
   const dataContextRef = useRef(dataContext);
   dataContextRef.current = dataContext;
-  // Live, a new editor would drop the author's selection and undo: the open editor takes newer fragments as they are,
-  // and the blocks resolve against them when the page opens again. Only the first fragments to arrive still count, as
-  // the open blocks were resolved without any.
-  const openLive = live !== undefined && resolved !== null;
-  const resolvedConfigRef = useRef(enhancedConfig);
-  if (!openLive || resolvedConfigRef.current === puckConfig) resolvedConfigRef.current = enhancedConfig;
-  const resolvedConfig = resolvedConfigRef.current;
   // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
   const dataContextReady = !dataContextLoading && !dataContextFailure;
 
   // Pre-resolve component data using resolveAllData.
   // This runs each component's resolveData with the data context as its
   // metadata, ensuring data-bound components have their data BEFORE Puck mounts.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes, and bound data to resolve them with, are the events; the page and its data context are read when it runs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes, and the site's config and bound data to resolve them with, are the events; the page, its fragments and its data context are read when it runs.
   useEffect(() => {
     let cancelled = false;
     // From here on the editor that saved is gone, and the next one opens on what this run resolves. Only an open one
@@ -910,7 +914,7 @@ function PuckPageEditorInner({
     return () => {
       cancelled = true;
     };
-  }, [blockChanges, resolvedConfig, dataContextReady]);
+  }, [blockChanges, puckConfig, dataContextReady]);
 
   const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
@@ -964,6 +968,7 @@ function PuckPageEditorInner({
         {...(writer ? { autosave: writer } : {})}
         entry={entryWithResolvedData}
         config={enhancedConfig}
+        siteConfig={siteConfig}
         // The data context for Puck's internal resolveData (field changes, etc.)
         // and for every block's render, as `puck.metadata`
         metadata={dataContext ?? undefined}

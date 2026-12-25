@@ -66,6 +66,8 @@ export { usePutWriter } from './use-put-writer.js';
 interface PageEditorProps {
   entry: LocalizedEntry; // The full localized entry
   config: Config; // Puck config
+  /** The part of `config` a new list of fragments leaves as it is, so its blocks stay mounted on the canvas. */
+  siteConfig?: Config;
   metadata?: DataContext; // The page's data context, for every block's resolveData and render
   resolvedWith?: DataContext; // The data context the entry's blocks were resolved with
   availableLocales: string[];
@@ -169,9 +171,30 @@ function RightPanelFollowsSelection() {
 }
 
 /**
- * Inside <Puck>, beside its UI: the bridges of the live binding and of the autosave (inert without one), the bridge that
- * shows changed bound data, the right panel's selection rule and the canvas's Undo and Redo with `embeddedChrome`, and,
- * with draft tools, the notices above it. Without draft tools the layout stays exactly as it was.
+ * Puck copies the config's categories as it mounts, and an undo brings back the copy of its step. The fragments in them
+ * change while the page is open, so this shows the current ones in the block list.
+ */
+function BlockListBridge() {
+  const categories = usePuck((state) => state.config.categories);
+  const shown = usePuck((state) => state.appState.ui.componentList);
+  const dispatch = usePuck((state) => state.dispatch);
+  React.useEffect(() => {
+    const componentList = { ...shown };
+    let changed = false;
+    for (const [name, { title, visible, components }] of Object.entries(categories ?? {})) {
+      if (shown[name]?.components === components) continue;
+      componentList[name] = { title, visible, ...shown[name], components };
+      changed = true;
+    }
+    if (changed) dispatch({ type: 'setUi', ui: { componentList } });
+  }, [categories, shown, dispatch]);
+  return null;
+}
+
+/**
+ * Inside <Puck>, beside its UI: the bridges of the live binding and of the autosave (inert without one), the bridges that
+ * show changed bound data and fragments, the right panel's selection rule and the canvas's Undo and Redo with
+ * `embeddedChrome`, and, with draft tools, the notices above it. Without draft tools the layout stays exactly as it was.
  */
 const livePuck = ({ children }: { children: React.ReactNode }) => {
   const { draftTools, embeddedChrome } = getUIConfig();
@@ -180,6 +203,7 @@ const livePuck = ({ children }: { children: React.ReactNode }) => {
       <PuckLiveBridge />
       <PuckBoundDataBridge />
       <PuckAutosaveBridge />
+      <BlockListBridge />
       {embeddedChrome && (
         <>
           <RightPanelFollowsSelection />
@@ -459,6 +483,7 @@ function IframeWithInsertMarker({ children, document: iframeDoc }: { children: R
 export function PageEditor({
   entry,
   config,
+  siteConfig = config,
   metadata,
   resolvedWith = metadata,
   availableLocales,
@@ -497,13 +522,21 @@ export function PageEditor({
   const writerState = useSyncExternalStore(autosave?.subscribe ?? noWriter, autosave?.state ?? noWriterState);
   // Each field change's resolveData tells the binding which props the user changed (see trackFieldResolves), and the
   // autosave that a change is on its way.
-  const renderConfig = useMemo(
+  const siteRenderConfig = useMemo(
     () =>
       trackFieldResolves(
-        withDraftMediaRendering(withConlocaLabelIcons(config)),
+        withDraftMediaRendering(withConlocaLabelIcons(siteConfig)),
         () => bindingRef.current ?? puckAutosave,
       ),
-    [config, puckAutosave],
+    [siteConfig, puckAutosave],
+  );
+  const renderConfig = useMemo<Config>(
+    () => ({
+      ...siteRenderConfig,
+      categories: config.categories,
+      components: { ...config.components, ...siteRenderConfig.components },
+    }),
+    [config, siteRenderConfig],
   );
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [isDirty, setIsDirty] = useState(false);

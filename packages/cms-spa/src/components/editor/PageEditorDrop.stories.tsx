@@ -61,6 +61,8 @@ function pageWith(content: unknown[]): LocalizedEntry {
 const meta = {
   title: 'Editor/PageEditor drag and drop',
   parameters: { layout: 'fullscreen' },
+  // How to drag a block is shared with other stories files; it is not a story itself.
+  excludeStories: ['dragTo', 'drawerItem', 'pointOn'],
 } satisfies Meta;
 
 export default meta;
@@ -102,7 +104,7 @@ async function canvasDocument(canvasElement: HTMLElement): Promise<Document> {
 }
 
 /** Puck draws each drawer item twice: a still backdrop and the draggable copy on top, tagged `drawer-item:<name>`. */
-function drawerItem(canvasElement: HTMLElement, name: string): HTMLElement {
+export function drawerItem(canvasElement: HTMLElement, name: string): HTMLElement {
   const draggable = within(canvasElement).getByTestId(`drawer-item:${name}`);
   return within(draggable).getByTestId(`drawer-item-${name}`);
 }
@@ -133,9 +135,10 @@ const SETTLE_BEFORE_RELEASE_MS = 500;
 
 /**
  * Presses where `item` is on screen, holds long enough for Puck's drag to arm, moves across the screen to `to` and
- * releases. The press goes to whatever element is under the pointer there, as a real one does, not to `item` itself.
+ * releases, after `beforeRelease`. The press goes to whatever element is under the pointer there, as a real one does,
+ * not to `item` itself.
  */
-async function dragTo(item: HTMLElement, to: Point): Promise<void> {
+export async function dragTo(item: HTMLElement, to: Point, beforeRelease?: () => Promise<void>): Promise<void> {
   const from = centreOf(item);
   const body = item.ownerDocument.body;
   // Puck captures the pointer on the body when a drag starts, and the browser refuses that for a pointer id it has no device for.
@@ -151,6 +154,7 @@ async function dragTo(item: HTMLElement, to: Point): Promise<void> {
       setTimeout(() => pointer('pointermove', at, body), step * MOVE_STEP_MS);
     }
     await pause(MOVE_STEPS * MOVE_STEP_MS + SETTLE_BEFORE_RELEASE_MS);
+    await beforeRelease?.();
     pointer('pointerup', to, body);
   } finally {
     // The own property shadows the prototype's method: dropping it restores the browser's.
@@ -187,6 +191,18 @@ async function pressHistoryButton(canvasElement: HTMLElement, label: 'undo' | 'r
 /** How far down a block a drop falls, as a fraction of its height: in the lower half, where Puck inserts after it. */
 const DROP_DEPTH_IN_BLOCK = 0.9;
 
+/** The screen point in the lower half of a block on the canvas. */
+export function pointOn(canvasElement: HTMLElement, block: Element): Point {
+  const box = block.getBoundingClientRect();
+  const frame = canvasFrame(canvasElement);
+  const frameBox = frame.getBoundingClientRect();
+  const scale = frameBox.width / frame.offsetWidth;
+  return {
+    x: frameBox.x + (box.x + box.width / 2) * scale,
+    y: frameBox.y + (box.y + box.height * DROP_DEPTH_IN_BLOCK) * scale,
+  };
+}
+
 /** The screen point just below the lower half of the block the page already has. */
 async function pointBelowTheExistingBlock(canvasElement: HTMLElement): Promise<Point> {
   const canvas = await canvasDocument(canvasElement);
@@ -198,14 +214,7 @@ async function pointBelowTheExistingBlock(canvasElement: HTMLElement): Promise<P
     },
     { timeout: 10_000 },
   );
-  const box = existing.getBoundingClientRect();
-  const frame = canvasFrame(canvasElement);
-  const frameBox = frame.getBoundingClientRect();
-  const scale = frameBox.width / frame.offsetWidth;
-  return {
-    x: frameBox.x + (box.x + box.width / 2) * scale,
-    y: frameBox.y + (box.y + box.height * DROP_DEPTH_IN_BLOCK) * scale,
-  };
+  return pointOn(canvasElement, existing);
 }
 
 /** A page with no blocks yet takes a block dragged from the list onto its canvas. */

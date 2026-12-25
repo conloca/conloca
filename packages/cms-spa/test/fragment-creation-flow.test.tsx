@@ -25,7 +25,7 @@ import { editorModules } from '../src/components/editor/editor-modules.js';
 import { FragmentEditor } from '../src/components/editor/FragmentEditor.js';
 import { trackFragmentSave } from '../src/components/editor/fragment-save-lifetime.js';
 import { PageEditor } from '../src/components/editor/PageEditor.js';
-import { enhancePuckConfigWithFragments } from '../src/components/editor/PageEditorWrapper.js';
+import { enhancePuckConfigWithFragments, withFragmentSection } from '../src/components/editor/PageEditorWrapper.js';
 import { ContentFragmentSelectorField } from '../src/components/fields/ContentFragmentSelectorField.js';
 import { MDXEditField } from '../src/components/fields/MDXEditField.js';
 import { FragmentList } from '../src/components/pages/FragmentList.js';
@@ -415,11 +415,8 @@ async function renderField(
 }
 
 function fragmentField(name: string, locale: string, fragment: ContentManifest, value: string) {
-  const { components } = enhancePuckConfigWithFragments(
-    { components: { ContentFragmentSection: { render: () => <article /> } } },
-    [fragment],
-    locale,
-  );
+  const site = withFragmentSection({ components: { ContentFragmentSection: { render: () => <article /> } } }, locale);
+  const { components } = enhancePuckConfigWithFragments(site, [fragment], locale);
   const block = name === 'fragmentId' ? components.ContentFragmentSection : components[`Fragment_${fragment.id}`];
   const field = block.fields?.[name];
   if (field?.type !== 'custom') throw new Error(`Missing ${name} field`);
@@ -1787,9 +1784,8 @@ function InlineFragmentPage({ locale }: { locale: string }) {
   const [value, onChange] = useState('');
   const { data } = useFragments();
   if (!data) return null;
-  const { components } = enhancePuckConfigWithFragments(
+  const { components } = withFragmentSection(
     { components: { ContentFragmentSection: { render: ({ fragment }) => <article>{fragment}</article> } } },
-    data.items,
     locale,
   );
   const { fields, render: Preview } = components.ContentFragmentSection;

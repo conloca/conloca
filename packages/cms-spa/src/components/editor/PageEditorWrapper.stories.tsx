@@ -24,6 +24,7 @@ import { getMdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { Toaster } from '../toast.js';
+import { dragTo, drawerItem, pointOn } from './PageEditorDrop.stories.js';
 import { PageEditorWrapper } from './PageEditorWrapper.js';
 
 /**
@@ -69,6 +70,7 @@ const PAGE: LocalizedEntry = {
 /** The stored page, with each save held until `release` is called. */
 class HeldSaveContentAPI extends ContentAPIClient {
   page = PAGE;
+  fragments: ContentManifest[] = [];
   saves = 0;
   savedLocales: string[] = [];
   reads = 0;
@@ -89,7 +91,7 @@ class HeldSaveContentAPI extends ContentAPIClient {
   }
 
   override async getFragments() {
-    return { items: [], total: 0 };
+    return { items: this.fragments, total: this.fragments.length };
   }
 
   override async getSitesConfig() {
@@ -296,8 +298,8 @@ let api = new HeldSaveContentAPI();
 /** The status `FrameNoticeRow` shows; the header's save status is a second, named one. */
 const NOTICE = '[data-slot="banner"][role="status"]';
 
-function createPageEditorRouter(locale?: string) {
-  return createMemoryRouter([{ path: '/pages/:id', element: <PageEditorWrapper puckConfig={CONFIG} /> }], {
+function createPageEditorRouter(locale?: string, puckConfig = CONFIG) {
+  return createMemoryRouter([{ path: '/pages/:id', element: <PageEditorWrapper puckConfig={puckConfig} /> }], {
     initialEntries: [`/pages/${PAGE.id}${locale ? `?locale=${encodeURIComponent(locale)}` : ''}`],
   });
 }
@@ -1868,6 +1870,121 @@ export const PendingMdxLocaleReadBlocksComponentEdits: Story = {
       expect(pendingMdxLocaleApi.page.localized.content.mdx).toContain('Saved component title again'),
     );
     await expect(pendingMdxLocaleApi.savedLocales).toEqual(['en', 'en']);
+  },
+};
+
+let fragmentClient: QueryClient;
+let fragmentRouter: ReturnType<typeof createMemoryRouter>;
+
+/** The site's fragments are these from now on, and the open editor reads them again. */
+async function listFragments(...ids: string[]): Promise<void> {
+  const { locale, etag, created, modified } = PAGE.localized;
+  api.fragments = ids.map((id) => ({
+    id,
+    kind: 'fragment',
+    type: 'mdx',
+    collection: 'fragments',
+    locales: { en: { locale, etag, created, modified, name: id, meta: { title: `Shared ${id}` } } },
+  }));
+  await fragmentClient.refetchQueries({ queryKey: ['fragments'] });
+}
+
+/** A page whose one block holds text typed on the canvas, on a site whose fragments change while it is open. */
+const withChangingFragments = {
+  parameters: WITH_SAVE,
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    api = new HeldSaveContentAPI();
+    setContentAPIClient(api);
+    fragmentClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
+    fragmentRouter = createPageEditorRouter(undefined, {
+      categories: { other: { title: 'Other', components: ['Feed'] } },
+      components: {
+        Feed: {
+          fields: { intro: { type: 'text', contentEditable: true } },
+          defaultProps: { intro: 'Latest news' },
+          render: ({ intro }) => <p style={{ height: 160 }}>{intro}</p>,
+        },
+      },
+    });
+    return () => {
+      fragmentRouter.dispose();
+      fragmentClient.clear();
+      setContentAPIClient(previous);
+    };
+  },
+  render: () => <SavingPageEditor client={fragmentClient} router={fragmentRouter} />,
+} satisfies Story;
+
+/** The block's text on the canvas, once it can be typed in. */
+async function textOnCanvas(canvasElement: HTMLElement): Promise<HTMLElement> {
+  const text = await waitFor(
+    () => {
+      const canvas = canvasElement.querySelector<HTMLIFrameElement>('iframe#preview-frame')?.contentDocument;
+      const found = canvas?.querySelector<HTMLElement>('[data-puck-component="Feed-1"] [data-puck-overlay-portal]');
+      if (!found?.firstChild) throw new Error('the block has not rendered its text yet');
+      return found;
+    },
+    { timeout: 10_000 },
+  );
+  await userEvent.hover(text);
+  await waitFor(() => expect(text.isContentEditable).toBe(true));
+  return text;
+}
+
+/** A fragment that joins or leaves the block list does not interrupt text selected on the canvas. */
+export const ChangingFragmentsKeepTheTextSelectedOnTheCanvas: Story = {
+  ...withChangingFragments,
+  play: async ({ canvasElement }) => {
+    const editor = within(canvasElement);
+    const text = await textOnCanvas(canvasElement);
+    text.focus();
+    text.click();
+    const canvas = text.ownerDocument;
+    canvas.getSelection()?.setBaseAndExtent(text.firstChild ?? text, 7, text.firstChild ?? text, 11);
+    const expectSelected = async () => {
+      await expect(text.isConnected).toBe(true);
+      await expect(canvas.activeElement).toBe(text);
+      await expect(canvas.getSelection()?.toString()).toBe('news');
+    };
+    await expectSelected();
+    await expect(editor.queryByRole('button', { name: 'Collapse Fragments' })).toBeNull();
+
+    await listFragments('footer', 'banner');
+    await expect(await editor.findByTestId('drawer-item:Fragment_footer')).toHaveTextContent('Shared footer');
+    await expectSelected();
+
+    await listFragments('banner');
+    await waitFor(() => expect(editor.queryByTestId('drawer-item:Fragment_footer')).toBeNull());
+    await expect(editor.getByTestId('drawer-item:Fragment_banner')).toBeVisible();
+    await expectSelected();
+  },
+};
+
+/** A fragment deleted elsewhere while it is dragged onto the page: the drop still adds a block, which Undo removes. */
+export const DroppingAFragmentThatIsGoneKeepsTheEditor: Story = {
+  ...withChangingFragments,
+  play: async ({ canvasElement }) => {
+    const editor = within(canvasElement);
+    const text = await textOnCanvas(canvasElement);
+    const blocks = () => text.ownerDocument.querySelectorAll('[data-puck-component]');
+    await listFragments('footer', 'banner');
+    await editor.findByTestId('drawer-item:Fragment_footer');
+
+    await dragTo(drawerItem(canvasElement, 'Fragment_footer'), pointOn(canvasElement, text), async () => {
+      await listFragments('banner');
+      await waitFor(() => expect(editor.queryByTestId('drawer-item:Fragment_footer')).toBeNull());
+    });
+    await waitFor(() => expect(blocks()).toHaveLength(2), { timeout: 5_000 });
+
+    const undo = editor.getByRole('button', { name: 'undo' });
+    await waitFor(() => expect(undo).toBeEnabled(), { timeout: 5_000 });
+    await userEvent.click(undo);
+    await waitFor(() => expect(blocks()).toHaveLength(1));
+    await expect(text.isConnected).toBe(true);
+    // The undo brings back the block list of its step, which still had the fragment.
+    await waitFor(() => expect(editor.queryByTestId('drawer-item:Fragment_footer')).toBeNull());
+    await expect(editor.getByTestId('drawer-item:Fragment_banner')).toBeVisible();
   },
 };
 
