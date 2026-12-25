@@ -7,7 +7,10 @@
 
 import { getUIConfig } from '../ui-config.js';
 
-const heldByEntry = new Map<string, { docKey: string; notice: string; markdown: string }>();
+/** An edit held unsent under `docKey`: another object for each edit, as two may read the same. */
+export type HeldFragmentEdit = { readonly docKey: string; readonly notice: string; readonly markdown: string };
+
+const heldByEntry = new Map<string, HeldFragmentEdit>();
 // Held edits turned into a not-applied notice, by the doc they are reported under.
 const notAppliedByDoc = new Map<string, string>();
 
@@ -17,9 +20,9 @@ function report(docKey: string) {
   getUIConfig().docChannel?.setValuesHeld(docKey, held ?? notAppliedByDoc.get(docKey) ?? null);
 }
 
-/** The text `entry` holds unsent, or undefined. */
-export function heldFragmentEdit(entry: string): string | undefined {
-  return heldByEntry.get(entry)?.markdown;
+/** The edit `entry` holds unsent, or undefined. */
+export function heldFragmentEdit(entry: string): HeldFragmentEdit | undefined {
+  return heldByEntry.get(entry);
 }
 
 /** Records `entry`'s held edit under `docKey` (a null notice releases it), moving the report off a replaced doc. */

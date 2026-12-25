@@ -233,7 +233,7 @@ function LiveFragmentEditor({
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per new editor; `entry` is its locale, see above.
   useEffect(() => {
     if (!live) return;
-    const markdown = heldFragmentEdit(entry);
+    const markdown = heldFragmentEdit(entry)?.markdown;
     const reason =
       boundEntry.current === entry ? 'the fragment was replaced (discarded or restored)' : 'the locale was switched';
     boundEntry.current = entry;

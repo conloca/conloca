@@ -124,7 +124,7 @@ describe('connecting the editor to its parent frame', () => {
       expect(mediaLoadState('serve', 'a.png')).toEqual({ status: 'loading' });
       setHeldFragmentEdit('e', 'k', 'n', 'new');
       frame.close();
-      expect(heldFragmentEdit('e')).toBe('new');
+      expect(heldFragmentEdit('e')?.markdown).toBe('new');
     } finally {
       setHeldFragmentEdit('e', 'k', null, null);
       clearMediaCache();

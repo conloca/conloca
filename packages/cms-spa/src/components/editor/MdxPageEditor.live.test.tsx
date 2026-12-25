@@ -373,6 +373,77 @@ describe('a refused Source edit when the document is replaced', () => {
     expect(body().toJSON()).toBe('Fourth document\n');
   });
 
+  describe('a copy that ends after its edit was discarded', () => {
+    const FIRST = '<First />\n\nOne\n';
+
+    /** Offers `FIRST`, starts a copy of it the clipboard has not answered yet, and discards it. */
+    async function discardWhileCopying() {
+      const late = Promise.withResolvers<void>();
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: () => late.promise },
+        configurable: true,
+      });
+      await openPage('Hello\n', { mdxPageSource: 'native' });
+      (await openSource())(FIRST);
+      replaceDocument('Second document\n');
+      expect(unsent()).toBe(FIRST);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard unsent edit' }));
+      expect(fake.channel.held()).toBeNull();
+      return (end: string) =>
+        act(async () => (end === 'succeeds' ? late.resolve() : late.reject(new Error('Clipboard denied'))));
+    }
+
+    it.each([
+      ['succeeds', 'another text', '<Second />\n\nTwo\n'],
+      ['succeeds', 'the same text', FIRST],
+      ['fails', 'another text', '<Second />\n\nTwo\n'],
+    ])('%s: keeps a newer refused edit with %s held and offered', async (end, _which, newer) => {
+      const answer = await discardWhileCopying();
+      (await openSource())(newer);
+      await waitFor(() => expect(fake.channel.held()).toStartWith(notice));
+      await answer(end);
+      const heldAfter = fake.channel.held();
+      replaceDocument('Third document\n');
+      expect(unsent()).toBe(newer);
+      expect(heldAfter).toStartWith(notice);
+      expect(fake.channel.held()).toStartWith(notice);
+    });
+
+    it.each(['succeeds', 'fails'])('%s: keeps the newer edit held while it is the one offered', async (end) => {
+      const answer = await discardWhileCopying();
+      (await openSource())('<Second />\n\nTwo\n');
+      replaceDocument('Third document\n');
+      await answer(end);
+      expect(unsent()).toBe('<Second />\n\nTwo\n');
+      expect(screen.queryByText(/Copied|Copy failed/)).toBeNull();
+      expect(fake.channel.held()).toStartWith(notice);
+    });
+
+    it.each(['succeeds', 'fails'])('%s: leaves the document open when nothing newer is held', async (end) => {
+      const answer = await discardWhileCopying();
+      await answer(end);
+      await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Second document'));
+      expect(unsent()).toBeNull();
+      expect(fake.channel.held()).toBeNull();
+    });
+  });
+
+  it('lets go of an edit whose copy ends after the document it was offered over is replaced too', async () => {
+    const late = Promise.withResolvers<void>();
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => late.promise }, configurable: true });
+    await openPage('Hello\n', { mdxPageSource: 'native' });
+    (await openSource())('<First />\n\nOne\n');
+    replaceDocument('Second document\n');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy changes' }));
+    replaceDocument('Third document\n');
+    await act(async () => late.resolve());
+    expect(fake.channel.held()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard unsent edit' }));
+    await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe('Third document'));
+    expect(fake.channel.held()).toBeNull();
+  });
+
   it('shows the latest text when typing went on after the refusal', async () => {
     await openPage('Hello\n', { mdxPageSource: 'native' });
     const type = await openSource();
@@ -517,7 +588,7 @@ describe('text typed while a component comes back, when the document is replaced
     const { entry, typed, expectNothingSent } = await holdKeys(['x'], { mdxPageSource: source });
     replaceDocument('Discarded\n');
     expect(unsent()).toBe(typed('x'));
-    expect(heldFragmentEdit(entry)).toBe(typed('x'));
+    expect(heldFragmentEdit(entry)?.markdown).toBe(typed('x'));
     // The new document takes no edit yet, and leaving still asks.
     expect(document.querySelector('[contenteditable]') === null).toBe(true);
     expect(fake.channel.held()).toStartWith('Not saved: ');
@@ -908,7 +979,7 @@ describe('MdxPageEditor bound to a shared doc', () => {
       expect(await offeredCopies()).toEqual(both('# Old\n', latest));
       await expectNothingWritten('# Old\n');
       // Reopened, the held page offers the same text.
-      expect(heldFragmentEdit(entry)).toBe(latest);
+      expect(heldFragmentEdit(entry)?.markdown).toBe(latest);
     });
 
     it('offers the refused text itself when nothing was typed after it', async () => {

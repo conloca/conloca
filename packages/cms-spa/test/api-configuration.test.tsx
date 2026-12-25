@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
+import { ContentAPIClient } from '@conloca/content-api-client';
 import { configureUI, getUIConfig } from '../src/ui-config.js';
 
 // Mock fetch globally
@@ -81,7 +81,6 @@ describe('API Configuration', () => {
 
   test('ContentAPIClient uses custom base URL when configured', async () => {
     const client = new ContentAPIClient({ baseUrl: '/__custom/api' });
-    setContentAPIClient(client);
 
     // Mock responses
     mockFetch

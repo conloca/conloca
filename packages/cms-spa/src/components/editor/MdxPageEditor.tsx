@@ -30,7 +30,7 @@ import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
-import { heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
+import { type HeldFragmentEdit, heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
@@ -108,20 +108,21 @@ const LIVE_PATHNAME_NOTE = "The URL path can't be changed while the page is edit
 function DocumentRecovery({ entry, docKey, children }: { entry: string; docKey: string; children: ReactNode }) {
   // Null until read. The replaced editor records text still in its typing pause as it closes, which is after this first
   // renders: read in a layout effect, that text is there, and no editor opens here before it is shown.
-  const [left, setLeft] = useState<{ held: string | undefined } | null>(null);
+  const [left, setLeft] = useState<{ held: HeldFragmentEdit | undefined } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once per document; a locale switch changes `entry` before its document opens.
   useLayoutEffect(() => setLeft({ held: heldFragmentEdit(entry) }), []);
   if (left === null) return null;
   const { held } = left;
   if (held === undefined) return children;
   const release = () => {
-    setHeldFragmentEdit(entry, docKey, null, null);
+    // A copy can end once its edit was discarded and a newer one is held: it lets go of the edit it copied, or nothing.
+    if (heldFragmentEdit(entry) === held) setHeldFragmentEdit(entry, docKey, null, null);
     setLeft({ held: undefined });
   };
   return (
     <div role="alert" className="space-y-3 p-4">
       <p>This document was reopened before your last edit could be saved. Copy the edit before continuing.</p>
-      <CopyField value={held} label="Your unsent edit" copyLabel="Copy changes" onCopied={release} />
+      <CopyField value={held.markdown} label="Your unsent edit" copyLabel="Copy changes" onCopied={release} />
       <Button variant="secondary" onClick={release}>
         Discard unsent edit
       </Button>
