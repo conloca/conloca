@@ -411,9 +411,11 @@ function LiveMdxPageEditor({
   const embedded = getUIConfig().embeddedChrome === true;
   const { data: sitesConfig } = useSitesConfig();
   const availableLocales = Array.from(new Set([...(sitesConfig?.globalLocales || ['en']), ...existingLocales]));
-  // The page as stored: its identity (pathname, collection) and its settings; its body comes from the shared doc.
+  // The page as stored: its identity (pathname, collection); its body comes from the shared doc. `settings` is the
+  // version last read, which `data` can lag behind: a save from an older one may have no base on the server.
   const {
     data: loadedContent,
+    settings,
     error: bodyError,
     retryableError,
     retry,
@@ -469,10 +471,7 @@ function LiveMdxPageEditor({
     return { value: text.toJSON(), plugins: [plugin] };
   }, [live, channel, mdxEditor, nativeDocument, entryKey]);
 
-  const pageMetadata = useMemo(
-    () => (loadedContent?.localized ? extractPageMetadata(loadedContent) : null),
-    [loadedContent],
-  );
+  const pageMetadata = useMemo(() => (settings ? extractPageMetadata(settings) : null), [settings]);
 
   useEffect(() => {
     const prev = document.title;
@@ -558,9 +557,9 @@ function LiveMdxPageEditor({
           open={metadataDialogOpen}
           onOpenChange={setMetadataDialogOpen}
           page={pageMetadata}
-          etag={loadedContent?.localized?.etag}
+          etag={settings?.localized.etag}
           onSave={async (metadata, formEtag) => {
-            await liveSettings.save(metadata, formEtag ?? loadedContent?.localized?.etag ?? '');
+            await liveSettings.save(metadata, formEtag ?? settings?.localized.etag ?? '');
           }}
           pathnameNote={LIVE_PATHNAME_NOTE}
           live
