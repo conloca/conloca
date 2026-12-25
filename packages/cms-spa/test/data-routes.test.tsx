@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
 import { ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
 import { onlineManager } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { type DataUrl, useDataUrl } from '../src/components/data/data-url.js';
@@ -116,6 +116,70 @@ describe.each([
     expect(screen.queryByRole('button', { name: 'Create' }) === null).toBe(true);
     expect(Array.from(testApi.listAllContent({ kind: 'data', collection: 'authors' }))).toHaveLength(1);
   });
+
+  test('sent before the list is read, and refused as access went while offline, says so and keeps its text', async () => {
+    setDataSchemas({ authors: defineDataSchema({ ...requiredBio, single }) });
+    const { queryClient } = renderAppWithDataRouter([path], undefined, false);
+    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Ann' } });
+    act(() => onlineManager.setOnline(false));
+    await submitNewEntry();
+    mockAPIError('/content', 403, ErrorCodes.FORBIDDEN, 'Writing needs access');
+    mockAPIError('/data', 403, ErrorCodes.FORBIDDEN, 'No access to this site');
+    await act(async () => onlineManager.setOnline(true));
+
+    expect(await screen.findByText('Writing needs access')).toBeTruthy();
+    await act(() => queryClient.invalidateQueries({ queryKey: ['data', undefined] }));
+    expect(screen.getByText('Writing needs access')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann');
+    expect(Array.from(testApi.listAllContent({ kind: 'data' }))).toHaveLength(0);
+  });
+});
+
+test('a new entry waiting offline is not sent when a delete was accepted since its list was refused', async () => {
+  setDataSchemas({ authors: requiredBio });
+  await testApi.createContent({
+    kind: 'data',
+    collection: 'authors',
+    type: 'json',
+    name: 'bob',
+    locales: { en: { meta: { title: 'Bob' }, content: { data: { name: 'Bob' } } } },
+  });
+  const client = getContentAPIClient();
+  const createContent = spyOn(client, 'createContent');
+  const { queryClient } = renderAppWithDataRouter(['/data/authors'], undefined, false);
+  await screen.findByRole('button', { name: 'Bob' });
+  mockAPIError('/data', 403, ErrorCodes.FORBIDDEN, 'No access to this site');
+  await act(() => queryClient.invalidateQueries({ queryKey: ['data', undefined] }));
+
+  // Retry reads the list again; before it answers, a delete goes through, and a new entry is made offline.
+  const unanswered = Promise.withResolvers<never>();
+  const getData = spyOn(client, 'getData').mockReturnValueOnce(unanswered.promise);
+  onTestFinished(() => {
+    createContent.mockRestore();
+    getData.mockRestore();
+  });
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+  fireEvent.click(screen.getByRole('button', { name: 'More actions for Bob' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const question = await screen.findByRole('dialog', { name: 'Delete data entry' });
+  fireEvent.click(within(question).getByRole('button', { name: 'Confirm Delete' }));
+  await waitFor(() => expect(Array.from(testApi.listAllContent({ kind: 'data' }))).toHaveLength(0));
+  fireEvent.click(await screen.findByTestId('new-data-button'));
+  fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Ann' } });
+  act(() => onlineManager.setOnline(false));
+  await submitNewEntry();
+  await act(async () => onlineManager.setOnline(true));
+
+  expect(createContent).not.toHaveBeenCalled();
+  expect(await screen.findByText('No access to this site')).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann');
+
+  clearAPIErrors();
+  await act(() => queryClient.invalidateQueries({ queryKey: ['data', undefined] }));
+  await submitNewEntry();
+  await screen.findByRole('button', { name: 'Save' });
+  const [stored] = Array.from(testApi.listAllContent({ kind: 'data' }));
+  expect((await testApi.getLocalized(stored?.id ?? '', 'en'))?.localized.content.data).toEqual({ name: 'Ann' });
 });
 
 /** Shows what `useDataUrl` reads and offers its moves as buttons. */

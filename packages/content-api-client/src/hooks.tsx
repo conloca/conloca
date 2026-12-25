@@ -22,7 +22,7 @@ import type {
   UpdateLocaleInput,
   UpdateResult,
 } from '@conloca/content-api';
-import { type QueryClient, type QueryState, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type Query, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
 import { buildRouteData, type RouteData } from './data-bindings.js';
@@ -133,10 +133,25 @@ export function useLocalizedContent(
 
 // ===== Mutation Hooks =====
 
-/** Throws the 401 or 403 the list stands refused with: what its running read met, else what its last read ended on. */
-function throwIfRefused(list: QueryState | undefined): void {
-  const error = list?.fetchFailureReason ?? list?.error;
-  if (error instanceof APIClientError && [401, 403].includes(error.details?.status)) throw error;
+/**
+ * Each data list's latest read, with the 401 or 403 the list stands refused with. Kept apart from the query, which drops
+ * its error whenever an accepted save or delete updates the cached list, though nobody read the list.
+ */
+const listReads = new WeakMap<Query, { refusal?: APIClientError }>();
+
+/** Reads a data list. Only a good read lifts a refusal: one that got no answer fails with that refusal again. */
+async function readList(list: Query | undefined, request: Promise<ContentListResult>): Promise<ContentListResult> {
+  // A record of its own, so a read this one replaced can no longer change what the list stands at.
+  const read = { refusal: list && listReads.get(list)?.refusal };
+  if (list) listReads.set(list, read);
+  try {
+    const result = await request;
+    read.refusal = undefined;
+    return result;
+  } catch (error) {
+    if (error instanceof APIClientError && [401, 403].includes(error.details?.status)) read.refusal = error;
+    throw read.refusal ?? error;
+  }
 }
 
 export function useCreateContent() {
@@ -148,7 +163,9 @@ export function useCreateContent() {
       if (data.kind === 'data') {
         // Asked as the request goes out: a create made offline waits, and the list the form opened from may be refused
         // meanwhile. Only the list on screen counts, so one left behind never stops a create.
-        throwIfRefused(queryClient.getQueryCache().find({ queryKey: queryKeys.data(), type: 'active' })?.state);
+        const list = queryClient.getQueryCache().find({ queryKey: queryKeys.data(), type: 'active' });
+        const refusal = list && listReads.get(list)?.refusal;
+        if (refusal) throw refusal;
       }
       return client.createContent(data);
     },
@@ -539,11 +556,7 @@ export function useData(collection?: string, locale?: string) {
   return useQuery<ContentListResult>({
     queryKey: queryKeys.data(collection, locale),
     queryFn: ({ client: queryClient, queryKey }) =>
-      client.getData(collection, locale).catch((error: unknown) => {
-        // Only a good read lifts a refusal: one that got no answer does not.
-        throwIfRefused(queryClient.getQueryState(queryKey));
-        throw error;
-      }),
+      readList(queryClient.getQueryCache().find({ queryKey }), client.getData(collection, locale)),
   });
 }
 

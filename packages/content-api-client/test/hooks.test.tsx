@@ -337,6 +337,24 @@ describe('Content API Hooks', () => {
       });
 
       it.each([
+        ['is refused', () => Promise.reject(failed(403)), 'a good', answered, 0],
+        ['is good', answered, 'a refused', () => Promise.reject(failed(403)), 1],
+      ])('goes by the latest list read, which %s, not by %s one it replaced', async (_l, latest, _r, late, sent) => {
+        const { result } = renderHook(() => ({ list: useData(), create: useCreateContent() }), { wrapper });
+        await waitFor(() => expect(result.current.list.isSuccess).toBe(true));
+        const held = Promise.withResolvers<void>();
+        const replaced = held.promise.then(late);
+        mockClient.getData = mock(latest).mockImplementationOnce(() => replaced);
+        void result.current.list.refetch();
+        await act(() => result.current.list.refetch());
+        held.resolve();
+        await replaced.catch(() => undefined);
+
+        await act(() => result.current.create.mutateAsync(ann).catch(() => undefined));
+        expect(createContent).toHaveBeenCalledTimes(sent);
+      });
+
+      it.each([
         ['its collection', ['authors']],
         ['its collection in its language', ['authors', 'en']],
         ['another collection', ['tags']],
@@ -606,12 +624,22 @@ describe('Content API Hooks', () => {
       expect(writes).toEqual([200]);
       expect(kept).toEqual(await client.getLocalized(held.id, 'en'));
       await expect(result.current.create.mutateAsync(bea)).rejects.toThrow('list 403');
+
+      // Reading the list again lifts nothing while it runs, nor when it ends without an answer about access.
+      const unanswered = Promise.withResolvers<ContentListResult>();
+      getData.mockReturnValue(unanswered.promise);
+      const reading = result.current.list.refetch();
+      await Promise.resolve(expect(result.current.create.mutateAsync(bea)).rejects.toThrow('list 403'));
+      unanswered.reject(failed(503));
+      await act(() => reading);
+      await Promise.resolve(expect(result.current.create.mutateAsync(bea)).rejects.toThrow('list 403'));
       expect(createContent).not.toHaveBeenCalled();
 
       getData.mockRestore();
       await act(() => result.current.list.refetch());
-      await act(() => result.current.create.mutateAsync(bea));
+      const { id = '' } = await act(() => result.current.create.mutateAsync(bea));
       expect(createContent).toHaveBeenCalledTimes(1);
+      expect((await server.getLocalized(id, 'en'))?.localized.content).toEqual(content);
     });
 
     /** Saves whose stored result only the server knows. */
