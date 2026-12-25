@@ -1,6 +1,6 @@
 /**
  * Random runs of the page writer against a server that merges like the real one, with an editor that shows changes
- * late. Both sides type, move, add and delete blocks, and the questions are answered in any order. A plain record of
+ * late. Both sides type, move, add, delete and regroup blocks, and the questions are answered in any order. A plain record of
  * what the user typed and chose is kept beside it: every field must end as that record says, and nothing may be gone
  * that nobody deleted. A failing run names its seed: `PUT_WRITER_SEED=<seed> bun test …` replays it.
  */
@@ -251,12 +251,26 @@ class Model {
   /** Every block the user has seen; `deleted` holds those somebody deleted, or dropped by a choice. */
   private readonly blocks = new Set<string>();
   private readonly deleted = new Set<string>();
+  /** Every block that was in the file once: a section that was not is new there. */
+  private readonly stored = new Set<string>();
+  /** The new section another program moved a block into, by that block: a deletion here does not reach it there. */
+  private readonly rescued = new Map<string, string>();
   /** The texts the user typed or chose for a title, and those they were shown or asked about. */
   private readonly typed = new Map<string, Set<string>>();
   private readonly seen = new Map<string, Set<string>>();
 
   constructor(start: Data) {
     this.shown(start);
+    this.stores(start);
+  }
+
+  private stores(page: Data) {
+    for (const id of spots(page).keys()) this.stored.add(id);
+  }
+
+  /** Whether the user moved a block into a section of theirs that is not in the file yet: nothing elsewhere drops it. */
+  private isRescue(part: string | undefined, claim: Claim) {
+    return part === 'list' && 'text' in claim && claim.text !== 'page' && !this.stored.has(claim.text);
   }
 
   private note(record: Map<string, Set<string>>, key: string, text: string) {
@@ -270,7 +284,10 @@ class Model {
   shown(page: Data, read = page, open: readonly FieldConflict[] = []) {
     const [found, isAsked] = [spots(page), askedAbout(open)];
     // A block that was only moved may be gone; one that was typed in may not, which check() says.
-    for (const id of this.blocks) if (!found.has(id)) this.claims.delete(`${id}.list`);
+    for (const id of this.blocks) {
+      const claim = this.claims.get(`${id}.list`);
+      if (claim && !found.has(id) && !this.isRescue('list', claim)) this.claims.delete(`${id}.list`);
+    }
     for (const [id, spot] of found) {
       this.blocks.add(id);
       this.note(this.seen, id, spot.block.props.title);
@@ -308,7 +325,8 @@ class Model {
 
   moves(id: string, list: string) {
     // Deleting a block elsewhere goes before moving it here.
-    if (!this.deleted.has(id)) this.gives(id, 'list', list);
+    if (this.deleted.has(id)) this.claims.delete(`${id}.list`);
+    else this.gives(id, 'list', list);
     this.order = null;
   }
 
@@ -332,10 +350,11 @@ class Model {
     }
   }
 
-  /** Deletes a block with those in it, also those the user chose to have there but does not see yet. */
-  deletes(block: Block, saved: Block | undefined) {
+  /** Deletes a block with those in it but `kept`, also those the user chose to have there but does not see yet. */
+  deletes(block: Block, saved: Block | undefined, kept: Block | null) {
+    const stay = new Set((kept ? withInner(kept) : []).map(({ props }) => props.id));
     for (const { props } of [block, ...(saved ? [saved] : [])].flatMap(withInner)) {
-      if (this.blocks.has(props.id)) this.drops(props.id);
+      if (this.blocks.has(props.id) && !stay.has(props.id)) this.drops(props.id);
     }
   }
 
@@ -343,11 +362,20 @@ class Model {
   elsewhere(before: Data, now: Data) {
     const [was, is] = [spots(before), spots(now)];
     for (const [id, spot] of is) {
-      const claim = this.claims.get(`${id}.title`);
-      if (!was.has(id) && claim && 'oneOf' in claim) claim.oneOf.add(partOf(spot, 'title'));
+      if (was.has(id)) continue;
+      // A block that is back is given its text and its list anew.
+      for (const part of PARTS) {
+        const claim = this.claims.get(`${id}.${part}`);
+        this.note(this.known, `${id}.${part}`, partOf(spot, part));
+        if (claim && 'oneOf' in claim) claim.oneOf.add(partOf(spot, part));
+      }
     }
     for (const [id, old] of was) {
       const next = is.get(id);
+      if (next && next.list !== old.list) {
+        if (next.list === 'page' || was.has(next.list)) this.rescued.delete(id);
+        else this.rescued.set(id, next.list);
+      }
       for (const part of PARTS) {
         const claim = this.claims.get(`${id}.${part}`);
         const [from, to] = [partOf(old, part), next && partOf(next, part)];
@@ -355,8 +383,8 @@ class Model {
         for (const text of this.older.get(`${id}.${part}`) ?? []) this.note(this.known, `${id}.${part}`, text);
         // Both sides giving a part the same is no change of the user's either.
         if (to !== undefined) this.note(this.known, `${id}.${part}`, to);
-        if (!claim) continue;
-        // Deleting a block goes before moving it, not before typing in it.
+        if (!claim || (to === undefined && this.isRescue(part, claim))) continue;
+        // Deleting a block goes before moving it, unless into a new section, and not before typing in it.
         if (to === undefined && (part === 'list' || 'oneOf' in claim)) this.claims.delete(`${id}.${part}`);
         else if ('oneOf' in claim && to !== undefined) claim.oneOf.add(to);
         else if ('text' in claim && claim.text === from) this.claims.delete(`${id}.${part}`);
@@ -367,14 +395,21 @@ class Model {
       }
     }
     if (layout(was) !== layout(is)) this.order = null;
+    this.stores(now);
   }
 
   /** A save of the editor changed the file: only as the user typed or chose, over what they saw. */
   saved(before: Data, now: Data, sent: Data, answered: boolean) {
     const [was, is] = [spots(before), spots(now)];
     for (const id of was.keys()) {
-      if (!is.has(id) && !this.deleted.has(id)) throw new Error(`the save drops ${id}, which nobody deleted`);
+      if (is.has(id)) continue;
+      if (!this.deleted.has(id)) throw new Error(`the save drops ${id}, which nobody deleted`);
+      const into = this.rescued.get(id);
+      if (into && !this.blocks.has(into) && !this.deleted.has(into)) {
+        throw new Error(`the save drops ${id}, moved elsewhere into ${into}, which the user has not seen`);
+      }
     }
+    this.stores(now);
     if (answered) {
       for (const [key, text] of this.unanswered) this.note(this.known, key, text);
       this.unanswered.clear();
@@ -436,7 +471,10 @@ class Model {
       for (const { props } of taken ? withInner(taken) : []) this.claims.delete(`${props.id}.list`);
       for (const { props } of kept) {
         // Asked about a version that has changed since, it may be gone there.
-        if (choice === 'mine' || spots(now).has(props.id)) this.deleted.delete(props.id);
+        if (choice === 'mine' || spots(now).has(props.id)) {
+          this.blocks.add(props.id);
+          this.deleted.delete(props.id);
+        }
         if (choice === 'mine' && !spots(other).has(props.id)) this.known.delete(`${props.id}.title`);
         this.note(this.typed, props.id, props.title);
         if (choice === 'theirs') this.takes(props.id, 'title', props.title, now);
@@ -458,8 +496,8 @@ class Model {
       const spot = found.get(id);
       const now = spot && partOf(spot, part === 'list' ? 'list' : 'title');
       if (isAsked(id, part === 'list' ? 'list' : 'title')) continue;
-      // A block deleted elsewhere while it was only moved here is gone, and nothing typed with it.
-      if (now === undefined && (part === 'list' || 'oneOf' in claim)) continue;
+      // A block deleted elsewhere while it was only moved here is gone, but not from a new section; nor is one typed in.
+      if (now === undefined && !this.isRescue(part, claim) && (part === 'list' || 'oneOf' in claim)) continue;
       if ('text' in claim ? now !== claim.text : now !== undefined && !claim.oneOf.has(now)) {
         wrong.push(`${key} is ${now}, not ${'text' in claim ? claim.text : [...claim.oneOf].join(' or ')}`);
       }
@@ -609,7 +647,7 @@ async function run(seed: number) {
   const changed = (
     page: Data,
     mine: boolean,
-    what = one(['type', 'type', 'type', 'type', 'move', 'move', 'order', 'add', 'delete']),
+    what = one(['type', 'type', 'type', 'type', 'move', 'move', 'order', 'add', 'delete', 'regroup']),
     which?: string,
   ): Data => {
     const found = spots(page);
@@ -634,7 +672,8 @@ async function run(seed: number) {
       return retitled(page, id, text);
     }
     if (what === 'add') {
-      const added = heading(fresh(mine ? 'n' : 'x'), 'new');
+      const name = fresh(mine ? 'n' : 'x');
+      const added = rand() < 0.5 ? heading(name, 'new') : section(name, 'new', []);
       const into = one(lists);
       if (mine) model.adds(added.props.id, 'new', into);
       log.push(`${mine ? 'add' : 'elsewhere adds'} ${added.props.id} in ${into}`);
@@ -642,9 +681,24 @@ async function run(seed: number) {
     }
     if (what === 'delete') {
       if (ids.length < 5) return page;
-      if (mine) model.deletes(block, spots(writer.data()).get(id)?.block);
+      if (mine) model.deletes(block, spots(writer.data()).get(id)?.block, null);
       log.push(`${mine ? 'delete' : 'elsewhere deletes'} ${id}`);
       return without(page, id);
+    }
+    if (what === 'regroup') {
+      // In one step: a new section, a block from an old one into it, and the old one deleted.
+      const full = ids.flatMap((old) => found.get(old)?.block ?? []).filter(({ props }) => props.items?.length);
+      if (full.length === 0) return page;
+      const old = one(full);
+      const kept = one(old.props.items ?? []);
+      const added = section(fresh(mine ? 'n' : 'x'), 'new', [kept]);
+      if (mine) {
+        model.adds(added.props.id, 'new', 'page');
+        model.moves(kept.props.id, added.props.id);
+        model.deletes(old, spots(writer.data()).get(old.props.id)?.block, kept);
+      }
+      log.push(`${mine ? 'regroup' : 'elsewhere regroups'} ${kept.props.id} from ${old.props.id} to ${added.props.id}`);
+      return inserted(without(page, old.props.id), added, 'page', int(3));
     }
     const own = new Set(withInner(block).map(({ props }) => props.id));
     const into = what === 'order' ? list : one(lists.filter((to) => !own.has(to)));
@@ -779,6 +833,8 @@ async function run(seed: number) {
     }
     expect(writer.state()).toMatchObject({ pending: false, conflicts: [] });
     expect(editor).toEqual(server.page());
+    // Nothing but the blocks: no list of the writer's own ends in the file.
+    expect(Object.keys(server.page())).toEqual(Object.keys(start));
     model.check(server.page(), []);
   } catch (error) {
     throw new Error(`seed ${seed} failed after: ${log.join(' → ')}\n${String(error)}`, { cause: error });

@@ -2,8 +2,18 @@
  * Saves a visual page by itself while it is edited on local files: a pause after typing sends the page, one save at a
  * time, and a version saved elsewhere is merged with what is not sent yet. It knows neither React nor Puck's store.
  */
-import type { FieldConflict, JsonValue } from '@conloca/content-api';
-import { applyAnchorValue, changedAnchors, deepEqual, mergeContent, valueAtAnchor } from '@conloca/content-api/merge';
+import type { FieldConflict, JsonObject, JsonValue } from '@conloca/content-api';
+import {
+  type AnchorStep,
+  applyAnchorValue,
+  changedAnchors,
+  deepEqual,
+  formatAnchor,
+  formatPlaceAnchor,
+  mergeContent,
+  parsePlaceAnchor,
+  valueAtAnchor,
+} from '@conloca/content-api/merge';
 import type { Data } from '@puckeditor/core';
 import type { SaveState } from '../../types.js';
 import type { ConflictChoice } from '../conflicts/FieldConflictPicker.js';
@@ -120,7 +130,7 @@ function fieldAt(file: JsonValue, anchor: string): Field {
 function setField(file: JsonValue, anchor: string, base: JsonValue, value: Field): JsonValue | null {
   let doc = file;
   for (const id of blocksIn(value).keys()) {
-    const place = `${blockAnchor(id)}#place`;
+    const place = formatPlaceAnchor(id);
     // The block itself stays where it is in the list the anchor names.
     const list = anchor.endsWith(blockAnchor(id)) && anchorIn(doc, anchor.slice(0, -blockAnchor(id).length));
     if (listOf(fieldAt(doc, place)) !== list) doc = setField(doc, place, base, undefined) ?? doc;
@@ -144,44 +154,304 @@ function placeIn(file: JsonValue, place: Field): Field {
 
 const blockAnchor = (id: string) => `[id=${/^[\w$:-]+$/.test(id) ? id : `[${JSON.stringify(id)}]`}]`;
 
+/** The parts of a block; null for any other value. */
+function blockOf(value: Field): { type: string; id: string; props: JsonObject } | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { type, props } = value;
+  if (typeof type !== 'string' || props === null || typeof props !== 'object' || Array.isArray(props)) return null;
+  return typeof props.id === 'string' ? { type, id: props.id, props } : null;
+}
+
 /** The blocks in `value` by id, also those in slots. */
 function blocksIn(value: Field, found = new Map<string, JsonValue>()): Map<string, JsonValue> {
   if (value === null || typeof value !== 'object') return found;
-  if (!Array.isArray(value) && typeof value.type === 'string') {
-    const { props } = value;
-    const id = props !== null && typeof props === 'object' && !Array.isArray(props) ? props.id : undefined;
-    if (typeof id === 'string') found.set(id, value);
-  }
+  const block = blockOf(value);
+  if (block) found.set(block.id, value);
   for (const inner of Object.values(value)) blocksIn(inner, found);
   return found;
 }
 
-/** `page` with the blocks in the one `anchor` names that `other` has too, taken out of it to where `other` has them. */
-function takeOut(page: JsonValue, anchor: string, other: JsonValue): JsonValue {
-  const there = blocksIn(other);
+/** `value` without the blocks in its slots that `drop` names. */
+function prune(value: JsonValue, drop: (id: string) => boolean): JsonValue {
+  if (value === null || typeof value !== 'object') return value;
+  if (!Array.isArray(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, prune(inner, drop)]));
+  }
+  const kept = value.filter((item) => {
+    const block = blockOf(item);
+    return block === null || !drop(block.id);
+  });
+  return kept.map((item) => prune(item, drop));
+}
+
+/** An anchor from its innermost block on: it stays the same when a block around that one moves. */
+const tailOf = (anchor: string) => anchor.slice(Math.max(0, anchor.lastIndexOf('[id=')));
+
+/** Where a block is: the anchor of its list, and the blocks around it from the outermost in. */
+interface Spot {
+  list: string;
+  around: string[];
+}
+
+/** Where each block of `page` is, by id: in page order, and a block before those in it. */
+function spotsIn(page: JsonValue): Map<string, Spot> {
+  const spots = new Map<string, Spot>();
+  const visit = (list: Field, steps: AnchorStep[], around: string[]) => {
+    for (const item of Array.isArray(list) ? list : []) {
+      const block = blockOf(item);
+      if (!block) continue;
+      const { id, props } = block;
+      spots.set(id, { list: formatAnchor(steps, 'puck'), around });
+      for (const [key, slot] of Object.entries(props)) {
+        visit(slot, [...steps, { id }, { key: 'props' }, { key }], [...around, id]);
+      }
+    }
+  };
+  const top = [{ key: 'content' }, { key: 'puckData' }];
+  visit(fieldAt(page, 'content'), [...top, { key: 'content' }], []);
+  for (const [key, zone] of Object.entries(fieldAt(page, 'zones') ?? {})) {
+    visit(zone, [...top, { key: 'zones' }, { key }], []);
+  }
+  return spots;
+}
+
+/** `page` with its block `id` in the list that `model` has it in, behind the same block; null without that list. */
+function moveInto(page: JsonValue, id: string, model: JsonValue): JsonValue | null {
+  const [here, there] = [spotsIn(page), spotsIn(model)];
+  const to = there.get(id);
+  if (!here.has(id) || !to) return null;
+  let after: string | null = null;
+  for (const [other, { list }] of there) {
+    if (other === id) break;
+    if (list === to.list && tailOf(here.get(other)?.list ?? '') === tailOf(list)) after = other;
+  }
+  return setField(page, formatPlaceAnchor(id), page, { list: to.list, after });
+}
+
+/** The same, at the end of the page where `page` has no such list. */
+function moveTo(page: JsonValue, id: string, model: JsonValue): JsonValue {
+  return moveInto(page, id, model) ?? toEnd(page, id);
+}
+
+/** `page` with its block `id` at the end, outside every section. */
+function toEnd(page: JsonValue, id: string): JsonValue {
+  return setField(page, formatPlaceAnchor(id), page, { list: 'content', after: '' }) ?? page;
+}
+
+/** `base` with its block `id` in a list that no page has: wherever the two sides have it, they moved it there. */
+function toNowhere(base: JsonValue, id: string): JsonValue {
+  return setField(base, formatPlaceAnchor(id), base, { list: 'zones.nowhere', after: null }) ?? base;
+}
+
+/** `page` without its block `id`. */
+function dropBlock(page: JsonValue, id: string): JsonValue {
+  return setField(page, formatPlaceAnchor(id), page, undefined) ?? page;
+}
+
+/** `page` with the blocks that are around `id` in `model` taken out of it, to where `model` has them. */
+function clearFor(page: JsonValue, id: string, model: JsonValue): JsonValue {
   let file = page;
-  for (const id of blocksIn(fieldAt(page, anchor)).keys()) {
-    // Not the block itself, nor one that went with a block taken out before it.
-    const block = blocksIn(fieldAt(file, anchor)).get(id);
-    if (block === undefined || !there.has(id) || anchor.endsWith(blockAnchor(id))) continue;
-    const list = listOf(fieldAt(other, `${blockAnchor(id)}#place`));
-    const put = (into: string) => setField(file, into + blockAnchor(id), other, block);
-    file = (typeof list === 'string' ? put(list) : null) ?? put('content') ?? file;
+  for (const outer of spotsIn(model).get(id)?.around ?? []) {
+    if (spotsIn(file).get(outer)?.around.includes(id)) file = moveTo(file, outer, model);
   }
   return file;
 }
 
+/** The blocks that both sides still have, and what gives one its place that was in a block which is replaced. */
+interface Shared {
+  has: (id: string) => boolean;
+  putBack: (file: JsonValue, id: string) => JsonValue;
+}
+
 /**
- * `page` with what `other` still has taken out of the blocks that `other` deleted since `base`. The merge would take a
- * block for deleted as well that one side moved into a section the other side deleted.
+ * `page` with `value` for the whole block `anchor` names, where `model` has it if `page` does not. The shared blocks
+ * have places of their own and are no part of the value.
  */
-function outOfDeleted(page: JsonValue, other: JsonValue, base: JsonValue): JsonValue {
-  const [there, before] = [blocksIn(other), blocksIn(base)];
+function setBlock(page: JsonValue, anchor: string, value: Field, model: JsonValue, shared: Shared): JsonValue | null {
+  const taken = new Set<string>();
+  const isInIt = ({ around }: Spot) => around.some((outer) => blockAnchor(outer) === tailOf(anchor));
   let file = page;
-  for (const id of blocksIn(page).keys()) {
-    if (!there.has(id) && before.has(id)) file = takeOut(file, `content${blockAnchor(id)}`, other);
+  for (const [id, spot] of spotsIn(page)) {
+    if (!shared.has(id) || !isInIt(spot)) continue;
+    // Not one that went with a block taken out before it.
+    if (spot.around.some((outer) => taken.has(outer))) continue;
+    file = toEnd(file, id);
+    taken.add(id);
+  }
+  const spots = spotsIn(file);
+  const isBeside = (id: string) => {
+    const spot = spots.get(id);
+    return spot !== undefined && shared.has(id) && blockAnchor(id) !== tailOf(anchor) && !isInIt(spot);
+  };
+  const written = setField(file, anchor, model, value === undefined ? value : prune(value, isBeside));
+  if (written === null) return null;
+  file = written;
+  for (const id of taken) file = shared.putBack(file, id);
+  return file;
+}
+
+/**
+ * `base` and `page` with the sections that only `other` has, still empty, where blocks that `page` has too were moved
+ * into them: the move is then one between lists that all three have.
+ */
+function withNewSections(base: JsonValue, page: JsonValue, other: JsonValue): [base: JsonValue, page: JsonValue] {
+  let pages: [JsonValue, JsonValue] = [base, page];
+  const [before, here] = [blocksIn(base), blocksIn(page)];
+  for (const [id, section] of blocksIn(other)) {
+    const isKnown = (inner: string) => inner !== id && here.has(inner);
+    if (before.has(id) || ![...blocksIn(section).keys()].some(isKnown)) continue;
+    const add = (to: JsonValue, added: JsonValue) => setField(to, `content${blockAnchor(id)}`, other, added) ?? to;
+    if (here.has(id)) {
+      // Both added it, so its fields and its place are changed on both sides: the base gets no more than its slots.
+      pages = [toNowhere(add(pages[0], slotsOf(section)), id), pages[1]];
+      continue;
+    }
+    const [inBase, inPage] = pages.map((file) =>
+      moveInto(
+        add(
+          file,
+          prune(section, () => true),
+        ),
+        id,
+        other,
+      ),
+    );
+    if (inBase !== null && inPage !== null) pages = [inBase, inPage];
+  }
+  return pages;
+}
+
+/**
+ * `base` without the blocks that one side moved into a section that is not in `before`, and that the other side
+ * deleted: they then count as added there, and stay.
+ */
+function withoutRescued(
+  base: JsonValue,
+  ours: JsonValue,
+  theirs: JsonValue,
+  before: Map<string, JsonValue>,
+): JsonValue {
+  const [b, o, t] = [base, ours, theirs].map(spotsIn);
+  let file = base;
+  for (const [id, from] of b) {
+    const [mine, other] = [o.get(id), t.get(id)];
+    const to = mine ?? other;
+    if (!to || (mine && other) || tailOf(from.list) === tailOf(to.list)) continue;
+    if (to.around.some((outer) => !before.has(outer))) file = dropBlock(file, id);
   }
   return file;
+}
+
+/** The pages without the sections `withNewSections` put there that no block went into: the user was not shown them. */
+function withoutUnused(
+  base: JsonValue,
+  page: JsonValue,
+  before: Map<string, JsonValue>,
+  had: Map<string, JsonValue>,
+): [base: JsonValue, page: JsonValue] {
+  let [under, over] = [base, page];
+  const isEmpty = (file: JsonValue, id: string) => blocksIn(blocksIn(file).get(id)).size < 2;
+  // The inner ones first.
+  const added = [...blocksIn(under).keys()].filter((id) => !before.has(id));
+  while (added.length > 0) {
+    const id = added.pop() ?? '';
+    if (!isEmpty(under, id) || (!had.has(id) && !isEmpty(over, id))) continue;
+    under = dropBlock(under, id);
+    if (!had.has(id)) over = dropBlock(over, id);
+  }
+  return [under, over];
+}
+
+/** `section` with nothing but its id and its slots, empty. */
+function slotsOf(section: JsonValue): JsonValue {
+  const block = blockOf(section);
+  if (!block) return section;
+  const { type, id, props } = block;
+  const slots = Object.keys(props).filter((key) => blocksIn(props[key]).size > 0);
+  return { type, props: { id, ...Object.fromEntries(slots.map((key) => [key, []])) } };
+}
+
+/** Puts a block of a base back in the list `page` has it in; where that is gone, neither side has it there any more. */
+const stayIn = (page: JsonValue) => (file: JsonValue, id: string) => moveInto(file, id, page) ?? toNowhere(file, id);
+
+/** Which list block `id` is in, whatever is around that. */
+function keyIn(page: Map<string, Spot>, id: string): string | undefined {
+  const spot = page.get(id);
+  return spot && tailOf(spot.list);
+}
+
+/** The block whose slot the list is. */
+const holderOf = ({ around }: Spot) => around[around.length - 1];
+
+/** Whether `page` has the list of a block that is at `spot` on another page. */
+const hasList = (page: Map<string, Spot>, spot: Spot) => spot.around.length === 0 || page.has(holderOf(spot));
+
+interface AlignedPages {
+  base: JsonValue;
+  ours: JsonValue;
+  theirs: JsonValue;
+  /** The blocks whose place needs a choice; they are where ours has them. */
+  asked: Set<string>;
+  /** The blocks that ours moved into a section theirs deleted: they are there again if that section stays. */
+  back: string[];
+}
+
+/**
+ * The three pages with every block that both sides still have in the same list: the one that one side moved it to, or
+ * ours where both moved it. The merge then compares its fields, and takes no move for a deletion.
+ */
+function alignPlaces(baseFile: JsonValue, oursFile: JsonValue, theirsFile: JsonValue): AlignedPages {
+  let [base, ours] = withNewSections(baseFile, oursFile, theirsFile);
+  let theirs = theirsFile;
+  [base, theirs] = withNewSections(base, theirs, ours);
+  const asked = new Set<string>();
+  const back: string[] = [];
+  let [b, o, t] = [base, ours, theirs].map(spotsIn);
+  const refresh = () => {
+    [b, o, t] = [base, ours, theirs].map(spotsIn);
+  };
+  /** Puts block `id` in one list on all three; false while that list is in the block itself on one of them. */
+  const align = (id: string): boolean => {
+    const [mine, other] = [o.get(id), t.get(id)];
+    if (!mine || !other) return true;
+    const [from, to, there] = [b, o, t].map((page) => keyIn(page, id));
+    if (to === there && (from === undefined || from === to)) return true;
+    const [inTheirs, inOurs] = [hasList(t, mine), hasList(o, other)];
+    const isOurs = to === there || (inTheirs && (from !== to || !inOurs));
+    if (isOurs || inOurs) {
+      const holder = holderOf(isOurs ? mine : other);
+      if ([b, o, t].some((page) => holder === id || page.get(holder)?.around.includes(id))) return false;
+    }
+    if (from !== to && to !== there) {
+      if (!inTheirs) back.push(id);
+      else if (inOurs && from !== there) asked.add(id);
+    }
+    if (!isOurs) ours = moveTo(ours, id, theirs);
+    const list = keyIn(spotsIn(ours), id);
+    if (from !== list) base = moveTo(base, id, ours);
+    if (there !== list) theirs = moveTo(theirs, id, ours);
+    refresh();
+    return true;
+  };
+  let left = [...o.keys()].filter((id) => t.has(id));
+  while (left.length > 0) {
+    const stuck = left.filter((id) => !align(id));
+    if (stuck.length === left.length) {
+      // Sections were moved into each other. Ours stand, and the choice is about the one that was moved here.
+      const isMovedHere = (id: string) => {
+        const spot = o.get(id);
+        return spot !== undefined && keyIn(o, id) !== keyIn(b, id) && hasList(t, spot);
+      };
+      const moved = stuck.find(isMovedHere) ?? stuck[0];
+      asked.add(moved);
+      theirs = clearFor(theirs, moved, ours);
+      base = clearFor(base, moved, ours);
+      refresh();
+      align(moved);
+      left = stuck.filter((id) => id !== moved);
+    } else left = stuck;
+  }
+  return { base: withoutRescued(base, ours, theirs, blocksIn(baseFile)), ours, theirs, asked, back };
 }
 
 /** An answer the two pages cannot hold, for just that question: it goes into the merged page. */
@@ -192,6 +462,14 @@ interface Answer extends FieldConflict {
 /** The list a block's place names. */
 function listOf(place: Field): Field {
   return place !== null && typeof place === 'object' && 'list' in place ? place.list : undefined;
+}
+
+/** `page` with an answer in it; where the block's new list is in the block itself, that goes where `other` has it. */
+function setAnswer(page: JsonValue, anchor: string, base: JsonValue, value: Field, other: JsonValue) {
+  const id = parsePlaceAnchor(anchor);
+  if (id === null) return setField(page, anchor, base, value);
+  const isThere = listOf(placeIn(page, value)) === listOf(fieldAt(page, anchor));
+  return isThere ? page : setField(clearFor(page, id, other), anchor, base, value);
 }
 
 interface MergedPages {
@@ -210,25 +488,29 @@ function mergePages(
   settle: (conflict: FieldConflict) => { value: Field } | null,
 ): MergedPages {
   const [baseFile, oursFile, theirsFile] = [pageFile(base), pageFile(ours), pageFile(theirs)];
-  const merged = mergeContent({
-    kind: 'vxjson',
-    base: baseFile,
-    ours: outOfDeleted(oursFile, theirsFile, baseFile),
-    theirs: outOfDeleted(theirsFile, oursFile, baseFile),
-  });
-  if (merged.kind === 'merged') return { data: pageData(merged.value), open: [] };
+  const { asked, back, ...pages } = alignPlaces(baseFile, oursFile, theirsFile);
+  const merged = mergeContent({ kind: 'vxjson', ...pages });
   let doc = merged.value;
-  const open: FieldConflict[] = [];
-  for (const conflict of merged.conflicts) {
+  const conflicts = merged.kind === 'merged' ? [] : merged.conflicts;
+  for (const id of asked) {
+    const anchor = formatPlaceAnchor(id);
+    const [from, mine, other] = [baseFile, doc, theirsFile].map((file) => fieldAt(file, anchor));
+    conflicts.push({ anchor, base: from, ours: mine, theirs: other });
+  }
+  const left: FieldConflict[] = [];
+  for (const conflict of conflicts) {
     const settled = settle(conflict);
-    if (!settled) {
-      open.push(conflict);
-      continue;
-    }
-    const applied = setField(doc, conflict.anchor, baseFile, settled.value);
-    if (applied === null) open.push(conflict);
+    const applied = settled && setAnswer(doc, conflict.anchor, baseFile, settled.value, theirsFile);
+    if (applied === null) left.push(conflict);
     else doc = applied;
   }
+  for (const id of back) doc = moveInto(doc, id, oursFile) ?? doc;
+  const open = left.map(({ anchor, base: from, ours: mine, theirs: other }) => ({
+    anchor: anchorIn(doc, anchor),
+    base: from,
+    ours: anchor.endsWith(']') ? fieldAt(doc, anchor) : mine,
+    theirs: other,
+  }));
   return { data: pageData(doc), open };
 }
 
@@ -240,8 +522,16 @@ export function carryChange(before: Data, older: Data, after: Data): Data {
 /** `before` with the changes from `before` to `after`, but for those that `ours` still holds and `theirs` lost. */
 function withoutLost(before: Data, after: Data, ours: Data, theirs: Data): Data {
   const [from, to, mine, other] = [pageFile(before), pageFile(after), pageFile(ours), pageFile(theirs)];
-  let file = from;
-  for (const anchor of changedAnchors({ kind: 'vxjson', base: from, next: to })) {
+  const [was, is, there] = [from, to, other].map((file) => blocksIn(file));
+  let [file] = withNewSections(from, from, to);
+  // Of the new sections, those that `theirs` lost stay out.
+  for (const id of blocksIn(file).keys()) {
+    if (!was.has(id) && !there.has(id)) file = dropBlock(file, id);
+  }
+  const moved = new Set([...was.keys()].filter((id) => is.has(id)).map(blockAnchor));
+  for (const anchor of changedAnchors({ kind: 'vxjson', base: file, next: to })) {
+    // A whole block that both have was moved, which the anchor of its place says.
+    if (moved.has(tailOf(anchor))) continue;
     const value = fieldAt(to, anchor);
     const isIn = (page: JsonValue) => {
       const now = fieldAt(page, anchor);
@@ -338,9 +628,14 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
 
   function settle(conflict: FieldConflict): { value: Field } | null {
     const { anchor, ours, theirs: other } = conflict;
-    const answer = answers.get(anchor);
+    const answer = answers.get(tailOf(anchor));
     if (answer && deepEqual(answer.ours, ours) && deepEqual(answer.theirs, other)) return answer;
-    return deepEqual(fieldAt(pageFile(filled), anchor), ours) ? { value: other } : null;
+    const before = fieldAt(pageFile(filled), anchor);
+    // A block that is in it no more was moved or deleted, which is not a change to what is left.
+    const left = blocksIn(ours);
+    const isGone = (id: string) => !left.has(id);
+    const same = before !== undefined && anchor.endsWith(']') ? prune(before, isGone) : before;
+    return deepEqual(same, ours) ? { value: other } : null;
   }
 
   /** Brings `held` and the open choices up to date after either side changed. */
@@ -368,17 +663,20 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
 
   /** The editor shows all of `version` now, but for the fields that wait for a choice. */
   function rebase(version: PageOnDisk) {
-    const from = pageFile(base.data);
-    // The other version was seen where a question was answered, and was not where one is open.
-    const fields = new Map([...answers.values()].map(({ anchor, theirs: seen }) => [anchor, seen]));
-    for (const { anchor } of open) fields.set(anchor, fieldAt(from, anchor));
+    const [from, own] = [pageFile(base.data), pageFile(shown)];
     let file = pageFile(version.data);
+    const [here, there] = [blocksIn(own), blocksIn(file)];
+    const shared: Shared = { has: (id) => here.has(id) && there.has(id), putBack: stayIn(from) };
     // Places last: the block that moves may be a field of its own.
     for (const places of [false, true]) {
-      for (const [anchor, value] of fields) {
+      for (const { anchor } of open) {
         if (anchor.endsWith('#place') !== places) continue;
-        // A block whose old list is gone counts as put on the page by both sides, so its question stays too.
-        file = setField(file, anchor, from, value) ?? setField(file, anchor, from, undefined) ?? file;
+        const value = fieldAt(from, anchor);
+        const id = parsePlaceAnchor(anchor);
+        if (anchor.endsWith(']')) file = setBlock(file, anchor, value, from, shared) ?? file;
+        else if (id === null) file = setField(file, anchor, from, value) ?? file;
+        // The question about a block without an old place, or whose old list is gone, stays too.
+        else file = (value && setAnswer(file, anchor, from, value, own)) ?? toNowhere(file, id);
       }
     }
     moveBase(version.etag, pageData(file));
@@ -557,21 +855,42 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
       const conflict = open.find((candidate) => candidate.anchor === anchor);
       if (!conflict || !theirs) return;
       const value = choice === 'mine' ? conflict.ours : choice === 'theirs' ? conflict.theirs : choice.value;
-      const [from, other] = [pageFile(base.data), pageFile(theirs.data)];
-      const chosen = setField(outOfDeleted(pageFile(mine), other, from), anchor, from, value);
-      if (chosen !== null) mine = pageData(chosen);
+      const other = pageFile(theirs.data);
+      const [was, had] = [pageFile(base.data), pageFile(mine)];
+      const isBlock = anchor.endsWith(']');
+      // These answers may put a block where the other version has it.
+      const [from, own] = isBlock || anchor.endsWith('#place') ? withNewSections(was, had, other) : [was, had];
+      const [inValue, here, there] = [value, own, other].map((file) => blocksIn(file));
+      const has = (id: string) => here.has(id) && there.has(id);
+      const putBack = (file: JsonValue, id: string) =>
+        (inValue.has(id) ? moveInto(file, id, own) : null) ?? moveTo(file, id, other);
+      const chosen = isBlock
+        ? setBlock(own, anchor, value, other, { has, putBack })
+        : setAnswer(own, anchor, from, value, other);
       // The other version has been seen: from here on it is what mine is a change to, or what I go on with. Only with
       // the choice in the page, though: without it, the user's own would count as changed after the other version. An
       // order also changes with the blocks moved in and out, so its answer is kept as such.
+      let seen: JsonValue | null = null;
       if (chosen !== null && !anchor.endsWith('#order')) {
-        const under = anchor.endsWith(']') ? takeOut(from, anchor, other) : from;
-        const seen = setField(under, anchor, from, conflict.theirs);
-        if (seen !== null) moveBase(base.etag, pageData(seen));
+        seen = isBlock
+          ? setBlock(from, anchor, conflict.theirs, other, { has, putBack: stayIn(from) })
+          : setAnswer(from, anchor, from, conflict.theirs, other);
+        // Chosen with the block around it, a block deleted elsewhere stays: that deletion was seen too.
+        for (const id of isBlock ? inValue.keys() : []) {
+          if (seen !== null && !there.has(id)) seen = dropBlock(seen, id);
+        }
+      }
+      if (chosen !== null) {
+        const before = blocksIn(was);
+        const [under, over] = withoutUnused(seen ?? was, chosen, before, blocksIn(had));
+        mine = pageData(over);
+        // The new sections in it are new no more, so what was moved into them is left out now.
+        if (seen !== null) moveBase(base.etag, pageData(withoutRescued(under, over, other, before)));
       }
       combine();
-      const left = open.find((candidate) => candidate.anchor === anchor);
+      const left = open.find((candidate) => tailOf(candidate.anchor) === tailOf(anchor));
       if (left) {
-        answers.set(anchor, { ...left, value });
+        answers.set(tailOf(anchor), { ...left, value });
         combine();
       }
       if (open.length === 0) arm(0);

@@ -545,6 +545,43 @@ test('the second choice for a field ends in the file while a question about a mo
   expect(content.puckData.content).toEqual(withSection([heading('Mine', 'b')], [heading('Theirs again')]).content);
 });
 
+test.each([
+  ['another block', 'Base', 'Typed'],
+  ['the moved block', 'Typed', 'Base'],
+])('typing in %s ends in the file with the sections regrouped in another tab', async (_where, a, b) => {
+  const beside = (title: string) => heading(title, 'b');
+  await writePage(withSection([heading('Base')], [beside('Base')]), (await readPage()).etag);
+  const writer = await openWriter();
+  writer.change(withSection([heading(a)], [beside(b)]), true);
+  const regrouped = (title: string, other: string): Data => ({
+    ...withSection([]),
+    content: [{ type: 'Section', props: { id: 'n', items: [heading(title)] } }, beside(other)],
+  });
+  expect(await writePage(regrouped('Base', 'Base'), (await readPage()).etag)).toMatchObject({ success: true });
+  expect(await writer.flush()).toBe(true);
+  writer.dispose();
+  const { content } = JSON.parse(await readFile(file, 'utf8'));
+  expect(content.puckData.content).toEqual(regrouped(a, b).content);
+});
+
+test('the blocks two tabs moved out of the same section are both in the file', async () => {
+  const [a, x, b] = [heading('Mine'), heading('Theirs', 'x'), heading('Beside', 'b')];
+  const regrouped = (...sections: [id: string, inside: typeof a][]): Data => ({
+    ...withSection([]),
+    content: [...sections.map(([n, inside]) => ({ type: 'Section', props: { id: n, items: [inside] } })), b],
+  });
+  await writePage(withSection([a, x], [b]), (await readPage()).etag);
+  const writer = await openWriter();
+  writer.change(regrouped(['n1', a]), true);
+  expect(await writePage(regrouped(['n2', x]), (await readPage()).etag)).toMatchObject({ success: true });
+  // The editor reads that version before it saves, so it merges the two itself.
+  writer.observe((await readPage()).etag);
+  expect(await writer.flush()).toBe(true);
+  writer.dispose();
+  const { content } = JSON.parse(await readFile(file, 'utf8'));
+  expect(content.puckData.content).toEqual(regrouped(['n1', a], ['n2', x]).content);
+});
+
 test.each([{ hosted: true }, { hideEditorSave: true }])(
   'a page opened with %p is saved only when told',
   async (config) => {

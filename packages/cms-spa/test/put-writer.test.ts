@@ -86,6 +86,21 @@ const section = (inside: Record<string, string>, beside: Record<string, string> 
   content: [{ type: 'Section', props: { id: 's', items: page(inside).content } }, ...page(beside).content],
 });
 
+const pageOf = (...content: Data['content']): Data => ({ root: { props: {} }, content });
+const text = (id: string, title: string): Data['content'][number] => ({ type: 'Hero', props: { id, title } });
+const box = (id: string, ...items: Data['content']): Data['content'][number] => ({
+  type: 'Section',
+  props: { id, items },
+});
+
+/** `data` with a default filled in for its first block. */
+const withDefault = ({ content: [first, ...rest], ...data }: Data): Data => ({
+  ...data,
+  content: [{ ...first, props: { ...first.props, align: 'left' } }, ...rest],
+});
+
+const questions = () => writer.state().conflicts.map(({ anchor }) => anchor);
+
 const zoned = (data: Data, blocks: Record<string, string>): Data => ({ ...data, zones: { z: page(blocks).content } });
 
 /** `mine` is typed over `opened` while `other` is saved elsewhere. */
@@ -461,6 +476,135 @@ describe('the same field changed on both sides', () => {
     writer.resolve(TITLE_A, { kind: 'value', value: 'Both' });
     await tick(0);
     expect(writes).toEqual([{ data: page({ a: 'Both' }), etag: 'x1' }]);
+  });
+
+  describe('after sections were regrouped', () => {
+    const opened = pageOf(box('s', text('a', 'Base'), text('x', 'Base')), text('b', 'Base'));
+    /** `a` moved into a new section and the old one deleted, in one step; `x` goes with the old one. */
+    const regrouped = (a: string, b: string) => pageOf(box('n', text('a', a)), text('b', b));
+    const typed = (a: string, b: string) => pageOf(box('s', text('a', a), text('x', 'Base')), text('b', b));
+
+    it.each([
+      ['elsewhere, with typing in another block', typed('Base', 'Typed'), regrouped('Base', 'Base'), ['Base', 'Typed']],
+      [
+        'elsewhere, with typing in the moved block',
+        typed('Typed', 'Base'),
+        regrouped('Base', 'Base'),
+        ['Typed', 'Base'],
+      ],
+      ['here, with typing in another block', regrouped('Base', 'Base'), typed('Base', 'Typed'), ['Base', 'Typed']],
+      ['here, with typing in the moved block', regrouped('Base', 'Base'), typed('Typed', 'Base'), ['Typed', 'Base']],
+    ] as const)('asks nothing about a section replaced %s', async (_side, mine, other, [a, b]) => {
+      await clashOf(opened, mine, other);
+      expect(writer.state().conflicts).toEqual([]);
+      await tick(PUT_WRITER_DEBOUNCE_MS);
+      expect(writes).toEqual([{ data: regrouped(a, b), etag: 'x1' }]);
+    });
+
+    const [a, x, b] = ['a', 'x', 'b'].map((id) => text(id, 'Base'));
+
+    it.each([
+      ['both sides replace the section', pageOf(box('n1', a), b), pageOf(box('n2', x), b), ['n1', 'n2']],
+      ['the section is only deleted elsewhere', pageOf(box('n1', a), b), pageOf(b), ['n1']],
+      ['the section is only deleted here', pageOf(b), pageOf(box('n2', x), b), ['n2']],
+    ] as const)('keeps each block in its new section when %s', async (_case, mine, other, sections) => {
+      await clashOf(opened, mine, other);
+      expect(questions()).toEqual([]);
+      const inside = { n1: a, n2: x };
+      const both = pageOf(...sections.map((id) => box(id, inside[id])), b);
+      expect(writer.data()).toEqual(both);
+      await tick(PUT_WRITER_DEBOUNCE_MS);
+      expect(writes).toEqual([{ data: both, etag: 'x1' }]);
+      // Undoing here, once that is shown, brings the old section back with both.
+      const { content } = carryChange(mine, opened, both);
+      expect(content.find(({ props }) => props.id === 's')).toEqual(box('s', a, x));
+    });
+
+    it.each([
+      ['mine', pageOf(box('n2', x), box('n1', a), box('t', b))],
+      ['theirs', pageOf(box('n2', x, b), box('n1', a), box('t'))],
+    ] as const)('keeps them there after the choice %p for another block', async (choice, expected) => {
+      await clashOf(
+        pageOf(box('s', a, x), b, box('t')),
+        pageOf(box('n1', a), box('t', b)),
+        pageOf(box('n2', x, b), box('t')),
+      );
+      expect(questions()).toEqual(['[id=b]#place']);
+      writer.resolve('[id=b]#place', choice);
+      await tick(0);
+      expect(writes).toEqual([{ data: expected, etag: 'x1' }]);
+    });
+
+    it('asks nothing about a section replaced elsewhere in which the editor only filled in a default', async () => {
+      make(opened);
+      writer.change(withDefault(opened), false);
+      type(withDefault(typed('Base', 'Typed')));
+      disk = onDisk('x1', regrouped('Base', 'Base'));
+      writer.observe('x1');
+      await settle();
+      expect(questions()).toEqual([]);
+      expect(writer.data()).toEqual(regrouped('Base', 'Typed'));
+    });
+
+    it('asks only about the text when both sides typed in the moved block', async () => {
+      await clashOf(opened, typed('Mine', 'Base'), regrouped('Theirs', 'Base'));
+      expect(writer.state().conflicts).toMatchObject([
+        { anchor: 'content[id=n].props.items[id=a].props.title', ours: 'Mine', theirs: 'Theirs' },
+      ]);
+      writer.resolve('content[id=n].props.items[id=a].props.title', 'mine');
+      await tick(0);
+      expect(writes).toEqual([{ data: regrouped('Mine', 'Base'), etag: 'x1' }]);
+    });
+
+    it.each([
+      ['mine', pageOf(box('t', box('s', text('a', 'A'))))],
+      ['theirs', pageOf(box('s', text('a', 'A'), box('t')))],
+    ] as const)('settles two sections moved into each other with the choice %p', async (choice, expected) => {
+      await clashOf(
+        pageOf(box('s', text('a', 'A')), box('t')),
+        pageOf(box('t', box('s', text('a', 'A')))),
+        pageOf(box('s', text('a', 'A'), box('t'))),
+      );
+      expect(questions()).toEqual(['[id=s]#place']);
+      writer.resolve('[id=s]#place', choice);
+      expect(questions()).toEqual([]);
+      await tick(0);
+      expect(writes).toEqual([{ data: expected, etag: 'x1' }]);
+    });
+
+    it.each([
+      ['mine', pageOf(text('b', 'Base'), box('s', text('x', 'Typed'), box('n', text('a', 'Base'))))],
+      ['theirs', pageOf(text('a', 'Base'), text('b', 'Base'))],
+    ] as const)(
+      'puts a block where the choice %p has it when its new section went elsewhere',
+      async (choice, expected) => {
+        await clashOf(
+          pageOf(text('a', 'Base'), text('b', 'Base'), box('s', text('x', 'Base'))),
+          pageOf(text('b', 'Base'), box('s', text('x', 'Typed'), box('n', text('a', 'Base')))),
+          pageOf(text('a', 'Base'), text('b', 'Base')),
+        );
+        expect(questions()).toEqual(['content[id=s]']);
+        writer.resolve('content[id=s]', choice);
+        await tick(0);
+        expect(writes).toEqual([{ data: expected, etag: 'x1' }]);
+      },
+    );
+
+    it('does not ask again about a text answered while the question about its section is open', async () => {
+      await clashOf(
+        pageOf(text('b', 'Base'), box('s', text('x', 'Base'))),
+        pageOf(text('b', 'Mine')),
+        pageOf(box('s', text('x', 'Theirs'), text('b', 'Theirs'))),
+      );
+      const show = () => writer.change(writer.take() ?? writer.data(), false);
+      show();
+      writer.resolve('content[id=b].props.title', 'mine');
+      show();
+      expect(questions()).toEqual(['content[id=s]']);
+      writer.resolve('content[id=s]', 'theirs');
+      await tick(0);
+      expect(writes).toEqual([{ data: pageOf(box('s', text('x', 'Theirs'), text('b', 'Mine'))), etag: 'x1' }]);
+    });
   });
 
   it('does not ask about a default the editor filled in: the value set elsewhere stands', async () => {
