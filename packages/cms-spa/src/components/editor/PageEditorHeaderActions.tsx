@@ -47,7 +47,7 @@ interface PageEditorHeaderActionsProps {
   currentLocale: string;
   availableLocales: string[];
   onLocaleChange?: (locale: string) => void;
-  /** Without `onSave` there is no Save button: a live page is saved as it is edited. */
+  /** Without `onSave` there is no Save button: a page edited live, or one that saves by itself and shows its state. */
   saveState?: SaveState;
   isDirty?: boolean;
   onSave?: () => void;
@@ -110,10 +110,12 @@ export function PageEditorHeaderActions({
   draftLabel,
   live,
 }: PageEditorHeaderActionsProps) {
-  const save = getUIConfig().hideEditorSave === true ? undefined : onSave;
+  const hidden = getUIConfig().hideEditorSave === true;
+  const save = hidden ? undefined : onSave;
+  const status = saveState ?? (save && 'idle');
   return (
     <div className="flex items-center gap-2">
-      {save && <SaveStatusSlot saveState={saveState ?? 'idle'} />}
+      {status && !hidden && <SaveStatusSlot saveState={status} />}
       <LocaleSelector
         currentLocale={currentLocale}
         availableLocales={availableLocales}

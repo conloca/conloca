@@ -214,11 +214,13 @@ function writtenEntry(
   };
 }
 
-export function useUpdateLocalized() {
+/** `networkMode: 'always'`: the server is on this computer, so a save is sent also while the browser is offline. */
+export function useUpdateLocalized(options: { networkMode?: 'always' } = {}) {
   const client = getContentAPIClient();
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...options,
     mutationFn: async (input: UpdateLocaleInput) => {
       const result = await client.updateLocalized(input);
       if (result.success) {

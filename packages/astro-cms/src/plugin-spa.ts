@@ -5,7 +5,13 @@ import type { UIConfig } from '@conloca/cms-spa';
 import { readSitesConfig } from '@conloca/content-api/node';
 import viteReact from '@vitejs/plugin-react';
 import type { AstroConfig, AstroIntegration } from 'astro';
-import { type HotPayload, type InferCustomEventPayload, type NormalizedHotChannel, searchForWorkspaceRoot } from 'vite';
+import {
+  type HotPayload,
+  type InferCustomEventPayload,
+  type NormalizedHotChannel,
+  searchForWorkspaceRoot,
+  type WebSocketClient,
+} from 'vite';
 import { deriveAssetRefBase } from './asset-ref-base.js';
 import type { MdxRegistryScanOptions } from './discovery/discover.js';
 import { createRegistryEndpoint } from './discovery/registry-endpoint.js';
@@ -99,32 +105,60 @@ const VIRTUAL_HYDRATION_ENTRY = 'virtual:conloca-hydration-entry';
 const RESOLVED_HYDRATION_REGISTRY = `\0${VIRTUAL_HYDRATION_REGISTRY}`;
 const RESOLVED_HYDRATION_ENTRY = `\0${VIRTUAL_HYDRATION_ENTRY}`;
 
-/**
- * Lets through every reload but the ones the editor's own writes cause: a content change is marked own or foreign
- * when its watcher event fires, and the next `full-reload` consumes the marks. Dropped only when every change since
- * the last reload was own, so a CLI write, a git checkout or another tab always reloads.
- * Known limit: Astro may skip the reload of an own write; that mark then drops the next `full-reload`, unless a
- * foreign change came first.
- */
-export interface EditorReloadGate {
-  noteContentChange(own: boolean): void;
-  shouldDrop(payload: HotPayload): boolean;
+/** What an open editor is told instead of a reload for a save made in the editor. */
+const OWN_SAVE_EVENT = 'conloca:own-save';
+/** How an open editor tells the dev server apart from site pages which connection is its own. */
+const EDITOR_PAGE_EVENT = 'conloca:editor-page';
+
+/** How long after a file change the reloads for it still arrive: Astro sends the last once its data store is written. */
+export const RELOAD_WINDOW_MS = 10_000;
+
+/** The files the dev server watches, as the gate tells them apart. */
+export interface WatchedFiles {
+  /** A page, fragment or data entry. */
+  isContent: (file: string) => boolean;
+  /** Whether a content file is as this process last wrote it, or gone because this process deleted it. */
+  isOwnWrite: (file: string) => boolean;
+  /** A file the editor or Astro writes beside the content, for which no page reloads. */
+  isByproduct: (file: string) => boolean;
+  /** Names the dependencies as Vite has bundled them for the browser: with new ones an open page cannot go on. */
+  bundledDeps: () => string | undefined;
 }
 
-export function createEditorReloadGate(): EditorReloadGate {
-  let ownPending = false;
-  let foreignPending = false;
+/** Keeps the editor open over its own saves, while the site's pages reload. */
+export interface EditorReloadGate {
+  noteChange: (file: string) => void;
+  /**
+   * Whether `payload` is a reload for saves alone: every content file changed lately is as this process wrote it. Not
+   * after any other change (another program's, to `sites.json`, to source code), nor when no change explains it.
+   */
+  isForOwnSave: (payload: HotPayload) => boolean;
+}
+
+export function createEditorReloadGate(files: WatchedFiles, now: () => number = Date.now): EditorReloadGate {
+  const content = new Set<string>();
+  let contentAt = Number.NEGATIVE_INFINITY;
+  let otherAt = Number.NEGATIVE_INFINITY;
+  let deps: string | undefined;
+  const isRecent = (at: number) => now() - at <= RELOAD_WINDOW_MS;
   return {
-    noteContentChange(own) {
-      if (own) ownPending = true;
-      else foreignPending = true;
+    noteChange(file) {
+      if (files.isContent(file)) {
+        if (!isRecent(contentAt)) content.clear();
+        content.add(file);
+        contentAt = now();
+        deps = files.bundledDeps();
+      } else if (!files.isByproduct(file)) otherAt = now();
     },
-    shouldDrop(payload) {
+    isForOwnSave(payload) {
       if (payload.type !== 'full-reload') return false;
-      const drop = ownPending && !foreignPending;
-      ownPending = false;
-      foreignPending = false;
-      return drop;
+      // Astro sends several reloads for one save, so the files stay noted. Whose they are is asked at each: another
+      // program may have written one since.
+      const onlyContent = content.size > 0 && isRecent(contentAt) && !isRecent(otherAt) && files.bundledDeps() === deps;
+      if (onlyContent && [...content].every(files.isOwnWrite)) return true;
+      content.clear();
+      otherAt = Number.NEGATIVE_INFINITY;
+      return false;
     },
   };
 }
@@ -365,6 +399,14 @@ if (import.meta.hot) {
     if (window.__QUERY_CLIENT__) {
       window.__QUERY_CLIENT__.invalidateQueries();
     }
+  });
+
+  import.meta.hot.send('${EDITOR_PAGE_EVENT}');
+  // A save by an editor of this server, maybe in another tab: read the open content again. One save sends several.
+  let ownSave;
+  import.meta.hot.on('${OWN_SAVE_EVENT}', () => {
+    clearTimeout(ownSave);
+    ownSave = setTimeout(() => window.__QUERY_CLIENT__?.invalidateQueries({ queryKey: ['content'] }), 300);
   });
 }
 
@@ -685,6 +727,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
   // config:setup hook. Used by the registry endpoint. `null` means the
   // routed site has no external documentation root.
   let resolvedMdxPages: string | null = null;
+  let contentPaths: string[] = [];
 
   // One root for every path this plugin resolves against, so a scan and an
   // endpoint can never disagree about where the project is.
@@ -825,6 +868,8 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
           route.editorFrame === undefined ? [] : [[name, resolve(route.editorFrame)] as const],
         );
         const editorFrames = frameEntries.length > 0 ? Object.fromEntries(frameEntries) : undefined;
+        // Every folder the content API writes to, resolved as it resolves them (the build's working directory).
+        contentPaths = [resolve(options.contentRoot), ...docsRoots.keys(), mediaFolder];
         const editorDescriptors: EditorDescriptorChannel = {
           ...(options.schemasPath ? { schemasPath: resolve(options.schemasPath) } : {}),
           ...(options.fragmentComponentsPath
@@ -838,8 +883,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
           registry: registryScan,
           ...(options.templates ? { templates: options.templates } : {}),
           ...(spaConfig.dataBindings ? { dataBindings: spaConfig.dataBindings } : {}),
-          // Every folder the content API writes to, resolved as it resolves them (the build's working directory).
-          contentPaths: [resolve(options.contentRoot), ...docsRoots.keys(), mediaFolder],
+          contentPaths,
           assetsPath: mediaFolder,
           assetRefBase,
         };
@@ -1496,28 +1540,34 @@ if (import.meta.hot) {
                 apply: 'serve' as const,
                 async configureServer(server) {
                   const { isWatchedContentFile } = await loadContentApiNode();
-                  const gate = createEditorReloadGate();
-
-                  // Marks each content change as the editor's own write or a foreign one when its watcher event
-                  // fires; Astro's reload for it comes later, after its loader re-syncs the data store.
-                  const noteChange = (file: string) => {
-                    if (watchedContentApi && isWatchedContentFile(file, { contentRoot: options.contentRoot })) {
-                      gate.noteContentChange(watchedContentApi.isOwnWriteFile(file));
-                    }
-                  };
-                  server.watcher.on('change', noteChange);
-                  server.watcher.on('add', noteChange);
-                  server.watcher.on('unlink', noteChange);
+                  const editorFolders = [...contentPaths, resolve(options.canvasDir || './canvas')];
+                  const gate = createEditorReloadGate({
+                    isContent: (file) => isWatchedContentFile(file, { contentRoot: options.contentRoot }),
+                    isOwnWrite: (file) => watchedContentApi?.isOwnWriteFile(file) ?? false,
+                    // What Astro generates, and uploads and temporary files in the editor's folders: anything there
+                    // but the sites' configuration and source code.
+                    isByproduct: (file) =>
+                      file.split(/[\\/]/).includes('.astro') ||
+                      (!/[\\/]sites\.json$|\.(?:[cm]?[jt]sx?|astro)$/.test(file) &&
+                        editorFolders.some((folder) => isPathWithinBase(folder, file))),
+                    bundledDeps: () => server.environments?.client?.depsOptimizer?.metadata.browserHash,
+                  });
+                  server.watcher.on('change', gate.noteChange);
+                  server.watcher.on('add', gate.noteChange);
+                  server.watcher.on('unlink', gate.noteChange);
+                  const editorPages = new WeakSet<WebSocketClient>();
+                  server.ws.on(EDITOR_PAGE_EVENT, (_data, client) => void editorPages.add(client));
 
                   const contentChanged = Object.values(server.environments ?? {})
                     .filter((environment) => environment.config.consumer === 'server')
                     .map(keepContentFresh);
 
-                  // Astro's `full-reload` (sent by invalidateDataStore in
-                  // dist/content/vite-plugin-content-virtual-mod.js, outside the
-                  // handleHotUpdate pipeline) would reload the CMS over the editor's
-                  // own save; wrapping hot.send is the only intercept. The content
-                  // watcher already skips its own `conloca:content-update`.
+                  // A changed content file makes Astro send `full-reload`, outside the handleHotUpdate pipeline: from
+                  // dist/vite-plugin-hmr-reload at once, and from invalidateDataStore in
+                  // dist/content/vite-plugin-content-virtual-mod.js once the data store is written. A visual page
+                  // saves about a second after each pause in typing, and each of these would close the editor's open
+                  // block and drop its undo steps, so wrapping hot.send is the only intercept. The content watcher
+                  // sends no `conloca:content-update` for an own save.
                   const patchedChannels = new WeakSet();
                   const patchSend = (target: NormalizedHotChannel | undefined) => {
                     if (!target || patchedChannels.has(target)) return;
@@ -1537,13 +1587,14 @@ if (import.meta.hot) {
                       if (payloadOrEvent.type === 'full-reload' && payloadOrEvent.path === '*') {
                         for (const change of contentChanged) change();
                       }
-                      if (gate.shouldDrop(payloadOrEvent)) {
-                        server.config.logger.info(`[conloca] suppressed the reload of the editor's own save`, {
-                          timestamp: true,
-                        });
+                      if (!gate.isForOwnSave(payloadOrEvent)) {
+                        origSend(payloadOrEvent);
                         return;
                       }
-                      origSend(payloadOrEvent);
+                      for (const client of server.ws.clients) {
+                        if (editorPages.has(client)) client.send(OWN_SAVE_EVENT);
+                        else client.send(payloadOrEvent);
+                      }
                     }
 
                     target.send = send;

@@ -343,10 +343,19 @@ const mdxEditorLoad = { timeout: 5000 };
 const meta = {
   title: 'Editor/PageEditorWrapper',
   parameters: { layout: 'fullscreen' },
+  beforeEach: ({ parameters }) => {
+    if (parameters.hosted !== true) return undefined;
+    const previousUi = getUIConfig();
+    configureUI({ ...previousUi, hosted: true });
+    return () => configureUI(previousUi);
+  },
 } satisfies Meta;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+/** Blocks are saved with Save inside a host app; on local files, where the other stories run, a page saves by itself. */
+const WITH_SAVE = { hosted: true };
 
 function navigationStory(
   source:
@@ -575,6 +584,7 @@ async function saveSettingsField(
 
 /** Consecutive settings writes keep the form fresh without saving or resetting the dirty Puck buffer. */
 export const SettingsAndBodyUseSuccessiveAcknowledgedRevisions: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new (class extends HeldSaveContentAPI {
@@ -624,6 +634,7 @@ function mergedSettingsWrite(type: 'puck' | 'mdx'): Story {
   let settingsEtags: string[];
   let bodyEtags: string[];
   return {
+    parameters: WITH_SAVE,
     beforeEach: () => {
       const previous = getContentAPIClient();
       settingsEtags = [];
@@ -784,6 +795,7 @@ export const AddedMdxTranslationKeepsItsAddressAndSettings: Story = {
 
 /** Text typed while a save is out stays in the editor once the save lands, still unsaved, and the next save keeps it. */
 export const TypingDuringASaveKeepsTheText: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new HeldSaveContentAPI();
@@ -816,11 +828,79 @@ export const TypingDuringASaveKeepsTheText: Story = {
   },
 };
 
+/** Writes nothing over a version it was not told about, as the real one. */
+class StrictContentAPI extends HeldSaveContentAPI {
+  override async updateLocalized(input: UpdateInput) {
+    const { etag } = this.page.localized;
+    if (input.etag !== etag) return { success: false, reason: 'stale_write' as const, currentEtag: etag };
+    return super.updateLocalized(input);
+  }
+}
+
+let autosaveClient: QueryClient;
+/**
+ * On local files the page saves by itself. A block added elsewhere appears while the author stays in the field, and
+ * undo takes back what the author typed, not that block.
+ */
+export const SavesByItselfAndTakesInAChangeFromElsewhere: Story = {
+  beforeEach: () => {
+    const previous = getContentAPIClient();
+    api = new StrictContentAPI();
+    api.release();
+    setContentAPIClient(api);
+    autosaveClient = new QueryClient(getUIConfig().queryClientOptions);
+    return () => {
+      autosaveClient.clear();
+      setContentAPIClient(previous);
+    };
+  },
+  render: () => <SavingPageEditor client={autosaveClient} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const saved = () => {
+      const { root, content } = api.page.localized.content.puckData;
+      return { title: root.props.title, blocks: content.length };
+    };
+    const shownBlocks = () => canvasElement.querySelector('iframe')?.contentDocument?.querySelectorAll('p').length;
+    const title = await canvas.findByRole('textbox', { name: 'title' }, { timeout: 10_000 });
+    await waitFor(() => expect(shownBlocks()).toBe(1), { timeout: 5000 });
+    await expect(canvas.queryByRole('button', { name: 'Save' })).toBeNull();
+    await expect(api.saves).toBe(0);
+
+    await userEvent.type(title, ' typed');
+    await waitFor(() => expect(saved()).toEqual({ title: 'Page typed', blocks: 1 }), { timeout: 5000 });
+    await expect(api.saves).toBe(1);
+
+    const { localized } = api.page;
+    const { puckData } = localized.content;
+    const blocks = [...puckData.content, { type: 'Feed', props: { id: 'Feed-2' } }];
+    api.page = {
+      ...api.page,
+      localized: { ...localized, etag: 'elsewhere', content: { puckData: { ...puckData, content: blocks } } },
+    };
+    await autosaveClient.invalidateQueries({ queryKey: ['content'] });
+    await waitFor(() => expect(shownBlocks()).toBe(2), { timeout: 5000 });
+    await expect(title).toHaveFocus();
+    await userEvent.keyboard(' on');
+    await expect(title).toHaveValue('Page typed on');
+    await waitFor(() => expect(saved()).toEqual({ title: 'Page typed on', blocks: 2 }), { timeout: 5000 });
+
+    const undo = canvas.getByRole('button', { name: /^undo$/i });
+    await waitFor(async () => {
+      await userEvent.click(undo);
+      await expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Page');
+    });
+    await waitFor(() => expect(saved()).toEqual({ title: 'Page', blocks: 2 }), { timeout: 5000 });
+    await expect(shownBlocks()).toBe(2);
+  },
+};
+
 /**
  * A page someone else saved between this save and its read-back is not this editor's own: the editor opens their
  * page, so the next save cannot write over their change without the conflict dialog.
  */
 export const AnotherSaveBeforeTheReadBackReloadsTheEditor: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new OtherWriterContentAPI();
@@ -844,6 +924,7 @@ export const AnotherSaveBeforeTheReadBackReloadsTheEditor: Story = {
 /** A refused save tells the editor why, keeps the edits unsaved, and never opens the conflict dialog. */
 function refusedSave(reason: 'page_too_large' | 'busy', message: string): Story {
   return {
+    parameters: WITH_SAVE,
     beforeEach: () => {
       const previous = getContentAPIClient();
       api = new RefusingContentAPI(reason);
@@ -982,6 +1063,7 @@ export const MdxNewTranslationLocalesRemainSelectable: Story = mdxExistingLocale
 
 /** Puck can edit existing translations; a site language without a page version cannot be selected. */
 export const OnlyExistingPuckLocalesAreSelectable: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new PartlyTranslatedContentAPI('puck');
@@ -1011,6 +1093,7 @@ export const OnlyExistingPuckLocalesAreSelectable: Story = {
 /** The real locale dropdown must use the existing Cancel, Discard and Save navigation decisions. */
 let localeSelectorRouter: ReturnType<typeof createMemoryRouter>;
 export const ChoosingLocaleProtectsUnsavedEdits: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new ThreeLocaleContentAPI('puck');
@@ -1068,6 +1151,7 @@ export const ChoosingLocaleProtectsUnsavedEdits: Story = {
 
 /** Canceling a pending save must not later resume its old locale destination. */
 export const CanceledSaveKeepsTheLatestLocaleChoice: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new ThreeLocaleContentAPI('puck');
@@ -1790,6 +1874,7 @@ export const PendingMdxLocaleReadBlocksComponentEdits: Story = {
 /** A locale added in the background must not replace the open editor or its unsaved text. */
 let localeUpdateClient: QueryClient;
 export const AddingEnglishKeepsTheCurrentEdit: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     const translatedApi = new TranslatedContentAPI('puck');
@@ -1827,6 +1912,7 @@ export const AddingEnglishKeepsTheCurrentEdit: Story = {
 let fallbackLocaleRouter: ReturnType<typeof createMemoryRouter>;
 let fallbackLocaleClient: QueryClient;
 export const FallbackLocaleCanSwitchToANewTranslation: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     const translatedApi = new TranslatedContentAPI('puck');
@@ -1875,6 +1961,7 @@ export const FallbackLocaleCanSwitchToANewTranslation: Story = {
 /** Changing locale opens another editor, so dirty navigation needs the same decision as leaving the page. */
 let localeNavigationRouter: ReturnType<typeof createMemoryRouter>;
 export const ChangingLocaleProtectsUnsavedEdits: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
     api = new TranslatedContentAPI('puck');
@@ -2196,6 +2283,7 @@ export const OfflineDraftClosesOnBodyRefusal: Story = {
 /** A cached locale opened offline keeps its dirty buffer and original write precondition through a failed recheck. */
 function retryDirtyTranslation(failure: 'unavailable' | 'network'): Story {
   return {
+    parameters: WITH_SAVE,
     beforeEach: () => {
       const wasOnline = onlineManager.isOnline();
       const cleanup = prepareManifestRecovery(60_000, 'en');
@@ -2337,6 +2425,7 @@ export const WaitsForConnectionBeforeResolvingAnUncachedLocale: Story = {
 
 /** A background manifest failure and its retry must keep the mounted editor and its dirty-state guard. */
 export const KeepsDirtyEditorAfterABackgroundManifestFailure: Story = {
+  parameters: WITH_SAVE,
   beforeEach: () => prepareManifestRecovery(60_000, 'en'),
   render: () => <RecoveringManifestEditor />,
   play: async ({ canvasElement }) => {

@@ -1,0 +1,332 @@
+/// <reference lib="dom" />
+/**
+ * A visual page on local files saves by itself. The whole app runs here over the real client, router and files, so
+ * what a test expects of a save is read from the file.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
+import { ContentAPIClient } from '@conloca/content-api-client';
+import type { Data } from '@puckeditor/core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import { createPutWriter, PUT_WRITER_DEBOUNCE_MS } from '../src/components/editor/put-writer.js';
+import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
+import { configureUI } from '../src/ui-config.js';
+
+/** The pause after typing, with room for the save after it. */
+const AFTER_PAUSE = { timeout: PUT_WRITER_DEBOUNCE_MS + 3_000 };
+
+let dir: string;
+let files: FileSystemContentAPI;
+let file: string;
+let id: string;
+/** The status of each write the editor sent. */
+let writes: number[];
+/** While set, the server answers a write with this instead. */
+let refuse: (() => Response) | undefined;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'local-autosave-'));
+  await mkdir(join(dir, 'locks'));
+  await mkdir(join(dir, 'content'));
+  await writeFile(
+    join(dir, 'content', 'sites.json'),
+    JSON.stringify({ sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
+  );
+  files = await FileSystemContentAPI.create({ contentRoot: join(dir, 'content'), lockDir: join(dir, 'locks') });
+  const created = await files.createContent({
+    kind: 'page',
+    site: 'default',
+    collection: 'pages',
+    type: 'puck',
+    locales: { en: { pathname: '/blocks', meta: { title: 'Before' }, content: { puckData: page('Before') } } },
+  });
+  if (!created.id) throw new Error('the page was not created');
+  id = created.id;
+  file = join(dir, 'content', 'default', 'pages', 'blocks.en.vxjson');
+  writes = [];
+  refuse = undefined;
+});
+
+afterEach(async () => {
+  cleanup();
+  configureUI({});
+  FileSystemContentAPI.clearCaches();
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** The page with one block, whose title the canvas stand-in's change takes away. */
+function page(title: string, root: Record<string, string> = {}) {
+  return { content: [{ type: 'Test', props: { id: 'changed', title } }], root: { props: root }, zones: {} };
+}
+
+async function openPage(config: Parameters<typeof configureUI>[0] = {}) {
+  const routes = createContentAPIRouter(files);
+  const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+    const write = init?.method === 'PUT';
+    const response =
+      write && refuse ? refuse() : await routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init);
+    if (write) writes.push(response.status);
+    return response;
+  };
+  configureUI({
+    ...config,
+    contentClient: new ContentAPIClient({
+      baseUrl: '/__cms/api',
+      fetch: Object.assign(transport, { preconnect() {} }),
+    }),
+    apiBaseUrl: '/__cms/api',
+    locales: { list: ['en'], defaultLocale: 'en' },
+    memoryRouter: { initialPath: `/pages/${id}`, onNavigate: () => {}, subscribe: () => () => {} },
+  });
+  render(<CmsSpaApp />);
+  await screen.findByTestId('mock-puck-editor');
+}
+
+const edit = () => fireEvent.click(screen.getByTestId('mock-puck-change'));
+const pressSave = () => fireEvent.keyDown(document, { key: 's', ctrlKey: true });
+const goBack = () => fireEvent.click(screen.getByRole('button', { name: /back|exit/i }));
+const isEditorOpen = () => screen.queryByTestId('mock-puck-editor') !== null;
+const choice = () => screen.findByRole('group', { name: /changed elsewhere/ });
+
+async function onDisk() {
+  const { meta, content } = JSON.parse(await readFile(file, 'utf8'));
+  return { pageTitle: meta.title, block: content.puckData.content[0].props.title, root: content.puckData.root.props };
+}
+
+/** Another program saves the page. */
+async function savedElsewhere(title: string, root?: Record<string, string>) {
+  const now = await files.getLocalized(id, 'en');
+  if (!now) throw new Error('the page is not stored');
+  const saved = await files.updateLocalized({
+    id,
+    locale: 'en',
+    etag: now.localized.etag,
+    data: { content: { puckData: page(title, root) } },
+  });
+  expect(saved.success).toBe(true);
+}
+
+async function savePageTitle(title: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText(/^Title/), { target: { value: title } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+}
+
+function closeTab() {
+  const unload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unload);
+  return unload.defaultPrevented;
+}
+
+describe('a visual page on local files', () => {
+  test('has no Save, writes nothing when opened, and saves a change once typing pauses', async () => {
+    const before = await readFile(file, 'utf8');
+    await openPage();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(await flushOpenEditor()).toEqual({ ok: true });
+    expect(await readFile(file, 'utf8')).toBe(before);
+
+    edit();
+    await waitFor(() => expect(writes).toEqual([200]), AFTER_PAUSE);
+    expect((await onDisk()).block).toBeUndefined();
+    await screen.findByText('Saved', { selector: '[role="status"] *' });
+  });
+
+  test('saves at once with Cmd or Ctrl and S', async () => {
+    await openPage();
+    edit();
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([200]), { timeout: PUT_WRITER_DEBOUNCE_MS / 2 });
+    expect((await onDisk()).block).toBeUndefined();
+  });
+
+  test('keeps a change made elsewhere to another field, on disk and in the editor', async () => {
+    await openPage();
+    await savedElsewhere('Before', { note: 'Elsewhere' });
+    edit();
+    await act(() => flushOpenEditor());
+    expect(await onDisk()).toEqual({ pageTitle: 'Before', block: undefined, root: { note: 'Elsewhere' } });
+  });
+
+  test.each([
+    ['Yours', undefined],
+    ['The other version', 'Elsewhere'],
+  ])('asks when the same field changed elsewhere; %s ends on disk', async (answer, stored) => {
+    await openPage();
+    await savedElsewhere('Elsewhere');
+    edit();
+    pressSave();
+    const picker = await choice();
+    const sent = writes.length;
+    expect(await flushOpenEditor()).toMatchObject({ ok: false });
+    expect(writes).toHaveLength(sent);
+    expect((await onDisk()).block).toBe('Elsewhere');
+
+    fireEvent.click(within(picker).getByRole('radio', { name: new RegExp(`^${answer}`) }));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Save choice' }));
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false), AFTER_PAUSE);
+    expect((await onDisk()).block).toBe(stored);
+    expect(screen.queryByRole('group', { name: /changed elsewhere/ }) === null).toBe(true);
+  });
+
+  test.each([
+    ['before', () => {}],
+    ['after', edit],
+  ])('keeps Page settings saved %s a change to the blocks', async (_, first) => {
+    await openPage();
+    first();
+    await savePageTitle('Renamed');
+    edit();
+    await act(() => flushOpenEditor());
+    expect(await onDisk()).toMatchObject({ pageTitle: 'Renamed', block: undefined });
+  });
+
+  test('says why the server refused a save, and Try again sends it once more', async () => {
+    await openPage();
+    refuse = () => Response.json({ error: { code: 'WRITE_ERROR', message: 'The disk is full' } }, { status: 500 });
+    edit();
+    pressSave();
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(screen.getByRole('alert').textContent).toContain('Not saved: ');
+    expect(writes).toEqual([500]);
+    expect(closeTab()).toBe(true);
+    expect(writes).toEqual([500]);
+
+    refuse = undefined;
+    fireEvent.click(retry);
+    await waitFor(() => expect(writes).toEqual([500, 200]));
+    expect((await onDisk()).block).toBeUndefined();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' }) === null).toBe(true));
+  });
+
+  test('keeps the editor open with the text when the page was deleted', async () => {
+    await openPage();
+    await unlink(file);
+    edit();
+    pressSave();
+    await screen.findByRole('button', { name: 'Try again' });
+    expect(isEditorOpen()).toBe(true);
+    expect(isOpenEditorDirty()).toBe(true);
+  });
+
+  test('leaving right after a change saves it and asks nothing', async () => {
+    await openPage();
+    edit();
+    expect(closeTab()).toBe(true);
+    goBack();
+    await waitFor(() => expect(isEditorOpen()).toBe(false));
+    expect((await onDisk()).block).toBeUndefined();
+    expect(closeTab()).toBe(false);
+  });
+
+  test('leaving with an open choice asks, and Cancel keeps the editor and the choice', async () => {
+    await openPage();
+    await savedElsewhere('Elsewhere');
+    edit();
+    pressSave();
+    await choice();
+    goBack();
+    const dialog = await screen.findByRole('dialog', { name: 'Save changes to Before?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+    expect(isEditorOpen()).toBe(true);
+    await choice();
+    expect((await onDisk()).block).toBe('Elsewhere');
+  });
+});
+
+const heading = (title: string, name = 'a') => ({ type: 'Test', props: { id: name, title } });
+
+/** A section whose slot holds `items`, with the blocks `beside` after it. */
+const withSection = (items: Data['content'], beside: Data['content'] = []): Data => ({
+  content: [{ type: 'Section', props: { id: 's', items } }, ...beside],
+  root: { props: {} },
+  zones: {},
+});
+
+async function readPage() {
+  const entry = await files.getLocalized(id, 'en');
+  const data = entry?.localized.content.puckData;
+  if (!entry || !data) throw new Error('the page is not stored');
+  return { etag: entry.localized.etag, data, lostWrite: false };
+}
+
+const writePage = (puckData: Data, etag: string) =>
+  files.updateLocalized({ id, locale: 'en', etag, data: { content: { puckData } } });
+
+/** A writer for the page as stored. Without the app: its canvas stand-in can move no block. */
+async function openWriter() {
+  const initial = await readPage();
+  return createPutWriter({
+    initial,
+    read: readPage,
+    prepare: (data) => data,
+    goneMessage: '',
+    async write(puckData, etag) {
+      const saved = await writePage(puckData, etag);
+      return saved.success && saved.etag ? { kind: 'landed', etag: saved.etag, merged: false } : { kind: 'stale' };
+    },
+  });
+}
+
+test.each([
+  ['theirs', 'Theirs'],
+  [{ kind: 'value', value: 'Both' }, 'Both'],
+] as const)('the choice %p for a block also moved elsewhere ends in the file', async (picked, title) => {
+  await writePage(withSection([], [heading('Base')]), (await readPage()).etag);
+  const writer = await openWriter();
+  writer.change(withSection([], [heading('Mine')]), true);
+  expect(await writePage(withSection([heading('Theirs')]), (await readPage()).etag)).toMatchObject({ success: true });
+  expect(await writer.flush()).toBe(false);
+  const [open] = writer.state().conflicts;
+  writer.resolve(open?.anchor ?? '', picked);
+  expect(await writer.flush()).toBe(true);
+  writer.dispose();
+  const { content } = JSON.parse(await readFile(file, 'utf8'));
+  expect(content.puckData.content).toEqual(withSection([heading(title)]).content);
+});
+
+test('the second choice for a field ends in the file while a question about a moved block is open', async () => {
+  await writePage(withSection([], [heading('Base'), heading('Base', 'b')]), (await readPage()).etag);
+  const writer = await openWriter();
+  const otherTabSaves = async (a: string, b: string) => {
+    await writePage(withSection([], [heading(a), heading(b, 'b')]), (await readPage()).etag);
+    writer.observe((await readPage()).etag);
+    await waitFor(() => expect(writer.state().conflicts).toContainEqual(expect.objectContaining({ theirs: a })));
+  };
+  const pick = (picked: Parameters<typeof writer.resolve>[1], field: string) => {
+    const question = writer.state().conflicts.find(({ anchor }) => anchor.endsWith(`[id=${field}].props.title`));
+    writer.resolve(question?.anchor ?? '', picked);
+    writer.take();
+  };
+  writer.change(withSection([heading('Mine', 'b')], [heading('Mine')]), true);
+  await otherTabSaves('Theirs', 'Theirs');
+  pick({ kind: 'value', value: 'Both' }, 'a');
+  await otherTabSaves('Theirs again', 'Theirs');
+  pick('theirs', 'a');
+  pick('mine', 'b');
+  expect(await writer.flush()).toBe(true);
+  writer.dispose();
+  const { content } = JSON.parse(await readFile(file, 'utf8'));
+  expect(content.puckData.content).toEqual(withSection([heading('Mine', 'b')], [heading('Theirs again')]).content);
+});
+
+test.each([{ hosted: true }, { hideEditorSave: true }])(
+  'a page opened with %p is saved only when told',
+  async (config) => {
+    await openPage(config);
+    expect(screen.queryByRole('button', { name: 'Save' }) !== null).toBe(!('hideEditorSave' in config));
+    edit();
+    expect(closeTab()).toBe(true);
+    expect(writes).toEqual([]);
+    await act(() => flushOpenEditor());
+    expect(writes).toEqual([200]);
+  },
+);

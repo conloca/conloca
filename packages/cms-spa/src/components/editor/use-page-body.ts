@@ -68,8 +68,16 @@ function subscribeDirty(notify: () => void) {
   return () => window.removeEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
 }
 
-/** A previous visit's body must not initialize the draft until its revision is known. */
-export function usePageBody(id: string, locale: string) {
+/** Whether the open editor holds edits that are not saved, kept up to date. */
+export function useOpenEditorDirty(): boolean {
+  return useSyncExternalStore(subscribeDirty, isOpenEditorDirty, () => false);
+}
+
+/**
+ * A previous visit's body must not initialize the draft until its revision is known. `keepsRemoved`: a page removed
+ * while it has unsaved edits stays open with them, for an editor that says itself why they cannot be saved.
+ */
+export function usePageBody(id: string, locale: string, keepsRemoved = false) {
   const { confirmed, cached, checkingList, readHint, takeBody } = useContext(PageBodyVersions);
   const client = useQueryClient();
   const key = ['content', id, locale];
@@ -98,7 +106,7 @@ export function usePageBody(id: string, locale: string) {
   }, [id, locale, live, needsRead, query.refetch]);
 
   const [baseline, setBaseline] = useState<LocalizedEntry | null>(null);
-  const dirty = useSyncExternalStore(subscribeDirty, isOpenEditorDirty, () => false);
+  const dirty = useOpenEditorDirty();
   const admitted = baseline?.id === id && baseline.localized.locale === locale ? baseline : null;
   const offline = query.isPaused && !query.error && matchesVersion(query.data, confirmed ?? cached, id, locale);
 
@@ -134,10 +142,12 @@ export function usePageBody(id: string, locale: string) {
   // Live, every edit is in the shared doc and nothing is dirty: a read that fails, or is still being checked against
   // the manifest, says nothing about the open editor.
   const retryableError = admitted && (dirty || live) && isRetryableReadFailure(query.error) ? query.error : null;
-  const removed = !!admitted && query.isFetchedAfterMount && query.data === null;
+  const missing = !!admitted && query.isFetchedAfterMount && query.data === null;
+  const keepRemoved = missing && dirty && keepsRemoved;
+  const removed = missing && !keepRemoved;
   const error = removed ? REMOVED_PAGE_VERSION : retryableError ? null : query.error;
   // Only protect a body actually admitted in this mount. Null and terminal refusals always withdraw it.
-  const keepDraft = !!admitted && (dirty || (!!live && checking)) && !!query.data && !error;
+  const keepDraft = !!admitted && (dirty || (!!live && checking)) && (!!query.data || keepRemoved) && !error;
   const accepted = offline || (query.isFetchedAfterMount && !checking) || (admitted && query.data === admitted);
   const data = keepDraft ? admitted : !error && accepted ? query.data : undefined;
   useEffect(() => {
@@ -154,7 +164,8 @@ export function usePageBody(id: string, locale: string) {
   };
   // Settings edit the server's snapshot, independently of the draft's body. The dialog must hold on to the
   // settings and etag of that same snapshot even if another read finishes before the person presses Save.
-  const settings = data && query.data?.id === id && query.data.localized.locale === locale ? query.data : undefined;
+  const stored = data && query.data?.id === id && query.data.localized.locale === locale ? query.data : undefined;
+  const settings = keepRemoved && admitted ? admitted : stored;
   const acknowledgeSettings = (
     bodyEtag: string,
     formEtag: string,

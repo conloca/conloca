@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
+import { requestEditorChrome } from '../src/editor-chrome.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { configureUI, getUIConfig, type UIConfig } from '../src/ui-config.js';
@@ -63,6 +64,9 @@ beforeEach(async () => {
   );
   previousBindings = getUIConfig().dataBindings;
   configureUI({
+    // Blocks are saved with Save only inside a host; on local files the page saves by itself.
+    hosted: true,
+    embeddedChrome: true,
     dataBindings: { siteName: 'default', locale: 'en', routes: { pages: { pages: { prefix: '/blog/' } } } },
   });
 });
@@ -142,7 +146,7 @@ async function edit() {
 /** Saves what the editor holds, edited or not. */
 async function save() {
   const before = saves;
-  fireEvent.keyDown(document, { key: 's', metaKey: true });
+  act(() => requestEditorChrome({ action: 'save' }));
   await waitFor(() => expect(saves).toBe(before + 1));
   await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
 }

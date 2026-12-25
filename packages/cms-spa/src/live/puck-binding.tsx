@@ -14,7 +14,7 @@ import {
   type DefaultComponentProps,
   useGetPuck,
 } from '@puckeditor/core';
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type * as Y from 'yjs';
 import { FrameNotices } from '../components/notices/FrameNoticeRow.js';
 import type { FrameNotice } from '../components/notices/frame-notices.js';
@@ -419,20 +419,32 @@ export function createPuckBinding(
   }
 }
 
+/** What hears of the resolveData runs of an editor's blocks. */
+export interface FieldResolveListener extends Pick<PuckBinding, 'fieldResolveStarted'> {
+  /** Puck loaded block `id` (root: `''`) again as the page opened, which gave it `props` it was not opened with. */
+  loadResolved?(id: string, props: Props): void;
+}
+
 /**
  * `config` with every resolveData reporting the field changes that run it (trigger `replace`) to the binding, at the
- * keystroke and once it answers; every other trigger (load, insert, move, force) is passed through untouched.
+ * keystroke and once it answers, and what a load changed; every other trigger (insert, move, force) is passed through
+ * untouched.
  */
-export function trackFieldResolves(
-  config: Config,
-  binding: () => Pick<PuckBinding, 'fieldResolveStarted'> | null,
-): Config {
+export function trackFieldResolves(config: Config, binding: () => FieldResolveListener | null): Config {
   // Synchronous with the keystroke: Puck calls resolveData before its first await (resolveComponentData).
   const started = (props: Props | undefined, trigger: string, parent: { props?: Props } | null | undefined) => {
     if (trigger !== 'replace') return undefined;
     const parentId = typeof parent?.props?.id === 'string' ? parent.props.id : undefined;
     const id = typeof props?.id === 'string' ? props.id : ROOT_ID;
     return binding()?.fieldResolveStarted(id, props ?? {}, parentId);
+  };
+  const loaded = (props: Props | undefined, trigger: string, resolved: Props | undefined) => {
+    if (trigger !== 'load' || !resolved) return;
+    const own = props ?? {};
+    const keys = Object.keys(resolved).filter((key) => !same(own[key], resolved[key]));
+    if (keys.length === 0) return;
+    const id = typeof own.id === 'string' ? own.id : ROOT_ID;
+    binding()?.loadResolved?.(id, Object.fromEntries(keys.map((key) => [key, resolved[key]])));
   };
   const track = (resolveData: ResolveData | undefined): ResolveData | undefined =>
     resolveData &&
@@ -441,6 +453,7 @@ export function trackFieldResolves(
       try {
         const result = await resolveData(data, params);
         settle?.(result.props ?? {});
+        loaded(data.props, params.trigger, result.props);
         return result;
       } catch (error) {
         settle?.(null);
@@ -454,6 +467,7 @@ export function trackFieldResolves(
       try {
         const result = await resolveData(data, params);
         settle?.(result.props ?? {});
+        loaded(data.props, params.trigger, result.props);
         return result;
       } catch (error) {
         settle?.(null);
@@ -470,6 +484,46 @@ export function trackFieldResolves(
         { ...component, resolveData: track(component.resolveData) },
       ]),
     ),
+  };
+}
+
+/** Tells the changes Puck makes by loading a page's blocks again as it opens from the user's. */
+export interface LoadedProps extends Required<Pick<FieldResolveListener, 'loadResolved'>> {
+  /** Whether `after` differs from `before` only in what loading put into blocks; each load counts once. */
+  explain(before: Data, after: Data): boolean;
+}
+
+function filledZones(data: Data) {
+  return Object.entries(data.zones ?? {}).filter(([, blocks]) => blocks.length > 0);
+}
+
+export function createLoadedProps(): LoadedProps {
+  const loaded = new Map<string, Props>();
+  // The blocks of a slot are compared on their own, so in their parent only which ones there are counts.
+  const own = (props: Props): Props =>
+    Object.fromEntries(
+      Object.entries(props).map(([key, value]) => [
+        key,
+        isBlockList(value) ? value.map((block) => block.props.id) : value,
+      ]),
+    );
+  return {
+    loadResolved: (id, props) => void loaded.set(id, props),
+    explain(before, after) {
+      if (!same(filledZones(before), filledZones(after))) return false;
+      if (!same(own({ content: before.content }).content, own({ content: after.content }).content)) return false;
+      const was = propsById(before);
+      let explained = true;
+      for (const [id, props] of propsById(after)) {
+        const load = loaded.get(id);
+        const changed = differing(own(was.get(id) ?? {}), own(props));
+        const isLoaded = (key: string) => load !== undefined && key in load && same(load[key], props[key]);
+        // Puck gives the root an id of its own.
+        if (!changed.every((key) => isLoaded(key) || (id === ROOT_ID && key === 'id'))) explained = false;
+        if (load && Object.keys(load).every(isLoaded)) loaded.delete(id);
+      }
+      return explained;
+    },
   };
 }
 
@@ -490,6 +544,44 @@ export function usePuckBinding(): PuckBinding | null {
 
 const usePuck = createUsePuck();
 
+/** Inside <Puck>: shows page data Puck did not make, outside its history, with the focused field and its caret kept. */
+export function useShowInPuck(): (data: Data) => void {
+  const dispatch = usePuck((state) => state.dispatch);
+  const getPuck = useGetPuck();
+  const refocus = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(refocus.current), []);
+  return useCallback(
+    (data) => {
+      const { field } = getPuck().appState.ui;
+      dispatch({ type: 'setData', data: () => data, recordHistory: false });
+      if (!field.focus) return;
+      const active = document.activeElement;
+      // Puck's rich text editor (side panel: a contenteditable; inline: the canvas iframe, field `…::inline`) shows
+      // the store's value anyway, and drops its own keys while the store says unfocused: it is left alone.
+      if (
+        active instanceof HTMLElement &&
+        (active.isContentEditable || (active instanceof HTMLIFrameElement && field.focus.endsWith('::inline')))
+      )
+        return;
+      // Any other field Puck names keeps its own value (it syncs only while its store says unfocused), also when the
+      // name is stale: unfocus it there for one render so it shows the change.
+      dispatch({ type: 'setUi', ui: { field: { ...field, focus: null } } });
+      // Focused again only while nothing else set the focus and the same element still has it: a field left in that
+      // frame (or one never focused, with the page's body active) stays unfocused, so it keeps showing changes.
+      refocus.current = requestAnimationFrame(() => {
+        if (
+          getPuck().appState.ui.field.focus === null &&
+          active !== null &&
+          active !== document.body &&
+          document.activeElement === active
+        )
+          dispatch({ type: 'setUi', ui: { field } });
+      });
+    },
+    [dispatch, getPuck],
+  );
+}
+
 /**
  * Inside <Puck>: shows each change Puck did not make (a teammate's, a restore, undo) once per frame, outside Puck's
  * history; reports the selected block to teammates; routes the undo keys of the editor window to this user's undo.
@@ -497,8 +589,7 @@ const usePuck = createUsePuck();
 export function PuckLiveBridge(): null {
   const binding = useContext(PuckBindingContext);
   const channel = useDocChannel();
-  const dispatch = usePuck((state) => state.dispatch);
-  const getPuck = useGetPuck();
+  const show = useShowInPuck();
   const selected = usePuck((state) => state.selectedItem?.props.id ?? null);
 
   useEffect(() => {
@@ -508,38 +599,13 @@ export function PuckLiveBridge(): null {
   useEffect(() => {
     if (!binding) return undefined;
     let frame = 0;
-    let refocus = 0;
     const onTransaction = (transaction: Y.Transaction) => {
       if (transaction.origin === LOCAL_ORIGIN || frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const data = binding.reseed();
         if (!data) return;
-        const { field } = getPuck().appState.ui;
-        dispatch({ type: 'setData', data: () => data, recordHistory: false });
-        if (!field.focus) return;
-        const active = document.activeElement;
-        // Puck's rich text editor (side panel: a contenteditable; inline: the canvas iframe, field `…::inline`) shows
-        // the store's value anyway, and drops its own keys while the store says unfocused: it is left alone.
-        if (
-          active instanceof HTMLElement &&
-          (active.isContentEditable || (active instanceof HTMLIFrameElement && field.focus.endsWith('::inline')))
-        )
-          return;
-        // Any other field Puck names keeps its own value (it syncs only while its store says unfocused), also when the
-        // name is stale: unfocus it there for one render so it shows the change.
-        dispatch({ type: 'setUi', ui: { field: { ...field, focus: null } } });
-        // Focused again only while nothing else set the focus and the same element still has it: a field left in that
-        // frame (or one never focused, with the page's body active) stays unfocused, so it keeps showing changes.
-        refocus = requestAnimationFrame(() => {
-          if (
-            getPuck().appState.ui.field.focus === null &&
-            active !== null &&
-            active !== document.body &&
-            document.activeElement === active
-          )
-            dispatch({ type: 'setUi', ui: { field } });
-        });
+        show(data);
       });
     };
     binding.live.doc.on('afterTransaction', onTransaction);
@@ -547,10 +613,9 @@ export function PuckLiveBridge(): null {
     return () => {
       binding.live.doc.off('afterTransaction', onTransaction);
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(refocus);
       stopKeys();
     };
-  }, [binding, dispatch, getPuck]);
+  }, [binding, show]);
   return null;
 }
 

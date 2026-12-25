@@ -15,7 +15,7 @@
  * The repro runs the real router and the real client across the fetch
  * boundary, so the thrown-StaleWriteError shape is exactly production's.
  */
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -25,12 +25,17 @@ import { MdxPageEditor } from '../src/components/editor/MdxPageEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
+import { configureUI } from '../src/ui-config.js';
 import { API_ROUTES, clearAPIErrors, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
 
 beforeEach(() => {
   setupTestAPI(BASE_URL);
+});
+
+afterEach(() => {
+  configureUI({});
 });
 
 /** Every editor here uses useBlocker, which needs a Data Router. */
@@ -49,7 +54,9 @@ function renderInDataRouter(ui: ReactNode, routePath: string, initialEntry: stri
 }
 
 describe('Puck stale writes through the astro-cms content router', () => {
+  // Inside a host the page has Save; on the author's own computer it saves itself and asks per field.
   test('a stale save opens the conflict dialog instead of a dead error state', async () => {
+    configureUI({ hosted: true });
     const created = await testApi.createContent({
       kind: 'page',
       site: 'default',
@@ -80,7 +87,7 @@ describe('Puck stale writes through the astro-cms content router', () => {
 
     // Dirty the editor with a real onChange, then save with the stale etag.
     fireEvent.click(await screen.findByTestId('mock-puck-change'));
-    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByRole('heading', { name: /this page changed while you were editing/i })).toBeDefined();
   });

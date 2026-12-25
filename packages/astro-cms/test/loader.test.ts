@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FileSystemContentAPI } from '@conloca/content-api/node';
 import type { LoaderContext } from 'astro/loaders';
 
 import { createPageEntryParser } from '../src/internal/entry-validation.js';
@@ -130,6 +131,37 @@ describe('conlocaLoader', () => {
       } as unknown as LoaderContext;
       return { root, stored, context };
     }
+
+    it('keeps a page that is saved while the entries before it are read', async () => {
+      const { root, stored, context } = seedPage({ title: 'First' });
+      try {
+        const api = await FileSystemContentAPI.create({ contentRoot: root });
+        const second = await api.createContent({
+          kind: 'page',
+          site: 'shop',
+          collection: 'pages',
+          type: 'puck',
+          locales: { en: { pathname: '/second', meta: { title: 'Second' }, content: { puckData: { root: {} } } } },
+        });
+        const { id = '' } = second;
+        context.parseData = async ({ data }) => {
+          const now = await api.getLocalized(id, 'en');
+          if (stored.length === 0 && now)
+            await api.updateLocalized({
+              id,
+              locale: 'en',
+              etag: now.localized.etag,
+              data: { meta: { title: 'Saved' } },
+            });
+          return data;
+        };
+        await conlocaLoader({ collection: 'pages', contentRoot: root, site: 'shop', kind: 'page' }).load(context);
+        expect(stored.map((entry) => entry.id)).toEqual(['vx-checked00001/en', `${id}/en`]);
+      } finally {
+        FileSystemContentAPI.clearCaches();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
 
     it('stores what the generated validators returned — publish dates coerced to Date', async () => {
       const { root, stored, context } = seedPage({ title: 'Checked' }, { publishAt: '2026-01-02T03:04:05.000Z' });

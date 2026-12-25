@@ -9,6 +9,7 @@ import {
 } from '../src/content-watcher.js';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
 import { VersionLog } from '../src/served-versions.js';
+import { withFileLock } from '../src/utils/file-lock.js';
 import { getCreatedId, must } from './test-helpers.js';
 import { testTempDir } from './test-temp-dir.js';
 
@@ -254,6 +255,26 @@ describe('own writes', () => {
     await edit(cli, 'CLI');
     await onChange(pagePath);
     expect(messages).toContainEqual(expect.objectContaining({ event: 'conloca:content-update' }));
+  });
+
+  it('refreshes for a save only once the save has ended', async () => {
+    const order: string[] = [];
+    let event: Promise<void> | undefined;
+    const handlers = createContentWatchHandlers(watched, { contentRoot: dir }, { send() {} }, () => {
+      order.push('refreshed');
+    });
+    // A save holds the lock of its file until the index is up to date; the watcher tells of the file before that.
+    await withFileLock(
+      pagePath,
+      async () => {
+        event = handlers.onChange(pagePath);
+        await watched.reindex(); // reads the same file and more, so a refresh that did not wait is done by now
+        order.push('saved');
+      },
+      { lockDir },
+    );
+    await event;
+    expect(order).toEqual(['saved', 'refreshed']);
   });
 
   it("does not announce the API's own create", async () => {

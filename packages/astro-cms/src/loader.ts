@@ -57,12 +57,14 @@ export function conlocaLoader(options: ConlocaLoaderOptions): Loader {
 
       // List all content for this collection
       // Note: fragments and data don't have a site, so only pass site for pages
+      // Copied: a save that lands while the entries are read takes its language out of the index entry for a moment.
       const content = Array.from(
         api.listAllContent({
           collection: options.collection,
           kind,
           site: kind === 'page' ? options.site : undefined,
         }),
+        (manifest) => ({ ...manifest, locales: { ...manifest.locales } }),
       );
 
       // Stored only once all of them are valid: a failing load leaves the site's current content in place.

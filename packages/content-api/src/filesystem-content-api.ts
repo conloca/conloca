@@ -83,6 +83,7 @@ import {
   guardedRemove,
   guardedWrite,
   type HeldLock,
+  lockPathFor,
   readOrNull,
   recoverAsides,
   sha1Hex,
@@ -614,6 +615,12 @@ export class FileSystemContentAPI implements ContentAPI {
     const etag = this.etagOf(filePath, bytes);
     this.log.markClobbered(filePath, etag);
     await this.clobbers.record({ id, locale, filePath, etag, baseText, text: textDecoder.decode(bytes) });
+  }
+
+  /** Resolves at once unless a save holds the file; after a wait that ran out, the file is read as it is. */
+  private async runningSaveEnded(filePath: string): Promise<void> {
+    if (!existsSync(lockPathFor(filePath, this.lockDir))) return;
+    await withFileLock(filePath, () => Promise.resolve(), this.lockOptions()).catch(() => {});
   }
 
   /** Settles the asides a crashed writer left beside `target`; the caller holds its lock. */
@@ -2051,6 +2058,9 @@ export class FileSystemContentAPI implements ContentAPI {
    */
   async reindex(paths?: string[], options?: { handleDeletions?: boolean }): Promise<ReindexResult> {
     const filesToProcess = paths?.map((path) => resolve(path)) ?? (await this.fileReader.scanContentFiles());
+    // A file watcher reports a save the moment its file is in place, before the save has updated the index. Who refreshes
+    // from the index after this would miss the entry, so let the save finish.
+    if (paths) await Promise.all(filesToProcess.map((path) => this.runningSaveEnded(path)));
     await this.recoverLeftoverAsides(filesToProcess);
     let filesSkipped = 0;
     let filesProcessed = 0;

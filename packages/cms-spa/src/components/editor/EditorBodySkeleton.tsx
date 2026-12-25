@@ -3,6 +3,7 @@ import { Button, DotsHorizontalIcon, EyeIcon, IconButton, Plus01Icon, Skeleton, 
 import cn from 'clsx';
 import { createContext, type ReactNode, useContext, useLayoutEffect, useReducer, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
+import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { getUIConfig } from '../../ui-config.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
@@ -252,7 +253,9 @@ function PuckHeaderSkeleton({ existingLocales = [] }: MdxHeaderHint) {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const live = useDocChannel() !== null;
-  const showSave = !live && getUIConfig().hideEditorSave !== true;
+  const showStatus = !live && getUIConfig().hideEditorSave !== true;
+  const autosaves = usePagesAutosave();
+  const showSave = showStatus && !autosaves;
   const locale = searchParams.get('locale') ?? 'en';
   const history = block('mx-[2px] h-[29px] w-[25px]');
   return (
@@ -277,7 +280,7 @@ function PuckHeaderSkeleton({ existingLocales = [] }: MdxHeaderHint) {
               {history}
             </div>
             <div className="flex items-center gap-2">
-              {showSave && <SaveStatusSlot saveState="idle" />}
+              {showStatus && <SaveStatusSlot saveState="idle" />}
               {/* Puck's picker lists the page's own locales, not the site's; none are known before its versions are. */}
               {existingLocales.length > 1 &&
                 ghost(

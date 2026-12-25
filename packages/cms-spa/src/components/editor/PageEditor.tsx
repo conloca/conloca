@@ -2,7 +2,7 @@ import type { DataContext, LocalizedEntry, UpdateResult } from '@conloca/content
 import { Monitor01Icon, Phone01Icon, Phone02Icon } from '@conloca/ui';
 import { type Config, createUsePuck, type Permissions } from '@puckeditor/core';
 import cn from 'clsx';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
 import { useCanvasSaveShortcut } from '../../frame/save-shortcut.js';
 import { useCanvasTheme } from '../../hooks/useCanvasTheme.js';
@@ -31,6 +31,7 @@ import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog } from '../dialogs/ConflictDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
+import { decisionCount } from '../notices/frame-notices.js';
 import { toast } from '../toast.js';
 import { DrawerItemOverride, PUCK_ROOT_DROP_ZONE } from './DrawerItemOverride.js';
 import { withDraftMediaRendering } from './draft-media-config.js';
@@ -40,12 +41,21 @@ import { PageEditorHeaderActions } from './PageEditorHeaderActions.js';
 import { PuckUndoRedo } from './PuckUndoRedo.js';
 import { PuckWithUntouchedMetadata } from './PuckWithUntouchedMetadata.js';
 import {
+  AutosaveNotices,
+  createPuckAutosave,
+  PuckAutosaveBridge,
+  PuckAutosaveContext,
+  useAutosaveShortcut,
+  useSaveBeforeLeaving,
+} from './page-autosave.js';
+import {
   FieldsWithPageSettingsHint,
   PageSettingTargetsProvider,
   usePageSettingTargets,
 } from './page-setting-targets.js';
 import { ACTION_BAR_CANVAS_CSS, PuckActionBar } from './puck-action-bar.js';
 import { withConlocaLabelIcons } from './puck-label-icons.js';
+import type { PutWriter, WriterState } from './put-writer.js';
 import { useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { usePagePreview } from './usePagePreview.js';
 
@@ -63,7 +73,19 @@ interface PageEditorProps {
   onPublish?: () => void;
   /** The page's live replica: edits go into it as they happen, and there is no Save. */
   live?: FrameLiveDoc;
+  /** Saves the page by itself: there is no Save, and `onSave` is not used. */
+  autosave?: PutWriter;
 }
+
+/** Saves what the autosave still holds, answered as a Save. */
+async function saveNow(writer: PutWriter): Promise<'saved' | 'conflict' | 'error'> {
+  if (await writer.flush()) return 'saved';
+  return writer.state().conflicts.length > 0 ? 'conflict' : 'error';
+}
+
+const NOTHING_TO_SAVE: WriterState = { status: 'idle', pending: false, conflicts: [], refusal: null };
+const noWriterState = () => NOTHING_TO_SAVE;
+const noWriter = () => () => {};
 
 /** What the editor says when a save is refused for the page's size or the server's memory; the edits stay unsaved. */
 const SAVE_REFUSAL_MESSAGES = new Map<string, string>([
@@ -140,8 +162,8 @@ function RightPanelFollowsSelection() {
 }
 
 /**
- * Inside <Puck>, beside its UI: the live binding's bridge (inert without a binding), the right panel's selection rule
- * and the canvas's Undo and Redo with `embeddedChrome`, and, with draft tools, the notices above it. Without draft
+ * Inside <Puck>, beside its UI: the bridges of the live binding and of the autosave (inert without one), the right
+ * panel's selection rule and the canvas's Undo and Redo with `embeddedChrome`, and, with draft tools, the notices above it. Without draft
  * tools the layout stays exactly as it was.
  */
 const livePuck = ({ children }: { children: React.ReactNode }) => {
@@ -149,6 +171,7 @@ const livePuck = ({ children }: { children: React.ReactNode }) => {
   const bridges = (
     <>
       <PuckLiveBridge />
+      <PuckAutosaveBridge />
       {embeddedChrome && (
         <>
           <RightPanelFollowsSelection />
@@ -402,6 +425,7 @@ export function IframeBridge({ children, document: iframeDoc }: { children: Reac
 function IframeWithInsertMarker({ children, document: iframeDoc }: { children: React.ReactNode; document?: Document }) {
   const canTakeAnInsert = usePageCanTakeAnInsert();
   useCanvasUndoKeys(iframeDoc);
+  useAutosaveShortcut(iframeDoc, React.useContext(PuckAutosaveContext)?.writer);
   React.useEffect(() => {
     const html = iframeDoc?.documentElement;
     if (!html) return undefined;
@@ -428,6 +452,7 @@ export function PageEditor({
   onReload,
   onPublish,
   live,
+  autosave,
 }: PageEditorProps) {
   const bindingRef = useRef<PuckBinding | null>(null);
   // As pageReferenceOf gives the page to its data context.
@@ -448,12 +473,20 @@ export function PageEditor({
     const page = draftToolsPage(entry.id, entry.localized.locale);
     return page ? { page, ...(live ? { docKey: live.docKey } : {}) } : null;
   }, [entry.id, entry.localized.locale, live]);
-  // Live, each field change's resolveData tells the binding which props the user changed (see trackFieldResolves).
-  const renderConfig = useMemo(
-    () => trackFieldResolves(withDraftMediaRendering(withConlocaLabelIcons(config)), () => bindingRef.current),
-    [config],
-  );
   const [data, setData] = useState(entry.localized.content.puckData);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one per writer; `data` is read once, as Puck reads it.
+  const puckAutosave = useMemo(() => (autosave ? createPuckAutosave(autosave, data) : null), [autosave]);
+  const writerState = useSyncExternalStore(autosave?.subscribe ?? noWriter, autosave?.state ?? noWriterState);
+  // Each field change's resolveData tells the binding which props the user changed (see trackFieldResolves), and the
+  // autosave that a change is on its way.
+  const renderConfig = useMemo(
+    () =>
+      trackFieldResolves(
+        withDraftMediaRendering(withConlocaLabelIcons(config)),
+        () => bindingRef.current ?? puckAutosave,
+      ),
+    [config, puckAutosave],
+  );
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [isDirty, setIsDirty] = useState(false);
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
@@ -564,6 +597,17 @@ export function PageEditor({
   React.useEffect(() => {
     // Live: the parent saves the doc; there is nothing for a host Save to flush here.
     if (binding) return undefined;
+    if (autosave) {
+      return registerEditorFlushHandler(
+        async () => {
+          if (await autosave.flush()) return { ok: true };
+          const left = autosave.state();
+          if (left.conflicts.length > 0) return { ok: false, message: decisionCount(left.conflicts.length) };
+          return { ok: false, message: left.refusal ?? 'Could not save editor changes.' };
+        },
+        { isDirty: () => autosave.state().pending },
+      );
+    }
     return registerEditorFlushHandler(
       async () => {
         const activeSave = activeSaveRef.current;
@@ -576,12 +620,14 @@ export function PageEditor({
       },
       { isDirty: () => isDirtyRef.current },
     );
-  }, [handleSave, binding]);
+  }, [handleSave, binding, autosave]);
+  const unsaved = autosave ? writerState.pending : isDirty;
+  const shownState = autosave ? writerState.status : saveState;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: The dependency change is the event; handlers read current state through refs.
   React.useEffect(() => {
     notifyEditorDirtyChanged();
-  }, [isDirty]);
+  }, [unsaved]);
 
   const handleDataChange = useCallback(
     (newData: any) => {
@@ -591,10 +637,14 @@ export function PageEditor({
         return;
       }
       setData(newData);
+      if (puckAutosave) {
+        puckAutosave.change(newData);
+        return;
+      }
       setIsDirty(true);
       setSaveState('idle');
     },
-    [binding],
+    [binding, puckAutosave],
   );
 
   // Block in-app navigations (sidebar click, "Open fragment editor" from
@@ -602,7 +652,8 @@ export function PageEditor({
   // unloads when the page has unsaved Puck edits. Same hook used by
   // FragmentEditor / MdxPageEditor — keeps unsaved-protection consistent
   // across the editor surface.
-  const blocker = useUnsavedChangesGuard(isDirty, binding !== null);
+  const blocker = useUnsavedChangesGuard(unsaved, binding !== null);
+  const autosaveAsks = useSaveBeforeLeaving(autosave, blocker);
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
   const navigationSaveAttempt = useRef(0);
@@ -620,7 +671,7 @@ export function PageEditor({
 
   // With `embeddedChrome` the shell's toolbar shows this header, Save included.
   const embeddedChrome = getUIConfig().embeddedChrome === true;
-  const showsSave = binding === null && getUIConfig().hideEditorSave !== true;
+  const showsSave = binding === null && !autosave && getUIConfig().hideEditorSave !== true;
   const peers = usePresencePeers(binding?.live.docKey ?? '');
   const people = useMemo(() => (binding ? peoplePresent(peers, binding.live.user.id) : []), [peers, binding]);
   const title = entry.localized.meta.title || 'Untitled Page';
@@ -661,7 +712,8 @@ export function PageEditor({
     locale: entry.localized.locale,
     availableLocales,
     onLocaleChange,
-    saveState,
+    autosaves: autosave !== undefined,
+    saveState: shownState,
     isDirty,
     handleSave,
     onOpenMetadata,
@@ -678,7 +730,8 @@ export function PageEditor({
     locale: entry.localized.locale,
     availableLocales,
     onLocaleChange,
-    saveState,
+    autosaves: autosave !== undefined,
+    saveState: shownState,
     isDirty,
     handleSave,
     onOpenMetadata,
@@ -705,8 +758,9 @@ export function PageEditor({
             currentLocale={p.locale}
             availableLocales={p.availableLocales}
             onLocaleChange={p.onLocaleChange}
-            // Live: edits are saved as they happen, so there is no Save button.
-            {...(p.live ? {} : { saveState: p.saveState, isDirty: p.isDirty, onSave: () => p.handleSave() })}
+            // Live or saving by itself, there is no Save button; the second still says where its edits stand.
+            {...(p.live ? {} : { saveState: p.saveState })}
+            {...(p.live || p.autosaves ? {} : { isDirty: p.isDirty, onSave: () => p.handleSave() })}
             // Called with no field: the button's click event would otherwise arrive as one.
             onOpenMetadata={() => p.onOpenMetadata()}
             onBack={p.onBack}
@@ -734,7 +788,7 @@ export function PageEditor({
   // save UI entirely. Either way the editor must not double-handle the combo.
   React.useEffect(() => {
     const ui = getUIConfig();
-    if (ui.hosted || ui.hideEditorSave) return;
+    if (autosave || ui.hosted || ui.hideEditorSave) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
@@ -744,11 +798,13 @@ export function PageEditor({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleSave]);
+  }, [handleSave, autosave]);
+  useAutosaveShortcut(document, autosave);
 
   return (
     <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-page">
       {binding && <PuckHeldNotice binding={binding} />}
+      {autosave && <AutosaveNotices writer={autosave} state={writerState} data={data} config={config} />}
       {/* Keep a usable canvas on very short screens; this region scrolls instead of crushing Puck's iframe. */}
       {/* The surface behind the canvas follows the scheme the site's page is drawn in on the canvas, never the admin theme: see `[data-canvas-surface]` in main.css. */}
       {/* `data-embedded-chrome`: no Puck header, so main.css keeps no room for its sidebar toggles. */}
@@ -761,20 +817,22 @@ export function PageEditor({
           <CanvasPageContext.Provider value={canvasPage}>
             <DraftPageContext.Provider value={draftPage}>
               <PageSettingTargetsProvider onOpen={onOpenMetadata}>
-                <PuckBindingProvider binding={binding}>
-                  {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
-                  <PuckWithUntouchedMetadata
-                    config={renderConfig}
-                    data={binding?.shadow ?? data}
-                    metadata={metadata}
-                    onChange={handleDataChange}
-                    headerTitle={entry.localized.meta.title || 'Untitled Page'}
-                    viewports={viewports}
-                    overrides={overrides}
-                    iframe={CANVAS_IFRAME}
-                    permissions={held ? NO_EDITS : undefined}
-                  />
-                </PuckBindingProvider>
+                <PuckAutosaveContext.Provider value={puckAutosave}>
+                  <PuckBindingProvider binding={binding}>
+                    {/* Not <Puck> itself: on the canvas Puck rewrites the page data it hands blocks; see PuckWithUntouchedMetadata.tsx. */}
+                    <PuckWithUntouchedMetadata
+                      config={renderConfig}
+                      data={binding?.shadow ?? data}
+                      metadata={metadata}
+                      onChange={handleDataChange}
+                      headerTitle={entry.localized.meta.title || 'Untitled Page'}
+                      viewports={viewports}
+                      overrides={overrides}
+                      iframe={CANVAS_IFRAME}
+                      permissions={held ? NO_EDITS : undefined}
+                    />
+                  </PuckBindingProvider>
+                </PuckAutosaveContext.Provider>
               </PageSettingTargetsProvider>
             </DraftPageContext.Provider>
           </CanvasPageContext.Provider>
@@ -783,15 +841,15 @@ export function PageEditor({
 
       {/* In-app navigation guard. beforeunload handles reload / tab close
           inside useUnsavedChangesGuard. */}
-      {blocker.state === 'blocked' && !conflict && (
+      {blocker.state === 'blocked' && (autosave ? autosaveAsks : !conflict) && (
         <UnsavedChangesDialog
           pageName={title}
           live={binding !== null}
-          pending={saveState === 'saving'}
+          pending={shownState === 'saving'}
           onSave={async () => {
             const attempt = ++navigationSaveAttempt.current;
             const destination = blocker.location.key;
-            const status = await handleSave();
+            const status = await (autosave ? saveNow(autosave) : handleSave());
             const current = blockerRef.current;
             // Cancel or a newer navigation owns the screen even if this save succeeds later.
             if (
@@ -812,6 +870,7 @@ export function PageEditor({
           }}
           onDiscard={() => {
             navigationSaveAttempt.current += 1;
+            autosave?.dispose();
             blocker.proceed();
           }}
           onCancel={() => {

@@ -298,17 +298,13 @@ describeRoute('/pages', () => {
 });
 
 describeRoute('/pages/:id', () => {
-  test('opens the page in the editor and saves an edit', async () => {
+  test('opens the page in the editor and an edit saves itself', async () => {
     const id = await seedPage('Editable', '/editable');
     openCms(`/pages/${id}`);
 
     await showing('preview-button');
     fireEvent.click(screen.getByTestId('mock-puck-change'));
-    // Save stays focusable while disabled, so it says so with aria-disabled.
-    await settled(() =>
-      expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('false'),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
 
     await settled(async () => {
       expect(JSON.stringify((await savedEntry(id)).content)).toContain('"changed"');

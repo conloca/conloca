@@ -24,6 +24,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { reportNoPage } from '../../editor-chrome.js';
+import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { readPuckData } from '../../live/puck-binding.js';
 import { useLiveDoc } from '../../live/use-live.js';
@@ -51,7 +52,8 @@ import { MdxPageEditor } from './MdxPageEditor.js';
 import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
-import { PageBodyVersions, usePageBody } from './use-page-body.js';
+import { PageBodyVersions, useOpenEditorDirty, usePageBody } from './use-page-body.js';
+import { usePutWriter } from './use-put-writer.js';
 
 interface PageEditorWrapperProps {
   puckConfig: Config;
@@ -376,8 +378,14 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     error,
     refetch,
   } = useContentManifest(id || '', opening);
+  // A page deleted on disk stays open while its editor, which saves by itself, holds edits that are not saved.
+  const autosaves = usePagesAutosave();
+  const unsaved = useOpenEditorDirty();
+  const lastManifest = useRef(manifest);
+  if (manifest) lastManifest.current = manifest;
+  const known = manifest === null && autosaves && unsaved ? lastManifest.current : manifest;
   // A list hint may open the editor while the full locale set loads, but never becomes confirmed cache data.
-  const content = manifest === undefined ? listManifest : manifest;
+  const content = known === undefined ? listManifest : known;
   const isLoading = loadingManifest && !listManifest;
   const editorKey = `${id}:${requestedLocale ?? ''}`;
   const [readyRoute, setReadyRoute] = useState<{ key: string; locale: string } | null>(null);
@@ -705,7 +713,8 @@ function PuckPageEditorInner({
 
   const pageEditor = useEditorModule(editorModules.pageEditor());
   // Load page content for the active locale.
-  const contentQuery = usePageBody(id || '', currentLocale);
+  const autosaves = usePagesAutosave();
+  const contentQuery = usePageBody(id || '', currentLocale, autosaves);
   const { data: content, settings } = contentQuery;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
 
@@ -767,6 +776,12 @@ function PuckPageEditorInner({
     if (!puckConfig || !fragmentsData?.items) return puckConfig;
     return enhancePuckConfigWithFragments(puckConfig, fragmentsData.items, currentLocale);
   }, [puckConfig, fragmentsData, currentLocale]);
+  // On local files the page saves by itself, and a version saved elsewhere goes to its writer, which merges it.
+  const writer = usePutWriter(autosaves && content ? content : null, enhancedConfig);
+  const storedEtag = settings?.localized.etag;
+  useEffect(() => {
+    if (storedEtag !== undefined) writer?.observe(storedEtag);
+  }, [writer, storedEtag]);
   // Live: the blocks come from the page's replica, read as they are resolved; Puck is then kept in step by the binding.
   // A read that ends the open editor ends its blocks too, so the next one resolves them as the replica holds them then.
   const channel = useDocChannel();
@@ -785,7 +800,9 @@ function PuckPageEditorInner({
   // editor already holds that page, and anything typed while the save was
   // out, which a new editor would drop. So a change to the blocks counts only
   // when it is not that page: another etag, or another locale than the one the
-  // editor holds. Once that editor is gone, the page counts as any other.
+  // editor holds. Once that editor is gone, the page counts as any other. Of
+  // a page that saves by itself the writer takes in every version, so only its
+  // first blocks count.
   const blocksRef = useRef({ blocks, locale: currentLocale, changes: 0 });
   if (blocks !== blocksRef.current.blocks) {
     const own = ownSaveRef.current;
@@ -794,7 +811,8 @@ function PuckPageEditorInner({
       own.locale === currentLocale &&
       blocksRef.current.locale === currentLocale &&
       own.etag === content?.localized?.etag;
-    blocksRef.current = { blocks, locale: currentLocale, changes: blocksRef.current.changes + (ownSave ? 0 : 1) };
+    const taken = ownSave || (writer !== null && blocksRef.current.blocks !== undefined);
+    blocksRef.current = { blocks, locale: currentLocale, changes: blocksRef.current.changes + (taken ? 0 : 1) };
   }
   const blockChanges = blocksRef.current.changes;
   const dataContextRef = useRef(dataContext);
@@ -833,20 +851,27 @@ function PuckPageEditorInner({
       return;
     }
 
-    const mergedData = mergeDefaultProps(live ? readPuckData(live.doc) : savedPuckData, enhancedConfig);
+    const from = writer?.data() ?? (live ? readPuckData(live.doc) : savedPuckData);
+    const mergedData = mergeDefaultProps(from, enhancedConfig);
+    const open = (data: Data) => {
+      // Edited, or changed elsewhere, meanwhile: Puck loads what those blocks need itself.
+      const opened = writer && writer.data() !== from ? mergeDefaultProps(writer.data(), enhancedConfig) : data;
+      writer?.change(opened, false);
+      setResolvedPuckData(opened);
+    };
 
     // Always resolve — pass the data context when available, matching the production pattern in page-handler.astro
     setIsResolving(true);
     resolveAllData(mergedData, enhancedConfig, dataContextRef.current ?? undefined)
       .then((resolved) => {
         if (!cancelled) {
-          setResolvedPuckData(resolved);
+          open(resolved);
         }
       })
       .catch((err) => {
         if (!cancelled) {
           console.error('[PageEditorWrapper] resolveAllData failed:', err);
-          setResolvedPuckData(mergedData);
+          open(mergedData);
         }
       })
       .finally(() => {
@@ -908,6 +933,7 @@ function PuckPageEditorInner({
         // A handover to a new replica remounts Puck on its content.
         key={live?.docKey}
         live={live}
+        {...(writer ? { autosave: writer } : {})}
         entry={entryWithResolvedData}
         config={enhancedConfig}
         // The data context for Puck's internal resolveData (field changes, etc.)

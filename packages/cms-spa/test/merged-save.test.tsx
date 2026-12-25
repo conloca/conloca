@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 /**
- * Saves of the editor on local files that land merged with a teammate's change. The editor held its own text and the
- * merged file's etag, so its next save read as a removal of that change. The whole app runs here over the real client,
- * router and files.
+ * Saves by hand that land merged with a teammate's change. The editor held its own text and the merged file's etag, so
+ * its next save read as a removal of that change. The whole app runs here over the real client, router and files. The
+ * blocks of a page are saved by hand only inside a host.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -53,7 +53,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function mountApp(path: string) {
+function mountApp(path: string, inHost = false) {
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
@@ -64,6 +64,7 @@ function mountApp(path: string) {
     return response;
   };
   configureUI({
+    hosted: inHost,
     contentClient: new ContentAPIClient({
       baseUrl: '/__cms/api',
       fetch: Object.assign(transport, { preconnect() {} }),
@@ -268,7 +269,7 @@ function teammateAddsBlock(id: string, block: string) {
 async function saveOverNewBlock({ save, duringSave }: { save?: () => void; duringSave?: () => void } = {}) {
   const page = { kind: 'page', site: 'default', collection: 'pages', type: 'puck' } as const;
   const id = await create(page, { puckData: NO_BLOCKS }, '/blocks');
-  mountApp(`/pages/${id}`);
+  mountApp(`/pages/${id}`, true);
   // The canvas stand-in's button leaves one block, `changed`, on the page.
   fireEvent.click(await screen.findByTestId('mock-puck-change'));
   await teammateAddsBlock(id, 'teammate');
@@ -321,7 +322,7 @@ describe("a block page saved over a teammate's new block", () => {
       save: () => {
         fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
         if (typed === 'before') type();
-        fireEvent.keyDown(settingsDescription(), { key: 's', ctrlKey: true });
+        void flushOpenEditor();
       },
       duringSave: () => {
         if (typed === 'during') type();
