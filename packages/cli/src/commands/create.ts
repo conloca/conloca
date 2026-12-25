@@ -113,13 +113,29 @@ function runInstall(pm: PackageManager, directory: string, quiet: boolean): Prom
       stdio: ['ignore', quiet ? process.stderr : 'inherit', 'inherit'],
       shell: process.platform === 'win32',
     });
+    // A stop signal sent only to create is passed on, and create ends by it once the package manager has ended.
+    // A terminal sends Ctrl+C and its own closing to both, and a second signal would cut short npm's cleanup.
+    const signals: NodeJS.Signals[] = process.stdin.isTTY ? ['SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    let stoppedBy: NodeJS.Signals | undefined;
+    const stop = (signal: NodeJS.Signals) => {
+      stoppedBy = signal;
+      child.kill(signal);
+    };
+    for (const signal of signals) process.on(signal, stop);
+    const finish = (ok: boolean) => {
+      for (const signal of signals) process.off(signal, stop);
+      if (!stoppedBy) return resolveInstall(ok);
+      process.kill(process.pid, stoppedBy);
+      // A listener left by a dependency delays the signal. With nothing left to do, create would exit 0 before it.
+      setTimeout(() => process.exit(1), 1000);
+    };
     child.on('error', (error) => {
       // A manager that never starts (not installed, not on PATH) has no output
       // of its own, so its spawn error is the only explanation the user gets.
       console.error(`${command}: ${error.message}`);
-      resolveInstall(false);
+      finish(false);
     });
-    child.on('exit', (code) => resolveInstall(code === 0));
+    child.on('exit', (code) => finish(code === 0));
   });
 }
 

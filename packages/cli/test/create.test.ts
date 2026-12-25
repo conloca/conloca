@@ -1,7 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { $ } from 'bun';
 
 const CLI = join(import.meta.dir, '..', 'dist', 'conloca.js');
@@ -59,6 +59,14 @@ async function exists(path: string): Promise<boolean> {
     () => true,
     () => false,
   );
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 
 describe('conloca create', () => {
@@ -371,5 +379,104 @@ describe('conloca create', () => {
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
+  });
+
+  describe('stopped during the install', () => {
+    let parent: string;
+    beforeEach(async () => {
+      parent = await tempParent('conloca-create-stop-');
+    });
+    afterEach(async () => {
+      await rm(parent, { recursive: true, force: true });
+    });
+
+    /** The arguments and environment of a create whose pnpm is the Node script `pnpm`. */
+    async function createWith(pnpm: string) {
+      const bin = join(parent, 'bin');
+      await Bun.write(join(bin, 'pnpm'), `#!/usr/bin/env node\n${pnpm}`);
+      await chmod(join(bin, 'pnpm'), 0o755);
+      return {
+        command: ['node', CLI, 'create', '--pm', 'pnpm', join(parent, 'site')],
+        env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+      };
+    }
+
+    test.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)(
+      '%s sent only to create ends the package manager first, then create',
+      async (signal) => {
+        // The late file proves that create waited for the package manager's own way out. Left alone it ends too.
+        const { command, env } = await createWith(`const { writeFileSync } = require('node:fs');
+process.on('${signal}', () => setTimeout(() => {
+  writeFileSync('late', '');
+  process.exit(1);
+}, 200));
+console.log('pnpm runs as ' + process.pid);
+setTimeout(() => {}, 60_000);
+`);
+        const child = Bun.spawn(command, { env, stdout: 'pipe', stderr: 'ignore', timeout: 30_000 });
+        const decoder = new TextDecoder();
+        let output = '';
+        let pnpm = Number.NaN;
+        for await (const chunk of child.stdout) {
+          output += decoder.decode(chunk, { stream: true });
+          pnpm = Number(/pnpm runs as (\d+)\n/.exec(output)?.[1]);
+          if (!Number.isNaN(pnpm)) break;
+        }
+        expect(pnpm).toBeGreaterThan(0);
+        child.kill(signal);
+        await child.exited;
+        const late = await exists(join(parent, 'site', 'late'));
+        const left = isAlive(pnpm);
+        if (left) process.kill(pnpm, 'SIGKILL');
+        // Ended by the signal itself, and nothing after the install was started.
+        const git = await exists(join(parent, 'site', '.git'));
+        expect({ signalCode: child.signalCode, late, left, git }).toEqual({
+          signalCode: signal,
+          late: true,
+          left: false,
+          git: false,
+        });
+      },
+    );
+
+    test('Ctrl+C in a terminal reaches the package manager once', async () => {
+      // npm puts node_modules back on the first signal and is killed by a second one halfway through.
+      const { command, env } = await createWith(`let count = 0;
+process.on('SIGINT', () => {
+  count += 1;
+  if (count === 1) setTimeout(() => {
+    console.log('pnpm got ' + count);
+    process.exit(1);
+  }, 300);
+});
+console.log('pnpm runs');
+setTimeout(() => {}, 60_000);
+`);
+      const seen = Promise.withResolvers<string>();
+      const decoder = new TextDecoder();
+      let output = '';
+      let pressed = false;
+      // The shell outlives create, as the user's own does: the end of a terminal's first process hangs up the rest.
+      const shell = Bun.spawn(['sh', '-c', 'trap : INT; "$@"; echo "create ended $?"; read -r _', 'sh', ...command], {
+        env,
+        timeout: 30_000,
+        terminal: {
+          data(terminal, data) {
+            output += decoder.decode(data, { stream: true });
+            if (!pressed && output.includes('pnpm runs')) {
+              pressed = true;
+              terminal.write('\x03');
+            }
+            if (/pnpm got \d/.test(output) && /create ended \d+/.test(output)) seen.resolve(output);
+          },
+        },
+      });
+      void shell.exited.then(() => seen.resolve(output));
+      const result = await seen.promise;
+      shell.kill('SIGKILL');
+      shell.terminal?.close();
+      expect(/pnpm got \d+/.exec(result)?.[0]).toBe('pnpm got 1');
+      expect(/create ended \d+/.exec(result)?.[0]).toBe('create ended 130');
+    });
   });
 });
