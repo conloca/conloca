@@ -126,6 +126,16 @@ function LiveFragmentRetries({ opening }: { opening: FragmentOpening }) {
   const [attempt, setAttempt] = useState(0);
   const route = useFragmentRoute(opening);
   const [notAppliedQueue, setNotAppliedQueue] = useState<NotAppliedEdit[]>([]);
+  // Leaving asks until each text is copied or dismissed: it exists nowhere else. Let go of here, from the queue as it
+  // is, since a copy can end after its editor is gone.
+  const shownQueue = useRef(notAppliedQueue);
+  useLayoutEffect(() => {
+    const closed = shownQueue.current[0];
+    shownQueue.current = notAppliedQueue;
+    if (closed && !notAppliedQueue.some((edit) => edit.docKey === closed.docKey)) {
+      setNotAppliedFragmentEdit(closed.docKey, null);
+    }
+  }, [notAppliedQueue]);
   if (route.failure) return route.failure;
   return (
     <LiveFragmentEditor
@@ -216,13 +226,8 @@ function LiveFragmentEditor({
   // now stored, it could undo a discard or restore or a teammate's change. It is offered to copy instead, still held;
   // a later one queues behind it, so none is dropped unseen.
   const notApplied = notAppliedQueue[0];
-  // Leaving asks until each text is copied or dismissed: it exists nowhere else.
-  const closeNotApplied = () => {
-    if (!notApplied) return;
-    const rest = notAppliedQueue.slice(1);
-    if (!rest.some((edit) => edit.docKey === notApplied.docKey)) setNotAppliedFragmentEdit(notApplied.docKey, null);
-    setNotAppliedQueue(rest);
-  };
+  // A copy can end once its edit was dismissed or others queued behind it: it closes the edit it copied, or nothing.
+  const closeNotApplied = () => setNotAppliedQueue((queue) => (queue[0] === notApplied ? queue.slice(1) : queue));
   const boundEntry = useRef<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per new editor; `entry` is its locale, see above.
   useEffect(() => {
@@ -322,6 +327,7 @@ function LiveFragmentEditor({
                       // Copied, the text exists outside the editor, so the notice and the leave guard go.
                       body: (
                         <CopyField
+                          source={notApplied}
                           value={notApplied.markdown}
                           label="Your unsent edit"
                           copyLabel="Copy changes"

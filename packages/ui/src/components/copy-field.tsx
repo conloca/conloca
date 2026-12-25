@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './button.js';
 import { Input } from './input.js';
 import { Textarea } from './textarea.js';
@@ -8,27 +8,35 @@ const mono = 'font-[family-name:var(--conloca-ds-font-mono)]';
 /**
  * A read-only value with a Copy button. The button says "Copied" for 2s once the clipboard took the text; when the
  * clipboard refuses (insecure context, denied permission) it keeps "Copy", selects the text and says so. `onCopied`
- * runs only once the clipboard took the text, for a caller that holds the text until it is copied.
+ * runs only once the clipboard took the text, for a caller that holds the text until it is copied. `source` is what
+ * the value belongs to, for a caller that shows one text after another: two may read the same.
  */
 export function CopyField({
   value,
   label,
   copyLabel = 'Copy',
   onCopied,
+  source = value,
 }: {
   value: string;
   label: string;
   copyLabel?: string;
   onCopied?: () => void;
+  source?: string | object;
 }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  // "Copied" and "Copy failed" describe one value: a new value starts over.
-  const [copiedValue, setCopiedValue] = useState(value);
-  if (copiedValue !== value) {
-    setCopiedValue(value);
+  // "Copied" and "Copy failed" describe one source: a new one starts over.
+  const [copiedSource, setCopiedSource] = useState(source);
+  if (copiedSource !== source) {
+    setCopiedSource(source);
     setState('idle');
   }
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  // The clipboard can answer after another source took the field: that answer is not about what it shows now.
+  const shownSource = useRef(source);
+  useLayoutEffect(() => {
+    shownSource.current = source;
+  }, [source]);
 
   useEffect(() => {
     if (state !== 'copied') return undefined;
@@ -39,9 +47,10 @@ export function CopyField({
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
-      setState('copied');
+      if (shownSource.current === source) setState('copied');
       onCopied?.();
     } catch {
+      if (shownSource.current !== source) return;
       setState('failed');
       // Focused, so the selection shows and Cmd/Ctrl+C copies it by hand.
       input.current?.focus();

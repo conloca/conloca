@@ -205,15 +205,42 @@ async function chooseLocale(locale: string): Promise<void> {
   pressOption(await screen.findByTestId(`locale-option-${locale}`));
 }
 
-/** The not-applied notice's held text, as its Copy button hands it to the clipboard. */
-async function copiedHeldText(reason: string): Promise<string> {
+/** The not-applied notice's held text, as its Copy button hands it to the clipboard, which answers `result`. */
+async function copiedHeldText(reason: string, result = Promise.resolve()): Promise<string> {
   const notice = await screen.findByTestId('held-edit-not-applied');
   expect(notice.textContent).toContain(reason);
-  const writeText = mock(async (_text: string) => {});
+  const writeText = mock((_text: string) => result);
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   fireEvent.click(within(notice).getByRole('button', { name: 'Copy changes' }));
   return writeText.mock.calls[0]?.[0] ?? '';
 }
+
+const SWITCHED = 'the locale was switched';
+
+/** Makes an edit the check refuses in the open language, then opens `next` without it. */
+async function refuseAndSwitch(next: string, component = 'Unknown'): Promise<void> {
+  renameComponent((await rootEditor()).editor, 'Callout', component);
+  await screen.findByText(new RegExp(`^Not saved: .*<${component}>`));
+  await chooseLocale(next);
+  await rootEditor();
+}
+
+/** Two refused edits, one per language, offered to copy: the English one, then the Dutch, by default the same text. */
+async function offerTwoEdits(dutch?: string) {
+  const opened = await openLive(CALLOUT_INTRO, {
+    locales: { en: CALLOUT_INTRO, nl: CALLOUT_INTRO },
+    entry: (id) => `/fragments/${id}?locale=en`,
+  });
+  await refuseAndSwitch('nl');
+  await refuseAndSwitch('en', dutch);
+  await chooseLocale('nl');
+  await rootEditor();
+  await screen.findByTestId('held-edit-not-applied');
+  return opened;
+}
+
+const offeredText = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Your unsent edit' });
+const offerCount = () => screen.queryAllByTestId('held-edit-not-applied').length;
 
 function draftTools(): DraftToolsHost {
   return {
@@ -422,6 +449,100 @@ describe('FragmentEditor bound to a shared doc', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
       await waitFor(() => expect(fake.channel.held()).toBeNull());
       expect(screen.queryByTestId('held-edit-not-applied')).toBeNull();
+    });
+
+    it.each(['succeeds', 'fails'])(
+      'leaves the next edit alone when the copy of a dismissed one %s late',
+      async (end) => {
+        await offerTwoEdits();
+        const late = Promise.withResolvers<void>();
+        const first = await copiedHeldText(SWITCHED, late.promise);
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        const next = offeredText();
+        expect(next.value).toBe(first);
+        next.focus();
+        next.setSelectionRange(1, 4);
+
+        await act(async () => (end === 'succeeds' ? late.resolve() : late.reject(new Error('Clipboard denied'))));
+
+        expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull();
+        expect(screen.queryByText(/Copy failed/)).toBeNull();
+        expect(document.activeElement === next).toBe(true);
+        expect([next.selectionStart, next.selectionEnd]).toEqual([1, 4]);
+        expect(fake.channel.held()).toBe(NOT_APPLIED);
+
+        // Its own copy still says how it went, and lets go of it only once the clipboard took the text.
+        const refused = Promise.withResolvers<void>();
+        await copiedHeldText(SWITCHED, refused.promise);
+        await act(async () => refused.reject(new Error('Clipboard denied')));
+        expect(screen.getByText(/Copy failed/)).toBeTruthy();
+        expect([next.selectionStart, next.selectionEnd]).toEqual([0, first.length]);
+        expect(fake.channel.held()).toBe(NOT_APPLIED);
+        expect(await copiedHeldText(SWITCHED)).toBe(first);
+        await waitFor(() => expect(offerCount()).toBe(0));
+        expect(fake.channel.held()).toBeNull();
+      },
+    );
+
+    it('does not offer a copied edit again when the copy of the one dismissed before it ends last', async () => {
+      await offerTwoEdits();
+      const late = Promise.withResolvers<void>();
+      await copiedHeldText(SWITCHED, late.promise);
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      await copiedHeldText(SWITCHED);
+      await waitFor(() => expect(offerCount()).toBe(0));
+      await act(async () => late.resolve());
+      expect(offerCount()).toBe(0);
+      expect(fake.channel.held()).toBeNull();
+    });
+
+    it('offers an edit refused while the one before it was being copied', async () => {
+      await openLive(CALLOUT_INTRO, { locales: { en: CALLOUT_INTRO, nl: CALLOUT_INTRO } });
+      await refuseAndSwitch('nl');
+      await chooseLocale('en');
+      const late = Promise.withResolvers<void>();
+      const first = await copiedHeldText(SWITCHED, late.promise);
+      await refuseAndSwitch('nl');
+      await chooseLocale('en');
+      await rootEditor();
+      await act(async () => late.resolve());
+      expect(offerCount()).toBe(1);
+      expect(fake.channel.held()).toBe(NOT_APPLIED);
+      expect(await copiedHeldText(SWITCHED)).toBe(first);
+      await waitFor(() => expect(offerCount()).toBe(0));
+      expect(fake.channel.held()).toBeNull();
+    });
+
+    it('once copied, offers the next edit under the same focused button, not yet copied', async () => {
+      await offerTwoEdits('Other');
+      const copy = screen.getByRole('button', { name: 'Copy changes' });
+      copy.focus();
+      expect(await copiedHeldText(SWITCHED)).toContain('<Unknown>');
+      await waitFor(() => expect(offeredText().value).toContain('<Other>'));
+      expect(copy.textContent).toBe('Copy changes');
+      expect(document.activeElement === copy).toBe(true);
+      expect(fake.channel.held()).toBe(NOT_APPLIED);
+    });
+
+    it('keeps both edits through a refused sync and Stay on the way to another address, and goes once they are copied', async () => {
+      const { router, id } = await offerTwoEdits('Other');
+      act(() => {
+        fake.channel.receive('live.status', synced);
+      });
+      await act(() => router.navigate(`/fragments/${id}?locale=nl`));
+      const dialog = await screen.findByRole('dialog', { name: 'Changes not synced yet' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Sync and continue' }));
+      await waitFor(() => expect(dialog.textContent).toContain(NOT_APPLIED));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }));
+      expect(router.state.location.search).toBe('?locale=en');
+      expect(await copiedHeldText(SWITCHED)).toContain('<Unknown>');
+      await waitFor(() => expect(offeredText().value).toContain('<Other>'));
+      expect(await copiedHeldText(SWITCHED)).toContain('<Other>');
+      await waitFor(() => expect(fake.channel.held()).toBeNull());
+      await act(() => router.navigate(`/fragments/${id}?locale=nl`));
+      await rootEditor();
+      expect(router.state.location.search).toBe('?locale=nl');
+      expect(offerCount()).toBe(0);
     });
 
     it('stays held across a locale switch, so leaving still asks, and is not applied on switching back', async () => {
