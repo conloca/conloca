@@ -261,6 +261,13 @@ const SELECTION_HALO =
   '[class*="_DraggableComponent--isSelected_"] > [class*="_DraggableComponent-overlayWrapper_"] > [class*="_DraggableComponent-overlay_"]';
 
 /**
+ * A block's overlay before Puck has measured the block: it has no size yet. A block that renders again meanwhile (the
+ * pointer enters it, the canvas zoom changes) made Puck take the action bar for one off the page's left edge and pin
+ * it there, stretched over the whole block and taking its clicks for as long as the block stayed selected.
+ */
+const UNMEASURED_OVERLAY = '[data-puck-overlay]:not([style*="width"])';
+
+/**
  * Puck's colours for the canvas iframe, which gets no host styles (`CANVAS_IFRAME`): the `--puck-color-*` overrides
  * of `main.css` (its "Puck re-skinned" `:root` and `.dark` blocks), resolved to literals because the iframe has neither
  * `--color-grey-*` nor `--conloca-ds-*`. Keyed to the iframe's own `.dark`, the canvas theme. Never fonts or
@@ -289,7 +296,8 @@ const PUCK_CANVAS_TOKENS_CSS = `:root {
   --puck-color-azure-10: #303523; --puck-color-azure-11: #1c2013; --puck-color-azure-12: #1c2013;
 }
 ${SELECTION_HALO} { box-shadow: 0 0 0 2px #fff; }
-:root.dark ${SELECTION_HALO} { box-shadow: 0 0 0 2px #0c0a09, inset 0 0 0 4px #0c0a09; }`;
+:root.dark ${SELECTION_HALO} { box-shadow: 0 0 0 2px #0c0a09, inset 0 0 0 4px #0c0a09; }
+${UNMEASURED_OVERLAY} { display: none; }`;
 
 const usePuck = createUsePuck();
 

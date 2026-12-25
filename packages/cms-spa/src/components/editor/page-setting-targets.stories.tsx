@@ -65,6 +65,25 @@ function clickCentreOf(element: Element): Element {
   return hit;
 }
 
+/** The marked title, once the canvas has rendered it. */
+function renderedTitle(canvasElement: HTMLElement): Promise<Element> {
+  return waitFor(
+    () => {
+      const found = canvasDocument(canvasElement).querySelector('[data-conloca-page-setting="title"]');
+      if (!found) throw new Error('the canvas has not rendered the marked title yet');
+      return found;
+    },
+    { timeout: 10_000 },
+  );
+}
+
+/** The text the block owns, beside the marked title. */
+function blockText(canvasElement: HTMLElement): Element {
+  const text = canvasDocument(canvasElement).querySelector('[data-puck-component="Probe-1"] p');
+  if (!text) throw new Error('the block text is missing');
+  return text;
+}
+
 /** Presses Puck's preview-mode hotkey and waits for the canvas to show `mode`. */
 async function togglePreviewMode(canvasElement: HTMLElement, mode: 'edit' | 'interactive'): Promise<void> {
   await userEvent.keyboard('{Control>}i{/Control}');
@@ -98,14 +117,7 @@ export const APageSettingOnTheCanvasOpensPageSettingsAtItsField: Story = {
   render: () => <PageEditorHarness entry={PROBE_PAGE} config={PROBE_CONFIG} onOpenMetadata={openPageSettings} />,
   play: async ({ canvasElement }) => {
     openPageSettings.mockClear();
-    const title = await waitFor(
-      () => {
-        const found = canvasDocument(canvasElement).querySelector('[data-conloca-page-setting="title"]');
-        if (!found) throw new Error('the canvas has not rendered the marked title yet');
-        return found;
-      },
-      { timeout: 10_000 },
-    );
+    const title = await renderedTitle(canvasElement);
     const view = title.ownerDocument.defaultView;
     if (!view) throw new Error('the canvas document has no window');
 
@@ -118,14 +130,12 @@ export const APageSettingOnTheCanvasOpensPageSettingsAtItsField: Story = {
 
     // Text the block owns selects the block, and its sidebar says where the rest comes from.
     expect(within(canvasElement).queryByText(HINT)).toBeNull();
-    const text = canvasDocument(canvasElement).querySelector('[data-puck-component="Probe-1"] p');
-    if (!text) throw new Error('the block text is missing');
-    clickCentreOf(text);
+    clickCentreOf(blockText(canvasElement));
     expect(await within(canvasElement).findAllByText(HINT)).not.toHaveLength(0);
     expect(openPageSettings).not.toHaveBeenCalled();
 
     // The marked title opens Page settings at its field, and the block stays selected.
-    expect(title.contains(clickCentreOf(title))).toBe(true);
+    await expect(clickCentreOf(title)).toBe(title);
     expect(openPageSettings).toHaveBeenCalledTimes(1);
     expect(openPageSettings).toHaveBeenCalledWith('title');
     await afterASelectionChange();
@@ -144,5 +154,52 @@ export const APageSettingOnTheCanvasOpensPageSettingsAtItsField: Story = {
     } finally {
       await togglePreviewMode(canvasElement, 'edit');
     }
+  },
+};
+
+/** Lets the animation frames `holdFrames` keeps back run. */
+let releaseFrames = () => {};
+
+/** Keeps the editor's animation frames back, as a busy machine does: Puck measures a block in one. */
+function holdFrames(): () => void {
+  const requestFrame = window.requestAnimationFrame;
+  const held: FrameRequestCallback[] = [];
+  window.requestAnimationFrame = (callback) => -held.push(callback);
+  releaseFrames = () => {
+    window.requestAnimationFrame = requestFrame;
+    for (const callback of held.splice(0)) requestFrame(callback);
+  };
+  return releaseFrames;
+}
+
+/**
+ * Puck moves a block's action bar once, by where it stands when the block renders again. Read before the block is
+ * measured, that once stretched the bar over the whole block for as long as it stayed selected.
+ */
+export const TheActionBarOfABlockMeasuredLateLeavesTheTitleClickable: Story = {
+  name: 'a block the pointer enters before it is measured keeps its marked title clickable once selected',
+  beforeEach: holdFrames,
+  render: () => <PageEditorHarness entry={PROBE_PAGE} config={PROBE_CONFIG} onOpenMetadata={openPageSettings} />,
+  play: async ({ canvasElement }) => {
+    openPageSettings.mockClear();
+    const title = await renderedTitle(canvasElement);
+    clickCentreOf(blockText(canvasElement));
+    const overlay = await waitFor(() => {
+      const found = canvasDocument(canvasElement).querySelector<HTMLElement>(
+        '[class*="_DraggableComponent--isSelected_"]',
+      );
+      if (!found) throw new Error('the block is not selected yet');
+      return found;
+    });
+    await expect(overlay.style.width).toBe('');
+
+    title.closest('[data-puck-component]')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    await waitFor(() => expect(overlay.className).toContain('_DraggableComponent--hover_'));
+    releaseFrames();
+    await waitFor(() => expect(overlay.style.width).not.toBe(''));
+
+    await expect(clickCentreOf(title)).toBe(title);
+    await expect(openPageSettings).toHaveBeenCalledWith('title');
+    await expect(within(overlay).getByRole('button', { name: 'Delete' })).toBeVisible();
   },
 };
