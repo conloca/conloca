@@ -95,6 +95,24 @@ const TYPED_AT_REPLACE = 'Not saved: the page was replaced while you were typing
 const noSubscribe = () => () => {};
 const notHeld = () => null;
 
+/** `text` without the blank lines around it: the Source view leaves out those a page starts or ends with. */
+function withoutEdges(text: string): string {
+  return text.replace(/^\s*\n/, '').trimEnd();
+}
+
+/** Whether `whole` still has all of `part`: as it stands, or with text added at one place between its words. */
+function holdsAll(whole: string, part: string): boolean {
+  const kept = withoutEdges(part);
+  const shown = withoutEdges(whole);
+  if (shown.includes(kept)) return true;
+  if (kept.length > shown.length) return false;
+  let at = 0;
+  while (kept[at] === shown[at]) at++;
+  // Never cut inside a word: letters that happen to match at both ends do not keep it.
+  while (at > 0 && /^\S\S$/.test(kept.slice(at - 1, at + 1))) at--;
+  return shown.endsWith(kept.slice(at));
+}
+
 /** The text a run of held keys types, and how many characters before it their Backspaces erase (more than typed). */
 function typedText(keys: string[]) {
   let typed = '';
@@ -412,6 +430,10 @@ export function markdownLivePlugin(input: {
   const heldTexts = new Map<string, string>();
   // What the host reads to show, in the same render that builds this plugin; the editor starts later.
   const opened = text.toJSON();
+  const watchText = (onChange: () => void) => {
+    text.observe(onChange);
+    return () => text.unobserve(onChange);
+  };
 
   function LiveNotice() {
     const notice = useCellValue(notice$);
@@ -427,6 +449,14 @@ export function markdownLivePlugin(input: {
     // A hold that comes after another notice locked the editor leaves `notice$` as it is, so it is watched on its own.
     const heldNotice = useSyncExternalStore(held?.subscribe ?? noSubscribe, held?.notice ?? notHeld);
     const shown = notice ?? unsent;
+    // Locked, the page and this user's text it never took are two texts to copy. One button copies the one that has all
+    // of the other; where neither does, each says which it copies. A picture that ends its upload still changes the page.
+    const latest = unsent !== null ? leftOut : stale;
+    const locked = held && notice !== null && heldNotice !== null && latest !== null;
+    const page = useSyncExternalStore(locked ? watchText : noSubscribe, () => (locked ? held.content() : null));
+    const whole =
+      page === null || latest === null ? null : holdsAll(latest, page) ? latest : holdsAll(page, latest) ? page : null;
+    const apart = page !== null && whole === null;
     // Every notice that says typed text is not written is pinned; the rest can fold behind "n more".
     const notices: FrameNotice[] = [];
     if (shown !== null) {
@@ -437,25 +467,30 @@ export function markdownLivePlugin(input: {
         alert: true,
         text: shown,
         ...(held && notice !== null && heldNotice !== null
-          ? { action: { label: 'Copy changes', run: () => void navigator.clipboard.writeText(held.content()) } }
+          ? {
+              action: {
+                label: apart ? 'Copy page without your latest text' : 'Copy changes',
+                run: () => void navigator.clipboard.writeText(whole ?? held.content()),
+              },
+            }
           : {}),
       });
     }
-    if (unsent !== null && leftOut !== null) {
+    if (unsent !== null && leftOut !== null && whole === null) {
       notices.push({
         id: 'markdown-left-out',
         kind: 'unsaved',
         tone: 'warning',
         alert: true,
         text: unsent,
-        action: { label: 'Copy text', run: () => void navigator.clipboard.writeText(leftOut) },
+        action: { label: 'Copy your latest text', run: () => void navigator.clipboard.writeText(leftOut) },
       });
     }
     // One notice at a time: a held edit's comes first.
     if (unsent === null && fix !== null) {
       notices.push({ id: 'markdown-fix', kind: 'live', tone: 'warning', alert: true, text: fix });
     }
-    if (unsent === null && stale !== null) {
+    if (unsent === null && stale !== null && whole === null) {
       notices.push({
         id: 'markdown-stale',
         kind: 'unsaved',
@@ -463,7 +498,7 @@ export function markdownLivePlugin(input: {
         alert: true,
         text: STALE_FIX,
         action: {
-          label: 'Copy text',
+          label: apart ? 'Copy your latest text' : 'Copy text',
           run: () => void navigator.clipboard.writeText(stale).then(() => setStale(null)),
         },
         dismiss: () => setStale(null),

@@ -223,7 +223,7 @@ function lock(): void {
 /** What each copy button on screen puts on the clipboard, by its label. */
 async function offeredCopies(): Promise<Record<string, string>> {
   const copies: Record<string, string> = {};
-  for (const button of screen.queryAllByRole('button', { name: /^Copy (changes|text)$/ })) {
+  for (const button of screen.queryAllByRole('button', { name: /^Copy / })) {
     const writeText = async (text: string) => {
       copies[button.textContent ?? ''] = text;
     };
@@ -235,6 +235,12 @@ async function offeredCopies(): Promise<Record<string, string>> {
   }
   return copies;
 }
+
+/** The copies of two bars, when neither text has all of the other: each button says which of the two it copies. */
+const both = (page: string, latest: string) => ({
+  'Copy page without your latest text': page,
+  'Copy your latest text': latest,
+});
 
 /** Past the typing pause: the held page still reads `page`, and nothing was sent. */
 async function expectNothingWritten(page: string): Promise<void> {
@@ -899,7 +905,7 @@ describe('MdxPageEditor bound to a shared doc', () => {
       type(latest);
       peerRepair();
       lock();
-      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': latest });
+      expect(await offeredCopies()).toEqual(both('# Old\n', latest));
       await expectNothingWritten('# Old\n');
       // Reopened, the held page offers the same text.
       expect(heldFragmentEdit(entry)).toBe(latest);
@@ -910,7 +916,7 @@ describe('MdxPageEditor bound to a shared doc', () => {
       await typeRefused();
       peerRepair();
       lock();
-      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': REFUSED });
+      expect(await offeredCopies()).toEqual(both('# Old\n', REFUSED));
       await expectNothingWritten('# Old\n');
     });
 
@@ -918,8 +924,69 @@ describe('MdxPageEditor bound to a shared doc', () => {
       const { type } = await openNativeSource();
       type('# Mine\n');
       lock();
-      expect(await offeredCopies()).toEqual({ 'Copy changes': IMPORT, 'Copy text': '# Mine\n' });
+      expect(await offeredCopies()).toEqual(both(IMPORT, '# Mine\n'));
       await expectNothingWritten(IMPORT);
+    });
+
+    it.each([
+      ['after the page', `${IMPORT}\nMy words\n`],
+      ['on the last line', `${IMPORT.trimEnd()} and mine`],
+      ['between two blocks', IMPORT.replace('# Old', '<Cal\n\n# Old')],
+      ['before and after the page', `My words\n\n${IMPORT}\nMore\n`],
+    ])('offers one copy of everything when the text was typed %s', async (_, latest) => {
+      const { type } = await openNativeSource();
+      type(latest);
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': latest });
+      expect(screen.queryByText(/^Not saved/)).toBeNull();
+      await expectNothingWritten(IMPORT);
+    });
+
+    // A file's blank line after its front matter is in the page, and the Source view does not show it.
+    it('offers one copy of everything typed after a paste on a page that starts with a blank line', async () => {
+      await openPage('\nAs published.\n', { mdxPageSource: 'native' });
+      const type = await openSource();
+      type('Pasted\n');
+      await waitFor(() => expect(body().toJSON()).toBe('\nPasted\n'));
+      type('Pasted\n<OnlyInDocs /> kept words');
+      await screen.findByText(/^Not saved: .*OnlyInDocs/);
+      const latest = 'Pasted\n<OnlyInDocs /> kept words and more';
+      type(latest);
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': latest });
+    });
+
+    it('offers one copy of the page when text was only taken out of it', async () => {
+      const { type } = await openNativeSource();
+      type('# Old\n');
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': IMPORT });
+    });
+
+    it('offers both when the latest text only starts and ends with letters of the page', async () => {
+      const { type } = await openNativeSource();
+      const latest = IMPORT.replace('# Old', '# Own words, bold');
+      type(latest);
+      lock();
+      expect(await offeredCopies()).toEqual(both(IMPORT, latest));
+    });
+
+    it('offers both once the locked page gets text the latest lacks, as a picture that ends its upload does', async () => {
+      const { type } = await openNativeSource();
+      const latest = `${IMPORT}\nMy words\n`;
+      type(latest);
+      lock();
+      act(() => fake.channel.live(docKey)?.doc.getText('body').insert(IMPORT.length, '\n![Cat](cat.png)\n'));
+      expect(await offeredCopies()).toEqual(both(`${IMPORT}\n![Cat](cat.png)\n`, latest));
+    });
+
+    it('offers a stale fix that has all of the page once', async () => {
+      const { type } = await openNativeSource();
+      type('# Old\n\nMine\n');
+      peerRepair();
+      await screen.findByText(/A teammate changed this page/);
+      lock();
+      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n\nMine\n' });
     });
 
     it('offers a fix a teammate change made stale once, not twice', async () => {
@@ -928,8 +995,8 @@ describe('MdxPageEditor bound to a shared doc', () => {
       peerRepair();
       await screen.findByText(/A teammate changed this page/);
       lock();
-      expect(screen.getAllByRole('button', { name: 'Copy text' })).toHaveLength(1);
-      expect(await offeredCopies()).toEqual({ 'Copy changes': '# Old\n', 'Copy text': '# Mine\n' });
+      expect(screen.getAllByRole('button', { name: /^Copy / })).toHaveLength(2);
+      expect(await offeredCopies()).toEqual(both('# Old\n', '# Mine\n'));
     });
 
     it('offers only the page once the refused text was taken back to it', async () => {
