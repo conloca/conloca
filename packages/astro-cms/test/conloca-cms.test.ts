@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import packageJson from '../package.json' with { type: 'json' };
 import { EDITOR_DESCRIPTORS_ENV_VAR, readEditorDescriptors } from '../src/editor-descriptors.js';
-import { type ConlocaCMSOptions, conlocaCMS, isRegistryInstall } from '../src/plugin-spa.js';
+import { type ConlocaCMSOptions, conlocaCMS, inNameOrder, isRegistryInstall } from '../src/plugin-spa.js';
 
 // The hook reads the Astro project root from process.cwd(), which under
 // `bun test` is this library package — a directory that has no content
@@ -717,6 +717,28 @@ describe('@conloca/astro-cms', () => {
           }),
         }),
       );
+    });
+
+    it("should have Vite scan the site's own schemas, which the editor loads through a virtual module", async () => {
+      const updates = await collectConfigUpdates({ command: 'dev', schemasPath: './src/schemas/data.ts' });
+
+      expect(updates).toContainEqual(
+        expect.objectContaining({
+          vite: expect.objectContaining({
+            optimizeDeps: expect.objectContaining({ entries: expect.arrayContaining(['./src/schemas/data.ts']) }),
+          }),
+        }),
+      );
+    });
+
+    it('should bundle packages in one order, however fast their files loaded', () => {
+      const ordered = inNameOrder({ typia: '/typia.js', react: '/react.js', '@conloca_mdx_render': '/render.js' });
+
+      expect(Object.entries(ordered)).toEqual([
+        ['@conloca_mdx_render', '/render.js'],
+        ['react', '/react.js'],
+        ['typia', '/typia.js'],
+      ]);
     });
   });
 

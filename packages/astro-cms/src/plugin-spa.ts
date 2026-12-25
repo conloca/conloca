@@ -569,6 +569,15 @@ export function isRegistryInstall(packageDir: string): boolean {
   return packageDir.split(/[\\/]/).includes('node_modules');
 }
 
+/**
+ * One order for the packages of every Vite bundling. Vite's own first one follows how fast their files load. A later one
+ * by name would then rename the files packages share, and Vite reloads the page for that, with what was typed in it.
+ */
+export function inNameOrder(packages: Record<string, string>): Record<string, string> {
+  // oxlint-disable-next-line unicorn/no-array-sort -- the target lib predates toSorted; this sorts a fresh local array.
+  return Object.fromEntries(Object.entries(packages).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
 /** The editor's config, served to the SPA through a virtual module. */
 interface SpaConfig {
   basename: string;
@@ -1127,11 +1136,27 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
             optimizeDeps: {
               // Exclude the puck config from optimization to avoid the outdated dep error
               exclude: [options.puckConfigPath],
-              // The editor loads through a virtual module the dep scanner cannot see, so Vite would find its
-              // dependencies on the first editor request and reload the page to re-bundle them. Hand the scanner
-              // the editor's source, whose imports resolve from cms-spa's own node_modules, or pre-bundle the
-              // registry install's built entry together with everything it imports.
-              ...(editorFromSource ? { entries: [cmsSpaEntry] } : {}),
+              // The editor and the site's own modules load through virtual modules the dep scanner cannot see, so on
+              // a first start Vite would find their dependencies on the first editor request and bundle a second time,
+              // under file names the open editor does not know. Hand the scanner the site's modules and the editor's
+              // source, whose imports resolve from cms-spa's own node_modules, or pre-bundle the registry install's
+              // built entry together with everything it imports. The site's paths stay as written: they are globs,
+              // where an absolute path would break on Windows and in a folder with brackets.
+              entries: [
+                ...(editorFromSource ? [cmsSpaEntry] : []),
+                ...[options.schemasPath, options.fragmentComponentsPath].filter((path) => path !== undefined),
+              ],
+              rolldownOptions: {
+                plugins: [
+                  {
+                    name: 'conloca-dependency-order',
+                    options: ({ input, ...rest }) =>
+                      typeof input === 'object' && !Array.isArray(input)
+                        ? { ...rest, input: inNameOrder(input) }
+                        : null,
+                  },
+                ],
+              },
               include: [
                 // React core - must be pre-bundled together
                 'react',
