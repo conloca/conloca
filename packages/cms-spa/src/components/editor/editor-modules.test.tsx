@@ -66,6 +66,22 @@ it('starts the visual editor alongside the localized page read in a host app', a
   expect(load).toHaveBeenCalled();
 });
 
+it('opens an MDX page on local files without loading the visual editor and its automatic saving', async () => {
+  const page = await testApi.createContent({
+    kind: 'page',
+    site: 'default',
+    collection: 'pages',
+    type: 'mdx',
+    meta: { title: 'Text' },
+    locales: { en: { pathname: '/text', content: { mdx: 'Hello' } } },
+  });
+  const text = spyOn(editorModules, 'mdxEditor').mockImplementation(pending);
+  const visual = spyOn(editorModules, 'pageEditor').mockImplementation(pending);
+  mount(<PageEditorWrapper puckConfig={{ components: {} }} />, page.id);
+  await waitFor(() => expect(text).toHaveBeenCalled());
+  expect(visual).not.toHaveBeenCalled();
+});
+
 it.each(['listing', 'module'])('reads the root folder once when the %s arrives first', async (first) => {
   const chunk = Promise.withResolvers<typeof media>();
   const listing = Promise.withResolvers<FolderListing>();

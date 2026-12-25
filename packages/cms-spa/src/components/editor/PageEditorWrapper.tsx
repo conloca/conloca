@@ -718,7 +718,7 @@ interface PuckPageEditorProps extends PageEditorWrapperProps {
   onRetry: () => void;
 }
 
-const useNoPutWriter: typeof UsePutWriter = () => null;
+const useNoPutWriter: typeof UsePutWriter = () => ({ writer: null, answerLate: false });
 
 /**
  * Where pages save by themselves, the page opens once the code that does so is there: no change is made unwatched. It
@@ -818,7 +818,7 @@ function PuckPageEditorInner({
     return enhancePuckConfigWithFragments(siteConfig, fragmentsData.items, currentLocale, fragmentBlocks.current);
   }, [siteConfig, fragmentsData, currentLocale]);
   // On local files the page saves by itself, and a version saved elsewhere goes to its writer, which merges it.
-  const writer = usePutWriter(autosaves && content ? content : null, enhancedConfig, closed !== null);
+  const { writer, answerLate } = usePutWriter(autosaves && content ? content : null, enhancedConfig, closed !== null);
   const storedEtag = settings?.localized.etag;
   useEffect(() => {
     if (storedEtag !== undefined) writer?.observe(storedEtag);
@@ -965,7 +965,7 @@ function PuckPageEditorInner({
         // A handover to a new replica remounts Puck on its content.
         key={live?.docKey}
         live={live}
-        {...(writer ? { autosave: writer } : {})}
+        {...(writer ? { autosave: writer, answerLate } : {})}
         entry={entryWithResolvedData}
         config={enhancedConfig}
         siteConfig={siteConfig}

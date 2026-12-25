@@ -155,6 +155,15 @@ function closeTab() {
 /** Whether the editor would load again for a change another program made, as the dev server tells it of one. */
 const loadsAgain = () => window.dispatchEvent(new Event('conloca:changed-elsewhere', { cancelable: true }));
 
+/** Lets fake time pass until `done`; the server reads and writes its files meanwhile. */
+async function passTimeUntil(done: () => boolean) {
+  while (!done()) {
+    jest.advanceTimersByTime(10);
+    // oxlint-disable-next-line no-await-in-loop -- a real read each step lets the server's own file work get on.
+    await readFile(file);
+  }
+}
+
 describe('a visual page on local files', () => {
   test('has no Save, writes nothing when opened, and saves a change once typing pauses', async () => {
     const before = await readFile(file, 'utf8');
@@ -359,6 +368,57 @@ describe('a visual page on local files', () => {
       AFTER_PAUSE,
     );
     await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+  });
+
+  test.each([
+    ['a save', false],
+    ['the question whether a merged save is still there', true],
+  ])('says that the answer to %s is missing, until it comes and the save lost meanwhile is back', async (_, merged) => {
+    await openPage();
+    const stored = JSON.parse(await readFile(file, 'utf8'));
+    // Another program writes the page from the copy it had before the change made here.
+    const writtenElsewhere = (note: string) =>
+      writeFile(file, JSON.stringify({ ...stored, content: { puckData: page('Before', { note }) } }));
+    if (merged) await writtenElsewhere('Earlier');
+    const client = getContentAPIClient();
+    const read = client.getLocalized.bind(client);
+    const late = Promise.withResolvers<void>();
+    let overwritten = false;
+    spyOn(client, 'getLocalized').mockImplementation(async (...asked) => {
+      if (overwritten || writes.length !== 1 || (asked[2]?.ownWrite !== undefined) !== merged) return read(...asked);
+      overwritten = true;
+      await writtenElsewhere('Elsewhere');
+      const answer = await read(...asked);
+      await late.promise;
+      return answer;
+    });
+
+    jest.useFakeTimers();
+    try {
+      edit();
+      const sentAt = Date.now();
+      pressSave();
+      await act(() => passTimeUntil(() => overwritten && Date.now() >= sentAt + 4_500));
+      expect(screen.queryByRole('alert') === null).toBe(true);
+      await act(() => passTimeUntil(() => Date.now() >= sentAt + 10_000));
+      expect(screen.getByRole('alert').textContent).toBe(
+        "Still saving: the last save was sent, but the server hasn't answered yet. Conloca keeps waiting.",
+      );
+      expect(screen.getByRole('status', { name: 'Save status' }).textContent).toContain('Saving…');
+      // Still open, so leaving the page now asks.
+      expect(isOpenEditorDirty()).toBe(true);
+      expect(writes).toEqual([200]);
+
+      late.resolve();
+      await act(() => passTimeUntil(() => !isOpenEditorDirty()));
+      expect(screen.queryByRole('alert') === null).toBe(true);
+    } finally {
+      // As in data-entry-save.test.tsx: what is queued under fake time would be dropped with it.
+      act(() => void jest.runOnlyPendingTimers());
+      jest.useRealTimers();
+    }
+    expect(writes).toEqual([200, 200]);
+    expect(await onDisk()).toEqual({ pageTitle: 'Before', block: undefined, root: { note: 'Elsewhere' } });
   });
 
   test('answers a change another program made itself, so that the editor is not loaded again', async () => {

@@ -84,6 +84,8 @@ interface PageEditorProps {
   live?: FrameLiveDoc;
   /** Saves the page by itself: there is no Save, and `onSave` is not used. */
   autosave?: PutWriter;
+  /** The autosave's last save still has no answer after a while. */
+  answerLate?: boolean;
 }
 
 /** Saves what the autosave still holds, answered as a Save. */
@@ -496,6 +498,7 @@ export function PageEditor({
   onPublish,
   live,
   autosave,
+  answerLate,
 }: PageEditorProps) {
   const bindingRef = useRef<PuckBinding | null>(null);
   // As pageReferenceOf gives the page to its data context.
@@ -891,7 +894,9 @@ export function PageEditor({
   return (
     <div className="h-full min-h-0 overflow-y-auto flex flex-col bg-page">
       {binding && <PuckHeldNotice binding={binding} />}
-      {autosave && <AutosaveNotices writer={autosave} state={writerState} data={data} config={config} />}
+      {autosave && (
+        <AutosaveNotices writer={autosave} state={writerState} answerLate={answerLate} data={data} config={config} />
+      )}
       {/* Keep a usable canvas on very short screens; this region scrolls instead of crushing Puck's iframe. */}
       {/* The surface behind the canvas follows the scheme the site's page is drawn in on the canvas, never the admin theme: see `[data-canvas-surface]` in main.css. */}
       {/* `data-embedded-chrome`: no Puck header, so main.css keeps no room for its sidebar toggles. */}

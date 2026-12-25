@@ -7,7 +7,7 @@ import {
   useUpdateLocalized,
 } from '@conloca/content-api-client';
 import type { Config, Data } from '@puckeditor/core';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CHANGED_ELSEWHERE_EVENT } from '../../editor-flush.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
@@ -15,6 +15,8 @@ import { ContentWriteRefusedError } from '../../write-access.js';
 import { createPutWriter, type PageOnDisk, type PutWriter, type WriteAnswer } from './put-writer.js';
 
 const SAVE_FAILED = 'The page could not be saved.';
+/** How long a save waits for its answer before the author is told. */
+const LATE_ANSWER_MS = 5_000;
 
 function versionOf(entry: LocalizedEntry | null | undefined): PageOnDisk | undefined {
   const data: Data | undefined = entry?.localized.content.puckData;
@@ -34,39 +36,60 @@ function answerOf(error: Error): WriteAnswer {
   };
 }
 
+/** Whether the writer reads the page right after this answer, to learn what became of the save. */
+function isReadNext(answer: WriteAnswer): boolean {
+  if (answer.kind === 'stale') return true;
+  if (answer.kind !== 'landed') return false;
+  return answer.merged || (answer.stored !== undefined && answer.stored.etag !== answer.etag);
+}
+
 /**
  * The writer that saves an opened visual page by itself: one per page and language, from the page as stored. Null until
- * there is an `entry`, and where pages are saved with Save. While the page is `closed`, nothing is sent.
+ * there is an `entry`, and where pages are saved with Save. While the page is `closed`, nothing is sent. `answerLate`:
+ * the last save was sent a while ago, and the server has not said yet what became of it.
  */
-export function usePutWriter(entry: LocalizedEntry | null, config: Config, closed: boolean): PutWriter | null {
+export function usePutWriter(entry: LocalizedEntry | null, config: Config, closed: boolean) {
   const { mutateAsync } = useUpdateLocalized({ networkMode: 'always' });
   const latest = useRef({ save: mutateAsync, config });
   latest.current = { save: mutateAsync, config };
   const made = useRef<PutWriter | null>(null);
+  const [answerLate, setAnswerLate] = useState(false);
   const initial = versionOf(entry);
   if (!made.current && entry && initial) {
     const { id } = entry;
     const { locale } = entry.localized;
+    let lateTimer: ReturnType<typeof setTimeout> | undefined;
+    const answered = () => {
+      clearTimeout(lateTimer);
+      setAnswerLate(false);
+    };
+    const save = async (puckData: Data, etag: string): Promise<WriteAnswer> => {
+      try {
+        const result = await latest.current.save({ id, locale, data: { content: { puckData } }, etag });
+        if (result.success && result.etag) {
+          const stored = 'updatedContent' in result ? versionOf(result.updatedContent) : undefined;
+          const landed = { kind: 'landed', etag: result.etag, merged: result.merged === true } as const;
+          return stored ? { ...landed, stored } : landed;
+        }
+        if (result.reason === 'stale_write') return { kind: 'stale' };
+        return { kind: 'refused', message: contentFailureMessage(result, SAVE_FAILED) };
+      } catch (error) {
+        return answerOf(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
     made.current = createPutWriter({
       initial,
       prepare: (data) => mergeDefaultProps(data, latest.current.config),
       goneMessage: contentFailureMessage({ reason: 'not_found' }, SAVE_FAILED),
       async write(puckData, etag) {
-        try {
-          const result = await latest.current.save({ id, locale, data: { content: { puckData } }, etag });
-          if (result.success && result.etag) {
-            const stored = 'updatedContent' in result ? versionOf(result.updatedContent) : undefined;
-            const landed = { kind: 'landed', etag: result.etag, merged: result.merged === true } as const;
-            return stored ? { ...landed, stored } : landed;
-          }
-          if (result.reason === 'stale_write') return { kind: 'stale' };
-          return { kind: 'refused', message: contentFailureMessage(result, SAVE_FAILED) };
-        } catch (error) {
-          return answerOf(error instanceof Error ? error : new Error(String(error)));
-        }
+        lateTimer = setTimeout(setAnswerLate, LATE_ANSWER_MS, true);
+        const answer = await save(puckData, etag);
+        if (!isReadNext(answer)) answered();
+        return answer;
       },
       async read(ownWrite) {
-        const current = await getContentAPIClient().getLocalized(id, locale, ownWrite ? { ownWrite } : {});
+        const reading = getContentAPIClient().getLocalized(id, locale, ownWrite ? { ownWrite } : {});
+        const current = await reading.finally(answered);
         const version = versionOf(current);
         return version ? { ...version, lostWrite: current?.lostWrite !== undefined } : null;
       },
@@ -100,5 +123,5 @@ export function usePutWriter(entry: LocalizedEntry | null, config: Config, close
       });
     };
   }, [writer]);
-  return writer;
+  return { writer, answerLate };
 }

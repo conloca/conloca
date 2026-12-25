@@ -165,11 +165,14 @@ export function useSaveBeforeLeaving(writer: PutWriter | undefined, blocker: Blo
 export function AutosaveNotices({
   writer,
   state,
+  answerLate,
   data,
   config,
 }: {
   writer: PutWriter;
   state: WriterState;
+  /** The last save still has no answer after a while. */
+  answerLate?: boolean | undefined;
   data: Data;
   config: Config;
 }) {
@@ -181,10 +184,11 @@ export function AutosaveNotices({
       return [{ ...notSaved, tone: 'danger', text: `Not saved: ${refusal}`, action }];
     }
     // An error without a refusal: no answer came, and the writer sends the page again by itself.
-    return status === 'error'
-      ? [{ ...notSaved, tone: 'warning', text: "Not saved: the server isn't answering. Conloca keeps trying." }]
-      : [];
-  }, [status, refusal, writer]);
+    if (status === 'error')
+      return [{ ...notSaved, tone: 'warning', text: "Not saved: the server isn't answering. Conloca keeps trying." }];
+    const text = "Still saving: the last save was sent, but the server hasn't answered yet. Conloca keeps waiting.";
+    return status === 'saving' && answerLate ? [{ ...notSaved, tone: 'warning', text }] : [];
+  }, [status, refusal, answerLate, writer]);
   return (
     <>
       <FrameNotices notices={notices} />
