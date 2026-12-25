@@ -1,6 +1,6 @@
 {
   "name": "@conloca/cms-spa",
-  "version": "0.4.7",
+  "version": "0.4.8-next.0",
   "description": "The browser editor of the Conloca CMS: a React app for building pages visually and managing content and images.",
   "publishConfig": {
     "access": "public"

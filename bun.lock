@@ -80,7 +80,7 @@
     },
     "packages/astro-cms": {
       "name": "@conloca/astro-cms",
-      "version": "0.4.7",
+      "version": "0.4.8-next.0",
       "dependencies": {
         "@conloca/cms-spa": "workspace:*",
         "@conloca/content-api": "workspace:*",
@@ -138,7 +138,7 @@
     },
     "packages/cli": {
       "name": "@conloca/cli",
-      "version": "0.4.7",
+      "version": "0.4.8-next.0",
       "bin": {
         "conloca": "./dist/conloca.js",
       },
@@ -162,7 +162,7 @@
     },
     "packages/cloud-astro": {
       "name": "@conloca/cloud-astro",
-      "version": "0.4.7",
+      "version": "0.4.8-next.0",
       "dependencies": {
         "@conloca/content-api": "workspace:*",
         "@conloca/mdx": "workspace:*",
@@ -196,7 +196,7 @@
     },
     "packages/cms-spa": {
       "name": "@conloca/cms-spa",
-      "version": "0.4.7",
+      "version": "0.4.8-next.0",
       "dependencies": {
         "@codemirror/state": "^6.4.0",
         "@codemirror/view": "^6.23.0",
@@ -257,7 +257,7 @@
     },
     "packages/content-api": {
       "name": "@conloca/content-api",
-      "version": "0.4.6",
+      "version": "0.4.7-next.0",
       "dependencies": {
         "@hono/node-server": "^2.1.1",
         "diff": "^9.0.0",
@@ -300,7 +300,7 @@
     },
     "packages/content-api-client": {
       "name": "@conloca/content-api-client",
-      "version": "0.4.6",
+      "version": "0.4.7-next.0",
       "dependencies": {
         "@conloca/content-api": "workspace:*",
         "@tanstack/react-query": "^5.102.8",
@@ -318,7 +318,7 @@
     },
     "packages/mdx": {
       "name": "@conloca/mdx",
-      "version": "0.4.7",
+      "version": "0.4.8-next.0",
       "dependencies": {
         "@conloca/content-api": "workspace:*",
         "@conloca/ui": "workspace:*",
@@ -359,7 +359,7 @@
     },
     "packages/ui": {
       "name": "@conloca/ui",
-      "version": "0.1.5",
+      "version": "0.1.6-next.0",
       "dependencies": {
         "@base-ui/react": "^1.8.0",
         "class-variance-authority": "^0.7.1",
