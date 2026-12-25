@@ -1,6 +1,6 @@
 {
   "name": "@conloca/content-api",
-  "version": "0.4.5",
+  "version": "0.4.6-next.0",
   "description": "Read and write the pages, MDX fragments and data files of a Conloca CMS site from your own Node.js code.",
   "publishConfig": {
     "access": "public"
