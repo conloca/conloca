@@ -107,6 +107,11 @@ const RESOLVED_HYDRATION_ENTRY = `\0${VIRTUAL_HYDRATION_ENTRY}`;
 
 /** What an open editor is told instead of a reload for a save made in the editor. */
 const OWN_SAVE_EVENT = 'conloca:own-save';
+/**
+ * What an open editor is told instead of a reload for content another program changed. It passes that on as a window
+ * event of this name, which an open visual page answers: see `usePutWriter` in cms-spa.
+ */
+const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
 /** How an open editor tells the dev server apart from site pages which connection is its own. */
 const EDITOR_PAGE_EVENT = 'conloca:editor-page';
 
@@ -125,14 +130,15 @@ export interface WatchedFiles {
   bundledDeps: () => string | undefined;
 }
 
-/** Keeps the editor open over its own saves, while the site's pages reload. */
+/** Tells the reloads an open editor may do without from those it needs, while the site's pages reload for all. */
 export interface EditorReloadGate {
   noteChange: (file: string) => void;
   /**
-   * Whether `payload` is a reload for saves alone: every content file changed lately is as this process wrote it. Not
-   * after any other change (another program's, to `sites.json`, to source code), nor when no change explains it.
+   * Whose change `payload` is a reload for, when only content changed lately: `own-save` when every changed file is as
+   * this process wrote it, else `elsewhere`. Undefined for other messages, for a reload after any other change (to
+   * `sites.json`, to source code), and when no change explains it.
    */
-  isForOwnSave: (payload: HotPayload) => boolean;
+  contentReload: (payload: HotPayload) => 'own-save' | 'elsewhere' | undefined;
 }
 
 export function createEditorReloadGate(files: WatchedFiles, now: () => number = Date.now): EditorReloadGate {
@@ -150,15 +156,18 @@ export function createEditorReloadGate(files: WatchedFiles, now: () => number = 
         deps = files.bundledDeps();
       } else if (!files.isByproduct(file)) otherAt = now();
     },
-    isForOwnSave(payload) {
-      if (payload.type !== 'full-reload') return false;
+    contentReload(payload) {
+      if (payload.type !== 'full-reload') return undefined;
       // Astro sends several reloads for one save, so the files stay noted. Whose they are is asked at each: another
       // program may have written one since.
-      const onlyContent = content.size > 0 && isRecent(contentAt) && !isRecent(otherAt) && files.bundledDeps() === deps;
-      if (onlyContent && [...content].every(files.isOwnWrite)) return true;
+      const onlyContent = isRecent(contentAt) && !isRecent(otherAt) && files.bundledDeps() === deps;
+      if (onlyContent && content.size > 0 && [...content].every(files.isOwnWrite)) return 'own-save';
+      // The next save in the editor is again only a save. Until then, further reloads are for the same change.
       content.clear();
+      if (onlyContent) return 'elsewhere';
+      contentAt = Number.NEGATIVE_INFINITY;
       otherAt = Number.NEGATIVE_INFINITY;
-      return false;
+      return undefined;
     },
   };
 }
@@ -402,11 +411,19 @@ if (import.meta.hot) {
   });
 
   import.meta.hot.send('${EDITOR_PAGE_EVENT}');
-  // A save by an editor of this server, maybe in another tab: read the open content again. One save sends several.
-  let ownSave;
-  import.meta.hot.on('${OWN_SAVE_EVENT}', () => {
-    clearTimeout(ownSave);
-    ownSave = setTimeout(() => window.__QUERY_CLIENT__?.invalidateQueries({ queryKey: ['content'] }), 300);
+  // Read the open content again. One change sends several events.
+  let reading;
+  const readAgain = () => {
+    clearTimeout(reading);
+    reading = setTimeout(() => window.__QUERY_CLIENT__?.invalidateQueries({ queryKey: ['content'] }), 300);
+  };
+  // A save by an editor of this server, maybe in another tab.
+  import.meta.hot.on('${OWN_SAVE_EVENT}', readAgain);
+  // Another program's change: an open visual page takes it in beside what is not saved yet, and says so by canceling the
+  // event. Any other screen loads again.
+  import.meta.hot.on('${CHANGED_ELSEWHERE_EVENT}', () => {
+    if (window.dispatchEvent(new Event('${CHANGED_ELSEWHERE_EVENT}', { cancelable: true }))) window.location.reload();
+    else readAgain();
   });
 }
 
@@ -1587,12 +1604,14 @@ if (import.meta.hot) {
                       if (payloadOrEvent.type === 'full-reload' && payloadOrEvent.path === '*') {
                         for (const change of contentChanged) change();
                       }
-                      if (!gate.isForOwnSave(payloadOrEvent)) {
+                      const changed = gate.contentReload(payloadOrEvent);
+                      if (!changed) {
                         origSend(payloadOrEvent);
                         return;
                       }
+                      const editorEvent = changed === 'own-save' ? OWN_SAVE_EVENT : CHANGED_ELSEWHERE_EVENT;
                       for (const client of server.ws.clients) {
-                        if (editorPages.has(client)) client.send(OWN_SAVE_EVENT);
+                        if (editorPages.has(client)) client.send(editorEvent);
                         else client.send(payloadOrEvent);
                       }
                     }

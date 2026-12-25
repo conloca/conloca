@@ -8,7 +8,7 @@ import { setPageSchemas } from '../src/page-schemas.js';
 import type { PageMetadata } from '../src/types.js';
 import { ApplyClashError } from '../src/utils/apply-clash.js';
 import { toDatetimeLocalValue } from '../src/utils/pageMetadata.js';
-import { authorFields, titleFields } from './fixtures/typia/host-schemas.js';
+import { authorFields, authorImageFields, titleFields } from './fixtures/typia/host-schemas.js';
 
 const savedPage: PageMetadata = {
   title: 'Saved article',
@@ -192,6 +192,37 @@ describe('a same-field clash reloads the field the form shows', () => {
     await screen.findByRole('alert');
     expect(screen.getByLabelText<HTMLInputElement>(/^Publish/).value).toBe(toDatetimeLocalValue(new Date(theirs)));
   });
+});
+
+test('an image address still being typed survives a newer version, and is saved against the one it was typed on', async () => {
+  setPageSchemas({
+    '/': definePageSchema({
+      schema: authorImageFields,
+      ui: { featuredImage: { control: 'image', label: 'Featured image' } },
+    }),
+  });
+  const save = mock(async (_metadata: PageMetadata, _etag: string | undefined) => {});
+  const settings = (etag: string, featuredImage: string) => (
+    <PageMetadataDialog open etag={etag} page={{ ...savedPage, customMeta: { featuredImage } }} onSave={save} />
+  );
+  const { rerender } = render(settings('v0', '/opened.png'));
+  await screen.findByRole('dialog');
+  const image = screen.getByLabelText<HTMLInputElement>('Featured image');
+
+  // Untouched, the field follows the page.
+  rerender(settings('v1', '/followed.png'));
+  expect(image.value).toBe('/followed.png');
+
+  // Typed as in a browser, without leaving the field.
+  fireEvent.input(image, { target: { value: '/mine.png' } });
+  rerender(settings('v2', '/theirs.png'));
+  expect(image.value).toBe('/mine.png');
+
+  fireEvent.blur(image);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.[0].customMeta).toEqual({ featuredImage: '/mine.png' });
+  expect(save.mock.calls[0]?.[1]).toBe('v1');
 });
 
 test('live, Apply carries no refetched value for a setting the form never held', async () => {

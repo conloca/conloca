@@ -33,50 +33,72 @@ describe('createEditorReloadGate', () => {
   it('knows every reload Astro sends for saves made in the editor, also for several quick ones', () => {
     const gate = openGate();
     gate.noteChange('a.vxjson');
-    expect(gate.isForOwnSave(RELOAD)).toBe(true);
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
     gate.noteChange('.astro/data-store.json');
     gate.noteChange('b.vxjson');
     gate.wait(RELOAD_WINDOW_MS);
-    expect(gate.isForOwnSave(RELOAD)).toBe(true);
-    expect(gate.isForOwnSave(RELOAD)).toBe(true);
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
   });
 
-  it('reloads for a page another program wrote, also right after a save in the editor', () => {
+  it('tells every reload for a page another program wrote from those for saves, before and after it', () => {
     const gate = openGate();
     gate.noteChange('a.vxjson');
-    expect(gate.isForOwnSave(RELOAD)).toBe(true);
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
+    gate.foreign.add('b.vxjson');
+    gate.noteChange('b.vxjson');
+    expect(gate.contentReload(RELOAD)).toBe('elsewhere');
+    // Astro sends the second once its data store is written.
+    gate.noteChange('.astro/data-store.json');
+    gate.wait(RELOAD_WINDOW_MS);
+    expect(gate.contentReload(RELOAD)).toBe('elsewhere');
+    gate.noteChange('a.vxjson');
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
+  });
+
+  it('knows another program wrote a page right after a save in the editor', () => {
+    const gate = openGate();
+    gate.noteChange('a.vxjson');
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
     gate.foreign.add('a.vxjson');
-    expect(gate.isForOwnSave(RELOAD)).toBe(false);
+    expect(gate.contentReload(RELOAD)).toBe('elsewhere');
   });
 
-  it.each(['sites.json', 'src/pages/index.astro'])('reloads for %s changed beside a save', (file) => {
+  it.each([
+    ['sites.json', 'a save'],
+    ['src/pages/index.astro', 'a save'],
+    ['sites.json', 'a page another program wrote'],
+    ['src/pages/index.astro', 'a page another program wrote'],
+  ])('reloads for %s changed beside %s', (file, beside) => {
     const gate = openGate();
-    gate.noteChange('a.vxjson');
+    if (beside !== 'a save') gate.foreign.add('b.vxjson');
+    gate.noteChange('b.vxjson');
     gate.noteChange(file);
-    expect(gate.isForOwnSave(RELOAD)).toBe(false);
+    expect(gate.contentReload(RELOAD)).toBeUndefined();
+    expect(gate.contentReload(RELOAD)).toBeUndefined();
     // That reload is done; the next save is again only a save.
     gate.noteChange('a.vxjson');
-    expect(gate.isForOwnSave(RELOAD)).toBe(true);
+    expect(gate.contentReload(RELOAD)).toBe('own-save');
   });
 
   it('reloads when no change explains it, or the last save is long ago', () => {
     const gate = openGate();
-    expect(gate.isForOwnSave(RELOAD)).toBe(false);
+    expect(gate.contentReload(RELOAD)).toBeUndefined();
     gate.noteChange('a.vxjson');
     gate.wait(RELOAD_WINDOW_MS + 1);
-    expect(gate.isForOwnSave(RELOAD)).toBe(false);
+    expect(gate.contentReload(RELOAD)).toBeUndefined();
   });
 
   it('reloads when Vite has bundled the dependencies again', () => {
     const gate = openGate();
     gate.noteChange('a.vxjson');
     gate.bundleAgain();
-    expect(gate.isForOwnSave(RELOAD)).toBe(false);
+    expect(gate.contentReload(RELOAD)).toBeUndefined();
   });
 
   it('leaves the other messages to the browser alone', () => {
     const gate = openGate();
     gate.noteChange('a.vxjson');
-    expect(gate.isForOwnSave({ type: 'custom', event: 'conloca:content-update', data: {} })).toBe(false);
+    expect(gate.contentReload({ type: 'custom', event: 'conloca:content-update', data: {} })).toBeUndefined();
   });
 });

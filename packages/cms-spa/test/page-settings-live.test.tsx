@@ -539,13 +539,13 @@ describe('Page settings with the flag off', () => {
     await openSettings();
     const opened = await testApi.getLocalized(id, 'en');
     if (!opened) throw new Error('Missing initial page');
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'Mine' } });
     await teammateRetitles(id, 'Theirs');
     await refetched(id);
     const client = getContentAPIClient();
     const spy = spyOn(client, 'updateLocalized');
     onTestFinished(() => spy.mockRestore());
 
-    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'Mine' } });
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
     await waitFor(() => expect(spy).toHaveBeenCalled());

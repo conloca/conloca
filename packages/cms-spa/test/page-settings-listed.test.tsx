@@ -19,7 +19,7 @@ import {
   setContentAPIClient,
 } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
@@ -36,6 +36,7 @@ let root: string;
 let api: FileSystemContentAPI;
 let previousClient: ContentAPIClient;
 let id: string;
+let client: QueryClient;
 /** While set, every read names this version by an etag the server does not know. */
 let committed: string | undefined;
 /** The status of each write the editor sent. */
@@ -91,7 +92,7 @@ async function openPage(type: PageType, live = true) {
   id = created.id;
   configureUI({ docChannel: live ? createFakeDocChannel(CONTENT[type]).channel : undefined });
   if (live) committed = (await stored()).etag;
-  const client = new QueryClient({
+  client = new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false }, mutations: { retry: false } },
   });
   client.setQueryData(['sites', 'default', 'pages', undefined], await getContentAPIClient().getSitePages('default'));
@@ -133,6 +134,17 @@ const settingsClosed = () => waitFor(() => expect(screen.queryByRole('dialog') =
 async function teammateSaves(meta: ContentMetaPatch) {
   const { etag } = await stored();
   expect(await api.updateLocalized({ id, locale: 'en', etag, data: { meta } })).toMatchObject({ success: true });
+}
+
+/** The open editor reads the page and its list of versions again, as the dev server has it do. */
+async function readAgain() {
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['content'] });
+    // The query client tells the editor of the new version a timer tick later; `Bun.sleep(0)` can end before that.
+    const tick = Promise.withResolvers<void>();
+    setTimeout(() => tick.resolve(), 0);
+    await tick.promise;
+  });
 }
 
 /** Another program writes a robots setting into the page's file. */
@@ -198,6 +210,21 @@ describe('Page settings of a live page opened from the list', () => {
     await openSettings();
     expect(field('Robots').value).toBe('noindex');
   });
+});
+
+test.each([
+  ['a live text page keep what they opened with', true, ''],
+  ['a local text page follow the page', false, 'noindex'],
+])('untouched Page settings of %s when it is read again, and a save keeps both changes', async (_, live, robots) => {
+  await openPage('mdx', live);
+  await openSettings();
+  await teammateSaves({ robots: 'noindex' });
+  await readAgain();
+  expect(field('Robots').value).toBe(robots);
+
+  expect(await saveDescription('Mine')).toBe(200);
+  await settingsClosed();
+  expect((await stored()).meta).toMatchObject({ title: 'Guide', description: 'Mine', robots: 'noindex' });
 });
 
 test.each(['mdx', 'puck'] as const)(

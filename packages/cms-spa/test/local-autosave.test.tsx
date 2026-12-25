@@ -14,7 +14,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { createPutWriter, PUT_WRITER_DEBOUNCE_MS } from '../src/components/editor/put-writer.js';
 import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
+import { definePageSchema } from '../src/page-schema-define.js';
+import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
+import { authorImageFields } from './fixtures/typia/host-schemas.js';
 
 /** The pause after typing, with room for the save after it. */
 const AFTER_PAUSE = { timeout: PUT_WRITER_DEBOUNCE_MS + 3_000 };
@@ -54,6 +57,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   configureUI({});
+  setPageSchemas({});
   FileSystemContentAPI.clearCaches();
   await rm(dir, { recursive: true, force: true });
 });
@@ -115,6 +119,19 @@ async function savedElsewhere(title: string, root?: Record<string, string>) {
   expect(saved.success).toBe(true);
 }
 
+/** Another program writes the page's settings into the file, and the editor reads the page again. */
+async function settingsWrittenElsewhere(meta: Record<string, string>) {
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), meta }));
+  // As the dev server's file watcher does.
+  await files.reindex([file]);
+  const { __QUERY_CLIENT__: client } = window;
+  await act(async () => {
+    await client?.invalidateQueries();
+    // The query client tells the editor of the new version a timer tick later.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 async function savePageTitle(title: string) {
   fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
   const dialog = await screen.findByRole('dialog');
@@ -128,6 +145,9 @@ function closeTab() {
   window.dispatchEvent(unload);
   return unload.defaultPrevented;
 }
+
+/** Whether the editor would load again for a change another program made, as the dev server tells it of one. */
+const loadsAgain = () => window.dispatchEvent(new Event('conloca:changed-elsewhere', { cancelable: true }));
 
 describe('a visual page on local files', () => {
   test('has no Save, writes nothing when opened, and saves a change once typing pauses', async () => {
@@ -214,6 +234,60 @@ describe('a visual page on local files', () => {
     edit();
     await act(() => flushOpenEditor());
     expect(await onDisk()).toMatchObject({ pageTitle: 'Renamed', block: undefined });
+  });
+
+  test('open Page settings follow the file until they are edited; then both changes are saved', async () => {
+    await openPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+    const dialog = await screen.findByRole('dialog');
+    const field = (name: RegExp) => within(dialog).getByLabelText<HTMLInputElement>(name);
+    await settingsWrittenElsewhere({ title: 'Theirs' });
+    await waitFor(() => expect(field(/^Title/).value).toBe('Theirs'));
+
+    fireEvent.change(field(/^Title/), { target: { value: 'Mine' } });
+    await settingsWrittenElsewhere({ title: 'Theirs', description: 'Also theirs' });
+    expect(field(/^Title/).value).toBe('Mine');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+    expect(JSON.parse(await readFile(file, 'utf8')).meta).toEqual({ title: 'Mine', description: 'Also theirs' });
+  });
+
+  test.each([
+    [
+      'saved beside another setting',
+      { description: 'Theirs' },
+      200,
+      { description: 'Theirs', featuredImage: '/mine.png' },
+    ],
+    ['refused over the same setting', { featuredImage: '/theirs.png' }, 412, { featuredImage: '/theirs.png' }],
+  ])('an image address typed while the file changes stays, and is %s', async (_, theirs, status, stored) => {
+    setPageSchemas({
+      '/': definePageSchema({
+        schema: authorImageFields,
+        ui: { featuredImage: { control: 'image', label: 'Featured image' } },
+      }),
+    });
+    await openPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+    const dialog = await screen.findByRole('dialog');
+    const image = within(dialog).getByLabelText<HTMLInputElement>('Featured image');
+    fireEvent.input(image, { target: { value: '/mine.png' } });
+    await settingsWrittenElsewhere({ title: 'Before', ...theirs });
+    expect(image.value).toBe('/mine.png');
+
+    fireEvent.blur(image);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(writes).toEqual([status]));
+    expect(JSON.parse(await readFile(file, 'utf8')).meta).toEqual({ title: 'Before', ...stored });
+  });
+
+  test('answers a change another program made itself, so that the editor is not loaded again', async () => {
+    await openPage();
+    expect(loadsAgain()).toBe(false);
+    goBack();
+    await waitFor(() => expect(isEditorOpen()).toBe(false));
+    // The page list does not.
+    expect(loadsAgain()).toBe(true);
   });
 
   test('says why the server refused a save, and Try again sends it once more', async () => {

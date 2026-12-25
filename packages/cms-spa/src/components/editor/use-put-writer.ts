@@ -15,6 +15,12 @@ import { createPutWriter, type PageOnDisk, type PutWriter, type WriteAnswer } fr
 
 const SAVE_FAILED = 'The page could not be saved.';
 
+/**
+ * Sent to the window by astro-cms's dev server (`contentChangeListener` in its plugin-spa.ts) when another program
+ * changed content. Unless it is canceled, the editor loads again.
+ */
+const CHANGED_ELSEWHERE_EVENT = 'conloca:changed-elsewhere';
+
 function versionOf(entry: LocalizedEntry | null | undefined): PageOnDisk | undefined {
   const data: Data | undefined = entry?.localized.content.puckData;
   return entry && data ? { etag: entry.localized.etag, data } : undefined;
@@ -82,10 +88,14 @@ export function usePutWriter(entry: LocalizedEntry | null, config: Config): PutW
       const { pending, refusal } = writer.state();
       if (pending && refusal === null) void writer.flush();
     };
+    // The writer merges the page's new version with what is not saved yet; loading the editor again would drop that.
+    const onChangedElsewhere = (event: Event) => event.preventDefault();
     window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener(CHANGED_ELSEWHERE_EVENT, onChangedElsewhere);
     return () => {
       mounted.current = false;
       window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener(CHANGED_ELSEWHERE_EVENT, onChangedElsewhere);
       void writer.flush().finally(() => {
         // React's strict mode mounts the page again at once, with the same writer.
         if (!mounted.current) writer.dispose();

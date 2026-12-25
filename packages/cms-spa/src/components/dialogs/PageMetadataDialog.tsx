@@ -55,7 +55,7 @@ interface PageMetadataDialogProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
   page: PageMetadata;
-  /** The version `page` was read from; the form keeps the one it opened with, as a refetch must not move it. */
+  /** The version `page` was read from; once edited, the form keeps the one its values came from through a refetch. */
   etag?: string;
   /** Return the acknowledged snapshot when edits made during this save can continue from it. */
   onSave?: (metadata: PageMetadata, etag: string | undefined) => void | Promise<void | SavedSettings>;
@@ -205,7 +205,7 @@ function PageMetadataForm({
   const [customValues, setCustomValues] = useState<Record<string, unknown>>(() =>
     flattenForHints(pageProp.customMeta || {}, new Set(Object.keys(descriptor?.ui ?? {}))),
   );
-  // The version the form's values came from: fixed at open, as a refetch changes no value the form shows.
+  // The version the form's values came from: a refetch moves it only together with those values.
   const version = useRef(etag);
   // Live, the page the form opened with (or last reloaded): a refetch's newer schedule text must not reach the save.
   const opened = useRef(pageProp);
@@ -236,17 +236,28 @@ function PageMetadataForm({
   // 'minimal' and 'none' modes the site's schema may hold the title, and Save sends it as is.
   const titleMissing = mode === 'full' ? !coreValues.title : 'title' in customValues && !customValues.title;
 
+  /** Moves the whole form to `page` as it was at version `pageEtag`. */
+  const showPage = (page: PageMetadata, pageEtag: string | undefined) => {
+    const core = coreFormValues(page);
+    const custom = flattenForHints(page.customMeta || {}, new Set(Object.keys(descriptor?.ui ?? {})));
+    setCoreValues(core);
+    setCustomValues(custom);
+    opening.current = { ...core, ...custom };
+    version.current = pageEtag;
+    opened.current = page;
+  };
+
+  // A form nobody has edited follows the page. Live, it keeps the page it opened with.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page's new version is the event; the rest is read when it comes.
+  useEffect(() => {
+    if (!live && !pending.current && revision.current === 0 && etag !== version.current) showPage(pageProp, etag);
+  }, [etag]);
+
   const loadTheirs = ({ fields, latest }: ApplyClashError) => {
     const hintKeys = new Set(Object.keys(descriptor?.ui ?? {}));
     if (latest) {
-      // Live, the whole form moves to the page as it is now and the version it was read at, so the next Apply sends
-      // nothing older than that read; the alert says what the person had tried to set.
-      changeCoreValues(coreFormValues(latest.page));
-      const custom = flattenForHints(latest.page.customMeta || {}, hintKeys);
-      changeCustomValues(custom);
-      opening.current = { ...coreFormValues(latest.page), ...custom };
-      version.current = latest.etag;
-      opened.current = latest.page;
+      // Live, the next Apply then sends nothing older than that read; the alert says what the person had tried to set.
+      showPage(latest.page, latest.etag);
       return;
     }
     // The keys conloca's own sections show; in 'minimal' and 'none' the site's schema holds the title and the rest.
@@ -342,7 +353,15 @@ function PageMetadataForm({
   const datesDescribedBy = mode !== 'none' && publishDateNote ? publishDateNoteId : undefined;
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+    <form
+      ref={formRef}
+      onSubmit={handleSubmit}
+      // Typed text counts as an edit at once: an image field reports its text only when it loses focus.
+      onInput={() => {
+        revision.current += 1;
+      }}
+      className="flex min-h-0 flex-col"
+    >
       <Dialog.Body>
         {/* Live, no edits while a save is out: the form would hold values the next save sends from a version that is gone. */}
         <fieldset disabled={live && saving}>
