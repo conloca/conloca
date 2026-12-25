@@ -103,7 +103,12 @@ async function addGeorgian(panel: HTMLElement) {
   fireEvent.click(button);
 }
 
-const nameField = (panel: HTMLElement) => within(panel).findByLabelText<HTMLInputElement>(/^Name/);
+/** The form's name field, once it shows the loaded `Anna`: the form renders its labels before it fills the values in. */
+async function nameField(panel: HTMLElement) {
+  const name = await within(panel).findByLabelText<HTMLInputElement>(/^Name/);
+  await waitFor(() => expect(name.value).toBe('Anna'));
+  return name;
+}
 
 /** Changes the English version behind the page's reads, as a teammate's edit does; `null` deletes it. */
 async function editEnglish(id: string, name: string | null) {

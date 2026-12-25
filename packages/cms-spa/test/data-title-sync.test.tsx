@@ -53,10 +53,10 @@ async function seed(data: JsonObject, title: string, nl?: { data: JsonObject; ti
 }
 
 /**
- * The authors page with `id` open in its panel, once its form has loaded (its field labelled `loaded` shows); the router
- * moves the page.
+ * The authors page with `id` open in its panel, once its form has loaded (its field labelled `loaded` shows `value`);
+ * the router moves the page.
  */
-async function openEntry(id: string, dataSchemas = authors, loaded = /^Name/) {
+async function openEntry(id: string, dataSchemas = authors, loaded = /^Name/, value = 'Anna') {
   const router = createMemoryRouter(
     [{ path: '/data/:collection', element: <DataCollectionPage dataSchemas={dataSchemas} /> }],
     { initialEntries: [`/data/authors?entry=${id}`] },
@@ -70,23 +70,37 @@ async function openEntry(id: string, dataSchemas = authors, loaded = /^Name/) {
     </QueryClientProvider>,
   );
   const panel = await screen.findByTestId('edit-data-dialog');
-  await within(panel).findByLabelText(loaded);
+  await showsValue(panel, loaded, value);
   return { panel, router };
 }
 
 const field = (panel: HTMLElement, label: RegExp) => within(panel).getByLabelText<HTMLInputElement>(label);
+
+/** Waits until the field shows its loaded `value`: the form renders its labels before it fills the values in. */
+async function showsValue(panel: HTMLElement, label: RegExp, value: string) {
+  await within(panel).findByLabelText(label);
+  await waitFor(() => expect(field(panel, label).value).toBe(value));
+}
 
 async function close(panel: HTMLElement) {
   fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
   await waitFor(() => expect(screen.queryByTestId('edit-data-dialog') === null).toBe(true));
 }
 
-/** The page's language moves to `locale`, as the panel's language select moves it, once the form there has loaded. */
-async function showIn(router: Awaited<ReturnType<typeof openEntry>>['router'], panel: HTMLElement, locale: string) {
+/**
+ * The page's language moves to `locale`, as the panel's language select moves it, once the form there has loaded and
+ * shows `name`.
+ */
+async function showIn(
+  router: Awaited<ReturnType<typeof openEntry>>['router'],
+  panel: HTMLElement,
+  locale: string,
+  name: string,
+) {
   const search = new URLSearchParams(router.state.location.search);
   search.set('locale', locale);
   await act(() => router.navigate(`${router.state.location.pathname}?${search}`));
-  await within(panel).findByLabelText(/^Name/);
+  await showsValue(panel, /^Name/, name);
 }
 
 async function save(panel: HTMLElement) {
@@ -181,7 +195,7 @@ describe("a data entry's stored title", () => {
     const id = await seed({ siteName: 'Acme', footerNote: 'Made in Tbilisi' }, 'Made in Tbilisi');
     const { sent } = metaWrites();
     const schemas = { authors: defineDataSchema({ ...siteSettingsFields, titleField: 'footerNote' }) };
-    const { panel } = await openEntry(id, schemas, /^Footer Note/);
+    const { panel } = await openEntry(id, schemas, /^Footer Note/, 'Made in Tbilisi');
     fireEvent.change(field(panel, /^Footer Note/), { target: { value: '' } });
     await save(panel);
 
@@ -196,7 +210,6 @@ describe("a data entry's stored title", () => {
     const id = await seed({ name: 'Anna' }, 'Legacy title');
     const { sent } = metaWrites();
     const { panel } = await openEntry(id);
-    await waitFor(() => expect(field(panel, /^Name/).value).toBe('Anna'));
 
     fireEvent.change(field(panel, /^Email/), { target: { value: 'anna@example.com' } });
     await save(panel);
@@ -308,7 +321,7 @@ describe("a data entry's stored title in another language", () => {
     const { sent } = metaWrites();
     const { panel, router } = await openEntry(id);
 
-    await showIn(router, panel, 'nl');
+    await showIn(router, panel, 'nl', nl.data.name);
     expect(field(panel, /^Name/).value).toBe('Anna NL');
     await close(panel);
 
@@ -324,7 +337,7 @@ describe("a data entry's stored title in another language", () => {
     fireEvent.change(field(panel, /^Name/), { target: { value: 'Annie' } });
     await save(panel);
 
-    await showIn(router, panel, 'nl');
+    await showIn(router, panel, 'nl', nl.data.name);
     await close(panel);
 
     await waitFor(async () => expect(await storedTitle(id)).toBe('Annie'));
@@ -338,7 +351,7 @@ describe("a data entry's stored title in another language", () => {
     const { sent } = metaWrites();
     const { panel, router } = await openEntry(id);
 
-    await showIn(router, panel, 'nl');
+    await showIn(router, panel, 'nl', nl.data.name);
     fireEvent.change(field(panel, /^Name/), { target: { value: 'Anneke' } });
     await save(panel);
     await close(panel);
@@ -374,7 +387,6 @@ describe("a data entry's stored title in a live editor", () => {
     setEditorReadOnly(readOnly);
     onTestFinished(() => setEditorReadOnly(null));
     const { panel } = await openEntry(id);
-    await waitFor(() => expect(field(panel, /^Name/).value).toBe('Anna'));
 
     act(() => rename('Ann'));
     await waitFor(() => expect(field(panel, /^Name/).value).toBe('Ann'));
