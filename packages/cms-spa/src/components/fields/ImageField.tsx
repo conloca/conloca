@@ -20,7 +20,7 @@ interface ImageFieldRenderProps {
  * Features:
  * - URL text input with a Browse icon button beside it
  * - Clicking Browse opens ImagePicker for asset selection
- * - Uses local state + onBlur to prevent Puck re-render focus loss
+ * - Uses local state, reported on blur and on Enter, to prevent Puck re-render focus loss
  * - No thumbnail preview (canvas already shows the image in the component)
  */
 export function ImageFieldRender({
@@ -33,7 +33,7 @@ export function ImageFieldRender({
   const [modalOpen, setModalOpen] = useState(false);
 
   // Local state for text input to prevent Puck re-render focus loss
-  // Initialize from prop value, commit to Puck on blur
+  // Initialize from prop value, commit to Puck on blur or Enter
   const [localValue, setLocalValue] = useState(value || '');
 
   // Sync local state when prop value changes externally (e.g., picker selection)
@@ -48,7 +48,7 @@ export function ImageFieldRender({
     setModalOpen(false);
   };
 
-  const handleBlur = () => {
+  const report = () => {
     // Only update if value actually changed to avoid unnecessary re-renders
     if (localValue !== value) {
       onChange(localValue);
@@ -64,7 +64,11 @@ export function ImageFieldRender({
           type="text"
           value={localValue}
           onChange={(e) => setLocalValue(e.target.value)}
-          onBlur={handleBlur}
+          onBlur={report}
+          onKeyDown={(e) => {
+            // Enter submits a form around the field while the field keeps its focus: report first, so the form has the text.
+            if (e.key === 'Enter') report();
+          }}
           placeholder="Image URL or path"
           className="flex-1"
           aria-invalid={invalid}

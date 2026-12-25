@@ -356,7 +356,7 @@ function PageMetadataForm({
     <form
       ref={formRef}
       onSubmit={handleSubmit}
-      // Typed text counts as an edit at once: an image field reports its text only when it loses focus.
+      // Typed text counts as an edit at once: an image field reports its text only on Enter or when it loses focus.
       onInput={() => {
         revision.current += 1;
       }}

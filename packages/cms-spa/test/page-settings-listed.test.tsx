@@ -23,8 +23,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
+import { definePageSchema } from '../src/page-schema-define.js';
+import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel } from './fake-doc-channel.js';
+import { authorImageFields } from './fixtures/typia/host-schemas.js';
 
 const CONTENT = {
   mdx: { mdx: 'Hello\n' },
@@ -66,6 +69,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   configureUI({ docChannel: undefined });
+  setPageSchemas({});
   setContentAPIClient(previousClient);
   FileSystemContentAPI.clearCaches();
   await rm(root, { recursive: true, force: true });
@@ -225,6 +229,51 @@ test.each([
   expect(await saveDescription('Mine')).toBe(200);
   await settingsClosed();
   expect((await stored()).meta).toMatchObject({ title: 'Guide', description: 'Mine', robots: 'noindex' });
+});
+
+/** Enter as a browser takes it: the key, then the form's submit unless the field kept the key for itself. */
+function pressEnter(input: HTMLInputElement) {
+  const { form } = input;
+  if (!form) throw new Error('the field is in no form');
+  if (fireEvent.keyDown(input, { key: 'Enter' })) fireEvent.submit(form);
+}
+
+describe('Enter in a field of Page settings that reports its text only when left', () => {
+  beforeEach(async () => {
+    setPageSchemas({
+      '/': definePageSchema({
+        schema: authorImageFields,
+        ui: {
+          featuredImage: { control: 'image', label: 'Featured image' },
+          tags: { control: 'chips', label: 'Tags' },
+        },
+      }),
+    });
+    await openPage('mdx');
+    await openSettings();
+  });
+
+  test('saves the image address as typed', async () => {
+    const image = screen.getByLabelText<HTMLInputElement>('Featured image');
+    fireEvent.change(image, { target: { value: '/assets/typed.png' } });
+    pressEnter(image);
+
+    await settingsClosed();
+    expect(writes).toEqual([200]);
+    expect((await stored()).meta).toMatchObject({ title: 'Guide', featuredImage: '/assets/typed.png' });
+  });
+
+  test('adds the typed tag and keeps the dialog open, and Save sends it', async () => {
+    const tags = screen.getByLabelText<HTMLInputElement>('Tags');
+    fireEvent.change(tags, { target: { value: 'news' } });
+    pressEnter(tags);
+    expect(screen.getByRole('button', { name: 'Remove news' })).toBeTruthy();
+    expect(writes).toEqual([]);
+
+    expect(await saveDescription('Mine')).toBe(200);
+    await settingsClosed();
+    expect((await stored()).meta).toMatchObject({ description: 'Mine', tags: ['news'] });
+  });
 });
 
 test.each(['mdx', 'puck'] as const)(

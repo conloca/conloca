@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, within } from 'storybook/test';
+import { expect, fn, within } from 'storybook/test';
 import '../../main.css';
-import { articleFields, profileFields } from '../../../test/fixtures/typia/host-schemas.js';
+import { articleFields, authorImageFields, profileFields } from '../../../test/fixtures/typia/host-schemas.js';
 import { setPageSchemas } from '../../page-schemas.js';
 import type { PageMetadata } from '../../types.js';
 import { PageMetadataDialog } from './PageMetadataDialog.js';
@@ -32,7 +32,7 @@ const meta = {
   args: { open: true, page: page('/blog/typia', 'Typia host schemas') },
   // The registry is page-global; other stories in the same frame expect it empty.
   beforeEach: () => {
-    setPageSchemas({ '/blog/': articleFields, '/team/': profileFields });
+    setPageSchemas({ '/blog/': articleFields, '/covers/': authorImageFields, '/team/': profileFields });
     return () => setPageSchemas({});
   },
 } satisfies Meta<typeof PageMetadataDialog>;
@@ -60,5 +60,22 @@ export const ProfileFields: Story = {
     await expect(within(dialog).getByRole('textbox', { name: /^Homepage/ })).toHaveAttribute('type', 'url');
     await expect(within(dialog).getByRole('checkbox', { name: /^Featured/ })).toBeInTheDocument();
     await expect(within(dialog).getByLabelText(/^Reviewed At/)).toHaveAttribute('type', 'datetime-local');
+  },
+};
+
+/** The browser's own Enter in an image field submits the form with the address just typed. */
+export const EnterInAnImageField: Story = {
+  args: { page: page('/covers/typia', 'Covers'), onSave: fn() },
+  play: async ({ canvasElement, args }) => {
+    // Loaded here because the browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog');
+    await real.click(within(dialog).getByRole('textbox', { name: /^Featured Image/ }));
+    await real.keyboard('/assets/typed.png{Enter}');
+    await expect(args.onSave).toHaveBeenCalledTimes(1);
+    await expect(args.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ customMeta: { featuredImage: '/assets/typed.png' } }),
+      undefined,
+    );
   },
 };
