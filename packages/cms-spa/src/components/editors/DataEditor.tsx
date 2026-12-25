@@ -2,6 +2,7 @@ import {
   APIClientError,
   type DataCollectionEntry,
   ErrorCodes,
+  isAccessRefusal,
   useLocalizedContent,
   useUpdateLocalized,
 } from '@conloca/content-api-client';
@@ -206,7 +207,17 @@ function EntryEditor({
     return Object.fromEntries([...kept, ...Object.entries(typed).filter(([key]) => changed.includes(key))]);
   };
 
-  const { data: entry, isLoading, error: loadError, refetch } = useLocalizedContent(id, currentLocale);
+  const { data: entry, isLoading, isFetching, error: loadError, refetch } = useLocalizedContent(id, currentLocale);
+  // A refused read turns the form off until a good read. The field in use is left first: a list or image field keeps
+  // what is typed to itself until then, and a field turned off while in use is never told it was left.
+  const readRefused = isAccessRefusal(loadError);
+  const [formOff, setFormOff] = useState(false);
+  const formRef = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    const field = document.activeElement;
+    if (readRefused && field instanceof HTMLElement && formRef.current?.contains(field)) field.blur();
+    setFormOff(readRefused);
+  }, [readRefused]);
   const updateLocalized = useUpdateLocalized();
   // A save that found nothing to update; a read that finds nothing answers `null`.
   const [saveFoundNothing, setSaveFoundNothing] = useState(false);
@@ -279,7 +290,7 @@ function EntryEditor({
    * was written.
    */
   const handleSave = async (): Promise<boolean> => {
-    if (saving || gone || !isHostSchema(schema)) return false;
+    if (saving || gone || readRefused || !isHostSchema(schema)) return false;
     // The host's flush and the leave dialog save without the button, which is off while the editor may not write.
     const access = editorWriteAccess();
     if (!access.writable) {
@@ -459,6 +470,8 @@ function EntryEditor({
     );
   }
 
+  const refusedNotice = readRefused && !gone && <RefusedNotice retry={() => void refetch()} retrying={isFetching} />;
+
   if (bound) {
     const draftPage = draftMenu ? draftToolsPage(id, currentLocale) : null;
     return (
@@ -469,6 +482,7 @@ function EntryEditor({
           docKey={liveDoc.state === 'ready' ? liveDoc.live.docKey : undefined}
         />
         {gone && <GoneNotice />}
+        {refusedNotice}
         {/* Hidden while empty: with nobody else on the entry and no draft menu here, it has nothing to show. */}
         <div className="flex items-center justify-end gap-2 pb-4 border-b border-line empty:hidden">
           {liveDoc.state === 'ready' && <PeerAvatars live={liveDoc.live} />}
@@ -487,7 +501,7 @@ function EntryEditor({
           )}
         </div>
         {liveDoc.state === 'ready' ? (
-          <fieldset disabled={!writable} className="min-w-0">
+          <fieldset ref={formRef} disabled={!writable || formOff} className="min-w-0">
             <LiveDataForm
               key={liveDoc.live.docKey}
               live={liveDoc.live}
@@ -526,11 +540,16 @@ function EntryEditor({
       <div className="space-y-6">
         {!isNew && <DraftNoticeStrip id={id} locale={currentLocale} />}
         {gone && <GoneNotice />}
+        {refusedNotice}
         <div className="flex items-center gap-3 pb-4 border-b border-line">
           <div className="ml-auto flex items-center gap-2">
             {/* Create until the entry exists, then Save; never renamed mid-save: the spinner and aria-busy say it is
                 working, and the footer says whether anything is left to save. */}
-            <Button onClick={save} disabled={!writable || (!hasChanges && !isNew) || saving || gone} aria-busy={saving}>
+            <Button
+              onClick={save}
+              disabled={!writable || (!hasChanges && !isNew) || saving || gone || readRefused}
+              aria-busy={saving}
+            >
               {saving ? <Spinner decorative /> : <SaveIcon />}
               {isNew ? 'Create' : 'Save'}
             </Button>
@@ -540,7 +559,7 @@ function EntryEditor({
         {gone ? (
           <ReadOnlyValues schema={schema} values={values} />
         ) : (
-          <fieldset disabled={!writable} className="min-w-0">
+          <fieldset ref={formRef} disabled={!writable || formOff} className="min-w-0">
             <SchemaForm
               schema={schema}
               values={values}
@@ -582,6 +601,23 @@ function GoneNotice() {
     <p role="alert" className="text-sm leading-5 text-danger">
       This entry was deleted or renamed outside the editor
     </p>
+  );
+}
+
+/** Says the open entry's last read was refused; the form keeps what was typed to read. */
+function RefusedNotice({ retry, retrying }: { retry: () => void; retrying: boolean }) {
+  return (
+    <Banner
+      variant="danger"
+      layout="inline"
+      actions={
+        <Button size="sm" variant="secondary" onClick={retry} disabled={retrying}>
+          {retrying ? 'Trying again...' : 'Try again'}
+        </Button>
+      }
+    >
+      Access to this entry was refused, so it can't be edited now. Anything you typed is still here.
+    </Banner>
   );
 }
 

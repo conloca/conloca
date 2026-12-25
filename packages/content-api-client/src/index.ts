@@ -80,6 +80,6 @@ export {
 
 export * from './client.js';
 export * from './hooks.js';
-export { keepRefusal } from './keep-refusal.js';
+export { isAccessRefusal, keepRefusal } from './keep-refusal.js';
 export { type PageStatus, pageStatusOf } from './page-status.js';
 export { API_ROUTES } from './test-helpers.js';

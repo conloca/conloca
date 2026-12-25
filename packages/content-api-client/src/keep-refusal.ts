@@ -1,6 +1,11 @@
 import type { Query, QueryFunctionContext } from '@tanstack/react-query';
 import { APIClientError } from './client.js';
 
+/** Whether a request failed because its access was refused, not because it got no answer. */
+export function isAccessRefusal(error: unknown): error is APIClientError {
+  return error instanceof APIClientError && [401, 403].includes(error.details?.status);
+}
+
 /** The access refusal each query last met, and how many good answers the query had when that read started. */
 const refusals = new WeakMap<Query, { error: APIClientError; goodAnswers: number }>();
 
@@ -17,7 +22,7 @@ export function keepRefusal<T>(read: (context: QueryFunctionContext) => Promise<
       return await read(context);
     } catch (error) {
       if (!query) throw error;
-      if (error instanceof APIClientError && [401, 403].includes(error.details?.status)) {
+      if (isAccessRefusal(error)) {
         refusals.set(query, { error, goodAnswers });
         throw error;
       }
