@@ -34,7 +34,7 @@ const bundleResult = await build({
     // Workspace dependencies - resolved via npm at install time
     '@conloca/content-api',
     '@conloca/astro-cms',
-    // Optional peer: framing helpers load from the project's own install, never from the bundle
+    // Never installed by the CLI: framing helpers load from the project's own install, never from the bundle
     '@conloca/cloud-astro',
   ],
   naming: {

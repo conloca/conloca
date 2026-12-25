@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-// Test-only: the CLI never imports cloud-astro at run time, since it is an optional peer.
+// Test-only: the CLI never imports cloud-astro at run time, since it is a devDependency an installed CLI does not bring.
 import { D8_TESTED_ADAPTERS, d8RateLimitLines } from '@conloca/cloud-astro/node';
 import { previewDeployStep } from '../src/lib/connect/preview-deploy.js';
 import { ADAPTER_VERSIONS } from '../src/lib/project-template.js';

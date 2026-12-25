@@ -105,17 +105,14 @@ describe('renderPackageJson', () => {
 });
 
 describe('conlocaRange', () => {
-  test('pins the siblings a site may list without the CLI installing them, as optional peers', async () => {
+  test('pins the siblings a site may list in devDependencies, never as peers, which make npm refuse an update', async () => {
     const manifest = JSON.parse(await Bun.file(join(import.meta.dir, '..', 'package.json')).text());
     const cli = await readCliManifest();
-    for (const name of ['@conloca/mdx', '@conloca/cms-spa', '@conloca/content-api-client']) {
-      expect({ name, range: manifest.peerDependencies[name], meta: manifest.peerDependenciesMeta[name] }).toEqual({
-        name,
-        range: 'workspace:*',
-        meta: { optional: true },
-      });
+    for (const name of ['@conloca/cloud-astro', '@conloca/cms-spa', '@conloca/content-api-client', '@conloca/mdx']) {
+      expect({ name, range: manifest.devDependencies[name] }).toEqual({ name, range: 'workspace:*' });
       expect(conlocaRange(cli, name)).toBeDefined();
     }
+    expect(Object.keys(manifest.peerDependencies ?? {}).filter((name) => name.startsWith('@conloca/'))).toEqual([]);
   });
 
   test('names no version for a package this CLI does not pin, and its own version for itself', () => {
@@ -214,12 +211,12 @@ describe('readCliManifest', () => {
     const manifest = await readCliManifest();
     expect(manifest.version).toBe(expected.version);
     const pinned = await Promise.all(
-      Object.entries<string>({ ...expected.dependencies, ...expected.peerDependencies }).map(async ([name, spec]) => {
+      Object.entries<string>({ ...expected.dependencies, ...expected.devDependencies }).map(async ([name, spec]) => {
         const sibling = join(import.meta.dir, '..', '..', name.slice('@conloca/'.length), 'package.json');
         return [name, spec.startsWith('workspace:') ? JSON.parse(await Bun.file(sibling).text()).version : spec];
       }),
     );
-    expect({ ...manifest.dependencies, ...manifest.peerDependencies }).toEqual(Object.fromEntries(pinned));
+    expect({ ...manifest.dependencies, ...manifest.devDependencies }).toEqual(Object.fromEntries(pinned));
   });
 });
 

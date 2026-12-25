@@ -48,8 +48,12 @@ const MANIFEST_CANDIDATES = ['../package.json', '../../package.json'];
 export interface CliManifest {
   version: string;
   dependencies?: Record<string, string>;
-  /** Optional peers the CLI names a matching release of without installing it, e.g. `@conloca/cloud-astro`. */
-  peerDependencies?: Record<string, string>;
+  /**
+   * Also the Conloca packages the CLI names a matching release of without installing it, e.g. `@conloca/cloud-astro`.
+   * Not peers: a release pins them exactly, and npm checks even an optional peer against the older packages a site still
+   * has, so it would refuse every update. npm ignores the devDependencies of an installed package.
+   */
+  devDependencies?: Record<string, string>;
 }
 
 /**
@@ -75,11 +79,11 @@ async function withWorkspacePins(manifest: CliManifest, location: URL): Promise<
     );
     return Object.fromEntries(pins);
   };
-  const [dependencies, peerDependencies] = await Promise.all([
+  const [dependencies, devDependencies] = await Promise.all([
     pinsOf(manifest.dependencies),
-    pinsOf(manifest.peerDependencies),
+    pinsOf(manifest.devDependencies),
   ]);
-  return { version: manifest.version, dependencies, peerDependencies };
+  return { version: manifest.version, dependencies, devDependencies };
 }
 
 /** Reads this CLI's own manifest: it names both the CLI version and the Conloca releases a created project must pin. */
@@ -93,7 +97,7 @@ export async function readCliManifest(): Promise<CliManifest> {
     }
     if (typeof manifest.version === 'string') {
       return withWorkspacePins(
-        { version: manifest.version, dependencies: manifest.dependencies, peerDependencies: manifest.peerDependencies },
+        { version: manifest.version, dependencies: manifest.dependencies, devDependencies: manifest.devDependencies },
         new URL(candidate, import.meta.url),
       );
     }
@@ -120,7 +124,7 @@ const SCAFFOLD_CONLOCA_PACKAGES = ['@conloca/astro-cms', '@conloca/content-api']
  */
 export function conlocaRange(manifest: CliManifest, name: string): string | undefined {
   if (name === '@conloca/cli') return manifest.version;
-  return manifest.dependencies?.[name] ?? manifest.peerDependencies?.[name];
+  return manifest.dependencies?.[name] ?? manifest.devDependencies?.[name];
 }
 
 /** The package.json a created project starts with: Conloca pinned to what this CLI depends on, everything else to the example site. */

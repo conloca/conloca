@@ -958,7 +958,7 @@ process.exit(1);
     const cli = {
       version: '0.2.5',
       dependencies: { '@conloca/astro-cms': '^0.2.3' },
-      peerDependencies: { '@conloca/cloud-astro': '0.2.4' },
+      devDependencies: { '@conloca/cloud-astro': '0.2.4' },
     };
     const lagging = await makeRepo({ 'package.json': packageJson({ '@conloca/astro-cms': '^0.2.3' }) });
     expect(await olderPackages(lagging, cli)).toEqual([]);

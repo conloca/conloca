@@ -152,22 +152,13 @@
       },
       "devDependencies": {
         "@conloca/cloud-astro": "workspace:*",
+        "@conloca/cms-spa": "workspace:*",
+        "@conloca/content-api-client": "workspace:*",
+        "@conloca/mdx": "workspace:*",
         "@types/bun": "1.4.2",
         "commander": "^15.0.0",
         "sharp": "^0.35.4",
       },
-      "peerDependencies": {
-        "@conloca/cloud-astro": "workspace:*",
-        "@conloca/cms-spa": "workspace:*",
-        "@conloca/content-api-client": "workspace:*",
-        "@conloca/mdx": "workspace:*",
-      },
-      "optionalPeers": [
-        "@conloca/cloud-astro",
-        "@conloca/cms-spa",
-        "@conloca/content-api-client",
-        "@conloca/mdx",
-      ],
     },
     "packages/cloud-astro": {
       "name": "@conloca/cloud-astro",

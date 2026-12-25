@@ -28,8 +28,8 @@ async function manifestFor(name: string, range: string): Promise<Manifest> {
 
 /**
  * `peer: range & range` for each peer that no single version satisfies across the `declared` range and the ranges the
- * declared packages ask for, so npm would refuse the set with ERESOLVE. `workspace:` peers are ranges pack time rewrites
- * (all of @conloca/cli's are, and it is not in the example), and TypeScript (or an npm alias of it) declares no peers.
+ * declared packages ask for, so npm would refuse the set with ERESOLVE. `workspace:` peers are ranges pack time rewrites.
+ * @conloca/cli is not in the example, and neither it nor TypeScript (or an npm alias of it) declares peers.
  */
 export async function unsatisfiablePeers(declared: Record<string, string>): Promise<string[]> {
   const manifests = await Promise.all(

@@ -134,7 +134,8 @@ async function refusalOf(
     }
   }
   const workspace = await readFile(join(installDir, 'pnpm-workspace.yaml'), 'utf8').catch(() => '');
-  if (workspace.includes('@conloca/')) {
+  // pnpm itself lists the young releases it installed there; that list pins nothing.
+  if (workspace.replace(/^minimumReleaseAgeExclude:\n(?:[ \t]*- .*(?:\n|$))*/m, '').includes('@conloca/')) {
     return needsYou('pnpm-workspace.yaml names @conloca packages (a catalog or override): remove them first');
   }
   // An installed release counts too: a range may have pulled in one newer than this CLI pins.

@@ -429,6 +429,44 @@ describe('runUpgrade', () => {
     },
   );
 
+  describe('with a pnpm-workspace.yaml naming Conloca packages', () => {
+    // What pnpm itself adds when it installs a release younger than its minimum age.
+    const AGE_LIST = "minimumReleaseAgeExclude:\n  - '@conloca/astro-cms@0.2.1'\n  - '@conloca/cli@0.2.1'\n";
+
+    beforeEach(async () => {
+      await rm(join(dir, 'package-lock.json'));
+      await writeFile(join(dir, 'pnpm-lock.yaml'), 'old\n');
+    });
+
+    test.each([
+      ['alone', AGE_LIST],
+      ['between other settings', `packages:\n  - .\n${AGE_LIST}allowBuilds:\n  esbuild: true\n`],
+    ])("upgrades past pnpm's own release-age list %s", async (_label, workspace) => {
+      await writeFile(join(dir, 'pnpm-workspace.yaml'), workspace);
+      const { io, calls } = fakeIo('ok');
+      const report = await runUpgrade(dir, opts, io, CLI_MANIFEST);
+      expect(report.ok).toBe(true);
+      expect(calls.map((call) => call.cmd)).toEqual(['pnpm install']);
+      expect(JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')).dependencies['@conloca/astro-cms']).toBe(
+        ASTRO_CMS,
+      );
+    });
+
+    test.each([
+      ['a catalog after it', `${AGE_LIST}catalog:\n  '@conloca/mdx': 0.2.1\n`],
+      ['an override before it', `overrides:\n  '@conloca/mdx': 0.2.1\n${AGE_LIST}`],
+    ])('still refuses %s', async (_label, workspace) => {
+      await writeFile(join(dir, 'pnpm-workspace.yaml'), workspace);
+      const before = await treeHashes(dir);
+      const { io, calls } = fakeIo('ok');
+      const report = await runUpgrade(dir, opts, io, CLI_MANIFEST);
+      expect(exitCodeOf(report)).toBe(2);
+      expect(stepOf(report, 'packages')?.message).toContain('pnpm-workspace.yaml names @conloca packages');
+      expect(calls).toEqual([]);
+      expect(await treeHashes(dir)).toEqual(before);
+    });
+  });
+
   test('refuses to move a site back when any Conloca package is newer than this CLI pins', async () => {
     await setConloca(join(dir, 'package.json'), { '@conloca/astro-cms': '99.0.0' });
     const before = await treeHashes(dir);
@@ -444,7 +482,7 @@ describe('runUpgrade', () => {
     const cli: CliManifest = {
       version: TO,
       dependencies: { '@conloca/astro-cms': '0.9.0', '@conloca/content-api': TO },
-      peerDependencies: { '@conloca/cloud-astro': '0.3.0' },
+      devDependencies: { '@conloca/cloud-astro': '0.3.0' },
     };
     const report = await runUpgrade(dir, opts, fakeIo('ok').io, cli);
     expect(report.ok).toBe(true);
@@ -466,7 +504,7 @@ describe('runUpgrade', () => {
     const cli: CliManifest = {
       version: '0.2.6',
       dependencies: { '@conloca/astro-cms': '0.2.5', '@conloca/content-api': '0.2.4' },
-      peerDependencies: { '@conloca/cloud-astro': '0.2.6' },
+      devDependencies: { '@conloca/cloud-astro': '0.2.6' },
     };
     const report = await runUpgrade(dir, opts, fakeIo('ok').io, cli);
     expect(report.ok).toBe(true);

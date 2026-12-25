@@ -26,26 +26,6 @@
     "linkedom": "^0.18.13",
     "magicast": "^0.5.5"
   },
-  "peerDependencies": {
-    "@conloca/cloud-astro": "workspace:*",
-    "@conloca/cms-spa": "workspace:*",
-    "@conloca/content-api-client": "workspace:*",
-    "@conloca/mdx": "workspace:*"
-  },
-  "peerDependenciesMeta": {
-    "@conloca/cloud-astro": {
-      "optional": true
-    },
-    "@conloca/cms-spa": {
-      "optional": true
-    },
-    "@conloca/content-api-client": {
-      "optional": true
-    },
-    "@conloca/mdx": {
-      "optional": true
-    }
-  },
   "bin": {
     "conloca": "./dist/conloca.js"
   },
@@ -60,6 +40,9 @@
   ],
   "devDependencies": {
     "@conloca/cloud-astro": "workspace:*",
+    "@conloca/cms-spa": "workspace:*",
+    "@conloca/content-api-client": "workspace:*",
+    "@conloca/mdx": "workspace:*",
     "@types/bun": "1.4.2",
     "commander": "^15.0.0",
     "sharp": "^0.35.4"
@@ -107,7 +90,7 @@
         ]
       },
       "test": {
-        "//": "test/skill.test.ts reads src/templates/conloca-skill.md, which the default input would exclude even when listed by name, so the project's own files are hashed in full.",
+        "//": "test/skill.test.ts reads src/templates/conloca-skill.md, which the default input would exclude even when listed by name, so the project's own files are hashed in full. test/npm-update.test.ts needs npm and the npm registry: it installs the last released packages and updates them to these.",
         "executor": "@smoothbricks/nx-plugin:bounded-exec",
         "dependsOn": [
           "build",
