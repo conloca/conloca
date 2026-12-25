@@ -110,7 +110,9 @@ async function openFragment({
       </ThemeProvider>
     </QueryClientProvider>,
   );
-  return { id, router, surface: await screen.findByLabelText('Fragment markdown') };
+  // The first open also imports the editor, which can take longer than a search's default second on a busy machine.
+  const surface = await screen.findByLabelText('Fragment markdown', {}, { timeout: 10_000 });
+  return { id, router, surface };
 }
 
 async function selectDutch() {
