@@ -357,6 +357,49 @@ describe('JSON under data that is not an entry stays as written, and the entry b
   }
 });
 
+describe('a .vxjson file under data', () => {
+  const { id: _id, ...withoutId } = complete;
+  const { modified: _modified, ...withoutModified } = complete;
+  for (const [label, path, source] of [
+    ['with no id or dates', 'data/authors/ada.en.vxjson', { meta: handwritten.meta, data: handwritten.data }],
+    ['with dates but no id', 'data/authors/ada.en.vxjson', withoutId],
+    ['with an id but no modified date', 'data/authors/ada.en.vxjson', withoutModified],
+    [
+      'with content before its data',
+      'data/authors/ada.en.vxjson',
+      { ...STAMPS, id: 'ada', content: {}, data: { a: 1 } },
+    ],
+    ['with no language in its name', 'data/authors/ada.vxjson', handwritten],
+    ['directly in data', 'data/ada.en.vxjson', handwritten],
+  ] as const) {
+    test(`${label} is reported and stays as written, and the entry beside it is repaired`, async () => {
+      const BOB = 'data/authors/bob.en.json';
+      await put(path, source);
+      await put(BOB, handwritten);
+      const before = await text(path);
+
+      const api = await open();
+      expect(await text(path)).toBe(before);
+      expect(problemsAt(api, path)).toEqual(['unsupported-locale-path']);
+      const id = await expectIndexedAsOnDisk(api, BOB);
+      expect(Array.from(api.listAllContent(), (manifest) => manifest.id)).toEqual([id]);
+
+      await api.reindex();
+      expect(await text(path)).toBe(before);
+    });
+  }
+
+  test('that needs no repair is still read as its data', async () => {
+    const path = 'data/authors/ada.en.vxjson';
+    await put(path, complete);
+    const before = await text(path);
+    const api = await open();
+    expect(must(await api.getLocalized('ada', 'en')).localized.content).toEqual({ data: handwritten.data });
+    expect(await text(path)).toBe(before);
+    expect(problemsAt(api, path)).toEqual([]);
+  });
+});
+
 describe('a file that is not a JSON object is refused and never rewritten', () => {
   const whole = JSON.stringify({ ...handwritten, data: { bio: LONG } });
   const broken: [label: string, source: string | Uint8Array][] = [

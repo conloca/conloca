@@ -1188,6 +1188,15 @@ export class FileSystemContentReader {
   ): Promise<IndexedFileHeader | null> {
     const { filePath, bytesRead } = header.read;
     const { locale } = header.layout;
+    // The page repair has no place for a `data` key and would drop it. Data entries are .json files, repaired as they
+    // are read, so any other file under data/ stays as its author wrote it.
+    if (manifest.kind === 'data') {
+      const message =
+        'Data entries are .json files, so it is neither repaired nor indexed. Rename it to data/<collection>/<name>.<locale>.json.';
+      console.warn(`Skipping ${filePath}: ${message}`);
+      this.context.recordIndexProblem(filePath, 'unsupported-locale-path', message);
+      return null;
+    }
     let content: ContentData | undefined;
     // Perform repair and get the repaired content
     const repairedData = await this.performReadRepair(filePath, manifest);
@@ -1267,20 +1276,7 @@ export class FileSystemContentReader {
       const etag = this.headerEtag(filePath, validBuffer, parsedData);
       if (etag === null) {
         // Content field is not last or invalid JSON - repair immediately
-
-        // Perform repair and get the repaired content
-        const repairedData = await this.performReadRepair(filePath, manifest);
-        if (repairedData) {
-          content = repairedData.content;
-          localeVersion.etag = repairedData.etag;
-          localeVersion.created = repairedData.created;
-          localeVersion.modified = repairedData.modified;
-          return { manifest, locale, localeVersion, bytesRead, content };
-        }
-        // Repair failed, skip this file
-        console.error(`Failed to repair ${filePath}, skipping`);
-        this.context.recordIndexProblem(filePath, 'repair-failed', 'Read-repair failed');
-        return null;
+        return await this.repairedHeader(header, manifest, localeVersion);
       }
       localeVersion.etag = etag;
     }
