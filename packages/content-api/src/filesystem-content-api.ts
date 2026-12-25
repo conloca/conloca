@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import matter from 'gray-matter';
 import sortKeys from 'sort-keys';
 import type { ContentAPI } from './content-api.interface.js';
@@ -81,6 +81,7 @@ import {
   defaultLockDir,
   FileLockLostError,
   type FileLockOptions,
+  FileLockTimeoutError,
   guardedRemove,
   guardedWrite,
   type HeldLock,
@@ -124,6 +125,24 @@ function ensureError(error: unknown): Error {
     return error;
   }
   return new Error(String(error));
+}
+
+/**
+ * Why `filePath` could not be written, for the author: one sentence that names the file by its path in the project. The
+ * full error, which may name a temporary file, goes to the log. An error that is not about writing the file stays as is.
+ */
+function writeFailure(filePath: string, cause: Error): Error {
+  const code = 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined;
+  const locked = cause instanceof FileLockTimeoutError || cause instanceof FileLockLostError;
+  if (code === undefined && !locked) return cause;
+  console.error(`[Content API] Failed to write ${filePath}:`, cause);
+  const file = relative(process.cwd(), filePath);
+  if (locked) return new Error(`Another program is writing ${file}.`);
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return new Error(`Conloca is not allowed to write ${file}.`);
+  }
+  if (code === 'ENOSPC') return new Error(`The disk is too full to write ${file}.`);
+  return new Error(`${file} could not be written (${code}).`);
 }
 
 /**
@@ -1349,7 +1368,7 @@ export class FileSystemContentAPI implements ContentAPI {
         this.lockOptions(),
       );
     } catch (error) {
-      return { success: false, reason: 'write_error', error: ensureError(error) };
+      return { success: false, reason: 'write_error', error: writeFailure(targetFilePath, ensureError(error)) };
     }
   }
 
@@ -1578,7 +1597,7 @@ export class FileSystemContentAPI implements ContentAPI {
       return {
         success: false,
         reason: 'write_error',
-        error: ensureError(error),
+        error: writeFailure(targetFilePath, ensureError(error)),
       };
     }
   }

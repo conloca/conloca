@@ -1,12 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { isRecord } from '../src/component-vocabulary.js';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
 import { createContentAPIRouter } from '../src/middleware.js';
 import { ErrorCodes } from '../src/types.js';
+import { FileLockTimeoutError } from '../src/utils/file-lock.js';
 import { assertDefined, getCreatedId } from './test-helpers.js';
 import { testTempDir } from './test-temp-dir.js';
+
+/** The error Node gives for the temporary file of a write to `path`. */
+const nodeError = (code: string) => (path: string) =>
+  Object.assign(new Error(`${code}: it failed, open '${path}.tmp.1.2'`), { code });
 
 /**
  * An update the backend refuses for a reason of its own, such as an emptied title or metadata over
@@ -19,6 +24,8 @@ describe('the update routes saying why an update failed', () => {
   let api: FileSystemContentAPI;
   let router: ReturnType<typeof createContentAPIRouter>;
   let pageId: string;
+  /** While set, writing a file fails with this. */
+  let writeError: Error | undefined;
 
   beforeEach(async () => {
     FileSystemContentAPI.clearCaches();
@@ -29,7 +36,14 @@ describe('the update routes saying why an update failed', () => {
       join(contentRoot, 'sites.json'),
       JSON.stringify({ sites: { shop: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
     );
-    api = await FileSystemContentAPI.create({ contentRoot, canvasDir: join(root, 'canvas') });
+    writeError = undefined;
+    api = await FileSystemContentAPI.create({
+      contentRoot,
+      canvasDir: join(root, 'canvas'),
+      testBeforeWrite: async () => {
+        if (writeError) throw writeError;
+      },
+    });
     router = createContentAPIRouter(api);
     pageId = getCreatedId(
       await api.createContent({
@@ -91,4 +105,34 @@ describe('the update routes saying why an update failed', () => {
       expect((body.error as { message: string }).message).not.toBe('');
     });
   }
+
+  test.each([
+    ['a folder it may not write', 'Conloca is not allowed to write FILE.', nodeError('EACCES')],
+    ['a full disk', 'The disk is too full to write FILE.', nodeError('ENOSPC')],
+    ['another disk error', 'FILE could not be written (EIO).', nodeError('EIO')],
+    ['a file in use', 'Another program is writing FILE.', (path: string) => new FileLockTimeoutError(path)],
+  ])('names %s in one sentence and logs the full error', async (_, sentence, errorFor) => {
+    const file = join(root, 'content', 'shop', 'pages', 'about.en.vxjson');
+    writeError = errorFor(file);
+    const log = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { status, body } = await update('PUT', JSON.stringify({ meta: { title: 'New' } }));
+      expect(status).toBe(500);
+      expect(body).toMatchObject({
+        reason: 'write_error',
+        error: { code: ErrorCodes.WRITE_ERROR, message: sentence.replace('FILE', relative(process.cwd(), file)) },
+      });
+      expect(log.mock.calls.flat()).toContain(writeError);
+    } finally {
+      log.mockRestore();
+    }
+    writeError = undefined;
+    expect((await update('PUT', JSON.stringify({ meta: { title: 'New' } }))).status).toBe(200);
+  });
+
+  test('answers an error that is not about writing the file as it is', async () => {
+    writeError = new Error('Not a page');
+    const { body } = await update('PUT', JSON.stringify({ meta: { title: 'New' } }));
+    expect(body).toMatchObject({ reason: 'write_error', error: { message: 'Not a page' } });
+  });
 });

@@ -457,6 +457,8 @@ export function createPutWriter(options: PutWriterOptions): PutWriter {
     const [sent, sentMine, sentEdits, sentBase] = [held, mine, edits, base];
     const answer = await write(sent, from.etag);
     if (answer.kind === 'failed') {
+      // Sent again by itself now, so an earlier refusal is no longer why the page is not saved.
+      refusal = null;
       noAnswer();
       return;
     }

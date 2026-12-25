@@ -102,6 +102,20 @@ export const NotSaved: Story = {
   },
 };
 
+/** The server is stopped: the notice says so and that the page is sent again, and goes once it is saved. */
+export const NoAnswer: Story = {
+  render: () => <AutosavingPage answers={[{ kind: 'failed' }, landed]} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const notice = await canvas.findByRole('alert');
+    await expect(notice).toHaveTextContent("Not saved: the server isn't answering. Conloca keeps trying.");
+    await expect(within(notice).queryByRole('button')).toBeNull();
+    await expect(await status(canvasElement).findByText('Saved')).toBeVisible();
+    await expect(canvas.queryByRole('alert')).toBeNull();
+    await expect(save).toHaveBeenCalledTimes(2);
+  },
+};
+
 /** Try again sends the same change, and the notice goes once it is saved. */
 export const TryAgainSaves: Story = {
   render: () => <AutosavingPage answers={[{ kind: 'refused', message: BUSY }, landed]} />,

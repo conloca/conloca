@@ -3,10 +3,10 @@
  * A visual page on local files saves by itself. The whole app runs here over the real client, router and files, so
  * what a test expects of a save is read from the file.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { chmod, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
 import type { Data } from '@puckeditor/core';
@@ -30,6 +30,8 @@ let id: string;
 let writes: number[];
 /** While set, the server answers a write with this instead. */
 let refuse: (() => Response) | undefined;
+/** While set, nothing answers: a browser rejects every request to a stopped server. */
+let stopped: boolean;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'local-autosave-'));
@@ -52,6 +54,7 @@ beforeEach(async () => {
   file = join(dir, 'content', 'default', 'pages', 'blocks.en.vxjson');
   writes = [];
   refuse = undefined;
+  stopped = false;
 });
 
 afterEach(async () => {
@@ -74,6 +77,7 @@ const byHand = (root?: Record<string, string>) =>
 async function openPage(config: Parameters<typeof configureUI>[0] = {}) {
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (stopped) throw new TypeError('Failed to fetch');
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
     const write = init?.method === 'PUT';
     const response =
@@ -306,6 +310,73 @@ describe('a visual page on local files', () => {
     await waitFor(() => expect(writes).toEqual([500, 200]));
     expect((await onDisk()).block).toBeUndefined();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' }) === null).toBe(true));
+  });
+
+  test('says that the server is not answering and that it keeps trying, until the page is saved', async () => {
+    await openPage();
+    stopped = true;
+    edit();
+    pressSave();
+    const line = await screen.findByRole('alert');
+    expect(line.textContent).toBe("Not saved: the server isn't answering. Conloca keeps trying.");
+    // Still there after a second try that nobody asked for.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(screen.getByRole('alert') === line).toBe(true);
+
+    stopped = false;
+    await waitFor(() => expect(screen.queryByRole('alert') === null).toBe(true), { timeout: 6_000 });
+    expect(writes).toEqual([200]);
+    expect((await onDisk()).block).toBeUndefined();
+    expect(isOpenEditorDirty()).toBe(false);
+  });
+
+  test('says that the server is not answering when it stopped after refusing a save', async () => {
+    await openPage();
+    refuse = () => Response.json({ error: { code: 'WRITE_ERROR', message: 'The disk is full' } }, { status: 500 });
+    edit();
+    pressSave();
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    refuse = undefined;
+    stopped = true;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain("the server isn't answering"));
+    stopped = false;
+    await waitFor(() => expect(writes).toEqual([500, 200]), { timeout: 6_000 });
+    expect((await onDisk()).block).toBeUndefined();
+  });
+
+  test('names the file it cannot write by its path in the project, and Try again saves it', async () => {
+    await openPage();
+    const log = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await chmod(dirname(file), 0o555);
+      edit();
+      pressSave();
+      await screen.findByRole('button', { name: 'Try again' });
+      expect(screen.getByRole('alert').textContent).toBe(
+        `Not saved: Conloca is not allowed to write ${relative(process.cwd(), file)}.Try again`,
+      );
+      // The server's log keeps all of it.
+      expect(String(log.mock.calls.flat())).toContain(`EACCES: permission denied, open '${file}.tmp.`);
+      expect((await onDisk()).block).toBe('Before');
+
+      await chmod(dirname(file), 0o755);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(writes).toEqual([500, 200]));
+      expect((await onDisk()).block).toBeUndefined();
+      await waitFor(() => expect(screen.queryByRole('alert') === null).toBe(true));
+    } finally {
+      await chmod(dirname(file), 0o755);
+      log.mockRestore();
+    }
+  });
+
+  test('sends what was typed in the last second while the browser asks about closing the tab', async () => {
+    await openPage();
+    edit();
+    expect(closeTab()).toBe(true);
+    await waitFor(() => expect(writes).toEqual([200]), { timeout: PUT_WRITER_DEBOUNCE_MS / 2 });
+    expect((await onDisk()).block).toBeUndefined();
   });
 
   test('keeps the editor open with the text when the page was deleted', async () => {

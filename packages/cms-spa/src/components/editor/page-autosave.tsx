@@ -161,7 +161,7 @@ export function useSaveBeforeLeaving(writer: PutWriter | undefined, blocker: Blo
   return asking;
 }
 
-/** Above the canvas: why the last save was refused, and the fields changed here and elsewhere. */
+/** Above the canvas: why the page is not saved, and the fields changed here and elsewhere. */
 export function AutosaveNotices({
   writer,
   state,
@@ -173,23 +173,18 @@ export function AutosaveNotices({
   data: Data;
   config: Config;
 }) {
-  const { refusal, conflicts } = state;
-  const notices = useMemo<FrameNotice[]>(
-    () =>
-      refusal === null
-        ? []
-        : [
-            {
-              id: 'page-not-saved',
-              kind: 'unsaved',
-              tone: 'danger',
-              alert: true,
-              text: `Not saved: ${refusal}`,
-              action: { label: 'Try again', run: () => void writer.flush() },
-            },
-          ],
-    [refusal, writer],
-  );
+  const { status, refusal, conflicts } = state;
+  const notices = useMemo<FrameNotice[]>(() => {
+    const notSaved = { id: 'page-not-saved', kind: 'unsaved', alert: true } as const;
+    if (refusal !== null) {
+      const action = { label: 'Try again', run: () => void writer.flush() };
+      return [{ ...notSaved, tone: 'danger', text: `Not saved: ${refusal}`, action }];
+    }
+    // An error without a refusal: no answer came, and the writer sends the page again by itself.
+    return status === 'error'
+      ? [{ ...notSaved, tone: 'warning', text: "Not saved: the server isn't answering. Conloca keeps trying." }]
+      : [];
+  }, [status, refusal, writer]);
   return (
     <>
       <FrameNotices notices={notices} />
