@@ -1,6 +1,6 @@
 {
   "name": "@conloca/mdx",
-  "version": "0.4.7-next.0",
+  "version": "0.4.7",
   "description": "MDX editor for React, plus functions that check MDX and render it with your site's own components.",
   "publishConfig": {
     "access": "public"

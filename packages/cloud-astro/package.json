@@ -1,6 +1,6 @@
 {
   "name": "@conloca/cloud-astro",
-  "version": "0.4.7-next.0",
+  "version": "0.4.7",
   "publishConfig": {
     "access": "public"
   },
