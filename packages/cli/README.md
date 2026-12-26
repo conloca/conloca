@@ -525,8 +525,16 @@ bun run dev
 # open http://localhost:4321/__cms
 ```
 
-Adding Conloca to an existing Astro site instead? Install the packages, run `conloca astro setup`, add the options it
-prints to `astro.config.mjs`, create `src/content.config.ts` as printed, then run `conloca doctor`:
+Adding Conloca to an existing Astro site instead? Run `connect` in its folder and follow
+[Getting Started](https://conloca.com/getting-started/):
+
+```bash
+npx @conloca/cli@latest connect
+```
+
+To do it by hand with the starter files and data schemas, install the packages, run `conloca astro setup`, add the
+options it prints to `astro.config.mjs`, create `src/content.config.ts` as printed, then run `conloca doctor`. There is
+a [shorter way by hand](https://conloca.com/getting-started/#set-up-by-hand) without data schemas:
 
 ```bash
 npm install @conloca/astro-cms @conloca/content-api @conloca/mdx \

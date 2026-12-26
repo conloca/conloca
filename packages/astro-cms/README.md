@@ -7,17 +7,31 @@ published content into pages of your site and leaves the `/__cms` editor out. To
 
 ## Getting started
 
+For an existing Astro site, one command installs the packages and writes the files below, and shows every change first:
+
+```bash
+npx @conloca/cli@latest connect
+```
+
+[Getting Started](https://conloca.com/getting-started/) walks through it. The rest of this section is the setup by hand.
+
 ### Install
 
 ```bash
-npm install @conloca/astro-cms @astrojs/react@6 @vitejs/plugin-react@5 astro@7 react@19 react-dom@19 vite@8 typia@14
+npm install @conloca/astro-cms @puckeditor/core@0.23 @astrojs/react@6 @vitejs/plugin-react@5 astro@7 react@19 react-dom@19 vite@8
+```
+
+A site that declares data collections or its own page fields also needs the packages that compile their schemas:
+
+```bash
+npm install typia@14
 npm install -D ttsc@0.35.0 @ttsc/unplugin@0.35.0 typescript@~7.0.2
 ```
 
-The first line names the full peer set — the CMS expects the host site to own those packages — at the versions it is
-tested with. A site already on `@astrojs/react` 7 keeps it, with `@vitejs/plugin-react` 5 or 6. `@astrojs/react` is not
-optional: the editor is a React application, and this integration does not register Astro's React renderer for you. A
-site that omits it serves the editor route with no editor in it.
+The first command names the full peer set — the CMS expects the host site to own those packages — at the versions it is
+tested with, and `@puckeditor/core`, which your blocks import. A site already on `@astrojs/react` 7 keeps it, with
+`@vitejs/plugin-react` 5 or 6. `@astrojs/react` is not optional: the editor is a React application, and this integration
+does not register Astro's React renderer for you. A site that omits it serves the editor route with no editor in it.
 
 ttsc compiles with native TypeScript 7.0; typia 14 does not compile with 7.1. A site that keeps TypeScript 5 or 6, as
 `@astrojs/check` requires, replaces `typescript@~7.0.2` above with
@@ -75,8 +89,21 @@ renderer with its own hydration model, so they cannot be wrapped as React compon
 
 #### 2. `src/content.config.ts`
 
-**Without this file every content page returns 404.** The integration registers the routes, but Astro only has content
-to render once the collections are defined, and defining them is this file's whole job.
+**Without this file `astro build` stops with an error, and in `astro dev` every content page returns 404.** The
+integration registers the routes, but Astro only has content to render once the collections are defined, and defining
+them is this file's whole job.
+
+```ts
+import { conlocaFragments, conlocaPages } from '@conloca/astro-cms/node/content';
+
+export const collections = {
+  pages: conlocaPages(),
+  ...conlocaFragments(),
+};
+```
+
+A site with its own page fields, data collections and fragment folders names them too. `./schemas` is a file you write,
+as shown below:
 
 ```ts
 import { conlocaData, conlocaFragments, conlocaPages } from '@conloca/astro-cms/node/content';
