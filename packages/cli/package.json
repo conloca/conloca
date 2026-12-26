@@ -90,7 +90,7 @@
         ]
       },
       "test": {
-        "//": "test/skill.test.ts reads src/templates/conloca-skill.md, which the default input would exclude even when listed by name, so the project's own files are hashed in full. test/npm-update.test.ts needs npm and the npm registry: it installs the last released packages and updates them to these.",
+        "//": "test/skill.test.ts reads src/templates/conloca-skill.md, which the default input would exclude even when listed by name, so the project's own files are hashed in full. test/npm-update.test.ts needs npm and the npm registry: it installs the last released packages and updates them to these. Each test there runs npm four times and reports nothing until its end. The file allows its setup 120 s and each test 300 s; idleTimeoutMs is above both together, so a stuck test reaches its own limit first and Bun names it.",
         "executor": "@smoothbricks/nx-plugin:bounded-exec",
         "dependsOn": [
           "build",
@@ -109,7 +109,7 @@
         "options": {
           "command": "bun test --timeout=0",
           "cwd": "{projectRoot}",
-          "idleTimeoutMs": 180000,
+          "idleTimeoutMs": 450000,
           "killAfterMs": 10000
         }
       },
