@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import * as Dialog from '../dialog.js';
 import { Button, Field, Input } from '../ui/index.js';
 
@@ -13,6 +14,7 @@ interface CreateFolderDialogProps {
 
 export function CreateFolderDialog({ open, isPending, error, onClose, onCreate }: CreateFolderDialogProps) {
   const [folderName, setFolderName] = useState('');
+  useUnsavedWork(open && folderName !== '');
   // The name last sent to onCreate, so a refusal is shown only while the field still holds that name
   const [submittedName, setSubmittedName] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);

@@ -10,6 +10,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { usePuckConfig } from '../../puck-config.js';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { slugify } from '../../utils/slugify.js';
 import { localeLabel } from '../data/locale-label.js';
 import * as Dialog from '../dialog.js';
@@ -128,6 +129,7 @@ function CreatePageForm({
   // Only collected/shown for MDX pages. Optional — leaving it empty is
   // valid; renderers that surface a description use it when present.
   const [description, setDescription] = useState('');
+  useUnsavedWork(open && [title, path, description].some((text) => text !== ''));
 
   const [pathnameCheck, setPathnameCheck] = useState<PathnameCheck>('available');
   const [pathnameLoading, setPathnameLoading] = useState(false);

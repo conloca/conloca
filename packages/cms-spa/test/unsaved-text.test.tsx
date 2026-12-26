@@ -1,0 +1,519 @@
+/// <reference lib="dom" />
+/**
+ * Text typed in a form when a library is added to the site's code while the local editor is open: the dev server then
+ * loads the page again, or hands the editor the changed code. The whole app runs here over the real client, router and
+ * files, so what a test expects of a save is read from the files.
+ */
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AssetOperations, createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
+import { ContentAPIClient } from '@conloca/content-api-client';
+import { defineFragmentComponents } from '@conloca/mdx/render';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
+import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import { setDataSchemas } from '../src/data-schemas.js';
+import { setMdxComponents } from '../src/mdx-components.js';
+import { setPuckConfig } from '../src/puck-config.js';
+import { setSiteRender } from '../src/site-render.js';
+import { configureUI } from '../src/ui-config.js';
+import { requiredBio } from './fixtures/typia/host-schemas.js';
+
+let dir: string;
+let files: FileSystemContentAPI;
+let pageId: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'unsaved-text-'));
+  const contentRoot = join(dir, 'content');
+  await mkdir(join(dir, 'locks'));
+  await mkdir(contentRoot);
+  await writeFile(
+    join(contentRoot, 'sites.json'),
+    JSON.stringify({
+      sites: { default: { locales: ['en'], defaultLocale: 'en', mdxPages: join(dir, 'docs') } },
+      globalLocales: ['en'],
+    }),
+  );
+  files = await FileSystemContentAPI.create({ contentRoot, lockDir: join(dir, 'locks') });
+  const page = await files.createContent({
+    kind: 'page',
+    site: 'default',
+    collection: 'pages',
+    type: 'puck',
+    locales: {
+      en: {
+        pathname: '/about',
+        meta: { title: 'About' },
+        content: { puckData: { content: [{ type: 'Text', props: { id: 'text' } }], root: {} } },
+      },
+    },
+  });
+  if (!page.id) throw new Error('the page was not created');
+  pageId = page.id;
+  await files.createContent({
+    kind: 'fragment',
+    collection: 'fragments',
+    type: 'mdx',
+    name: 'notice',
+    meta: { title: 'Notice' },
+    locales: { en: { meta: { title: 'Notice' }, content: { mdx: 'Closed.' } } },
+  });
+  const assets = new AssetOperations({ assetsPath: join(dir, 'media'), contentRoot });
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+  const uploaded = await assets.upload(new File([picture], 'hero.svg', { type: 'image/svg+xml' }));
+  if (!uploaded.success) throw new Error(uploaded.error);
+  setPuckConfig({ components: {} });
+  setDataSchemas({ authors: requiredBio });
+});
+
+afterEach(async () => {
+  cleanup();
+  configureUI({});
+  setPuckConfig({ components: {} });
+  setDataSchemas({});
+  setMdxComponents([]);
+  setSiteRender({});
+  FileSystemContentAPI.clearCaches();
+  await rm(dir, { recursive: true, force: true });
+});
+
+function openEditor(path: string) {
+  const routes = createContentAPIRouter(files, {
+    contentRoot: join(dir, 'content'),
+    assetsPath: join(dir, 'media'),
+  });
+  const transport = (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+    return Promise.resolve(routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init));
+  };
+  configureUI({
+    contentClient: new ContentAPIClient({
+      baseUrl: '/__cms/api',
+      fetch: Object.assign(transport, { preconnect() {} }),
+    }),
+    apiBaseUrl: '/__cms/api',
+    locales: { list: ['en'], defaultLocale: 'en' },
+    memoryRouter: { initialPath: path, onNavigate: () => {}, subscribe: () => () => {} },
+  });
+  render(<CmsSpaApp />);
+}
+
+/** Whether the browser asks before it closes the page or loads it again. */
+function asksBeforeReload() {
+  const unload = new Event('beforeunload', { cancelable: true });
+  act(() => {
+    window.dispatchEvent(unload);
+  });
+  return unload.defaultPrevented;
+}
+
+const FROM_THE_NEW_CODE = 'From the new code';
+
+/** The dev server hands the open editor the site's changed code, as after an import was added to it. */
+const siteCodeChanges = () =>
+  act(async () => {
+    setPuckConfig({ components: { Text: { defaultProps: { text: FROM_THE_NEW_CODE }, render: () => <p /> } } });
+    setDataSchemas({ authors: requiredBio });
+    await Bun.sleep(5);
+  });
+
+const showsTheNewCode = () => screen.queryByTestId('mock-puck-data')?.textContent?.includes(FROM_THE_NEW_CODE) === true;
+
+/** Every file under the site's folder, as one text. */
+async function onDisk() {
+  const names = await readdir(dir, { recursive: true, withFileTypes: true });
+  const texts = names
+    .filter((entry) => entry.isFile())
+    .map(async (entry) => `${entry.name}\n${await readFile(join(entry.parentPath, entry.name), 'utf8')}`);
+  return (await Promise.all(texts)).join('\n');
+}
+
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const fragmentAction = async (name: string) => {
+  fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name }));
+};
+const openMedia = async () => {
+  openEditor('/media');
+  return screen.findByRole('button', { name: 'Upload' });
+};
+
+interface Form {
+  form: string;
+  open: () => Promise<HTMLElement>;
+  typed: string;
+  /** Hands the text to the server; without it the form is closed and nothing is stored. */
+  save?: (field: HTMLElement) => boolean | Promise<boolean>;
+  /** What the files hold then, where it is not the text as typed. */
+  stored?: string;
+}
+
+const forms: Form[] = [
+  {
+    form: 'Page settings',
+    open: async () => {
+      openEditor(`/pages/${pageId}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
+      return within(await screen.findByRole('dialog')).findByLabelText(/^Description/);
+    },
+    typed: 'Who we are',
+    save: () => press('Save'),
+  },
+  {
+    form: 'the properties of a fragment',
+    open: async () => {
+      openEditor('/fragments');
+      await fragmentAction('Properties');
+      return screen.findByLabelText(/^Description/);
+    },
+    typed: 'Opening hours',
+    save: () => press('Save'),
+  },
+  {
+    form: 'a tag of a fragment not entered yet',
+    open: async () => {
+      openEditor('/fragments');
+      await fragmentAction('Properties');
+      return screen.findByLabelText(/^Tags/);
+    },
+    typed: 'seasonal',
+    save: (field) => {
+      fireEvent.blur(field);
+      return press('Save');
+    },
+  },
+  {
+    form: 'the new name of a fragment',
+    open: async () => {
+      openEditor('/fragments');
+      await fragmentAction('Rename');
+      return screen.findByTestId('fragment-name-input');
+    },
+    typed: 'opening-hours',
+    save: () => press('Rename'),
+    stored: 'opening-hours.en.mdx',
+  },
+  {
+    form: 'a new fragment',
+    open: async () => {
+      openEditor('/fragments');
+      await screen.findByText('Notice');
+      fireEvent.click(screen.getByTestId('new-fragment-button'));
+      return screen.findByTestId('fragment-title-input');
+    },
+    typed: 'Opening hours',
+    save: () => press('Create'),
+  },
+  {
+    form: 'a new page',
+    open: async () => {
+      openEditor('/pages');
+      await screen.findByText('About');
+      fireEvent.click(screen.getByTestId('new-page-button'));
+      fireEvent.click(await screen.findByTestId('page-format-puck'));
+      return screen.getByTestId('page-title-input');
+    },
+    typed: 'Our team',
+    save: async () => {
+      await waitFor(() => expect(screen.getByTestId('create-page-submit').hasAttribute('disabled')).toBe(false));
+      return press('Create');
+    },
+  },
+  {
+    form: 'the alt text of a picture',
+    open: async () => {
+      await openMedia();
+      fireEvent.click(await screen.findByTitle('hero.svg'));
+      return screen.findByLabelText('Alt Text');
+    },
+    typed: 'The team at work',
+    save: (field) => fireEvent.blur(field),
+  },
+  {
+    form: 'the tags of a picture',
+    open: async () => {
+      await openMedia();
+      fireEvent.click(await screen.findByTitle('hero.svg'));
+      return screen.findByLabelText('Tags');
+    },
+    typed: 'office',
+    save: (field) => fireEvent.blur(field),
+  },
+  {
+    form: 'a new media folder',
+    open: async () => {
+      await openMedia();
+      fireEvent.click(await screen.findByTitle('New Folder'));
+      return screen.findByTestId('folder-name-input');
+    },
+    typed: 'campaign',
+  },
+  {
+    form: 'the address of a picture to upload',
+    open: async () => {
+      fireEvent.click(await openMedia());
+      fireEvent.click(await screen.findByRole('tab', { name: 'From URL' }));
+      return screen.findByLabelText('Image URL');
+    },
+    typed: 'https://example.com/hero.png',
+  },
+  {
+    form: 'the ID of a new data entry',
+    open: async () => {
+      openEditor('/data?new=authors');
+      const panel = await screen.findByTestId('edit-data-dialog');
+      fireEvent.click(await within(panel).findByRole('button', { name: 'Change' }));
+      return within(panel).findByLabelText('ID');
+    },
+    typed: 'ada',
+    save: () => {
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Ada Lovelace' } });
+      return press('Create');
+    },
+    stored: 'ada.en.json',
+  },
+  {
+    form: 'a new data entry',
+    open: async () => {
+      openEditor('/data?new=authors');
+      return within(await screen.findByTestId('edit-data-dialog')).findByLabelText(/^Name/);
+    },
+    typed: 'Ada Lovelace',
+    save: () => press('Create'),
+  },
+];
+
+describe('text typed in a form', () => {
+  test.each(forms)('$form: is asked about before a reload and outlives a change to the site’s code', async (form) => {
+    const field = await form.open();
+    fireEvent.focus(field);
+    expect(asksBeforeReload()).toBe(false);
+    fireEvent.change(field, { target: { value: form.typed } });
+    expect(asksBeforeReload()).toBe(true);
+
+    await siteCodeChanges();
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(form.typed);
+    expect(asksBeforeReload()).toBe(true);
+
+    if (form.save) {
+      await form.save(field);
+      await waitFor(async () => expect((await onDisk()).includes(form.stored ?? form.typed)).toBe(true));
+    } else {
+      press('Cancel');
+    }
+    await waitFor(() => expect(asksBeforeReload()).toBe(false));
+  });
+
+  test.each([
+    ['at once where nothing is typed', ''],
+    ['once the typed text is gone', 'Who we are'],
+  ])('a change to the site’s code reaches an open page %s', async (_, typed) => {
+    openEditor(`/pages/${pageId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
+    const settings = within(await screen.findByRole('dialog'));
+    if (typed) fireEvent.change(await settings.findByLabelText(/^Description/), { target: { value: typed } });
+    await siteCodeChanges();
+    if (typed) {
+      expect(showsTheNewCode()).toBe(false);
+      press('Cancel');
+    }
+    await waitFor(() => expect(showsTheNewCode()).toBe(true));
+  });
+});
+
+const TEXTS = `Read [the plan](https://example.com/plan "Plan").
+
+| Day | Hours |
+| --- | --- |
+| Monday | Closed |
+
+\`\`\`ts title="hours.ts"
+export {};
+\`\`\`
+`;
+
+/** Opens a saved fragment that holds `mdx`. */
+async function openText(mdx: string) {
+  const fragment = await files.createContent({
+    kind: 'fragment',
+    collection: 'fragments',
+    type: 'mdx',
+    name: 'hours',
+    meta: { title: 'Hours' },
+    locales: { en: { meta: { title: 'Hours' }, content: { mdx } } },
+  });
+  openEditor(`/fragments/${fragment.id}`);
+}
+
+/** Opens a page of the site's documentation that holds `mdx`. */
+async function openDocumentation(mdx: string) {
+  const page = await files.createContent({
+    kind: 'page',
+    site: 'default',
+    collection: 'pages',
+    type: 'mdx',
+    mdxPageSource: 'external',
+    locales: { en: { pathname: '/hours', meta: { title: 'Hours' }, content: { mdx } } },
+  });
+  openEditor(`/pages/${page.id}`);
+}
+
+/** Opens a saved fragment that holds a link, a table and a code block. */
+async function openTexts() {
+  await openText(TEXTS);
+  await screen.findByLabelText('Code block filename');
+}
+
+const editorOf = (element: Element | null) => {
+  const editor = getNearestEditorFromDOMNode(element);
+  if (!editor) throw new Error('no text editor there');
+  return editor;
+};
+
+const saveButton = () => screen.getByRole('button', { name: /^Save( edits)?$/ });
+
+/** Saves the open text and waits until its file holds `text`. */
+async function saveTexts(text: string) {
+  await waitFor(() => expect(saveButton()).not.toHaveAttribute('aria-disabled', 'true'));
+  fireEvent.click(saveButton());
+  await waitFor(async () => expect(await onDisk()).toContain(text));
+  await waitFor(() => expect(asksBeforeReload()).toBe(false));
+}
+
+const openLink = async () => {
+  await openTexts();
+  const text = await screen.findByText('the plan');
+  const main = editorOf(text);
+  act(() => main.getRootElement()?.focus());
+  act(() =>
+    main.update(
+      () =>
+        $getRoot()
+          .getAllTextNodes()
+          .find((node) => node.getTextContent() === 'the plan')
+          ?.select(2, 2),
+      { discrete: true },
+    ),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit link URL' }));
+  await screen.findByLabelText('Link title');
+  expect(asksBeforeReload()).toBe(false);
+};
+const typeInLink = (name: string, value: string) => {
+  const field = document.querySelector(`input[name="${name}"]`);
+  if (!field) throw new Error(`no ${name} field`);
+  fireEvent.input(field, { target: { value } });
+};
+
+const drawn = (selector: string) =>
+  waitFor(() => {
+    const field = document.querySelector<HTMLElement>(selector);
+    if (!field) throw new Error('the component is not drawn');
+    return field;
+  });
+
+describe('text typed in a field of the text editor that is not in the document yet', () => {
+  test('the filename of a code block is asked about before a reload and saved without leaving it', async () => {
+    await openTexts();
+    const field = screen.getByLabelText('Code block filename');
+    fireEvent.focus(field);
+    expect(asksBeforeReload()).toBe(false);
+    // Only a space more: leaving the field would write nothing.
+    fireEvent.change(field, { target: { value: 'hours.ts ' } });
+    expect(asksBeforeReload()).toBe(false);
+    fireEvent.change(field, { target: { value: 'opening-hours.ts' } });
+    expect(asksBeforeReload()).toBe(true);
+    await saveTexts('title="opening-hours.ts"');
+  });
+
+  describe('a component', () => {
+    const STEPS = '<Steps title="Opening">\n\n- Ring the bell\n\n</Steps>\n';
+    let site: ReturnType<typeof spyOn>;
+    beforeEach(() => {
+      setSiteRender({ vocabulary: defineFragmentComponents({ components: { Steps: () => <hr /> } }) });
+      setMdxComponents([
+        {
+          name: 'Steps',
+          kind: 'flow',
+          hasChildren: true,
+          // A source of its own: renders are cached per source for the whole run.
+          import: { from: 'site-steps-of-unsaved-text' },
+          props: [{ name: 'title', label: 'Title', type: 'string' }],
+        },
+      ]);
+      // On a documentation page the site draws the component, with its title and its list, and both are typed in there.
+      site = spyOn(globalThis, 'fetch').mockImplementation(
+        Object.assign(
+          async (_url: URL | RequestInfo, init?: RequestInit) => {
+            if (typeof init?.body !== 'string') throw new Error('the render request has no JSON body');
+            const { tree }: { tree: { props: { title?: string }; bodyHtml?: string } } = JSON.parse(init.body);
+            return new Response(`<p>${tree.props.title ?? ''}</p><ol>${tree.bodyHtml ?? ''}</ol>`);
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      );
+    });
+    afterEach(() => {
+      site.mockRestore();
+    });
+
+    test.each<[string, string, () => Promise<void>]>([
+      [
+        'a field of the side panel',
+        'title="Closing"',
+        async () => {
+          await openText(STEPS);
+          const block = await drawn('[data-mdx-block="Steps"]');
+          fireEvent.mouseDown(block);
+          fireEvent.click(block);
+          const field = await screen.findByRole('textbox', { name: 'Title' });
+          act(() => field.focus());
+          expect(asksBeforeReload()).toBe(false);
+          fireEvent.change(field, { target: { value: 'Closing' } });
+        },
+      ],
+      ['a text in place', 'title="Closing"', () => typeInPlace('[data-conloca-prop="title"]', 'Closing')],
+      ['a list item in place', '- Knock twice', () => typeInPlace('li[data-conloca-listitem]', 'Knock twice')],
+    ])('%s is asked about before a reload and saved without leaving it', async (_, stored, type) => {
+      await type();
+      expect(asksBeforeReload()).toBe(true);
+      await saveTexts(stored);
+    });
+
+    const typeInPlace = async (selector: string, text: string) => {
+      await openDocumentation(STEPS);
+      const field = await drawn(selector);
+      act(() => field.focus());
+      expect(asksBeforeReload()).toBe(false);
+      field.textContent = text;
+      fireEvent.input(field);
+    };
+  });
+
+  test.each([
+    ['address', 'url', 'https://example.com/opening-hours'],
+    ['text', 'text', 'the opening hours'],
+    ['title', 'title', 'Opening hours'],
+  ])('the %s of a link is asked about before a reload and saved with the dialog', async (_, name, typed) => {
+    await openLink();
+    typeInLink(name, typed);
+    expect(asksBeforeReload()).toBe(true);
+    press('Set URL');
+    await saveTexts(typed);
+  });
+
+  test('a link dialog is not asked about once cancelled, nor when opened again', async () => {
+    await openLink();
+    typeInLink('url', 'https://example.com/opening-hours');
+    expect(asksBeforeReload()).toBe(true);
+    press('Cancel change');
+    await waitFor(() => expect(asksBeforeReload()).toBe(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit link URL' }));
+    await screen.findByLabelText('Link title');
+    expect(asksBeforeReload()).toBe(false);
+  });
+});

@@ -1,6 +1,7 @@
 import { APIClientError, ErrorCodes, getContentAPIClient, useCreateContent } from '@conloca/content-api-client';
 import { useEffect, useRef, useState } from 'react';
 import { useNewContentLocale } from '../../site-languages.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { untitledName, untitledNameNote } from '../../utils/entry-name.js';
 import { slugify } from '../../utils/slugify.js';
@@ -84,6 +85,7 @@ export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: Cre
   const createContent = useCreateContent();
   const newContentLocale = useNewContentLocale();
   const [titleInput, setTitleInput] = useState('');
+  useUnsavedWork(isOpen && titleInput !== '');
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // From the Create click until the create answers, including while a title with no a–z or 0–9

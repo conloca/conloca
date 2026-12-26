@@ -135,10 +135,11 @@ export function useSelectedBlock(): SelectedBlock | null {
 /**
  * Registers a field's commit while it may hold typed text that commits only when the field is left (the side panel's
  * fields, and a block's inline prop and list-item fields, which while co-edited also write as they are typed; the
- * filename above a code block) or confirmed (an open link dialog, which answers for its text and writes none). The
+ * filename above a code block) or confirmed (a link dialog typed in, which answers for its text and writes none). The
  * co-editing binding commits them all before a teammate's change rebuilds the block they write to, and before the
- * editor closes; an editor on local files before another program's change loads or replaces its text. `commit` must do
- * nothing when nothing is typed, and answers whether it held any typed text.
+ * editor closes; an editor on local files before another program's change loads or replaces its text; every editor before
+ * the browser leaves the page, which it asks about when a field held some. `commit` must do nothing when nothing is
+ * typed, and answers whether it held any typed text.
  * Returns the release.
  */
 export function trackDraft(commit: () => boolean): () => void {

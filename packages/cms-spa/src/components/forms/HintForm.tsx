@@ -1,7 +1,8 @@
 import { createContext, useContext, useId, useRef } from 'react';
 import type { FieldHint, FieldHintVariant, PageSchemaGroup } from '../../page-schemas.js';
+import { ChipField } from '../fields/ChipField.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
-import { ChipInput, Input, Radio, RadioGroup, Repeater, Select, Switch, Textarea } from '../ui/index.js';
+import { Input, Radio, RadioGroup, Repeater, Select, Switch, Textarea } from '../ui/index.js';
 
 interface HintFormProps {
   hints: Record<string, FieldHint>;
@@ -194,7 +195,7 @@ function HintField({ name, hint, value, onChange }: HintFieldProps) {
     case 'chips':
       return (
         <Wrapper inputId={inputId} label={label} required={required} description={description}>
-          <ChipInput
+          <ChipField
             id={inputId}
             placeholder="Type and press Enter to add"
             values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}

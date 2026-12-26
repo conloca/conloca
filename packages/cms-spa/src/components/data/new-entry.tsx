@@ -17,6 +17,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
 import { useNewContentLocale } from '../../site-languages.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { fieldsOfHostSchema } from '../../utils/schema-fields.js';
 import { Button, Input } from '../ui/index.js';
@@ -37,6 +38,15 @@ function namesIn(items: ContentManifest[], collection: string): string[] {
       .map((version) => version.name)
       .concat(row.name),
   );
+}
+
+/** The field Change opens, with the ID made from the name in it. */
+function IdInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [made] = useState(value);
+  useUnsavedWork(value !== made);
+  useEffect(() => input.current?.focus(), []);
+  return <Input ref={input} aria-label="ID" value={value} onChange={(event) => onChange(event.target.value)} />;
 }
 
 /** What a panel needs to make a new entry: its title so far, how to create it, and the ID line. */
@@ -76,10 +86,6 @@ export function useNewEntry({
   // The ID as the user typed it after Change; blank goes back to the one made from the name.
   const [typedId, setTypedId] = useState<string>();
   const changing = typedId !== undefined;
-  const idInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (changing) idInput.current?.focus();
-  }, [changing]);
   const fields = isHostSchema(schema) ? Object.keys(fieldsOfHostSchema(schema)) : [];
   const titleField = isHostSchema(schema) ? titleFieldOf(schema) : undefined;
   /** The title `data` gives by the shared title rule, as an added version and the agents title it; '' for none. */
@@ -142,9 +148,7 @@ export function useNewEntry({
           </>
         )}
       </p>
-      {changing && (
-        <Input ref={idInput} aria-label="ID" value={typedId} onChange={(event) => setTypedId(event.target.value)} />
-      )}
+      {changing && <IdInput value={typedId} onChange={setTypedId} />}
       {reason && (
         <p>
           {base} {RESERVED_DATA_ENTRY_IDS.includes(base) ? 'is a reserved name' : 'is taken'}; using {id}

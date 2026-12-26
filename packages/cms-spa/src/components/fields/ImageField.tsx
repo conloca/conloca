@@ -1,6 +1,7 @@
 import { FolderIcon } from '@conloca/ui';
 import { useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { assetRefOf } from '../../utils/asset-url.js';
 import { ImagePicker } from '../media/ImagePicker.js';
 import { IconButton, Input } from '../ui/index.js';
@@ -37,6 +38,7 @@ export function ImageFieldRender({
   // Initialize from prop value, commit to Puck on blur or Enter
   const given = value || '';
   const [localValue, setLocalValue] = useState(given);
+  useUnsavedWork(localValue !== given);
 
   // The value the text last came from: text that differs from it is still being typed, so a new value waits for it.
   // Taken while rendering, since an effect runs after the value shows and would replace what was typed in between.

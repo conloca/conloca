@@ -32,6 +32,7 @@ import { useLiveDoc } from '../../live/use-live.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
+import { useOnceSaved } from '../../unsaved-work.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { type ContentFragmentOption, ContentFragmentSelectorField } from '../fields/ContentFragmentSelectorField.js';
@@ -733,7 +734,7 @@ function PuckPageEditor(props: PuckPageEditorProps) {
 }
 
 function PuckPageEditorInner({
-  puckConfig,
+  puckConfig: latestPuckConfig,
   locale: currentLocale,
   manifest,
   availableLocales,
@@ -745,6 +746,8 @@ function PuckPageEditorInner({
   const [searchParams] = useSearchParams();
   const updateContent = useUpdateLocalized();
 
+  // A config changed in the site's code opens the editor afresh, its dialogs and fields included.
+  const puckConfig = useOnceSaved(latestPuckConfig);
   const pageEditor = useEditorModule(editorModules.pageEditor());
   // Load page content for the active locale.
   const autosaves = usePagesAutosave();

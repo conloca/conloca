@@ -16,6 +16,7 @@ import { MediaIssueBadge } from '../../media/MediaIssueBadge.js';
 import { useAssetScope } from '../../media/use-asset-scope.js';
 import { useAssetServeSrc } from '../../media/use-asset-serve-src.js';
 import { useMediaIssue } from '../../media/use-media-issue.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { buildAssetPath } from '../../utils/asset-url.js';
 import { MoveFolderDialog } from '../dialogs/index.js';
 import { Button, IconButton, Input } from '../ui/index.js';
@@ -28,6 +29,14 @@ function formatDate(dateString: string): string {
     month: 'short',
     day: 'numeric',
   });
+}
+
+/** The tags in the field's comma-separated text. */
+function parseTags(text: string): string[] {
+  return text
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter(Boolean);
 }
 
 /** The asset as it stands when a save was refused because someone else changed the field meanwhile, else null. */
@@ -92,6 +101,8 @@ export function AssetDetailSidebar({
   // rollback on failure. See handleAltBlur.
   const saveAlt = useUpdateAssetMetadata();
   const saveTags = useUpdateAssetMetadata();
+  const typed = altText !== storedAlt || JSON.stringify(parseTags(tagsInput)) !== JSON.stringify(storedTags);
+  useUnsavedWork(typed || saveAlt.isPending || saveTags.isPending);
   const deleteAsset = useDeleteAsset();
   const moveAssets = useMoveAssets();
   const { data: usageData, isLoading: isLoadingUsage } = useAssetUsage(path);
@@ -155,10 +166,7 @@ export function AssetDetailSidebar({
 
   // Save tags on blur, by the same rule as the alt text
   const handleTagsBlur = () => {
-    const newTags = tagsInput
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const newTags = parseTags(tagsInput);
     if (JSON.stringify(newTags) === JSON.stringify(storedTags)) return;
     const previous = storedTags;
     setStoredTags(newTags);

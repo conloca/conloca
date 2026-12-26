@@ -8,6 +8,7 @@ import { type PageSchemaDescriptor, resolvePageSchemaEntry, usePageSchemas } fro
 import type { CorePageSettingName } from '../../page-setting-attributes.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { ApplyClashError, clashPath, withTheirs } from '../../utils/apply-clash.js';
 import {
   flattenForHints,
@@ -168,6 +169,13 @@ function coreFormValues(page: PageMetadata) {
   };
 }
 
+/** The fields whose value in `shown` is not the one in `opening`. */
+function changedFields(shown: Record<string, unknown>, opening: Record<string, unknown>): string[] {
+  return Object.keys({ ...opening, ...shown }).filter(
+    (path) => JSON.stringify(shown[path]) !== JSON.stringify(opening[path]),
+  );
+}
+
 /** Start with the saved fields, then retain edits the author made after submitting them. */
 function keepLaterEdits(
   saved: Record<string, unknown>,
@@ -211,6 +219,7 @@ function PageMetadataForm({
   const opened = useRef(pageProp);
   // The values the form showed at open (or at the last clash reload), to tell the alert which fields the person changed.
   const opening = useRef({ ...coreValues, ...customValues });
+  useUnsavedWork(changedFields({ ...coreValues, ...customValues }, opening.current).length > 0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -326,9 +335,7 @@ function PageMetadataForm({
         if (error instanceof ApplyClashError) {
           const shown = { ...coreValues, ...customValues };
           const changed = error.latest
-            ? Object.keys(shown)
-                .filter((path) => JSON.stringify(shown[path]) !== JSON.stringify(opening.current[path]))
-                .map((path) => ({ path, value: shown[path] }))
+            ? changedFields(shown, opening.current).map((path) => ({ path, value: shown[path] }))
             : undefined;
           loadTheirs(error);
           setSaveError(error.describe((path) => descriptor?.ui?.[path]?.label, changed));

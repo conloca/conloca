@@ -1256,6 +1256,20 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
                         ? { ...rest, input: inNameOrder(input) }
                         : null,
                   },
+                  {
+                    // Vite loads the page again after a later bundling (a library added to the site's code) only when a
+                    // package's static imports changed. A renamed file that a package loads lazily, as the editor does
+                    // its screens, went unnoticed and answered 504 from then on, so it counts as an import here.
+                    // Remove once the lowest Vite the package supports compares lazy files itself.
+                    name: 'conloca-track-lazy-files',
+                    generateBundle(_options, bundle) {
+                      for (const chunk of Object.values(bundle)) {
+                        if (chunk.type === 'chunk' && chunk.isEntry && chunk.dynamicImports.length > 0) {
+                          chunk.imports = [...chunk.imports, ...chunk.dynamicImports];
+                        }
+                      }
+                    },
+                  },
                 ],
               },
               include: [

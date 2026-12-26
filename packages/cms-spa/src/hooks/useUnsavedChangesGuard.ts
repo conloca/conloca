@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
 import { type Blocker, useBlocker } from 'react-router-dom';
 import { shouldBlockLeave } from '../components/dialogs/unsaved-guard.js';
+import { commitDrafts } from '../selected-block.js';
 import { getUIConfig } from '../ui-config.js';
+import { useUnsavedWork } from '../unsaved-work.js';
 
 /** Search parameters that open another editor on the same path: a locale, or the Data page's open or new entry. */
 const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
@@ -25,10 +27,13 @@ const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
  * `<BrowserRouter>` element.
  */
 export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: string): Blocker {
+  useUnsavedWork(isDirty && !live);
   useEffect(() => {
     // The channel may have received an edit or acknowledgement since the last render.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return;
+      // Text in a field that writes it only once left is not in `isDirty` yet. Staying finds it written.
+      const hadDrafts = commitDrafts();
+      if (!hadDrafts && !shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return;
       event.preventDefault();
       // Chrome / Edge still require setting returnValue to a non-empty value.
       event.returnValue = '';

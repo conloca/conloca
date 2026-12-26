@@ -11,8 +11,9 @@ import {
   isReadOnlyField,
   readOnlySummary,
 } from '../../utils/schema-fields.js';
+import { ChipField } from '../fields/ChipField.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
-import { Checkbox, ChipInput, Input, Select, Textarea } from '../ui/index.js';
+import { Checkbox, Input, Select, Textarea } from '../ui/index.js';
 
 interface SchemaFormProps {
   /**
@@ -281,7 +282,7 @@ function SchemaField({ name, fieldInfo, value, onChange, errorId, datesDescribed
             {label}
             {required && <span className="text-red-04 dark:text-red-08 ml-1">*</span>}
           </label>
-          <ChipInput
+          <ChipField
             id={inputId}
             placeholder="Type and press Enter to add"
             values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}

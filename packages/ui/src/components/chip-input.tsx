@@ -9,11 +9,13 @@ import { fieldClasses } from './input.js';
  * A text field holding a list of short values as removable chips. Enter or comma adds the typed value (blank and
  * repeated values are dropped), leaving the field adds it too, and Backspace in the empty field removes the last chip.
  * `id` lets a `<label htmlFor>` name the field; `label` names it when there is no visible label. `aria-invalid` and
- * `aria-describedby` go on the text field, so a message about the list describes it.
+ * `aria-describedby` go on the text field, so a message about the list describes it. `onTextChange` tells what is typed
+ * and not added yet.
  */
 export function ChipInput({
   values,
   onValuesChange,
+  onTextChange,
   label,
   placeholder,
   id,
@@ -22,6 +24,7 @@ export function ChipInput({
 }: {
   values: string[];
   onValuesChange: (values: string[]) => void;
+  onTextChange?: (text: string) => void;
   label?: string;
   placeholder?: string;
   id?: string;
@@ -31,11 +34,16 @@ export function ChipInput({
   const [text, setText] = useState('');
   const field = useRef<HTMLInputElement>(null);
 
+  const type = (next: string) => {
+    setText(next);
+    onTextChange?.(next);
+  };
+
   const add = () => {
     const value = text.trim();
     if (!value || values.includes(value)) return;
     onValuesChange([...values, value]);
-    setText('');
+    type('');
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -81,7 +89,7 @@ export function ChipInput({
         aria-invalid={invalid}
         aria-describedby={describedBy}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => type(e.target.value)}
         onKeyDown={onKeyDown}
         onBlur={add}
         placeholder={values.length === 0 ? placeholder : undefined}

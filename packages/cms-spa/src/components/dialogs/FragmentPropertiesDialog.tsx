@@ -1,6 +1,7 @@
 import type { FragmentEditable } from '@conloca/content-api-client';
 import { useEffect, useMemo, useState } from 'react';
 import { fragmentEditableFields } from '../../content-form-fields.js';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { ApplyClashError, withTheirs } from '../../utils/apply-clash.js';
 import * as Dialog from '../dialog.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
@@ -40,6 +41,7 @@ export function FragmentPropertiesDialog({
   );
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>(initialValues);
+  useUnsavedWork(isOpen && JSON.stringify(formValues) !== JSON.stringify(initialValues));
   const [saveError, setSaveError] = useState<DialogFailure | null>(null);
 
   // Reset form when dialog opens with new data

@@ -4,6 +4,7 @@ import {
   addComposerChild$,
   addNestedEditorChild$,
   addTableCellEditorChild$,
+  editorRootElementRef$,
   linkDialogState$,
   NESTED_EDITOR_UPDATED_COMMAND,
   realmPlugin,
@@ -99,12 +100,23 @@ function CellSync() {
 }
 
 /**
- * An open link dialog counts as a draft: its address reaches the text only by the dialog's own Save, and is lost with
- * the editor. Nothing is written for it, as the author has not confirmed it.
+ * What is typed in an open link dialog counts as a draft: it reaches the text only by the dialog's own Save, and is
+ * lost with the editor. Nothing is written for it, as the author has not confirmed it.
  */
 function LinkDialogDraft() {
   const realm = useRealm();
-  useEffect(() => trackDraft(() => realm.getValue(linkDialogState$).type === 'edit'), [realm]);
+  useEffect(
+    () =>
+      trackDraft(() => {
+        const dialog = realm.getValue(linkDialogState$);
+        const popups = realm.getValue(editorRootElementRef$)?.current;
+        const form = popups?.querySelector<HTMLInputElement>('input[name="url"]')?.form;
+        if (dialog.type !== 'edit' || !form) return false;
+        const opened = new Map(Object.entries({ url: dialog.url, title: dialog.title, text: dialog.text }));
+        return [...new FormData(form)].some(([name, value]) => value !== (opened.get(name) ?? ''));
+      }),
+    [realm],
+  );
   return null;
 }
 
