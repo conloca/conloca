@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import type { Blocker } from 'react-router-dom';
 import { isSaveCombo } from '../../frame/save-shortcut.js';
 import { createLoadedProps, type FieldResolveListener, useShowInPuck } from '../../live/puck-binding.js';
+import { SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
 import { FieldConflictList } from '../conflicts/FieldConflictList.js';
 import { FrameNotices } from '../notices/FrameNoticeRow.js';
 import type { FrameNotice } from '../notices/frame-notices.js';
@@ -185,7 +186,7 @@ export function AutosaveNotices({
     }
     // An error without a refusal: no answer came, and the writer sends the page again by itself.
     if (status === 'error')
-      return [{ ...notSaved, tone: 'warning', text: "Not saved: the server isn't answering. Conloca keeps trying." }];
+      return [{ ...notSaved, tone: 'warning', text: `Not saved: ${SERVER_NOT_ANSWERING}. Conloca keeps trying.` }];
     const text = "Still saving: the last save was sent, but the server hasn't answered yet. Conloca keeps waiting.";
     return status === 'saving' && answerLate ? [{ ...notSaved, tone: 'warning', text }] : [];
   }, [status, refusal, answerLate, writer]);

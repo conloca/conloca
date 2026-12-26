@@ -414,7 +414,7 @@ if (import.meta.hot) {
   });
 
   import.meta.hot.send('${EDITOR_PAGE_EVENT}');
-  // Resolves once no window of the editor holds typed text.
+  // Resolves once the editor holds no text that is not saved.
   const mayReload = () => {
     const waitingFor = [];
     window.dispatchEvent(new CustomEvent('${BEFORE_RELOAD_EVENT}', { detail: waitingFor }));
@@ -423,9 +423,13 @@ if (import.meta.hot) {
     return Promise.all(waitingFor);
   };
   // Vite waits for its listeners before it loads the page again: for a full reload, and once the server is back after a
-  // restart.
+  // restart. The editor is asked only when it is back, because text may be typed until then.
+  const isServerBack = () => fetch(import.meta.url, { cache: 'no-store' }).then(({ status }) => status < 500, () => false);
   import.meta.hot.on('vite:beforeFullReload', mayReload);
-  import.meta.hot.on('vite:ws:disconnect', mayReload);
+  import.meta.hot.on('vite:ws:disconnect', async () => {
+    while (!(await isServerBack())) await new Promise((resolve) => setTimeout(resolve, 1000));
+    await mayReload();
+  });
   // Read the open content again. One change sends several events.
   let reading;
   const readAgain = () => {

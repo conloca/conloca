@@ -37,6 +37,7 @@ import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
+import { isUnanswered, NOT_SAVED_UNANSWERED, SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
@@ -755,6 +756,7 @@ function SavedMdxPageEditor({
     saveErrorSinkRef.current
       ? saveErrorSinkRef.current(message, error instanceof Error ? error.message : undefined)
       : showError(message, error);
+  const local = usePagesAutosave();
 
   // Live editor content. Hoisted up here (vs. inside the modal) so Cmd+S in
   // BaseMDXEditor and the click-Save button both read the latest value — the
@@ -800,7 +802,7 @@ function SavedMdxPageEditor({
     isRetrying,
     reconciled,
     acknowledgeSettings,
-  } = usePageBody(id || '', currentLocale, usePagesAutosave());
+  } = usePageBody(id || '', currentLocale, local);
   const refused = error && !isRetryableReadFailure(error);
   const closed = useClosedDraft(refused ? error : null, retry, isRetrying);
   const isDirty = isContentLoaded && content !== savedContentRef.current;
@@ -906,6 +908,7 @@ function SavedMdxPageEditor({
       return 'conflict';
     };
 
+    let answered = false;
     try {
       const result = await updateContent.mutateAsync({
         id,
@@ -913,6 +916,7 @@ function SavedMdxPageEditor({
         data: { content: { mdx: newContent } },
         etag: forceEtag ?? currentEtag,
       });
+      answered = true;
 
       if (result.success && result.etag) {
         if (switchedAway()) {
@@ -934,7 +938,10 @@ function SavedMdxPageEditor({
         return reportConflict({ success: false, reason: 'stale_write', currentEtag: err.currentEtag });
       }
       console.error('Failed to save mdx page:', err);
-      reportSaveError(switchedAway() ? `Failed to save the ${currentLocale} version` : 'Failed to save page', err);
+      if (switchedAway()) reportSaveError(`Failed to save the ${currentLocale} version`, err);
+      else if (answered || !local || !isUnanswered(err)) reportSaveError('Failed to save page', err);
+      else if (saveErrorSinkRef.current) saveErrorSinkRef.current(SERVER_NOT_ANSWERING);
+      else showError(NOT_SAVED_UNANSWERED, err);
       setSaveState(switchedAway() ? 'idle' : 'error');
       return 'error';
     }

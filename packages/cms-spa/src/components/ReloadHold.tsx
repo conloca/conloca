@@ -1,6 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isOpenEditorDirty } from '../editor-flush.js';
+import { commitDrafts } from '../selected-block.js';
 
 /**
  * Sent to the window by astro-cms's dev server (`contentChangeListener` in its plugin-spa.ts) before the editor loads
@@ -14,8 +16,9 @@ const WINDOW = '[role="dialog"]';
 const CHECK_INTERVAL_MS = 250;
 
 /**
- * Keeps the local editor from loading again while text is typed in an open window, and says so in that window. Closing
- * it, as a save of most windows does, lets the reload go on once every write has its answer.
+ * Keeps the local editor from loading again while the open page, fragment or data entry has unsaved edits, or while
+ * text is typed in an open window, and says so in that window. Saving the edits, and closing the window, as a save of
+ * most windows does, lets the reload go on once every write has its answer.
  */
 export function ReloadHold() {
   const queryClient = useQueryClient();
@@ -38,7 +41,9 @@ export function ReloadHold() {
       }
       setHeldBy(top);
       // A window may close before what it saved is stored: media details save a field as it is left.
-      return top !== null || queryClient.isMutating() > 0;
+      if (top !== null || queryClient.isMutating() > 0 || isOpenEditorDirty()) return true;
+      // Only now that nothing else holds the reload: a field that writes its text once it is left (see `trackDraft`).
+      return commitDrafts();
     };
     const onBeforeReload = (event: Event) => {
       if (!(event instanceof CustomEvent) || !Array.isArray(event.detail)) return;

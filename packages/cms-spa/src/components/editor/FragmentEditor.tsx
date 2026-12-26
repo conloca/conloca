@@ -31,6 +31,7 @@ import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../edit
 import type { ChromeState } from '../../frame/protocol.js';
 import { useEditorPref } from '../../hooks/useEditorPref.js';
 import { useErrorModal } from '../../hooks/useErrorModal.js';
+import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { downloadText } from '../../lib/download-text.js';
@@ -43,6 +44,7 @@ import { useSiteLanguages } from '../../site-languages.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
+import { isUnanswered, NOT_SAVED_UNANSWERED, SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
@@ -399,6 +401,7 @@ function SavedFragmentEditor({
     saveErrorSinkRef.current
       ? saveErrorSinkRef.current(message, error instanceof Error ? error.message : undefined)
       : showError(message, error);
+  const local = usePagesAutosave();
   const [errorOperation, setErrorOperation] = useState<'save' | 'locale'>('save');
 
   const [content, setContent] = useState<string>('');
@@ -493,6 +496,7 @@ function SavedFragmentEditor({
     if (!id) return 'error';
     setSaveState('saving');
 
+    let answered = false;
     try {
       const result = await trackFragmentSave(
         contentClient,
@@ -505,6 +509,7 @@ function SavedFragmentEditor({
           etag: forceEtag ?? currentEtagRef.current,
         }),
       );
+      answered = true;
 
       // A reply for another fragment or locale must not rebaseline this editor.
       if (saveIdentityRef.current !== saveIdentity) return 'error';
@@ -534,7 +539,9 @@ function SavedFragmentEditor({
       }
       console.error('Failed to save fragment:', err);
       setErrorOperation('save');
-      reportSaveError('Failed to save fragment', err);
+      if (answered || !local || !isUnanswered(err)) reportSaveError('Failed to save fragment', err);
+      else if (saveErrorSinkRef.current) saveErrorSinkRef.current(SERVER_NOT_ANSWERING);
+      else showError(NOT_SAVED_UNANSWERED, err);
       setSaveState('error');
       return 'error';
     }

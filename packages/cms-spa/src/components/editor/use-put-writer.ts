@@ -1,7 +1,6 @@
 import {
   APIClientError,
   getContentAPIClient,
-  isRetryableReadFailure,
   type LocalizedEntry,
   StaleWriteError,
   useUpdateLocalized,
@@ -11,7 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CHANGED_ELSEWHERE_EVENT } from '../../editor-flush.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
-import { ContentWriteRefusedError } from '../../write-access.js';
+import { isUnanswered } from '../../utils/unanswered-save.js';
 import { createPutWriter, type PageOnDisk, type PutWriter, type WriteAnswer } from './put-writer.js';
 
 const SAVE_FAILED = 'The page could not be saved.';
@@ -26,10 +25,8 @@ function versionOf(entry: LocalizedEntry | null | undefined): PageOnDisk | undef
 /** What a save that threw says: a newer version on disk, a refusal by the server, or no answer at all. */
 function answerOf(error: Error): WriteAnswer {
   if (error instanceof StaleWriteError) return { kind: 'stale' };
-  if (isRetryableReadFailure(error)) return { kind: 'failed' };
-  const answered = error instanceof APIClientError;
-  if (!answered && !(error instanceof ContentWriteRefusedError)) return { kind: 'failed' };
-  const gone = answered && error.code === 'CONTENT_NOT_FOUND';
+  if (isUnanswered(error)) return { kind: 'failed' };
+  const gone = error instanceof APIClientError && error.code === 'CONTENT_NOT_FOUND';
   return {
     kind: 'refused',
     message: contentFailureMessage({ error, ...(gone ? { reason: 'not_found' } : {}) }, SAVE_FAILED),
