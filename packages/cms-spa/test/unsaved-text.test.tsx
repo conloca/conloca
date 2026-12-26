@@ -423,9 +423,9 @@ describe('text typed in a field of the text editor that is not in the document y
     fireEvent.focus(field);
     expect(asksBeforeReload()).toBe(false);
     // Only a space more: leaving the field would write nothing.
-    fireEvent.change(field, { target: { value: 'hours.ts ' } });
+    fireEvent.input(field, { target: { value: 'hours.ts ' } });
     expect(asksBeforeReload()).toBe(false);
-    fireEvent.change(field, { target: { value: 'opening-hours.ts' } });
+    fireEvent.input(field, { target: { value: 'opening-hours.ts' } });
     expect(asksBeforeReload()).toBe(true);
     await saveTexts('title="opening-hours.ts"');
   });
@@ -473,7 +473,7 @@ describe('text typed in a field of the text editor that is not in the document y
           const field = await screen.findByRole('textbox', { name: 'Title' });
           act(() => field.focus());
           expect(asksBeforeReload()).toBe(false);
-          fireEvent.change(field, { target: { value: 'Closing' } });
+          fireEvent.input(field, { target: { value: 'Closing' } });
         },
       ],
       ['a text in place', 'title="Closing"', () => typeInPlace('[data-conloca-prop="title"]', 'Closing')],

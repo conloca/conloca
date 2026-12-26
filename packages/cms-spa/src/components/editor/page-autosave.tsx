@@ -2,6 +2,7 @@
 import { type Config, type Data, type PuckApi, useGetPuck } from '@puckeditor/core';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Blocker } from 'react-router-dom';
+import { flushOpenEditor } from '../../editor-flush.js';
 import { isSaveCombo } from '../../frame/save-shortcut.js';
 import { createLoadedProps, type FieldResolveListener, useShowInPuck } from '../../live/puck-binding.js';
 import { SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
@@ -128,7 +129,7 @@ export function useAutosaveShortcut(target: Document | undefined, writer: PutWri
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isSaveCombo(event)) return;
       event.preventDefault();
-      void writer.flush();
+      void flushOpenEditor();
     };
     target.addEventListener('keydown', onKeyDown);
     return () => target.removeEventListener('keydown', onKeyDown);
@@ -149,8 +150,10 @@ export function useSaveBeforeLeaving(writer: PutWriter | undefined, blocker: Blo
     let current = true;
     const ask = () => current && setAsking(true);
     const timer = setTimeout(ask, LEAVE_WAIT_MS);
-    void writer.flush().then((saved) => {
-      if (!saved) ask();
+    // Not inside this effect, where a field cannot have its text rendered.
+    const saving = Promise.resolve().then(flushOpenEditor);
+    void saving.then(({ ok }) => {
+      if (!ok) ask();
       else if (current && blockerRef.current.state === 'blocked') blockerRef.current.proceed();
     });
     return () => {

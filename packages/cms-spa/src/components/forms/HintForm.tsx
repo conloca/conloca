@@ -1,5 +1,6 @@
 import { createContext, useContext, useId, useRef } from 'react';
 import type { FieldHint, FieldHintVariant, PageSchemaGroup } from '../../page-schemas.js';
+import { trackDraft } from '../../selected-block.js';
 import { ChipField } from '../fields/ChipField.js';
 import { ImageFieldRender } from '../fields/ImageField.js';
 import { Input, Radio, RadioGroup, Repeater, Select, Switch, Textarea } from '../ui/index.js';
@@ -198,6 +199,7 @@ function HintField({ name, hint, value, onChange }: HintFieldProps) {
           <ChipField
             id={inputId}
             placeholder="Type and press Enter to add"
+            trackDraft={trackDraft}
             values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
             onValuesChange={(v) => onChange(v)}
           />

@@ -39,7 +39,7 @@ import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from '../../live/held-fragment-edits.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
 import { useMdxComponents } from '../../mdx-components.js';
-import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
+import { holdsDrafts, saveDrafts, setSelectedBlock } from '../../selected-block.js';
 import { useSiteLanguages } from '../../site-languages.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
@@ -49,7 +49,7 @@ import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
-import { ConflictDialog } from '../dialogs/ConflictDialog.js';
+import { ConflictDialog, OVERWRITE_KEEPS_LESS } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
@@ -84,6 +84,7 @@ import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsew
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLiveFragmentBody } from './use-live-fragment-body.js';
+import { useHoldsDrafts } from './use-page-body.js';
 
 type PersistStatus = 'saved' | 'conflict' | 'error';
 
@@ -453,7 +454,8 @@ function SavedFragmentEditor({
     }
   }, [loadedContent, isContentLoaded]);
 
-  const isDirty = isContentLoaded && content !== savedContentRef.current;
+  const holdsTyped = useHoldsDrafts();
+  const isDirty = isContentLoaded && (content !== savedContentRef.current || holdsTyped);
   const {
     save: queueSave,
     pendingRef: pendingSaveRef,
@@ -469,7 +471,7 @@ function SavedFragmentEditor({
   const [replaced, setReplaced] = useState(0);
   // Before the browser takes the next key, which would otherwise go into the text being replaced.
   useLayoutEffect(() => {
-    if (!isContentLoaded || !isMdxFragment(newer, id, currentLocale) || commitDrafts()) return;
+    if (!isContentLoaded || !isMdxFragment(newer, id, currentLocale) || holdsDrafts()) return;
     const { mdx } = newer.localized.content;
     const stored = storedRef.current;
     currentEtagRef.current = newer.localized.etag;
@@ -648,7 +650,7 @@ function SavedFragmentEditor({
   const bindSaveShortcut = !hideSave && ui.hosted !== true;
 
   const handleSaveClick = () => {
-    void saveDraft(content);
+    void save();
   };
 
   // Back leaves without saving or publishing. The unsaved-changes guard
@@ -669,11 +671,19 @@ function SavedFragmentEditor({
     notifyEditorDirtyChanged();
   };
 
-  const saveDraft = (newContent: string) => {
+  /** Saves the text as it is now, with what the field the caret is in holds. */
+  const persistTyped = () => {
+    saveDrafts();
+    return flushRef.current.persist(flushRef.current.content);
+  };
+
+  const save = () => {
     // Explicit Save reclaims a discarded draft, but a clean shortcut must leave an ordinary locale read alone.
     const discarded = discardedBufferRef.current;
-    if (discarded?.identity === saveIdentityRef.current && discarded.content === newContent) revokeLocaleIntent();
-    return persist(newContent);
+    if (discarded?.identity === saveIdentityRef.current && discarded.content === flushRef.current.content) {
+      revokeLocaleIntent();
+    }
+    return persistTyped();
   };
 
   const handleLocaleChange = async (newLocale: string) => {
@@ -722,7 +732,7 @@ function SavedFragmentEditor({
 
   const handleUnsavedSave = async () => {
     if (exitIntentRef.current?.kind === 'proceeding' || exitIntentRef.current?.kind === 'cancelled') return;
-    await persist(content);
+    await persistTyped();
   };
 
   const maskBufferFromHost = () => {
@@ -819,8 +829,10 @@ function SavedFragmentEditor({
     );
   }
 
-  const merged =
-    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, content, theirs) : null;
+  // What "Overwrite theirs" stores for `mine` on screen; null for all of it.
+  const mergedWith = (mine: string) =>
+    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, mine, theirs) : null;
+  const merged = mergedWith(content);
   return (
     <div className="conloca-editor-route h-full flex flex-col bg-page">
       <FragmentHostChrome
@@ -898,7 +910,7 @@ function SavedFragmentEditor({
             storedRef.current.shown = next;
           }
         }}
-        onSave={bindSaveShortcut ? saveDraft : undefined}
+        onSave={bindSaveShortcut ? handleSaveClick : undefined}
       />
 
       {showNavigationDialog && (
@@ -943,7 +955,13 @@ function SavedFragmentEditor({
             };
             let status: PersistStatus;
             try {
-              status = await persist(content, { etag: newEtag, mdx: merged });
+              // A field typed in since the refused save is written first: what of theirs can stay depends on it too.
+              saveDrafts();
+              const mine = flushRef.current.content;
+              const mdx = mergedWith(mine);
+              // The dialog promised to keep their other changes. It is drawn anew now and says that all of theirs goes.
+              if (merged !== null && mdx === null) throw new Error(OVERWRITE_KEEPS_LESS);
+              status = await flushRef.current.persist(mine, { etag: newEtag, mdx });
             } finally {
               saveErrorSinkRef.current = null;
             }

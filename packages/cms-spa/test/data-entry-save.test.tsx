@@ -16,7 +16,7 @@ import { DataOverview } from '../src/components/data/DataOverview.js';
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import type { HostSchema } from '../src/host-schema.js';
 import { configureUI } from '../src/ui-config.js';
-import { bioFields, prunedRequiredBio, requiredBio } from './fixtures/typia/host-schemas.js';
+import { articleFields, bioFields, prunedRequiredBio, requiredBio } from './fixtures/typia/host-schemas.js';
 import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 afterEach(() => {
@@ -144,6 +144,22 @@ describe('an unsaved edit in the data editor', () => {
     expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
     expect(await storedData(id)).toEqual({ name: 'Anna', email: 'anna@example.com' });
     expect(seen.at(-1)).toBe(false);
+  });
+
+  test.each([
+    ['a tag', /^Tags/, 'typed', { tags: ['typed'] }],
+    ['an image address', /^Featured image/i, '/typed.png', { featuredImage: '/typed.png' }],
+  ])('%s still being typed is unsaved, and the host save stores it', async (_, label, text, stored) => {
+    setupSite();
+    const id = await createAuthor({ author: 'Anna' });
+    renderAuthors(`/data?entry=${id}`, articleFields);
+    await screen.findByDisplayValue('Anna');
+    fireEvent.input(screen.getByLabelText(label), { target: { value: text } });
+    expect(isOpenEditorDirty()).toBe(true);
+
+    expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+    expect(await storedData(id)).toEqual({ author: 'Anna', ...stored });
+    expect(isOpenEditorDirty()).toBe(false);
   });
 
   test('fails the host save when the schema refuses the values', async () => {

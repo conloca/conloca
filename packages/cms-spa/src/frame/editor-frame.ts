@@ -17,6 +17,7 @@ import { dropHeldDataValues } from '../live/data-binding.js';
 import { createDocChannel, type FrameDocChannel } from '../live/doc-channel.js';
 import { dropHeldFragmentEdits } from '../live/held-fragment-edits.js';
 import type { AssetScope, MediaIssue } from '../media/types.js';
+import { saveDrafts } from '../selected-block.js';
 import { applyTheme, resolveTheme, THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { setEditorReadOnly, setPageConversion, setPreviewCapability, type UIConfig } from '../ui-config.js';
 import { type FrameChannel, type FramePort, openFrameChannel, RpcError } from './channel.js';
@@ -425,9 +426,12 @@ function start(
     (event) => {
       if (!isSaveCombo(event)) return;
       event.preventDefault();
+      // Ahead of the shortcut on the port, so the parent's save has what the field with the caret holds.
+      saveDrafts();
       emit('shortcut.save', null);
     },
-    options,
+    // A code block keeps the keys typed in it from the window.
+    { ...options, capture: true },
   );
   const stopFocus = installEditorFocusReporter(window, (editable) => emit('editor.focus', { editable }));
   if (init.hostChrome) {

@@ -22,6 +22,7 @@ import type * as Y from 'yjs';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
 import type { DraftToolsHost } from '../../draft-tools.js';
+import { flushOpenEditor, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
 import type { LiveStatus } from '../../live/messages.js';
@@ -191,6 +192,9 @@ function renameComponent(editor: LexicalEditor, from: string, to: string): void 
   );
 }
 
+/** Whether the browser asks before the page is reloaded or closed. */
+const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
 const body = (): Y.Text => fake.parent(docKey).getText('body');
 
 function nextFrame(): Promise<void> {
@@ -274,6 +278,58 @@ function typeInBody(inner: LexicalEditor, keys: string): void {
   });
 }
 
+/** A code block above two paragraphs. */
+const CODE = '```ts\nconst a = 1;\n```\n\nText\n\nLast\n';
+
+/** A teammate puts `to` in place of `from`, and the editor has had the time to show it. */
+async function teammate(from: string, to: string) {
+  act(() =>
+    fake.parentEdit(docKey, (doc) => {
+      const shared = doc.getText('body');
+      const at = shared.toJSON().indexOf(from);
+      shared.delete(at, from.length);
+      shared.insert(at, to);
+    }),
+  );
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+}
+
+/** Types `text` in the name field of the code block, the caret then after its first letter. */
+async function typeName(text: string) {
+  const field = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Code block filename' });
+  act(() => field.focus());
+  fireEvent.input(field, { target: { value: text } });
+  field.setSelectionRange(1, 1);
+  return field;
+}
+
+async function typeAddress(editor: LexicalEditor, root: HTMLElement, text: string) {
+  act(() => {
+    root.focus();
+    editor.update(() => void $getRoot().selectEnd(), { discrete: true });
+  });
+  fireEvent.click(screen.getByRole('button', { name: /^create link/i }));
+  const field = await waitFor(() => {
+    const input = document.querySelector<HTMLInputElement>('form input[name="url"]');
+    if (!input) throw new Error('the link dialog is not open');
+    return input;
+  });
+  act(() => field.focus());
+  fireEvent.input(field, { target: { value: text } });
+  field.setSelectionRange(1, 1);
+  return field;
+}
+
+/** What `field` holds, where its caret is, and that it has the focus. */
+const typing = (field: HTMLInputElement) => [
+  field.value,
+  field.selectionStart,
+  field.isConnected && document.activeElement === field,
+];
+
 describe('FragmentEditor bound to a shared doc', () => {
   it('opens the fragment as an MDX doc with no Save button and writes typing into the shared body', async () => {
     const { editor, root, id } = await openLive('Hello\n');
@@ -295,6 +351,116 @@ describe('FragmentEditor bound to a shared doc', () => {
     act(() => void window.dispatchEvent(new Event('pagehide')));
     // Read at once: a page can end right after this event.
     expect(body().toJSON()).toContain('```ts title="app.ts"\nconst a = 1;');
+  });
+
+  it('calls a filename still being typed unsaved, and has it in the shared body once the host saves', async () => {
+    await openLive('```ts\nconst a = 1;\n```\n\nText\n');
+    const field = await screen.findByRole('textbox', { name: 'Code block filename' });
+    act(() => field.focus());
+    expect(isOpenEditorDirty()).toBe(false);
+    fireEvent.input(field, { target: { value: 'app.ts' } });
+    expect(isOpenEditorDirty()).toBe(true);
+    expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+    expect(body().toJSON()).toContain('```ts title="app.ts"\nconst a = 1;');
+    expect(isOpenEditorDirty()).toBe(false);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves without asking over a filename still being typed, which goes to the shared body, but asks for a link', async () => {
+    const { editor, root } = await openLive('```ts\nconst a = 1;\n```\n\nText\n');
+    fake.channel.receive('live.status', synced);
+    const field = await screen.findByRole('textbox', { name: 'Code block filename' });
+    act(() => field.focus());
+    fireEvent.input(field, { target: { value: 'app.ts' } });
+    expect(asks()).toBe(false);
+    expect(body().toJSON()).toContain('title="app.ts"');
+
+    act(() => {
+      root.focus();
+      editor.update(() => void $getRoot().selectEnd(), { discrete: true });
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^create link/i }));
+    const address = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('form input[name="url"]');
+      if (!input) throw new Error('the link dialog is not open');
+      return input;
+    });
+    expect(asks()).toBe(false);
+    fireEvent.input(address, { target: { value: 'https://example.com/' } });
+    expect(asks()).toBe(true);
+    expect(body().toJSON()).not.toContain('example.com');
+    expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+    expect(body().toJSON()).toContain('Text[https://example.com/](https://example.com/)');
+    expect(asks()).toBe(false);
+  });
+
+  describe('text half typed in a field that writes it only once it is left', () => {
+    it('keeps a file name and its caret while a teammate types, in its code too, and when a leave is called off', async () => {
+      const { root } = await openLive(CODE);
+      fake.channel.receive('live.status', synced);
+      const field = await typeName('my ');
+      await teammate('Last', 'Last one');
+      expect(root.textContent).toContain('Last one');
+      await teammate('a = 1', 'a = 12');
+      expect(typing(field)).toEqual(['my ', 1, true]);
+      // Asking whether to leave has it written; the user stays and types on.
+      expect(asks()).toBe(false);
+      expect(body().toJSON()).toContain('```ts title="my"\nconst a = 12;\n```');
+      expect(typing(field)).toEqual(['my ', 1, true]);
+
+      await typeName('my file.ts');
+      await teammate('a = 12', 'a = 123');
+      await teammate('Text', 'Texts');
+      expect(typing(field)).toEqual(['my file.ts', 1, true]);
+      act(() => root.focus());
+      expect(body().toJSON()).toBe('```ts title="my file.ts"\nconst a = 123;\n```\n\nTexts\n\nLast one\n');
+      await waitFor(() => expect(root.querySelector('.cm-content')?.textContent).toBe('const a = 123;'));
+    });
+
+    it.each([
+      ['before any of it was written', false],
+      ['after half of it was written', true],
+    ])(
+      'holds a file name to copy when a teammate removes its code block %s, and leaves none of it in the page',
+      async (_, half) => {
+        const { root } = await openLive(CODE);
+        fake.channel.receive('live.status', synced);
+        const field = await typeName('my ');
+        if (half) expect(asks()).toBe(false);
+        await teammate(body().toJSON().slice(0, body().toJSON().indexOf('Text')), '');
+        expect(typing(field)).toEqual(['my ', 1, true]);
+        await typeName('my file.ts');
+        act(() => root.focus());
+        expect((await screen.findByRole('alert')).textContent).toContain('Your text: my file.ts');
+        await waitFor(() => expect(root.textContent).toBe('TextLast'));
+        expect(body().toJSON()).toBe('Text\n\nLast\n');
+        expect(asks()).toBe(true);
+      },
+    );
+
+    it('keeps a link address and its caret while a teammate types, and shows their text once it is saved', async () => {
+      const { editor, root } = await openLive('Text\n\nLast\n');
+      const field = await typeAddress(editor, root, 'https://exa');
+      await teammate('Text', 'Texts');
+      await teammate('Texts', 'Texts!');
+      expect(typing(field)).toEqual(['https://exa', 1, true]);
+      expect(body().toJSON()).toBe('Texts!\n\nLast\n');
+      fireEvent.input(field, { target: { value: 'https://example.com/' } });
+      expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+      expect(body().toJSON()).toBe('Texts!\n\nLast[https://example.com/](https://example.com/)\n');
+      await waitFor(() => expect(root.textContent).toContain('Texts!'));
+    });
+
+    it('holds a link address to copy when a teammate removes its paragraph, and leaves none of it in the page', async () => {
+      const { editor, root } = await openLive('Text\n\nLast\n');
+      const field = await typeAddress(editor, root, 'https://example.com/');
+      await teammate('\nLast\n', '');
+      expect(typing(field)).toEqual(['https://example.com/', 1, true]);
+      expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+      expect(body().toJSON()).toBe('Text\n');
+      expect((await screen.findByRole('alert')).textContent).toContain('Your text: [https://example.com/]');
+      await waitFor(() => expect(root.textContent).toBe('Text'));
+    });
   });
 
   it("shows a teammate's change and keeps the caret in its block", async () => {

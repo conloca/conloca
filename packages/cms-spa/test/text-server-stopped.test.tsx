@@ -181,7 +181,7 @@ describe.each(['page', 'fragment'] as const)('a text %s while the dev server res
     await open(kind, 'Before\n\n```js\nlet a = 1;\n```\n');
     const field = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Code block filename' });
     act(() => field.focus());
-    fireEvent.change(field, { target: { value: 'mine.js' } });
+    fireEvent.input(field, { target: { value: 'mine.js' } });
     const isAllowed = await askToReload();
     await aWhile();
     expect(isAllowed()).toBe(false);

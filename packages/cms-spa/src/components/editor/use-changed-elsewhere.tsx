@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { CHANGED_ELSEWHERE_EVENT } from '../../editor-flush.js';
 import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
-import { commitDrafts } from '../../selected-block.js';
+import { holdsDrafts } from '../../selected-block.js';
 import { FrameNotices } from '../notices/FrameNoticeRow.js';
 
 interface OpenText {
@@ -21,8 +21,8 @@ interface OpenText {
  * Keeps a text that is stored by Save open on local files while another program changes content: the server merges
  * unsaved text with the file at the next save. `newer` is the stored version to show in place of the text on screen,
  * null until nothing is unsaved; `unseen` until then: the author is to be told with {@link ChangedElsewhereNotice}.
- * Some fields write their text only once they are left (see `trackDraft`), so whoever shows `newer` calls `commitDrafts`
- * first and waits when a field held some: what it wrote is unsaved then.
+ * A key typed just now may be in its field only, before `dirty` tells of it (see `trackDraft`), so whoever shows `newer`
+ * asks `holdsDrafts` first and waits while a field holds some. Nothing is written for the author, who may take it back.
  */
 export function useChangedElsewhere({ read, etag, dirty, busy }: OpenText) {
   const local = usePagesAutosave();
@@ -34,7 +34,7 @@ export function useChangedElsewhere({ read, etag, dirty, busy }: OpenText) {
   useEffect(() => {
     if (!local) return undefined;
     const stay = (event: Event) => {
-      if (busy || commitDrafts()) event.preventDefault();
+      if (busy || holdsDrafts()) event.preventDefault();
     };
     window.addEventListener(CHANGED_ELSEWHERE_EVENT, stay);
     return () => window.removeEventListener(CHANGED_ELSEWHERE_EVENT, stay);

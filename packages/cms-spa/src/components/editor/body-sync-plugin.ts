@@ -1,13 +1,16 @@
-import { externalHistory$, trackDraft$ } from '@conloca/mdx';
+import { type DraftRequest, externalHistory$, trackDraft$ } from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
+  activeEditor$,
   addComposerChild$,
   addNestedEditorChild$,
   addTableCellEditorChild$,
   editorRootElementRef$,
   linkDialogState$,
   NESTED_EDITOR_UPDATED_COMMAND,
+  type Realm,
   realmPlugin,
+  updateLink$,
   useNestedEditorContext,
   useRealm,
 } from '@mdxeditor/editor';
@@ -100,23 +103,32 @@ function CellSync() {
 }
 
 /**
- * What is typed in an open link dialog counts as a draft: it reaches the text only by the dialog's own Save, and is
- * lost with the editor. Nothing is written for it, as the author has not confirmed it.
+ * `trackDraft`'s answers for the link dialog. What is typed in it counts as a draft: it reaches the text only by the
+ * dialog's own Save, or as the author saves, and is lost with the editor.
  */
+function linkDraft(realm: Realm, request: DraftRequest): boolean {
+  const dialog = realm.getValue(linkDialogState$);
+  if (dialog.type !== 'edit') return false;
+  const form = realm.getValue(editorRootElementRef$)?.current?.querySelector('form input[name="url"]')?.closest('form');
+  if (!form) return false;
+  const fields = new FormData(form);
+  const typed = (name: string) => {
+    const value = fields.get(name);
+    return typeof value === 'string' ? value : '';
+  };
+  const [url, title, text] = [typed('url'), typed('title'), typed('text')];
+  if (url === dialog.url && title === (dialog.title ?? '') && text === (dialog.text ?? '')) return false;
+  // Saving confirms it, as the dialog's Save does. A new link without an address is none yet: it stays unsaved.
+  if (request === 'save' && (url.trim() !== '' || dialog.initialUrl !== '')) {
+    realm.pub(updateLink$, { url, title, text });
+    realm.getValue(activeEditor$)?.update(() => {}, { discrete: true });
+  }
+  return true;
+}
+
 function LinkDialogDraft() {
   const realm = useRealm();
-  useEffect(
-    () =>
-      trackDraft(() => {
-        const dialog = realm.getValue(linkDialogState$);
-        const popups = realm.getValue(editorRootElementRef$)?.current;
-        const form = popups?.querySelector<HTMLInputElement>('input[name="url"]')?.form;
-        if (dialog.type !== 'edit' || !form) return false;
-        const opened = new Map(Object.entries({ url: dialog.url, title: dialog.title, text: dialog.text }));
-        return [...new FormData(form)].some(([name, value]) => value !== (opened.get(name) ?? ''));
-      }),
-    [realm],
-  );
+  useEffect(() => trackDraft((request) => linkDraft(realm, request)), [realm]);
   return null;
 }
 

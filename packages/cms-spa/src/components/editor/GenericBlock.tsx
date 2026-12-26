@@ -1,3 +1,4 @@
+import type { DraftRequest } from '@conloca/mdx';
 import type { JsonValue } from '@conloca/mdx/render';
 import type { JsxEditorProps } from '@mdxeditor/editor';
 import {
@@ -245,17 +246,25 @@ function wireInlinePropEditors(
 }
 
 /**
- * A field that commits on blur holds typed text only while focused: tracked then, so co-editing can commit it first.
+ * A field that commits on blur holds typed text only while focused: tracked then, so a save or co-editing can commit it
+ * first. `keepField` holds back the renders that would then take the field from under the caret, until it is left.
  * A field that left the page without a blur is released unwritten: its commit holds a stale snapshot of the block.
  */
-function trackDraftWhileFocused(field: HTMLElement, commit: () => boolean): void {
+function trackDraftWhileFocused(
+  field: HTMLElement,
+  commit: (request: DraftRequest) => boolean,
+  keepField: () => void,
+): void {
   let release: (() => void) | undefined;
   field.addEventListener('focus', () => {
     release?.();
-    release = trackDraft(() => {
-      if (field.isConnected) return commit();
-      release?.();
-      return false;
+    release = trackDraft((request) => {
+      if (!field.isConnected) {
+        release?.();
+        return false;
+      }
+      if (request !== 'check' && commit('check')) keepField();
+      return commit(request);
     });
   });
   field.addEventListener('blur', () => release?.());
@@ -313,9 +322,10 @@ function bindInlinePropEditor(
 
   let committed = (target.textContent ?? '').trim();
   let atFocus = committed;
-  const commit = () => {
+  const commit = (request: DraftRequest = 'write') => {
     const next = (target.textContent ?? '').trim();
     if (next === committed) return false;
+    if (request === 'check') return true;
     committed = next;
     onPropChange(propName, next);
     return true;
@@ -346,7 +356,7 @@ function bindInlinePropEditor(
     commit();
     onTyping(null);
   });
-  trackDraftWhileFocused(target, commit);
+  trackDraftWhileFocused(target, commit, () => onTyping(propName));
   // Each write shows in the block before the next key (a discrete update, rendered at once), so a value other than the
   // last one written is another's.
   showCurrentValue.set(target, (block) => {
@@ -665,9 +675,10 @@ function wireListItemEditors(
     let committed = (li.textContent ?? '').trim();
     let atFocus = committed;
     const itemIndex = i;
-    const commit = () => {
+    const commit = (request: DraftRequest = 'write') => {
       const next = (li.textContent ?? '').trim();
       if (next === committed) return false;
+      if (request === 'check') return true;
       committed = next;
       // Build a fresh listItem with a single paragraph of plain text.
       // Future enhancement: parse inline markdown so `**bold**` round-
@@ -741,7 +752,7 @@ function wireListItemEditors(
       commit();
       onTyping(null);
     });
-    trackDraftWhileFocused(li, commit);
+    trackDraftWhileFocused(li, commit, () => onTyping(itemIndex));
     li.addEventListener('keydown', (e) => {
       // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
       if (e.isComposing || e.keyCode === 229) return;

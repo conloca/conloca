@@ -10,6 +10,7 @@ import {
   flushOpenEditor,
   uploadingPictures,
 } from '../editor-flush.js';
+import { saveDraftsSettled } from '../selected-block.js';
 import { getUIConfig } from '../ui-config.js';
 import { type DocChannel, EDIT_ORIGIN, type FrameLiveDoc, openFailureMessage, useDocChannel } from './doc-channel.js';
 import {
@@ -161,7 +162,9 @@ export async function flushLive(): Promise<EditorFlushResult> {
     await new Promise((resolve) => window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, resolve, { once: true }));
   }
   const channel = getUIConfig().docChannel;
-  return channel ? channel.flush() : flushOpenEditor();
+  if (!channel) return flushOpenEditor();
+  await saveDraftsSettled();
+  return channel.flush();
 }
 
 /** Some replica or value in this frame is held; a leave guard counts it as unsaved. */

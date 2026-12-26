@@ -1,6 +1,7 @@
 import { isImageFieldName, isLongTextFieldName } from '@conloca/content-api/data-entry-naming';
 import { type ReactNode, useId } from 'react';
 import { type HostSchema, isHostSchema } from '../../host-schema.js';
+import { trackDraft } from '../../selected-block.js';
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from '../../utils/pageMetadata.js';
 import {
   type FieldInfo,
@@ -285,6 +286,7 @@ function SchemaField({ name, fieldInfo, value, onChange, errorId, datesDescribed
           <ChipField
             id={inputId}
             placeholder="Type and press Enter to add"
+            trackDraft={trackDraft}
             values={Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []}
             onValuesChange={(newValue) => onChange(newValue)}
             {...invalid}

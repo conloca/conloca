@@ -28,6 +28,10 @@ const NO_COMPONENTS: Config = { components: {} };
 
 const OVERWRITE_REFUSED = 'Someone saved again before your overwrite landed; nothing was overwritten.';
 
+/** Why an overwrite that promised to keep their other changes wrote nothing; the dialog now says that it keeps none. */
+export const OVERWRITE_KEEPS_LESS =
+  'Your version was not saved: with what you typed since, their other changes cannot stay.';
+
 function valueText(value: FieldConflict['theirs']) {
   if (value === undefined) return { text: '(removed)', json: false };
   if (typeof value === 'string') return { text: value, json: false };

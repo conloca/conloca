@@ -21,11 +21,14 @@ import {
 } from '../../../.storybook/held-wrappers.js';
 import { expectToolbarReachable, largeText, type SmallViewport, smallViewport } from '../../../.storybook/reachable.js';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
+import { articleFields } from '../../../test/fixtures/typia/host-schemas.js';
 import type { DraftToolsHost } from '../../draft-tools.js';
 import { revealEditedField } from '../../frame/editor-frame.js';
 import { isFramePath } from '../../frame/protocol.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { setMdxComponents } from '../../mdx-components.js';
+import { definePageSchema } from '../../page-schema-define.js';
+import { setPageSchemas } from '../../page-schemas.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
@@ -75,8 +78,11 @@ let saves: string[] = [];
 
 class PageContentAPI extends ContentAPIClient {
   override async updateLocalized(input: Parameters<ContentAPIClient['updateLocalized']>[0]): Promise<UpdateResult> {
-    saves.push(input.data.content?.mdx ?? '');
-    return { success: true, etag: `v${saves.length + 1}` };
+    const mdx: string = input.data.content?.mdx ?? '';
+    saves.push(mdx);
+    const etag = `v${saves.length + 1}`;
+    served = { ...served, localized: { ...served.localized, etag, content: { mdx } } };
+    return { success: true, etag };
   }
 
   override async getLocalized(id: string, locale: string) {
@@ -173,6 +179,7 @@ function installPage(theme: 'light' | 'dark', bound = false, embedded = false) {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     return () => {
       setContentAPIClient(previousApi);
+      served = PAGE;
       configureUI(previousUi);
       if (previousTheme === null) localStorage.removeItem(THEME_STORAGE_KEY);
       else localStorage.setItem(THEME_STORAGE_KEY, previousTheme);
@@ -235,6 +242,197 @@ export const ToolbarFollowsDarkTheme: Story = {
     await expect(contrast(toolbarStyle.backgroundColor, getComputedStyle(page).backgroundColor)).toBeLessThan(1.5);
     const icon = bold.querySelector('svg') ?? bold;
     await expect(contrast(getComputedStyle(icon).color, toolbarStyle.backgroundColor)).toBeGreaterThanOrEqual(3);
+  },
+};
+
+/** Whether the browser asks before the page is reloaded or closed. */
+const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
+/**
+ * Ctrl+S saves what is typed in a field while the caret stays in it: the file name above a code block, a component's
+ * field in the side panel, then a link's address not confirmed yet. Until then the page is unsaved; Saved goes with the next key typed in the field.
+ */
+export const ShortcutSavesTheFieldWithTheCaret: Story = {
+  beforeEach: () => {
+    const mdx = '```ts\nconst a = 1;\n```\n\n<Callout title="Note" />\n\nText';
+    const restoreCallout = withCallout();
+    served = { ...PAGE, localized: { ...PAGE.localized, content: { mdx } } };
+    const restore = installPage('light')();
+    return () => {
+      restore();
+      restoreCallout();
+    };
+  },
+  play: async ({ canvasElement }) => {
+    // The browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    const canvas = within(canvasElement);
+    const filename = await canvas.findByRole('textbox', { name: 'Code block filename' }, { timeout: 10_000 });
+    const status = canvas.getByRole('status', { name: 'Save status' });
+    await userEvent.click(filename);
+    await expect(asks()).toBe(false);
+    await real.keyboard('app.ts');
+    await waitFor(() => expect(asks()).toBe(true));
+    await real.keyboard('{Control>}s{/Control}');
+    await waitFor(() => expect(saves).toHaveLength(1));
+    await expect(saves[0]).toContain('```ts title="app.ts"\nconst a = 1;\n```');
+    await waitFor(() => expect(status).toHaveTextContent('Saved'));
+    await expect(asks()).toBe(false);
+    await expect(filename).toHaveFocus();
+    await real.keyboard('x');
+    await waitFor(() => expect(status.textContent).toBe(''));
+    await expect(filename).toHaveValue('app.tsx');
+    await real.keyboard('{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('title="app.tsx"'));
+
+    const code = canvasElement.querySelector('.cm-line');
+    if (!code) throw new Error('the code block has no text');
+    await userEvent.click(code);
+    await real.keyboard('{End} // typed{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('const a = 1; // typed\n'));
+
+    await userEvent.click(canvas.getByText('Callout'));
+    const title = await canvas.findByRole<HTMLInputElement>('textbox', { name: 'title' });
+    await userEvent.click(title);
+    title.setSelectionRange(title.value.length, title.value.length);
+    await real.keyboard('s{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('<Callout title="Notes" />'));
+    await waitFor(() => expect(status).toHaveTextContent('Saved'));
+    await expect(title).toHaveFocus();
+    await real.keyboard('!');
+    await expect(title).toHaveValue('Notes!');
+    await waitFor(() => expect(asks()).toBe(true));
+
+    await userEvent.click(canvas.getByText('Text'));
+    await real.keyboard('{End}{Control>}k{/Control}');
+    const address = await waitFor(() => {
+      const field = canvasElement.ownerDocument.querySelector<HTMLInputElement>('form input[name="url"]');
+      if (!field) throw new Error('the link dialog is not open');
+      return field;
+    });
+    await waitFor(() => expect(address).toHaveFocus());
+    await real.keyboard('https://example.com/');
+    await waitFor(() => expect(asks()).toBe(true));
+    await real.keyboard('{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('Text[https://example.com/](https://example.com/)'));
+    await expect(asks()).toBe(false);
+  },
+};
+
+/**
+ * Ctrl+S with the caret in a component's field, typed in place in the site's own rendering and then in the side panel:
+ * the caret stays there for the next key, though it was in the page's text before.
+ */
+export const ShortcutKeepsTheCaretInAComponentField: Story = {
+  beforeEach: () => {
+    served = {
+      ...PAGE,
+      localized: { ...PAGE.localized, content: { mdx: '<Callout title="Note" />\n\nText' } },
+    };
+    setMdxComponents([
+      { name: 'Callout', kind: 'flow', import: { from: 'site' }, props: [{ name: 'title', type: 'string' }] },
+    ]);
+    const realFetch = window.fetch;
+    const render = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof input !== 'string' || !input.endsWith('/api/render') || typeof init?.body !== 'string')
+        return realFetch(input, init);
+      return new Response(`<p>${JSON.parse(init.body).tree.props.title ?? ''}</p>`);
+    };
+    // Bun's `typeof fetch` carries `preconnect`; the render never calls it.
+    window.fetch = Object.assign(render, { preconnect: realFetch.preconnect });
+    const restore = installPage('light')();
+    return () => {
+      restore();
+      window.fetch = realFetch;
+      setSelectedBlock(null);
+      setMdxComponents([]);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    // The browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    const canvas = within(canvasElement);
+    await real.click(await canvas.findByText('Text', {}, { timeout: 10_000 }));
+    await real.keyboard('{End}.');
+    const inPlace = await waitFor(() => {
+      const field = canvasElement.querySelector<HTMLElement>('[data-conloca-prop="title"]');
+      if (!field) throw new Error('the title is not there to type in');
+      return field;
+    });
+    await real.click(inPlace);
+    await real.keyboard('{End}s {Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('<Callout title="Notes" />'));
+    await expect(inPlace).toHaveFocus();
+    await real.keyboard('in short{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('<Callout title="Notes in short" />'));
+
+    await real.click(canvas.getByText('Text.'));
+    await real.keyboard('{End}.');
+    await real.click(await canvas.findByText('Notes in short'));
+    const panel = await canvas.findByRole<HTMLInputElement>('textbox', { name: 'title' });
+    await real.click(panel);
+    panel.setSelectionRange('Notes'.length, 'Notes'.length);
+    await real.keyboard('!{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('<Callout title="Notes! in short" />'));
+    await expect(panel).toHaveFocus();
+    await real.keyboard('?{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('<Callout title="Notes!? in short" />'));
+
+    // Straight from the text into the panel, which still shows the component.
+    await real.click(canvas.getByText('Text..'));
+    await real.keyboard('{End}.');
+    await real.click(panel);
+    await real.keyboard('{End}y{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('in shorty" />'));
+    await expect(panel).toHaveFocus();
+    await real.keyboard('z{Control>}s{/Control}');
+    await waitFor(() => expect(saves.at(-1)).toContain('in shortyz" />'));
+    await expect(saves.at(-1)?.trim().endsWith('Text...')).toBe(true);
+  },
+};
+
+const pageSettingsWithTags = () => {
+  setPageSchemas({ '/': definePageSchema({ schema: articleFields }) });
+  const restore = installPage('light', true)();
+  return () => {
+    restore();
+    setPageSchemas({});
+  };
+};
+
+/** A tag half typed in Page settings stays in its field while a teammate types on the page behind, and becomes one tag. */
+export const LiveTagStaysHalfTypedWhileATeammateTypes: Story = {
+  beforeEach: pageSettingsWithTags,
+  play: async ({ canvasElement }) => {
+    // The browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    const body = await pageBody(canvasElement);
+    await real.click(within(body).getByText('Keep sentences short.'));
+    await real.click(within(canvasElement).getByRole('button', { name: 'Page settings' }));
+    const tags = await screen.findByLabelText<HTMLInputElement>(/^Tags/);
+    // The dialog takes the focus as it opens.
+    await waitFor(() => expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true));
+    await real.click(tags);
+    const shown = () => ({
+      field: tags.value,
+      tags: screen.queryAllByRole('button', { name: /^Remove / }).map((button) => button.ariaLabel),
+      hasFocus: document.activeElement === tags,
+    });
+    const docKey = [3, 2, 1].map((n) => `mdx:web:${PAGE.id}:en#${n}`).find((key) => live?.channel.live(key)) ?? '';
+    let typed = '';
+    const typeBetweenTheirKeys = async (key: string) => {
+      typed += key;
+      await real.keyboard(key);
+      live?.parentEdit(docKey, (doc) => doc.getText('body').insert(2, 'x'));
+      await waitFor(() => expect(body).toHaveTextContent(`${'x'.repeat(typed.length)}Writing guidelines`));
+      await expect(shown()).toEqual({ field: typed, tags: [], hasFocus: true });
+    };
+    await typeBetweenTheirKeys('n');
+    await typeBetweenTheirKeys('e');
+    await typeBetweenTheirKeys('w');
+    await typeBetweenTheirKeys('s');
+    await real.keyboard('{Enter}');
+    await expect(shown()).toEqual({ field: '', tags: ['Remove news'], hasFocus: true });
   },
 };
 

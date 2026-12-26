@@ -25,6 +25,7 @@ import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { DiscardNewEntryDialog, LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
+import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { OutdatedSchemaNotice, SchemaForm } from '../forms/SchemaForm.js';
 
 /**
@@ -433,7 +434,8 @@ function EntryEditor({
   useEffect(() => {
     notifyEditorDirtyChanged();
   }, [hasChanges]);
-  const localStatus = saving ? 'saving' : hasChanges ? 'unsaved' : 'saved';
+  const holdsTyped = useHoldsDrafts();
+  const localStatus = saving ? 'saving' : hasChanges || holdsTyped ? 'unsaved' : 'saved';
   // Only a form Save stores has a status; an entry with no form has nothing to save.
   const saves = !bound && isHostSchema(schema);
   useEffect(() => {

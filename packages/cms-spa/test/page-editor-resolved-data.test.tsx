@@ -160,6 +160,9 @@ async function open(id: string): Promise<void> {
   await settle();
 }
 
+/** Whether the browser asks before the page is reloaded or closed. */
+const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+
 const readBoundData = () => queries.refetchQueries({ queryKey: ['data', 'context'] });
 
 beforeEach(async () => {
@@ -486,6 +489,56 @@ for (const timing of ['at once', 'later'] as const) {
     }
   });
 }
+
+test.each(['saved', 'live'] as const)(
+  'an image address of a %s page is unsaved while the caret is in its field, and saved from there',
+  async (mode) => {
+    const id = await createPage('stored', blocksWithSection('stored'));
+    const fake = mode === 'live' ? createFakeDocChannel({ puckData: blocksWithSection('stored') }) : undefined;
+    if (fake) configureUI({ dataBindings: DATA_BINDINGS, docChannel: fake.channel });
+    await open(id);
+    fireEvent.click(screen.getByRole('button', { name: 'Select ContentFragmentSection' }));
+    const image = await screen.findByPlaceholderText<HTMLInputElement>('Image URL or path');
+    image.focus();
+    expect([isOpenEditorDirty(), asks()]).toEqual([false, false]);
+    fireEvent.input(image, { target: { value: '/typed.png' } });
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+
+    if (fake) {
+      expect(await flushOpenEditor()).toEqual({ ok: true });
+      const stored = () => readPuckData(fake.parent(`puck:web:${id}:en#1`)).content[2]?.props.image;
+      await waitFor(() => expect(stored()).toBe('/typed.png'));
+    } else {
+      expect(asks()).toBe(true);
+      fireEvent.keyDown(image, { key: 's', ctrlKey: true });
+      await waitFor(async () => expect((await storedBlocks(id))[2]?.props.image).toBe('/typed.png'), { timeout: 500 });
+    }
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+    expect(document.activeElement).toBe(image);
+  },
+);
+
+test('an image address typed on after a leave was called off stays as typed when the page hands the first half back', async () => {
+  const id = await createPage('stored', blocksWithSection('stored'));
+  const fake = createFakeDocChannel({ puckData: blocksWithSection('stored') });
+  configureUI({ dataBindings: DATA_BINDINGS, docChannel: fake.channel });
+  await open(id);
+  fireEvent.click(screen.getByRole('button', { name: 'Select ContentFragmentSection' }));
+  const image = await screen.findByPlaceholderText<HTMLInputElement>('Image URL or path');
+  image.focus();
+  fireEvent.input(image, { target: { value: '/ty' } });
+  // Asking whether to leave has the half written, which Puck takes a task later.
+  asks();
+  fireEvent.input(image, { target: { value: '/typed.png' } });
+  image.setSelectionRange(2, 2);
+  const stored = () => readPuckData(fake.parent(`puck:web:${id}:en#1`)).content[2]?.props.image;
+  await waitFor(() => expect(stored()).toBe('/ty'));
+  await settle();
+  expect([image.value, image.selectionStart, document.activeElement === image]).toEqual(['/typed.png', 2, true]);
+
+  expect(await flushOpenEditor()).toEqual({ ok: true });
+  await waitFor(() => expect(stored()).toBe('/typed.png'));
+});
 
 test('an edit made while the new bound data resolves is kept, and shown with that data', async () => {
   await open(await createPage('stored'));

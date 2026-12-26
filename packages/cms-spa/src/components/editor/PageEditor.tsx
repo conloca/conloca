@@ -3,7 +3,7 @@ import { Monitor01Icon, Phone01Icon, Phone02Icon } from '@conloca/ui';
 import { type Config, createUsePuck, type Permissions } from '@puckeditor/core';
 import cn from 'clsx';
 import React, { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
+import { flushOpenEditor, notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
 import { useCanvasSaveShortcut } from '../../frame/save-shortcut.js';
 import { useCanvasTheme } from '../../hooks/useCanvasTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
@@ -21,6 +21,7 @@ import {
 } from '../../live/puck-binding.js';
 import { useLiveStatus, usePresencePeers } from '../../live/use-live.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
+import { saveDraftsSettled } from '../../selected-block.js';
 import { wrapSiteCSS } from '../../site-css-layer.js';
 import { useSiteStyles } from '../../site-styles.js';
 import type { SaveState } from '../../types.js';
@@ -59,6 +60,7 @@ import { ACTION_BAR_CANVAS_CSS, PuckActionBar } from './puck-action-bar.js';
 import { withConlocaLabelIcons } from './puck-label-icons.js';
 import type { PutWriter, WriterState } from './put-writer.js';
 import { useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
+import { useHoldsDrafts } from './use-page-body.js';
 import { usePagePreview } from './usePagePreview.js';
 
 export { usePutWriter } from './use-put-writer.js';
@@ -90,7 +92,7 @@ interface PageEditorProps {
 
 /** Saves what the autosave still holds, answered as a Save. */
 async function saveNow(writer: PutWriter): Promise<'saved' | 'conflict' | 'error'> {
-  if (await writer.flush()) return 'saved';
+  if ((await flushOpenEditor()).ok) return 'saved';
   return writer.state().conflicts.length > 0 ? 'conflict' : 'error';
 }
 
@@ -623,6 +625,7 @@ export function PageEditor({
       setSaveState('saving');
       const savePromise = Promise.resolve().then(async (): Promise<PersistStatus> => {
         saveFailureRef.current = null;
+        await saveDraftsSettled();
         try {
           // Snapshot the payload we send. Later keystrokes must not be marked saved when this response lands.
           const sent = dataRef.current;
@@ -702,8 +705,10 @@ export function PageEditor({
       { isDirty: () => isDirtyRef.current },
     );
   }, [handleSave, binding, autosave]);
-  const unsaved = autosave ? writerState.pending : isDirty;
-  const shownState = autosave ? writerState.status : saveState;
+  const holdsTyped = useHoldsDrafts();
+  const unsaved = holdsTyped || (autosave ? writerState.pending : isDirty);
+  const ownState = autosave ? writerState.status : saveState;
+  const shownState = unsaved && ownState === 'saved' ? 'idle' : ownState;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: The dependency change is the event; handlers read current state through refs.
   React.useEffect(() => {
@@ -768,7 +773,7 @@ export function PageEditor({
     {
       // A page with no address yet has nothing to show in the name's tooltip.
       page: { title, path: entry.localized.pathname ?? '', back: 'Back to pages', settings: true },
-      save: showsSave ? { state: saveState, dirty: isDirty } : null,
+      save: showsSave ? { state: shownState, dirty: unsaved } : null,
       preview: { ...(previewBlockedReason ? { disabledReason: previewBlockedReason } : {}), pending: previewPending },
       locale: { current: entry.localized.locale, available: availableLocales },
       peers: people.map((peer) => ({ name: peer.user.name })),
@@ -801,7 +806,7 @@ export function PageEditor({
     onLocaleChange,
     autosaves: autosave !== undefined,
     saveState: shownState,
-    isDirty,
+    isDirty: unsaved,
     handleSave,
     onOpenMetadata,
     onBack,
@@ -819,7 +824,7 @@ export function PageEditor({
     onLocaleChange,
     autosaves: autosave !== undefined,
     saveState: shownState,
-    isDirty,
+    isDirty: unsaved,
     handleSave,
     onOpenMetadata,
     onBack,

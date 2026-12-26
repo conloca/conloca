@@ -8,6 +8,12 @@ import { useUnsavedWork } from '../unsaved-work.js';
 /** Search parameters that open another editor on the same path: a locale, or the Data page's open or new entry. */
 const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
 
+/** Whether leaving now loses work. Live, a field's typed text is written first, as any other edit was when typed. */
+function losesWork(isDirty: boolean, live: boolean): boolean {
+  if (live) commitDrafts();
+  return shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live);
+}
+
 /**
  * Guards against losing unsaved work via either browser-level navigations
  * (reload, tab close, manual URL change) or in-app SPA navigations (back
@@ -31,9 +37,7 @@ export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: s
   useEffect(() => {
     // The channel may have received an edit or acknowledgement since the last render.
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      // Text in a field that writes it only once left is not in `isDirty` yet. Staying finds it written.
-      const hadDrafts = commitDrafts();
-      if (!hadDrafts && !shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return;
+      if (!losesWork(isDirty, live)) return;
       event.preventDefault();
       // Chrome / Edge still require setting returnValue to a non-empty value.
       event.returnValue = '';
@@ -43,7 +47,7 @@ export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: s
   }, [isDirty, live]);
 
   return useBlocker(({ currentLocation, nextLocation }) => {
-    if (!shouldBlockLeave(getUIConfig().docChannel?.status() ?? null, isDirty, live)) return false;
+    if (!losesWork(isDirty, live)) return false;
     if (currentLocation.pathname !== nextLocation.pathname) return true;
     const current = new URLSearchParams(currentLocation.search);
     const next = new URLSearchParams(nextLocation.search);

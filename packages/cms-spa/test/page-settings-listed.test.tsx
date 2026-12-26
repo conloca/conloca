@@ -26,8 +26,8 @@ import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { definePageSchema } from '../src/page-schema-define.js';
 import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
-import { createFakeDocChannel } from './fake-doc-channel.js';
-import { authorImageFields } from './fixtures/typia/host-schemas.js';
+import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
+import { articleFields, authorImageFields } from './fixtures/typia/host-schemas.js';
 
 const CONTENT = {
   mdx: { mdx: 'Hello\n' },
@@ -40,6 +40,7 @@ let api: FileSystemContentAPI;
 let previousClient: ContentAPIClient;
 let id: string;
 let client: QueryClient;
+let fake: FakeDocChannel;
 /** While set, every read names this version by an etag the server does not know. */
 let committed: string | undefined;
 /** The status of each write the editor sent. */
@@ -94,7 +95,8 @@ async function openPage(type: PageType, live = true) {
   });
   if (!created.id) throw new Error('the page was not created');
   id = created.id;
-  configureUI({ docChannel: live ? createFakeDocChannel(CONTENT[type]).channel : undefined });
+  fake = createFakeDocChannel(CONTENT[type]);
+  configureUI({ docChannel: live ? fake.channel : undefined });
   if (live) committed = (await stored()).etag;
   client = new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false }, mutations: { retry: false } },
@@ -151,11 +153,15 @@ async function readAgain() {
   });
 }
 
-/** Another program writes a robots setting into the page's file. */
-async function writeRobotsToFile(type: PageType, robots: string) {
+async function pageFile() {
   const name = (await readdir(root, { recursive: true })).find((path) => /\bguide\.en\.(mdx|vxjson)$/.test(path));
   if (!name) throw new Error('the page has no file');
-  const file = join(root, name);
+  return join(root, name);
+}
+
+/** Another program writes a robots setting into the page's file. */
+async function writeRobotsToFile(type: PageType, robots: string) {
+  const file = await pageFile();
   const text = await readFile(file, 'utf8');
   if (type === 'mdx') return writeFile(file, text.replace('---\n', `---\nrobots: ${robots}\n`));
   const page = JSON.parse(text);
@@ -274,6 +280,31 @@ describe('Enter in a field of Page settings that reports its text only when left
     await settingsClosed();
     expect((await stored()).meta).toMatchObject({ description: 'Mine', tags: ['news'] });
   });
+});
+
+test("a tag typed in Page settings between a teammate's keys is one tag in the page's file", async () => {
+  setPageSchemas({ '/': definePageSchema({ schema: articleFields }) });
+  await openPage('mdx');
+  await openSettings();
+  const tags = screen.getByLabelText<HTMLInputElement>(/^Tags/);
+  act(() => tags.focus());
+  // As a browser does, which happy-dom leaves out: the page's selection leaves the text for the field.
+  document.getSelection()?.removeAllRanges();
+  for (const typed of ['ne', 'new', 'news']) {
+    fireEvent.input(tags, { target: { value: typed } });
+    act(() => fake.parentEdit(`mdx:web:${id}:en#1`, (doc) => doc.getText('body').insert(0, 'x')));
+    // oxlint-disable-next-line eslint/no-await-in-loop -- in order: the editor shows the teammate's key before the next one
+    await waitFor(() => {
+      const { length } = document.querySelector('[contenteditable]')?.textContent ?? '';
+      expect(length).toBe('Hello'.length + typed.length - 1);
+    });
+  }
+  // Pressing Save takes the focus from the field first.
+  act(() => tags.blur());
+  expect(await saveDescription('Mine')).toBe(200);
+  await settingsClosed();
+  expect((await stored()).meta).toMatchObject({ description: 'Mine', tags: ['news'] });
+  expect(await readFile(await pageFile(), 'utf8')).toMatch(/^tags:\n +- news\n(?! +- )/m);
 });
 
 test.each(['mdx', 'puck'] as const)(

@@ -34,7 +34,7 @@ import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { type HeldFragmentEdit, heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
-import { commitDrafts, setSelectedBlock } from '../../selected-block.js';
+import { holdsDrafts, saveDrafts, setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
@@ -43,7 +43,7 @@ import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars, peoplePresent } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
-import { ConflictDialog } from '../dialogs/ConflictDialog.js';
+import { ConflictDialog, OVERWRITE_KEEPS_LESS } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
@@ -62,7 +62,7 @@ import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
 import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
 import { useLivePageSettings } from './use-live-page-settings.js';
-import { PageBodyVersions, usePageBody, useReadPageLocale } from './use-page-body.js';
+import { PageBodyVersions, useHoldsDrafts, usePageBody, useReadPageLocale } from './use-page-body.js';
 import { usePagePreview } from './usePagePreview.js';
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
@@ -810,7 +810,9 @@ function SavedMdxPageEditor({
   } = usePageBody(id || '', currentLocale, local);
   const refused = error && !isRetryableReadFailure(error);
   const closed = useClosedDraft(refused ? error : null, retry, isRetrying);
-  const isDirty = isContentLoaded && content !== savedContentRef.current;
+  const holdsTyped = useHoldsDrafts();
+  const isDirty = isContentLoaded && (content !== savedContentRef.current || holdsTyped);
+  const shownSaveState = isDirty && saveState === 'saved' ? 'idle' : saveState;
   const seenReconciliation = useRef<typeof reconciled>(null);
   const { newer, unseen } = useChangedElsewhere({
     read: settings,
@@ -826,7 +828,7 @@ function SavedMdxPageEditor({
     const newReconciliation = reconciled && reconciled !== seenReconciliation.current;
     seenReconciliation.current = reconciled;
     if (isContentLoaded && !newer && (!newReconciliation || reconciled !== loadedContent || isDirty)) return;
-    if (isContentLoaded && newer && commitDrafts()) return;
+    if (isContentLoaded && newer && holdsDrafts()) return;
     const version = (isContentLoaded && newer) || loadedContent;
     // A large file can have no indexed etag. The localized payload, not its etag, proves arrival.
     if (!version?.localized?.content || !mdxEditor) return;
@@ -969,6 +971,11 @@ function SavedMdxPageEditor({
   const persistRef = useRef(persist);
   // persist is recreated each render; keep the latest for the flush bridge.
   persistRef.current = persist;
+  /** Saves the text as it is now, with what the field the caret is in holds. */
+  const save = () => {
+    saveDrafts();
+    return persistRef.current(contentRef.current);
+  };
 
   useEffect(() => {
     return registerEditorFlushHandler(
@@ -1000,7 +1007,7 @@ function SavedMdxPageEditor({
   const bindSaveShortcut = !hideSave && ui.hosted !== true;
 
   const handleSaveClick = () => {
-    void persist(content);
+    void save();
   };
 
   // Metadata save uses the same etag the body save does — server-side, both
@@ -1113,9 +1120,9 @@ function SavedMdxPageEditor({
   const handleLocaleUnsavedSave = async () => {
     if (!pendingLocaleSwitch) return;
     const attempt = ++navigationAttempt.current;
-    const status = await persist(content);
+    const status = await save();
     if (attempt !== navigationAttempt.current) return;
-    if (status === 'saved') {
+    if (status === 'saved' && !holdsDrafts()) {
       setShowLocaleUnsavedDialog(false);
       await switchLocale(pendingLocaleSwitch);
     } else if (status === 'conflict') {
@@ -1163,8 +1170,10 @@ function SavedMdxPageEditor({
         onBack={() => navigate('/pages')}
       />
     );
-  const merged =
-    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, content, theirs) : null;
+  // What "Overwrite theirs" stores for `mine` on screen; null for all of it.
+  const mergedWith = (mine: string) =>
+    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, mine, theirs) : null;
+  const merged = mergedWith(content);
   return (
     <SavedMdxPageLoadState
       isContentLoaded={isContentLoaded}
@@ -1188,7 +1197,7 @@ function SavedMdxPageEditor({
             publishedPathname={publishedPathname}
             pagePathname={pagePathname}
             pageMetadata={pageMetadata}
-            saveState={saveState}
+            saveState={shownSaveState}
             isDirty={isDirty}
             hideSave={hideSave}
             formattingOpen={formattingOpen}
@@ -1276,7 +1285,7 @@ function SavedMdxPageEditor({
                       storedRef.current.shown = next;
                     }
                   }}
-                  onSave={bindSaveShortcut ? persist : undefined}
+                  onSave={bindSaveShortcut ? handleSaveClick : undefined}
                   className={editorClassName}
                   autoFocus
                   placeholder="Start writing your page…"
@@ -1302,7 +1311,7 @@ function SavedMdxPageEditor({
                 setLocaleLoading(false);
                 const attempt = ++navigationAttempt.current;
                 const destination = blocker.location.key;
-                const status = await persist(content);
+                const status = await save();
                 const current = blockerRef.current;
                 if (
                   attempt !== navigationAttempt.current ||
@@ -1310,7 +1319,7 @@ function SavedMdxPageEditor({
                   current.location.key !== destination
                 )
                   return;
-                if (status === 'saved') {
+                if (status === 'saved' && !holdsDrafts()) {
                   current.proceed();
                 } else if (status === 'conflict') {
                   // Conflict dialog took over; release the blocker so it
@@ -1360,7 +1369,13 @@ function SavedMdxPageEditor({
                 };
                 let status: PersistStatus;
                 try {
-                  status = await persist(content, { etag: newEtag, mdx: merged });
+                  // A field typed in since the refused save is written first: what of theirs can stay depends on it too.
+                  saveDrafts();
+                  const mine = contentRef.current;
+                  const mdx = mergedWith(mine);
+                  // The dialog promised to keep their other changes. It is drawn anew now and says that all of theirs goes.
+                  if (merged !== null && mdx === null) throw new Error(OVERWRITE_KEEPS_LESS);
+                  status = await persistRef.current(mine, { etag: newEtag, mdx });
                 } finally {
                   saveErrorSinkRef.current = null;
                 }

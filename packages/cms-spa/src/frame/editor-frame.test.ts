@@ -9,6 +9,7 @@ import { createDataBinding, hasHeldDataValues } from '../live/data-binding.js';
 import { heldFragmentEdit, setHeldFragmentEdit } from '../live/held-fragment-edits.js';
 import type { LiveStatus } from '../live/messages.js';
 import type { MediaIssue } from '../media/types.js';
+import { trackDraft } from '../selected-block.js';
 import { THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { configureUI, getUIConfig } from '../ui-config.js';
 import { type FrameChannel, openFrameChannel, RpcError } from './channel.js';
@@ -322,6 +323,30 @@ describe('connecting the editor to its parent frame', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(other.defaultPrevented).toBe(false);
     expect(events).toEqual([['shortcut.save', null]]);
+  });
+
+  test('Cmd+S has a field write its text first, so the parent has it before it saves', async () => {
+    const { config } = await connected();
+    const edit = { values: { title: 'Typed' }, before: {}, etag: 'v1' };
+    let typed = true;
+    const release = trackDraft((request) => {
+      if (!typed) return false;
+      if (request !== 'check') {
+        typed = false;
+        config.unsavedData?.set('vx-1', 'en', edit);
+      }
+      return true;
+    });
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }));
+      await delivered();
+    } finally {
+      release();
+    }
+    expect(events.filter(([name]) => name !== 'editor.dirty')).toEqual([
+      ['data.unsaved', { id: 'vx-1', locale: 'en', edit }],
+      ['shortcut.save', null],
+    ]);
   });
 
   test('route changes go to the parent; parent navigation reaches the router listener', async () => {

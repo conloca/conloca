@@ -7,6 +7,7 @@ import {
   useCellValue,
   useCodeBlockEditorContext,
 } from '@mdxeditor/editor';
+import { SKIP_DOM_SELECTION_TAG } from 'lexical';
 import {
   type ChangeEvent,
   createElement,
@@ -52,11 +53,18 @@ import { useKeptMounted } from './kept-mounted.js';
 export const codeBlockWrapperInfo$ = Cell<{ tagName: string; className: string }[] | null>(null);
 
 /**
- * Realm-published cell with the host's way to learn of text that a field writes only once it is left, null without one.
- * `commit` writes that text now and answers whether there was any; the call returns the release. cms-spa's
- * `bodySyncPlugin` publishes its `trackDraft` here, as this package cannot import it.
+ * What a field that writes its text only once it is left is asked about it, answering whether it holds any: `check`
+ * writes nothing; `write` writes it, as the text around it is about to be replaced or closed, but leaves alone what the
+ * author still has to confirm (a tag, a link); `save` writes it as the author saves, that too. The author may be in the
+ * middle of typing at either: the field goes on showing what is typed as it is, with the caret in it.
  */
-export const trackDraft$ = Cell<((commit: () => boolean) => () => void) | null>(null);
+export type DraftRequest = 'check' | 'write' | 'save';
+
+/**
+ * Realm-published cell with the host's way to learn of such text, null without one; the call returns the release.
+ * cms-spa's `bodySyncPlugin` publishes its `trackDraft` here, as this package cannot import it.
+ */
+export const trackDraft$ = Cell<((draft: (request: DraftRequest) => boolean) => () => void) | null>(null);
 
 const TITLE_META_RE = /\btitle=(?:"([^"]*)"|'([^']*)'|(\S+))/;
 // First-line filename comment, the convention ExpressiveCode's frames
@@ -143,8 +151,8 @@ function CopyButton({ code }: { code: string }) {
  * truth without breaking the published render.
  *
  * The meta is written once the field is left. Until then the typed name is
- * a draft (see `trackDraft$`), so that whoever is about to replace the
- * editor can have it written first.
+ * a draft (see `trackDraft$`), so that whoever is about to save the text or
+ * replace the editor can have it written first.
  */
 function FilenameInput({ meta, code }: { meta: string; code: string }) {
   const { parentEditor, setMeta, setCode } = useCodeBlockEditorContext();
@@ -153,22 +161,32 @@ function FilenameInput({ meta, code }: { meta: string; code: string }) {
   const detectedFromComment = useMemo(() => (parsed.title ? '' : detectFilenameComment(code)), [parsed.title, code]);
   const displayed = parsed.title || detectedFromComment;
   const [title, setTitle] = useState(displayed);
-  const [interacted, setInteracted] = useState(false);
+  const interacted = useRef(false);
+  // The name the block shows for what the field last wrote, until it is left: spaces around the typed one are not in it,
+  // and an emptied one gives way to the name in the code.
+  const written = useRef<string | null>(null);
 
   // External updates (HMR, language change, sibling code edits) reset
   // the local view to the canonical value and clear the "user edited"
   // flag — so the next blur after an external update doesn't write
-  // anything until the author actively types again.
+  // anything until the author actively types again. The field's own write
+  // is none: the author may be in the middle of the name.
   useEffect(() => {
+    if (displayed === written.current) return;
+    written.current = null;
     setTitle(displayed);
-    setInteracted(false);
+    interacted.current = false;
   }, [displayed]);
 
-  /** Writes the typed name, and answers whether there was one to write. */
-  const commit = () => {
+  /** Answers whether there is a typed name to write, and writes it unless only asked. */
+  const commit = (request: DraftRequest) => {
     const next = buildMeta(title, parsed.rest);
     // Compared as written: spaces around the name are not, so they alone are nothing to write.
-    if (!interacted || next === buildMeta(parsed.title, parsed.rest)) return false;
+    if (!interacted.current || next === buildMeta(parsed.title, parsed.rest)) return false;
+    if (request === 'check') return true;
+    // Written: nothing is held from here on, though the block shows it a render later.
+    interacted.current = false;
+    written.current = parseMeta(next).title || detectFilenameComment(code);
     setMeta(next);
     // If the pre-fill came from a leading filename comment and the
     // author has now committed an explicit title, strip the comment
@@ -180,24 +198,24 @@ function FilenameInput({ meta, code }: { meta: string; code: string }) {
         setCode(lines.slice(1).join('\n').replace(/^\n+/, ''));
       }
     }
+    // At once: the text is about to be saved, the editor is on its way out, or the block goes once the field is left. The
+    // caret stays in the field, or goes where the author put it, not back to where it was in the text.
+    parentEditor.update(() => {}, { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
     return true;
   };
   const latestCommit = useRef(commit);
   latestCommit.current = commit;
-  useEffect(
-    () =>
-      trackDraft?.(() => {
-        if (!latestCommit.current()) return false;
-        // At once: the editor may be on its way out.
-        parentEditor.update(() => {}, { discrete: true });
-        return true;
-      }),
-    [trackDraft, parentEditor],
-  );
+  useEffect(() => trackDraft?.((request) => latestCommit.current(request)), [trackDraft]);
 
   const onChange = (e: ChangeEvent<HTMLInputElement>) => {
-    setInteracted(true);
+    interacted.current = true;
     setTitle(e.target.value);
+  };
+
+  const onBlur = () => {
+    commit('write');
+    if (written.current !== null) setTitle(written.current);
+    written.current = null;
   };
 
   return (
@@ -208,7 +226,7 @@ function FilenameInput({ meta, code }: { meta: string; code: string }) {
       placeholder="filename"
       spellCheck={false}
       onChange={onChange}
-      onBlur={commit}
+      onBlur={onBlur}
       aria-label="Code block filename"
     />
   );

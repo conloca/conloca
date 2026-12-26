@@ -1,5 +1,8 @@
+import type { DraftRequest } from '@conloca/mdx';
 import type { JsonValue } from '@conloca/mdx/render';
 import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { notifyEditorDirtyChanged } from './editor-dirty-event.js';
 import type { MdxJsxComponentDescriptor } from './mdx-components.js';
 
 /**
@@ -51,11 +54,14 @@ export interface SelectedBlock {
   onRemove: () => void;
 }
 
+/** A field's typed text that is not written yet; answers whether it holds any (see `trackDraft`). */
+type Draft = (request: DraftRequest) => boolean;
+
 interface SharedState {
   selected: SelectedBlock | null;
   subscribers: Set<(next: SelectedBlock | null) => void>;
   /** Optional: state made by an older copy of this module has none. */
-  drafts?: Set<() => boolean>;
+  drafts?: Set<Draft>;
   /** The document of each co-editing binding open now (see `markLiveEditing`); optional as `drafts` is. */
   liveIn?: Document[];
 }
@@ -133,30 +139,71 @@ export function useSelectedBlock(): SelectedBlock | null {
 }
 
 /**
- * Registers a field's commit while it may hold typed text that commits only when the field is left (the side panel's
- * fields, and a block's inline prop and list-item fields, which while co-edited also write as they are typed; the
- * filename above a code block) or confirmed (a link dialog typed in, which answers for its text and writes none). The
- * co-editing binding commits them all before a teammate's change rebuilds the block they write to, and before the
- * editor closes; an editor on local files before another program's change loads or replaces its text; every editor before
- * the browser leaves the page, which it asks about when a field held some. `commit` must do nothing when nothing is
- * typed, and answers whether it held any typed text.
+ * Registers a field while it may hold typed text that it writes only when it is left (the side panel's fields, and a
+ * block's inline prop and list-item fields, which while co-edited also write as they are typed; the filename above a
+ * code block; an image address; a tag) or confirmed (a link dialog typed in, which writes only as the author saves).
+ * Every save has them all written first ({@link saveDrafts}). The co-editing binding does before a teammate's change
+ * rebuilds the block they write to, and before the editor closes. The author may be in the middle of typing then: a
+ * field leaves its text and caret alone, and does not finish what they still have to confirm (a tag, a link). `draft`
+ * must do nothing when nothing is typed, and answers whether it held any typed text. Until it is written, that text
+ * counts as unsaved (`isOpenEditorDirty`), and an editor on local files keeps the text around the field.
  * Returns the release.
  */
-export function trackDraft(commit: () => boolean): () => void {
+export function trackDraft(draft: Draft): () => void {
   const state = getState();
   state.drafts ??= new Set();
   const drafts = state.drafts;
-  drafts.add(commit);
+  drafts.add(draft);
+  // Adding them again changes nothing. Focus leaving a field writes its text, or drops it. Captured: Lexical keeps the
+  // input events of the fields inside its text from the document.
+  document.addEventListener('input', fieldChanged, true);
+  document.addEventListener('focusout', fieldChanged, true);
+  draftsChanged();
   return () => {
-    drafts.delete(commit);
+    drafts.delete(draft);
+    draftsChanged();
   };
 }
 
-/** Commits every tracked draft, and answers whether any held typed text; see `trackDraft`. */
+function fieldChanged(): void {
+  if (getState().drafts?.size) draftsChanged();
+}
+
+/** Tells whoever shows the save state that a field took or gave up typed text, once the field itself has handled it. */
+export function draftsChanged(): void {
+  setTimeout(notifyEditorDirtyChanged);
+}
+
+/** Whether a field holds typed text that is not written yet; see `trackDraft`. */
+export function holdsDrafts(): boolean {
+  for (const draft of getState().drafts ?? []) if (draft('check')) return true;
+  return false;
+}
+
+/** Has every tracked draft written that needs no confirming, and answers whether any held typed text; see `trackDraft`. */
 export function commitDrafts(): boolean {
   let wrote = false;
-  for (const commit of getState().drafts ?? []) if (commit()) wrote = true;
+  for (const draft of getState().drafts ?? []) if (draft('write')) wrote = true;
+  if (wrote) draftsChanged();
   return wrote;
+}
+
+/**
+ * Writes every tracked draft as the author saves, and renders the text with them in it, so that the save right after
+ * this sends them. Answers whether there were any. Not for effects or renders.
+ */
+export function saveDrafts(): boolean {
+  if (!holdsDrafts()) return false;
+  flushSync(() => {
+    for (const draft of getState().drafts ?? []) draft('save');
+  });
+  notifyEditorDirtyChanged();
+  return true;
+}
+
+/** {@link saveDrafts}, over once a visual page has them too: Puck hands a field's text over in a later task. */
+export async function saveDraftsSettled(): Promise<void> {
+  if (saveDrafts()) await new Promise((resolve) => setTimeout(resolve));
 }
 
 /**

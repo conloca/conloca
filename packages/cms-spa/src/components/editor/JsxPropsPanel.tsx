@@ -1,9 +1,10 @@
+import type { DraftRequest } from '@conloca/mdx';
 import type { JsonValue } from '@conloca/mdx/render';
 import { Checkbox, Combobox, Select, Trash01Icon } from '@conloca/ui';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { shiftedOffset } from '../../live/markdown-binding.js';
 import { containsMarkdownMarkers, type MdxComponentProp } from '../../mdx-components.js';
-import { getSelectedBlock, isLiveEditing, trackDraft, useSelectedBlock } from '../../selected-block.js';
+import { draftsChanged, getSelectedBlock, isLiveEditing, trackDraft, useSelectedBlock } from '../../selected-block.js';
 import { HintForm } from '../forms/HintForm.js';
 import { normalizeFieldValue, propFieldHint } from './prop-field-hint.js';
 
@@ -317,15 +318,16 @@ function useWrittenDraft<D>(
     if (record(draft) || isLiveEditing()) onLeave?.(draft, visit.current);
   };
   // Not left yet, the field writes as it does when the window loses focus: the visit goes on.
-  const writeHeld = useRef((): boolean => false);
-  writeHeld.current = () => {
+  const writeHeld = useRef((_request: DraftRequest): boolean => false);
+  writeHeld.current = (request) => {
     const key = keyOf(draft);
     if (!edited.current || key === undefined || key === shownKey) return false;
+    if (request === 'check') return true;
     if (onLeave) windowBlur();
     else commit();
     return true;
   };
-  useEffect(() => trackDraft(() => writeHeld.current()), []);
+  useEffect(() => trackDraft((request) => writeHeld.current(request)), []);
   return {
     draft,
     change,
@@ -353,7 +355,10 @@ function useWrittenDraft<D>(
       atFocus.current = draft;
       typedThisVisit.current = false;
     },
-    revert: () => change(atFocus.current),
+    revert: () => {
+      change(atFocus.current);
+      draftsChanged();
+    },
     /** Props for the element holding the field(s), to write an input method's text once its composition ends. */
     composition: {
       onCompositionStart: () => {

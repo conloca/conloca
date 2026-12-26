@@ -18,6 +18,17 @@ function enclosingEditors(editor: LexicalEditor): LexicalEditor[] {
   return editors;
 }
 
+/**
+ * A component's field in the side panel. It can write while the user types in it, on a save.
+ */
+const PANEL_FIELD = '.conloca-jsx-props-panel :is(input, textarea, select)';
+
+/** Has `editor` hold no caret; the page's stays where it is. */
+function dropCaret(editor: LexicalEditor): void {
+  if (editor.getEditorState().read(() => $getSelection() === null)) return;
+  editor.update(() => $setSelection(null), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+}
+
 /** Follows the page's caret into the nested editors under `rootElement`; returns the cleanup. */
 function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: HTMLElement): () => void {
   const doc = rootElement.ownerDocument;
@@ -28,13 +39,18 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
     // With focus elsewhere (the Insert menu, say), the carets an insert placed in the editors around stay.
     if (!rootElement.contains(nestedRoot) || !nestedRoot.contains(doc.activeElement)) return;
     if (realm.getValue(activeEditor$) !== nested) realm.pub(activeEditor$, nested);
-    for (const outer of enclosingEditors(nested)) {
-      if (outer.getEditorState().read(() => $getSelection() === null)) continue;
-      outer.update(() => $setSelection(null), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
-    }
+    for (const outer of enclosingEditors(nested)) dropCaret(outer);
+  };
+  const onFocusIn = ({ target }: FocusEvent) => {
+    if (!(target instanceof HTMLElement) || !target.matches(PANEL_FIELD)) return;
+    for (const editor of new Set([rootEditor, realm.getValue(activeEditor$)])) if (editor) dropCaret(editor);
   };
   doc.addEventListener('selectionchange', onSelectionChange);
-  return () => doc.removeEventListener('selectionchange', onSelectionChange);
+  doc.addEventListener('focusin', onFocusIn);
+  return () => {
+    doc.removeEventListener('selectionchange', onSelectionChange);
+    doc.removeEventListener('focusin', onFocusIn);
+  };
 }
 
 /**
@@ -44,7 +60,8 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
  * editor's next write (a typed key copied back, leaving a body or a cell), and focus and the next keys went with it.
  * This follows the page's own selection changes, not Lexical's selection-change command: a click into a table cell
  * sends no command at all, so the toolbar, which follows the command, kept acting on the editor around the cell.
- * Only Lexical's caret is cleared; the page's caret is the nested editor's.
+ * Only Lexical's caret is cleared; the page's caret is the nested editor's. Nor do the editors hold one while the user
+ * types in the side panel.
  */
 export const nestedCaretPlugin = realmPlugin({
   init(realm) {

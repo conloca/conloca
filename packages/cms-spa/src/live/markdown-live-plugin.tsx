@@ -14,6 +14,7 @@ import {
   inFocus$,
   initialMarkdownNormalize$,
   isPartOftheEditorUI,
+  linkDialogState$,
   type MdastJsx,
   markdown$,
   markdownProcessingError$,
@@ -56,7 +57,7 @@ import * as Y from 'yjs';
 import { FrameNotices } from '../components/notices/FrameNoticeRow.js';
 import type { FrameNotice } from '../components/notices/frame-notices.js';
 import { notifyEditorDirtyChanged } from '../editor-flush.js';
-import { commitDrafts, getSelectedBlock, markLiveEditing, setSelectedBlock } from '../selected-block.js';
+import { commitDrafts, getSelectedBlock, holdsDrafts, markLiveEditing, setSelectedBlock } from '../selected-block.js';
 import { getMdastAtPath, slotIdToPath } from '../utils/mdast-tree.js';
 import { LOCAL_ORIGIN } from './doc-channel.js';
 import { heldFixes, heldKeyLists } from './held-work.js';
@@ -145,9 +146,17 @@ function isOutsideField(target: HTMLElement, root: HTMLElement): boolean {
   return target.matches('input, textarea, select') && !root.contains(target) && !isPartOftheEditorUI(target, root);
 }
 
-/** A field a prop is typed in: the side panel's, or one in place in a component's preview. */
+/** The fields typed in inside the text: a prop in place in a component's preview, and the name above a code block. */
+const IN_PLACE_FIELD = '[data-conloca-prop], .conloca-code-block__filename';
+
+/** A field a prop is typed in: the side panel's, or one in place, a code block's name included. */
 function isPropField(target: HTMLElement, root: HTMLElement): boolean {
-  return isOutsideField(target, root) || (root.contains(target) && target.matches('[data-conloca-prop]'));
+  return isOutsideField(target, root) || (root.contains(target) && target.matches(IN_PLACE_FIELD));
+}
+
+/** What a field typed in in place holds. */
+function typedInPlace(field: HTMLElement): string {
+  return (field instanceof HTMLInputElement ? field.value : (field.textContent ?? '')).trim();
 }
 
 // Takes back keys a teammate's change stranded: sent like this editor's writes, but no undo step (undo would put them
@@ -647,7 +656,7 @@ export function markdownLivePlugin(input: {
         let pending: { key: string; at: { ordinal: number; caret: Caret; text: string }; frames: number } | null = null;
         let selected: number | null = null;
         // A teammate change that would rebuild the block a toolbar or dialog acts on waits for that action to end; the
-        // block a prop is typed in place in shows a change beyond its props once the field is left.
+        // block a prop is typed in place in, or whose name is typed, shows a change beyond its props once the field is left.
         let waitingForUi = false;
         // A toolbar button held down: its action applies on release, often with focus still in the body it acts on.
         let pressedUi = false;
@@ -812,10 +821,10 @@ export function markdownLivePlugin(input: {
               active instanceof HTMLElement &&
               fields.has(active) &&
               editor.getRootElement()?.contains(active) &&
-              active.matches('[data-conloca-prop]')
+              active.matches(IN_PLACE_FIELD)
             ) {
               removedField = active;
-              hold(key, (active.textContent ?? '').trim());
+              hold(key, typedInPlace(active));
             } else if (!heldTexts.has(key)) hold(key, keys);
           }
         };
@@ -835,7 +844,7 @@ export function markdownLivePlugin(input: {
           const root = editor.getRootElement();
           if (active instanceof HTMLElement && root && isOutsideField(active, root)) panelWrote = true;
           if (removedField) {
-            hold(fieldKey(removedField), (removedField.textContent ?? '').trim());
+            hold(fieldKey(removedField), typedInPlace(removedField));
             return;
           }
           const problem = check ? problemWith(next) : null;
@@ -1145,6 +1154,11 @@ export function markdownLivePlugin(input: {
             }
             return;
           }
+          // Showing it moves the editor's selection, which closes a link dialog with the address typed in it: it waits.
+          if (realm.getValue(linkDialogState$).type === 'edit') {
+            waitingForUi = true;
+            return;
+          }
           // A side-panel field writes its draft first: that changes nothing it shows, and its block may be rebuilt.
           if (!editor.getRootElement()?.contains(document.activeElement)) commitDrafts();
           apply(afterUi, false);
@@ -1231,9 +1245,9 @@ export function markdownLivePlugin(input: {
               .map((node) => ({ key: node.getKey(), signature: $signature(node), inText: writesBlock(node) })),
           );
           const focusedBody = busy && !busy.ui ? getNearestEditorFromDOMNode(document.activeElement) : null;
-          // The block a prop is typed in place in.
-          const typedIn = inBlock && document.activeElement?.matches('[data-conloca-prop]') ? busy?.key : undefined;
-          const typedProp = document.activeElement?.getAttribute('data-conloca-prop');
+          // The block a prop is typed in place in, or the code block whose name is typed.
+          const typedIn = inBlock && document.activeElement?.matches(IN_PLACE_FIELD) ? busy?.key : undefined;
+          const typedProp = document.activeElement?.getAttribute('data-conloca-prop') ?? null;
           // Where in that block the component whose prop it is sits: the block's own, or a child's (a region of its
           // own preview; one around the editor belongs to another).
           const region = document.activeElement?.closest('[data-conloca-child-path]');
@@ -1309,15 +1323,17 @@ export function markdownLivePlugin(input: {
                     if (
                       !was ||
                       !next ||
-                      (bound?.type !== 'mdxJsxFlowElement' && bound?.type !== 'mdxJsxTextElement') ||
-                      now?.name !== bound.name ||
-                      typedValue(now) !== typedValue(bound) ||
+                      next.getType() !== was.getType() ||
+                      (typedProp !== null &&
+                        ((bound?.type !== 'mdxJsxFlowElement' && bound?.type !== 'mdxJsxTextElement') ||
+                          now?.name !== bound.name ||
+                          typedValue(now) !== typedValue(bound))) ||
                       componentDeleted(
                         replica,
                         text,
                         blocks.filter((block) => block.inText).length,
                         blocks.slice(0, i).filter((block) => block.inText).length,
-                        (bound.position?.start.offset ?? 0) -
+                        (bound?.position?.start.offset ?? 0) -
                           ((isComponentNode(was) && was.getMdastNode().position?.start.offset) || 0),
                       )
                     )
@@ -1375,10 +1391,11 @@ export function markdownLivePlugin(input: {
           if (outcome === 'wait') {
             waitingForUi = true;
             // The focused field is held (its next key could go astray), but its text is said only once it wrote: one
-            // only focused, a sibling of the field typed in, has nothing of the user's to keep.
+            // only focused, a sibling of the field typed in, has nothing of the user's to keep. A code block's name writes
+            // only once it is left, so it can hold typed text without having written.
             const field = removedField;
-            if (field && propWrites.some(([, , wrote]) => wrote === field))
-              hold(fieldKey(field), (field.textContent ?? '').trim());
+            if (field && (holdsDrafts() || propWrites.some(([, , wrote]) => wrote === field)))
+              hold(fieldKey(field), typedInPlace(field));
             return;
           }
           // Held, the replica stays at the text the held block was typed against, which its writes merge into.
@@ -1437,6 +1454,11 @@ export function markdownLivePlugin(input: {
         };
         document.addEventListener('click', uiDone);
         document.addEventListener('focusin', uiDone);
+        const stopLink = realm.sub(linkDialogState$, ({ type }) => {
+          if (type === 'edit' || !waitingForUi) return;
+          waitingForUi = false;
+          show();
+        });
         // Focus moved to a form field outside the editor and its toolbars and dialogs (the side panel's): the editor's
         // selection goes, so no later update of the editor (a teammate's change, a body or a draft writing) puts the
         // page's selection, and with it focus, back in the editor while the user types in that field.
@@ -1613,6 +1635,7 @@ export function markdownLivePlugin(input: {
           frame = 0;
           document.removeEventListener('click', uiDone);
           document.removeEventListener('focusin', uiDone);
+          stopLink();
           document.removeEventListener('focusin', leaveSelection);
           document.removeEventListener('focusin', visit);
           document.removeEventListener('focusout', visit);

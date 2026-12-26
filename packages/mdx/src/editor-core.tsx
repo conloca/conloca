@@ -305,8 +305,9 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
         }
       };
 
-      document.addEventListener('keydown', handleKeyDown);
-      return () => document.removeEventListener('keydown', handleKeyDown);
+      // Captured: a code block keeps the keys typed in it from the document.
+      document.addEventListener('keydown', handleKeyDown, true);
+      return () => document.removeEventListener('keydown', handleKeyDown, true);
     }, [onSave, value]);
 
     // A narrow editor's toolbar scrolls sideways, and the browser leaves a focused control the row cuts in half where

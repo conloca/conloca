@@ -9,6 +9,7 @@ import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tans
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { EDITOR_DIRTY_CHANGED_EVENT, isOpenEditorDirty } from '../../editor-flush.js';
 import { useDocChannel } from '../../live/doc-channel.js';
+import { holdsDrafts } from '../../selected-block.js';
 import { extractPageMetadata } from '../../utils/pageMetadata.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 
@@ -70,6 +71,11 @@ export function useReadPageLocale(id: string) {
 export function subscribeDirty(notify: () => void) {
   window.addEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
   return () => window.removeEventListener(EDITOR_DIRTY_CHANGED_EVENT, notify);
+}
+
+/** Whether a field holds typed text that is not in the edited text yet, kept up to date. */
+export function useHoldsDrafts(): boolean {
+  return useSyncExternalStore(subscribeDirty, holdsDrafts, () => false);
 }
 
 /** Whether the open editor holds edits that are not saved, kept up to date. */

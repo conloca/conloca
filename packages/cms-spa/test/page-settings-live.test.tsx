@@ -15,12 +15,13 @@ import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js
 import { PAGE_SETTINGS_READ_WAIT_MS } from '../src/components/editor/use-live-page-settings.js';
 import { PageBodyVersions } from '../src/components/editor/use-page-body.js';
 import { Toaster, toast } from '../src/components/toast.js';
+import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { definePageSchema } from '../src/page-schema-define.js';
 import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
-import { titleFields } from './fixtures/typia/host-schemas.js';
+import { articleFields, titleFields } from './fixtures/typia/host-schemas.js';
 import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
@@ -474,6 +475,84 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByRole('heading', { name: /page metadata/i })).toBeTruthy();
+  });
+});
+
+/** Opens the settings of a page edited live, and the key of its shared doc. */
+async function openFields(ui?: Parameters<typeof definePageSchema>[0]['ui']) {
+  setPageSchemas({ '/': definePageSchema({ schema: articleFields, ui }) });
+  onTestFinished(() => setPageSchemas({}));
+  const id = await openPage(true, 'mdx');
+  return { id, docKey: `mdx:web:${id}:en#1`, dialog: await openSettings() };
+}
+
+/** A teammate types `key` at the start of the page, and the editor behind the dialog shows it. */
+async function teammateTypes(docKey: string, key: string) {
+  act(() => fake?.parentEdit(docKey, (doc) => doc.getText('body').insert(0, key)));
+  const body = fake?.parent(docKey).getText('body').toJSON().trim();
+  await waitFor(() => expect(document.querySelector('[contenteditable]')?.textContent).toBe(body));
+}
+
+/** Types `text` in `field`, the caret after its first letter as when a letter is put in between. */
+function typeIn(field: HTMLInputElement, text: string) {
+  act(() => field.focus());
+  // As a browser does, which happy-dom leaves out: the page's selection leaves the text for the field.
+  document.getSelection()?.removeAllRanges();
+  fireEvent.input(field, { target: { value: text } });
+  field.setSelectionRange(1, 1);
+}
+
+/** Presses Save, which takes the focus from the field first. */
+function pressSave() {
+  const button = screen.getByRole('button', { name: /^save$/i });
+  act(() => button.focus());
+  fireEvent.click(button);
+}
+
+const tagsShown = () =>
+  screen.queryAllByRole('button', { name: /^Remove / }).map((button) => button.getAttribute('aria-label'));
+
+describe('text half typed in a field of Page settings that keeps it until it is left', () => {
+  it.each([
+    ["a tag in the site schema's form", /^Tags/, undefined, ['ne', 'new', 'news'], { tags: ['news'] }],
+    [
+      "a tag in the site's own fields",
+      /^Tags/,
+      { tags: { control: 'chips', label: 'Tags' } },
+      ['ne', 'new', 'news'],
+      { tags: ['news'] },
+    ],
+    ['an image address', /^Featured image/i, undefined, ['/p', '/ph', '/photo.png'], { featuredImage: '/photo.png' }],
+  ] as const)('%s stays as typed, with its caret, on every key of a teammate', async (_, label, ui, typed, stored) => {
+    const { id, docKey, dialog } = await openFields(ui);
+    const field = screen.getByLabelText<HTMLInputElement>(label);
+    for (const text of typed) {
+      typeIn(field, text);
+      for (const key of 'xy') {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each key of the teammate shows before the next one
+        await teammateTypes(docKey, key);
+        expect([field.value, field.selectionStart, document.activeElement === field]).toEqual([text, 1, true]);
+        expect(tagsShown()).toEqual([]);
+      }
+    }
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toMatchObject(stored);
+  });
+
+  it('a tag becomes one when the host saves the page, and is stored once the settings are saved', async () => {
+    const { id, docKey, dialog } = await openFields();
+    const field = screen.getByLabelText<HTMLInputElement>(/^Tags/);
+    typeIn(field, 'news');
+    await teammateTypes(docKey, 'x');
+    expect(isOpenEditorDirty()).toBe(true);
+    expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+    expect([field.value, tagsShown(), document.activeElement === field]).toEqual(['', ['Remove news'], true]);
+    expect(isOpenEditorDirty()).toBe(false);
+
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta.tags).toEqual(['news']);
   });
 });
 

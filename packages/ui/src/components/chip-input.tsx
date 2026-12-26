@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { X01Icon } from '../icons/index.js';
 import { Badge } from './badge.js';
 import { cn } from './cn.js';
@@ -10,7 +10,10 @@ import { fieldClasses } from './input.js';
  * repeated values are dropped), leaving the field adds it too, and Backspace in the empty field removes the last chip.
  * `id` lets a `<label htmlFor>` name the field; `label` names it when there is no visible label. `aria-invalid` and
  * `aria-describedby` go on the text field, so a message about the list describes it. `onTextChange` tells what is typed
- * and not added yet.
+ * and not added yet. `trackDraft` lets a form that saves with the caret still in the field have the typed value added
+ * first: it is handed a function that answers whether one waits and, asked to `save`, adds it; it returns the release.
+ * Asked to `write`, as something around the form changes, the field keeps its text: adding a value half typed would
+ * split it.
  */
 export function ChipInput({
   values,
@@ -21,6 +24,7 @@ export function ChipInput({
   id,
   'aria-invalid': invalid,
   'aria-describedby': describedBy,
+  trackDraft,
 }: {
   values: string[];
   onValuesChange: (values: string[]) => void;
@@ -30,6 +34,7 @@ export function ChipInput({
   id?: string;
   'aria-invalid'?: boolean;
   'aria-describedby'?: string;
+  trackDraft?: (draft: (request: 'check' | 'write' | 'save') => boolean) => () => void;
 }) {
   const [text, setText] = useState('');
   const field = useRef<HTMLInputElement>(null);
@@ -39,12 +44,17 @@ export function ChipInput({
     onTextChange?.(next);
   };
 
-  const add = () => {
+  const add = (request: 'check' | 'write' | 'save' = 'save') => {
     const value = text.trim();
-    if (!value || values.includes(value)) return;
+    if (!value || values.includes(value)) return false;
+    if (request !== 'save') return true;
     onValuesChange([...values, value]);
     type('');
+    return true;
   };
+  const latestAdd = useRef(add);
+  latestAdd.current = add;
+  useEffect(() => trackDraft?.((request) => latestAdd.current(request)), [trackDraft]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Keys that pick or cancel an input method's text are its own (229: Safari's Enter that ends a composition).
@@ -91,7 +101,7 @@ export function ChipInput({
         value={text}
         onChange={(e) => type(e.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={add}
+        onBlur={() => add()}
         placeholder={values.length === 0 ? placeholder : undefined}
         className="min-w-[120px] flex-1 bg-transparent outline-none placeholder-muted"
       />

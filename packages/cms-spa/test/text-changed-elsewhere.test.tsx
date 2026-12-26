@@ -1,17 +1,26 @@
 /// <reference lib="dom" />
 /**
- * Another program changes the file of a text page or a fragment that is open in the local editor. The whole app runs
- * here over the real client, router and files, so what a test expects of a save is read from the file.
+ * A text page or a fragment open in the local editor: another program changes its file, and the shortcut saves it with
+ * the caret in one of its fields. The whole app runs here over the real client, router and files, so what a test
+ * expects of a save is read from the file.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EditorView } from '@codemirror/view';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, getNearestEditorFromDOMNode } from 'lexical';
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getRoot,
+  $isElementNode,
+  getNearestEditorFromDOMNode,
+  UNDO_COMMAND,
+} from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { setMdxComponents } from '../src/mdx-components.js';
@@ -36,17 +45,14 @@ beforeEach(async () => {
     join(dir, 'content', 'sites.json'),
     JSON.stringify({ sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
   );
-  files = await FileSystemContentAPI.create({
-    contentRoot: join(dir, 'content'),
-    lockDir: join(dir, 'locks'),
-    validateDocumentMdx: async () => undefined,
-  });
+  files = await store();
   writes = [];
   readGate = undefined;
 });
 
 afterEach(async () => {
   cleanup();
+  mock.restore();
   configureUI({});
   setMdxComponents([]);
   setSiteRender({});
@@ -56,10 +62,22 @@ afterEach(async () => {
 
 const source = ({ theirs, mine }: typeof TEXT, middle: string) => `${theirs}\n\n${middle}\n\n${mine}\n`;
 
+const store = (options: { mdxPagesRoot?: string } = {}) =>
+  FileSystemContentAPI.create({
+    contentRoot: join(dir, 'content'),
+    lockDir: join(dir, 'locks'),
+    validateDocumentMdx: async () => undefined,
+    ...options,
+  });
+
 type Kind = 'page' | 'fragment';
 
-/** Opens a stored text of `kind` in the app: `middle` between its two paragraphs, or the text `mdx`. */
-async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle)) {
+/**
+ * Opens a stored text of `kind` in the app: `middle` between its two paragraphs, or the text `mdx`. A page of the
+ * site's own `documentation` folder shows components as the site renders them.
+ */
+async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle), documentation = false) {
+  if (documentation) files = await store({ mdxPagesRoot: join(dir, 'docs') });
   const entry =
     kind === 'page'
       ? ({ kind, site: 'default', collection: 'pages', type: 'mdx' } as const)
@@ -76,6 +94,7 @@ async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle)) {
   });
   if (!id) throw new Error('the entry was not created');
   file = join(dir, 'content', kind === 'page' ? 'default/pages/guide.en.mdx' : 'fragments/fragments/footer.en.mdx');
+  if (documentation) file = join(dir, 'docs', 'guide.mdx');
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
@@ -111,6 +130,13 @@ function type(text: string) {
   const editor = root && getNearestEditorFromDOMNode(root);
   if (!editor) throw new Error('no text editor is open');
   act(() => editor.update(() => void $getRoot().getAllTextNodes().at(-1)?.setTextContent(text), { discrete: true }));
+}
+
+/** Takes back the last change to the text, as Undo does. */
+function undo() {
+  const root = editable();
+  const editor = root && getNearestEditorFromDOMNode(root);
+  act(() => void editor?.dispatchCommand(UNDO_COMMAND, undefined));
 }
 
 /** Types `text` over the text node that shows `shown`. */
@@ -179,8 +205,8 @@ async function typeInCell(shown: string, text: string, tag = 'td') {
   expect(cell.contains(document.activeElement)).toBe(true);
 }
 
-/** Types `text` in the side panel's Title field of the component in the text, without leaving the field. */
-async function typeInPanel(text: string) {
+/** Types `text` in the side panel's `label` field of the component in the text, without leaving the field. */
+async function typeInPanel(text: string, label = 'Title') {
   const block = await waitFor(() => {
     const found = document.querySelector('[data-mdx-block="Note"]');
     if (!found) throw new Error('the component is not there');
@@ -188,16 +214,31 @@ async function typeInPanel(text: string) {
   });
   fireEvent.mouseDown(block);
   fireEvent.click(block);
-  const field = await screen.findByRole('textbox', { name: 'Title' });
+  const field = await screen.findByLabelText(label);
   act(() => field.focus());
-  fireEvent.change(field, { target: { value: text } });
+  fireEvent.input(field, { target: { value: text } });
 }
 
 /** Types `text` in the filename field above the code block, the caret staying in it. */
 async function typeFilename(text: string) {
   const field = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Code block filename' });
   act(() => field.focus());
-  fireEvent.change(field, { target: { value: text } });
+  fireEvent.input(field, { target: { value: text } });
+}
+
+/** Types `text` over the code of the code block, the caret staying in it. */
+async function typeCode(text: string) {
+  const content = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('.cm-content');
+    if (!found) throw new Error('the code block is not there');
+    return found;
+  });
+  const code = EditorView.findFromDOM(content);
+  // The text has it a microtask later, before the next key a browser hands over.
+  await act(async () => {
+    content.focus();
+    code?.dispatch({ changes: { from: 0, to: code.state.doc.length, insert: text } });
+  });
 }
 
 /** Opens the link dialog at the end of the text and types `address` in it, without confirming it. */
@@ -214,9 +255,32 @@ async function typeInLinkDialog(address: string) {
   fireEvent.input(linkAddress() ?? document, { target: { value: address } });
 }
 
+/** Types `text` over `shown` in the site's own rendering of a component, the caret staying in it. */
+async function typeInPlace(shown: string, text: string) {
+  const field = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>('[data-conloca-prop], [data-conloca-listitem]')].find(
+      (element) => element.textContent?.trim() === shown,
+    );
+    if (!found) throw new Error(`nothing to type in shows ${shown}`);
+    return found;
+  });
+  act(() => field.focus());
+  field.textContent = text;
+  fireEvent.input(field);
+  expect(document.activeElement).toBe(field);
+}
+
 const linkAddress = () => document.querySelector<HTMLInputElement>('form input[name="url"]');
 
-const save = () => fireEvent.click(screen.getByRole('button', { name: /^Save( edits)?$/ }));
+const saveButton = () => screen.getByRole('button', { name: /^Save( edits)?$/ });
+const save = () => fireEvent.click(saveButton());
+
+/**
+ * Until the editor shows that something is unsaved, or that nothing is: Save can be pressed, or not. What a field holds
+ * reaches the editor a timer tick after the key, so right after it the editor still answers for the text before.
+ */
+const showsUnsaved = (unsaved: boolean) =>
+  waitFor(() => expect(saveButton().getAttribute('aria-disabled') !== 'true').toBe(unsaved));
 
 /**
  * Until the running save ended. Save is disabled meanwhile, so a click then does nothing, and the text being saved
@@ -231,14 +295,17 @@ async function onDisk() {
   return { theirs, mine };
 }
 
-/**
- * Another program changes the file. Answers whether the editor would load again for it, as the dev server tells it of
- * one: that asks the browser's question, and drops what is not saved. An editor that stays reads its content again.
- */
-async function changedElsewhere(change: () => Promise<void>) {
+/** Another program changes the file, and the dev server's file watcher sees it. */
+async function changeFile(change: () => Promise<void>) {
   await change();
-  // As the dev server's file watcher does.
   await files.reindex([file], { handleDeletions: true });
+}
+
+/**
+ * The dev server tells the editor of the change, at once as this is called. Answers whether the editor would load again
+ * for it: that asks the browser's question, and drops what is not saved. An editor that stays reads its content again.
+ */
+async function tellEditor() {
   const loadsAgain = window.dispatchEvent(new Event('conloca:changed-elsewhere', { cancelable: true }));
   if (!loadsAgain) {
     const { __QUERY_CLIENT__: client } = window;
@@ -251,8 +318,13 @@ async function changedElsewhere(change: () => Promise<void>) {
   return loadsAgain;
 }
 
-const written = (from: string, to: string) =>
-  changedElsewhere(async () => writeFile(file, (await readFile(file, 'utf8')).replace(from, to)));
+async function changedElsewhere(change: () => Promise<void>) {
+  await changeFile(change);
+  return tellEditor();
+}
+
+const write = async (from: string, to: string) => writeFile(file, (await readFile(file, 'utf8')).replace(from, to));
+const written = (from: string, to: string) => changedElsewhere(() => write(from, to));
 
 const notice = (kind: Kind) => screen.queryByText(new RegExp(`^This ${kind} changed elsewhere`));
 
@@ -315,12 +387,15 @@ describe.each(['page', 'fragment'] as const)('a text %s open while another progr
     expect(await onDisk()).toEqual({ theirs: 'Elsewhere', mine: 'Mine again' });
   });
 
-  test('loads again when nothing was typed, and shows the file once the typed text is taken back', async () => {
+  test.each([
+    ['deleted', () => type(TEXT.mine)],
+    ['undone', undo],
+  ])('loads again when nothing was typed, and shows the file once the typed text is %s', async (_, takeBack) => {
     await open(kind);
     expect(await written(TEXT.theirs, TEXT.theirs)).toBe(true);
     type('Mine');
     expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
-    type(TEXT.mine);
+    takeBack();
     await shows({ ...TEXT, theirs: 'Elsewhere' });
     expect(notice(kind)).toBeNull();
     expect(isOpenEditorDirty()).toBe(false);
@@ -786,6 +861,7 @@ describe.each(['page', 'fragment'] as const)('a side-panel field of a text %s, t
     save();
     await waitFor(() => expect(writes).toEqual([200]));
     await typeInPanel('Typed');
+    expect(isOpenEditorDirty()).toBe(true);
     readGate = undefined;
     resolve();
     await saveEnded();
@@ -803,19 +879,14 @@ const CODE = '```ts\nconst a = 1;\n```';
 describe.each(['page', 'fragment'] as const)(
   'the filename above a code block of a text %s, the caret in it',
   (kind) => {
-    test('stays, unsaved, when the shortcut stores what another program wrote, and the next save stores it', async () => {
+    test('is saved by the shortcut with what another program wrote', async () => {
       await open(kind, CODE);
       type('Mine');
       expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
       await typeFilename('app.ts');
       fireEvent.keyDown(document.activeElement ?? document, { key: 's', metaKey: true });
-      await waitFor(() => expect(writes).toEqual([200]));
-      await saveEnded();
-      expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Code block filename' }).value).toBe('app.ts');
-      expect(isOpenEditorDirty()).toBe(true);
-
-      save();
       await waitFor(() => expect(paragraphs()).toContain('Elsewhere'));
+      expect(writes).toEqual([200]);
       const stored = await readFile(file, 'utf8');
       for (const text of ['Elsewhere', '```ts title="app.ts"\nconst a = 1;\n```', 'Mine'])
         expect(stored).toContain(text);
@@ -839,7 +910,9 @@ describe.each(['page', 'fragment'] as const)(
     ])('changes nothing while %s', async (_, typed) => {
       await open(kind, CODE);
       await typeFilename(typed);
+      await showsUnsaved(typed !== '');
       await typeFilename('');
+      await showsUnsaved(false);
       expect(await written(TEXT.theirs, 'Elsewhere')).toBe(true);
       expect(isOpenEditorDirty()).toBe(false);
     });
@@ -847,20 +920,14 @@ describe.each(['page', 'fragment'] as const)(
 );
 
 describe.each(['page', 'fragment'] as const)('a link address not confirmed yet in a text %s', (kind) => {
-  test('stays when the shortcut stores what another program wrote, and is stored once confirmed', async () => {
+  test('is saved by the shortcut with what another program wrote', async () => {
     await open(kind);
     type('Mine');
     expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
     await typeInLinkDialog('https://example.com/');
     fireEvent.keyDown(document.activeElement ?? document, { key: 's', metaKey: true });
-    await waitFor(() => expect(writes).toEqual([200]));
-    await saveEnded();
-    expect(linkAddress()?.value).toBe('https://example.com/');
-
-    fireEvent.submit(linkAddress()?.form ?? document);
-    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
-    save();
     await waitFor(() => expect(paragraphs()).toContain('Elsewhere'));
+    expect(writes).toEqual([200]);
     const stored = await readFile(file, 'utf8');
     for (const text of ['Elsewhere', 'Mine[https://example.com/](https://example.com/)'])
       expect(stored).toContain(text);
@@ -886,4 +953,379 @@ test('unsaved Page settings of a text page stay too, and the page shows the file
   await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
   await shows({ ...TEXT, theirs: 'Elsewhere' });
   expect(await readFile(file, 'utf8')).toMatch(/title: My title[\s\S]*Elsewhere/);
+});
+
+/** Whether the browser asks before the page is reloaded or closed. */
+function asksOnReload() {
+  const unload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unload);
+  return unload.defaultPrevented;
+}
+
+const LINK = 'https://example.com/';
+const pressSave = () => fireEvent.keyDown(document.activeElement ?? document, { key: 's', metaKey: true });
+const saveBadge = () => screen.getByRole('status', { name: 'Save status' }).textContent;
+const PANEL = '<Note title="Old" size={1} tags={["one"]} />';
+const typePanelItem = async (text: string) => {
+  await typeInPanel('Old');
+  const item = await waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>('[data-conloca-panel-prop="tags"] input');
+    if (!found) throw new Error('the list has no field');
+    return found;
+  });
+  act(() => item.focus());
+  fireEvent.input(item, { target: { value: text } });
+};
+
+/** A field, the text it is in, how `text` is typed in it, what the file then has, and what the field holds before. */
+const FIELDS: [
+  string,
+  string,
+  (text: string) => Promise<void>,
+  (text: string) => string,
+  (Kind | 'documentation')[],
+  string,
+][] = [
+  [
+    'the filename above a code block',
+    CODE,
+    typeFilename,
+    (text) => `\`\`\`ts title="${text}"\nconst a = 1;`,
+    ['page', 'fragment'],
+    '',
+  ],
+  ['the code of a code block', CODE, typeCode, (text) => `\`\`\`ts\n${text}\n`, ['page', 'fragment'], 'const a = 1;'],
+  [
+    'a table cell',
+    TABLE,
+    (text) => typeInCell('Old', text),
+    (text) => `| Cell | ${text} |`,
+    ['page', 'fragment'],
+    'Old',
+  ],
+  ['a text field of a component', PANEL, typeInPanel, (text) => `title="${text}"`, ['page', 'fragment'], 'Old'],
+  [
+    'a number field of a component',
+    PANEL,
+    () => typeInPanel('27', 'Size'),
+    () => 'size={27}',
+    ['page', 'fragment'],
+    '1',
+  ],
+  ['a list field of a component', PANEL, typePanelItem, (text) => `tags={["${text}"]}`, ['page', 'fragment'], 'one'],
+  [
+    'a component text typed in place',
+    '<Card title="Old" />',
+    (text) => typeInPlace('Old', text),
+    (text) => `title="${text}"`,
+    ['documentation'],
+    'Old',
+  ],
+  [
+    'a component list item typed in place',
+    '<Steps>\n\n1. Old\n\n</Steps>',
+    (text) => typeInPlace('Old', text),
+    (text) => `1. ${text}`,
+    ['documentation'],
+    'Old',
+  ],
+  [
+    'a link address not confirmed yet',
+    'Middle',
+    () => typeInLinkDialog(LINK),
+    () => `${TEXT.mine}[${LINK}](${LINK})`,
+    ['page', 'fragment'],
+    '',
+  ],
+];
+
+/** Opens a stored text, as `open` does, on a site whose components have fields in the side panel and in place. */
+async function openWithComponents(kind: Kind, middle: string, documentation: boolean) {
+  setSiteRender({ vocabulary: defineFragmentComponents({ components: { Note: () => <hr /> } }) });
+  const from = { from: '~/components.astro' };
+  setMdxComponents([
+    {
+      name: 'Note',
+      kind: 'flow',
+      props: [
+        { name: 'title', label: 'Title', type: 'string' },
+        { name: 'size', label: 'Size', type: 'number' },
+        { name: 'tags', label: 'Tags', type: 'list', of: { type: 'string' } },
+      ],
+    },
+    { name: 'Card', kind: 'flow', import: from, props: [{ name: 'title', type: 'string' }] },
+    { name: 'Steps', kind: 'flow', import: from, props: [], hasChildren: true },
+  ]);
+  // The site's own rendering of a component, as its dev server answers it.
+  const outside = globalThis.fetch;
+  const answer = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+    if (!pathname.endsWith('/api/render') || typeof init?.body !== 'string') return outside(input, init);
+    const { tree } = JSON.parse(init.body);
+    // Another list around it: sanitizing takes the outer one off in happy-dom.
+    const list = tree.bodyHtml ? `<ol>${tree.bodyHtml}</ol>` : '';
+    return new Response(`<article><h3>${tree.props.title ?? ''}</h3>${list}</article>`);
+  };
+  spyOn(globalThis, 'fetch').mockImplementation(Object.assign(answer, { preconnect() {} }));
+  await open(kind, middle, undefined, documentation);
+}
+
+/** Types `text` over what `field` holds. */
+function typeOver(field: HTMLElement, text: string) {
+  if (field instanceof HTMLInputElement) fireEvent.input(field, { target: { value: text } });
+  else {
+    field.textContent = text;
+    fireEvent.input(field);
+  }
+}
+
+/**
+ * What `field` holds, whether it has focus, and how far the caret is in it. A number field does not tell that; for text
+ * typed in place, whose caret happy-dom does not follow, the `ShortcutKeepsTheCaretInAComponentField` story does.
+ */
+const typing = (field: HTMLElement) => [
+  field instanceof HTMLInputElement ? field.value : field.textContent,
+  document.activeElement === field,
+  field instanceof HTMLInputElement ? field.selectionStart : null,
+];
+
+/** Puts the caret after the first letter in `field`. */
+function putCaret(field: HTMLElement) {
+  if (field instanceof HTMLInputElement && field.type !== 'number') field.setSelectionRange(1, 1);
+  // As a browser does, which happy-dom leaves out: the page's selection leaves the text for the field.
+  document.getSelection()?.removeAllRanges();
+}
+
+describe.each(
+  FIELDS.flatMap(([name, middle, typeIn, stored, kinds]) =>
+    kinds.map((text) => ({ name, middle, typeIn, stored, text })),
+  ),
+)('$name of a $text, the caret in it', ({ middle, typeIn, stored, text }) => {
+  const kind = text === 'fragment' ? text : 'page';
+
+  beforeEach(() => openWithComponents(kind, middle, text === 'documentation'));
+
+  test('is unsaved text: reloading and going back ask, and the answer Save stores it', async () => {
+    expect(asksOnReload()).toBe(false);
+    expect(isOpenEditorDirty()).toBe(false);
+    await typeIn('typed.ts');
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+    expect(asksOnReload()).toBe(true);
+    expect(await readFile(file, 'utf8')).not.toContain(stored('typed.ts'));
+
+    fireEvent.click(screen.getByRole('button', { name: `Back to ${kind}s` }));
+    const dialog = await screen.findByRole('dialog', { name: /^Save changes/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Save/ }));
+    await waitFor(() => expect(writes).toEqual([200]));
+    expect(await readFile(file, 'utf8')).toContain(stored('typed.ts'));
+  });
+
+  test('is saved by the shortcut, and only then called saved', async () => {
+    await typeIn('typed.ts');
+    const field = document.activeElement;
+    const held = kind === 'page' ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(field ?? document, { key: 's', ...held });
+    await waitFor(() => expect(writes).toEqual([200]));
+    expect(await readFile(file, 'utf8')).toContain(stored('typed.ts'));
+    await waitFor(() => expect(saveBadge()).toBe('Saved'));
+    expect(isOpenEditorDirty()).toBe(false);
+    expect(asksOnReload()).toBe(false);
+  });
+});
+
+describe.each(
+  // The code of a code block and a table cell keep nothing back: each key goes to the text as it is typed.
+  FIELDS.filter(([, middle, typeIn]) => middle !== TABLE && typeIn !== typeCode).flatMap(
+    ([name, middle, typeIn, stored, kinds, untyped]) =>
+      kinds.map((text) => ({ name, middle, typeIn, stored, untyped, text })),
+  ),
+)('$name of a $text, half typed', ({ middle, typeIn, stored, untyped, text }) => {
+  const kind = text === 'fragment' ? text : 'page';
+  beforeEach(() => openWithComponents(kind, middle, text === 'documentation'));
+
+  test('stays as typed, with its caret, each time another program changes the file, and is saved whole', async () => {
+    await typeIn('my file.ts');
+    const field = document.activeElement;
+    if (!(field instanceof HTMLElement)) throw new Error('no field has the caret');
+    const isNumber = field instanceof HTMLInputElement && field.type === 'number';
+    const isAddress = field === linkAddress();
+    // Half a name ends in a space, half an address in no host.
+    const [half, whole] = isNumber ? ['2', '27'] : isAddress ? ['https://exa', LINK] : ['my ', 'my file.ts'];
+    typeOver(field, half);
+    putCaret(field);
+    const before = typing(field);
+    expect(before.slice(0, 2)).toEqual([half, true]);
+    // Before the editor knows of the key: the field is asked whether it holds any.
+    expect(window.dispatchEvent(new Event('conloca:changed-elsewhere', { cancelable: true }))).toBe(false);
+    expect(typing(field)).toEqual(before);
+    let theirs = TEXT.theirs;
+    for (const next of ['Elsewhere', 'Elsewhere again']) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one change after the other
+      expect(await written(theirs, next)).toBe(false);
+      theirs = next;
+      expect(typing(field)).toEqual(before);
+    }
+    typeOver(field, whole);
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([200]));
+    const saved = await readFile(file, 'utf8');
+    for (const part of [theirs, stored(whole)]) expect(saved).toContain(part);
+  });
+
+  // The browser hands a field's Undo over as it does deleting: an input event with the text before.
+  test.each(['the typing', 'the taking back'])(
+    'taken back is as never typed, told of another change to the file in the same moment as %s',
+    async (moment) => {
+      await changeFile(() => write(TEXT.theirs, 'Elsewhere'));
+      const theirs = await readFile(file, 'utf8');
+      await typeIn('typed.ts');
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement)) throw new Error('no field has the caret');
+      putCaret(field);
+      if (moment === 'the typing') expect(await tellEditor()).toBe(false);
+      await showsUnsaved(true);
+      typeOver(field, untyped);
+      // Either way the author gets the file's text: the editor loads again, or stays and shows it.
+      const loadsAgain = moment === 'the taking back' && (await tellEditor());
+      if (!loadsAgain) await waitFor(() => expect(paragraphs()).toContain('Elsewhere'));
+      await showsUnsaved(false);
+      expect([asksOnReload(), isOpenEditorDirty(), notice(kind)]).toEqual([false, false, null]);
+      expect(writes).toEqual([]);
+      expect(await readFile(file, 'utf8')).toBe(theirs);
+    },
+  );
+});
+
+test.each(['page', 'fragment'] as const)(
+  'a file name of a text %s emptied to type another stays empty, though a comment in the code has one',
+  async (kind) => {
+    await open(kind, '```ts title="one.ts"\n// old.ts\nconst a = 1;\n```');
+    await typeFilename('');
+    expect(window.dispatchEvent(new Event('conloca:changed-elsewhere', { cancelable: true }))).toBe(false);
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    const field = screen.getByRole<HTMLInputElement>('textbox', { name: 'Code block filename' });
+    expect([field.value, document.activeElement === field]).toEqual(['', true]);
+    await typeFilename('two.ts');
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([200]));
+    expect(await readFile(file, 'utf8')).toContain('```ts title="two.ts"\n');
+  },
+);
+
+test.each(['page', 'fragment'] as const)(
+  'a text %s stops saying Saved as soon as a field holds new text, and the next shortcut saves that too',
+  async (kind) => {
+    await open(kind, CODE);
+    await typeFilename('one.ts');
+    pressSave();
+    await waitFor(() => expect(saveBadge()).toBe('Saved'));
+    const field = document.activeElement;
+    await typeFilename('two.ts');
+    // Together with Save, not once the badge goes by itself.
+    await showsUnsaved(true);
+    expect(saveBadge()).toBe('');
+    expect(isOpenEditorDirty()).toBe(true);
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([200, 200]));
+    expect(await readFile(file, 'utf8')).toContain('title="two.ts"');
+    expect(document.activeElement).toBe(field);
+  },
+);
+
+/** A table that the editor would write in a form of its own. */
+const LOOSE_TABLE = '| Head | Other |\n|---|:-:|\n| Longer cell | Old |';
+const NAMED = CODE.replace('```ts', '```ts title="app.ts"');
+/** That table between a paragraph and a list. */
+const aboveList = (first: string, last: string) => markdown([first, LOOSE_TABLE, `* One\n* ${last}`]);
+
+describe.each(['page', 'fragment'] as const)('a table of a text %s changed by another program', (kind) => {
+  test('is stored by the shortcut with the file name being typed above a code block, without a question', async () => {
+    await open(kind, `${LOOSE_TABLE}\n\n${CODE}`);
+    await typeFilename('app.ts');
+    const field = document.activeElement;
+    expect(await written('Old', 'New')).toBe(false);
+    expect(document.activeElement === field).toBe(true);
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([200]));
+    expect(await bodyOnDisk()).toBe(source(TEXT, `${LOOSE_TABLE.replace('Old', 'New')}\n\n${NAMED}`));
+    await enterCell('New');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(isOpenEditorDirty()).toBe(false);
+  });
+
+  test('stays when the author overwrites a clash in a paragraph, and the file name being typed is stored', async () => {
+    await open(kind, `${LOOSE_TABLE}\n\n${CODE}`);
+    type('Mine');
+    await typeFilename('app.ts');
+    await written('Old', 'New');
+    await written(TEXT.mine, 'Elsewhere');
+    pressSave();
+    const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+    expect(dialog.textContent).toContain('their other changes stay');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([412, 200]));
+    const middle = `${LOOSE_TABLE.replace('Old', 'New')}\n\n${NAMED}`;
+    expect(await bodyOnDisk()).toBe(source({ ...TEXT, mine: 'Mine' }, middle));
+  });
+
+  test('is asked about at the shortcut while the caret is in another of its cells', async () => {
+    await open(kind, LOOSE_TABLE);
+    await typeInCell('Old', 'Typed');
+    await written('Longer cell', 'Theirs');
+    const theirs = await bodyOnDisk();
+    pressSave();
+    const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+    expect(writes).toEqual([412]);
+    expect(await bodyOnDisk()).toBe(theirs);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([412, 200]));
+    expect(await bodyOnDisk()).toMatch(/\| Longer cell \| +Typed +\|/);
+  });
+
+  /** Has a clash in the first paragraph refuse a save, and types a link in the last one before the question is there. */
+  async function typeWhileRefused() {
+    retype(TEXT.theirs, 'Mine');
+    await written(TEXT.theirs, 'Elsewhere');
+    const { promise, resolve } = Promise.withResolvers<void>();
+    readGate = promise;
+    pressSave();
+    await waitFor(() => expect(writes).toEqual([412]));
+    await typeInLinkDialog(LINK);
+    readGate = undefined;
+    resolve();
+    const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+    expect(dialog.textContent).toContain('their other changes stay');
+    return dialog;
+  }
+
+  test('stays when the author overwrites, with what they typed in a field after the refused save', async () => {
+    await open(kind, LOOSE_TABLE);
+    await written('Old', 'New');
+    const dialog = await typeWhileRefused();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([412, 200]));
+    expect(await bodyOnDisk()).toBe(
+      source({ theirs: 'Mine', mine: `${TEXT.mine}[${LINK}](${LINK})` }, LOOSE_TABLE.replace('Old', 'New')),
+    );
+  });
+
+  test('is not dropped against the promise when text typed after the refused save rules out keeping it', async () => {
+    await open(kind, undefined, aboveList(TEXT.theirs, 'Two'));
+    await written('Old', 'New');
+    await written('* One', '* One of theirs');
+    const theirs = (await bodyOnDisk()).replace(TEXT.theirs, 'Elsewhere');
+    const dialog = await typeWhileRefused();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(dialog.textContent).toContain('Overwrite theirs replaces their changes with yours.'));
+    expect(dialog.textContent).toContain('their other changes cannot stay');
+    expect(writes).toEqual([412]);
+    expect(await bodyOnDisk()).toBe(theirs);
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Overwrite theirs' }).getAttribute('aria-disabled')).toBeNull(),
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([412, 200]));
+    expect(await bodyOnDisk()).toBe(aboveList('Mine', `Two[${LINK}](${LINK})`));
+  });
 });
