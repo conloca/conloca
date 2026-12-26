@@ -49,6 +49,7 @@ import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { shouldBlockLeave } from '../dialogs/unsaved-guard.js';
+import { useAskBeforeLocaleChange } from '../dialogs/WindowLeaveGuard.js';
 import { ClosedPageDraft, useClosedDraft } from './closed-draft.js';
 import { DocsPreviewButton } from './DocsPreviewButton.js';
 import { HoldPageSkeleton } from './EditorBodySkeleton.js';
@@ -242,7 +243,7 @@ function sitePath(pathname: string): string {
 
 /**
  * With `embeddedChrome`, hands the MDX page's header to the embedding shell's toolbar: what it shows and what its
- * buttons do. Returns the Recent versions dialog the toolbar's ⋯ opens.
+ * buttons do. Returns the dialogs it opens: Recent versions, and the question before a language change drops typed text.
  */
 function useMdxPageChrome({
   nativeDocument,
@@ -270,6 +271,7 @@ function useMdxPageChrome({
     .find(Boolean);
   const name = pageMetadata?.title || publishedPathname || otherName || (manifestPending ? undefined : pagePathname);
   const draftActions = useDraftChromeActions(draftPage, name ?? '');
+  const [changeLocale, localeQuestion] = useAskBeforeLocaleChange(handlers.locale);
   // Built only for a shell to read: the standalone header shows all of this itself. Until the page is read and named
   // the shell keeps its places, rather than name the page by its id.
   const embedded = getUIConfig().embeddedChrome === true && loaded && name !== undefined;
@@ -298,14 +300,19 @@ function useMdxPageChrome({
       ...handlers,
       ...(nativeDocument && publishedPathname ? { preview: preview.open } : {}),
       locale: (locale) => {
-        if (availableLocales.includes(locale)) handlers.locale(locale);
+        if (locale !== currentLocale && availableLocales.includes(locale)) changeLocale(locale);
       },
       versions: draftActions.versions,
       discard: draftActions.discard,
     },
   );
   return {
-    dialog: draftActions.dialog,
+    dialog: (
+      <>
+        {draftActions.dialog}
+        {localeQuestion}
+      </>
+    ),
     previewButton: nativeDocument ? (
       publishedPathname && (
         <PagePreviewButton

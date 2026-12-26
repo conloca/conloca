@@ -52,6 +52,7 @@ import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
 import { ConflictDialog, OVERWRITE_KEEPS_LESS } from '../dialogs/ConflictDialog.js';
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
+import { useAskBeforeLocaleChange } from '../dialogs/WindowLeaveGuard.js';
 import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
 import type { CMSMDXEditorProps } from './CMSMDXEditor.js';
 import { EditorBodySkeleton } from './EditorBodySkeleton.js';
@@ -1177,6 +1178,7 @@ function FragmentHostChrome({
   const title = metaString(version?.meta.title) || name;
   const presence = usePresencePeers(live?.docKey ?? '');
   const draftActions = useDraftChromeActions(draftPage, title);
+  const [changeLocale, localeQuestion] = useAskBeforeLocaleChange(handlers.locale);
   useHostChrome(
     embedded
       ? {
@@ -1191,13 +1193,19 @@ function FragmentHostChrome({
     {
       ...handlers,
       locale: (locale) => {
-        if (availableLocales.includes(locale)) handlers.locale(locale);
+        if (locale !== currentLocale && availableLocales.includes(locale)) changeLocale(locale);
       },
       versions: draftActions.versions,
       discard: draftActions.discard,
     },
   );
-  return embedded ? draftActions.dialog : children;
+  if (!embedded) return children;
+  return (
+    <>
+      {draftActions.dialog}
+      {localeQuestion}
+    </>
+  );
 }
 
 function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; live?: boolean }) {

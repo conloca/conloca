@@ -129,7 +129,7 @@ function CreatePageForm({
   // Only collected/shown for MDX pages. Optional — leaving it empty is
   // valid; renderers that surface a description use it when present.
   const [description, setDescription] = useState('');
-  useUnsavedWork(open && [title, path, description].some((text) => text !== ''));
+  useUnsavedWork(open && [title, path, description].some((text) => text !== ''), true);
 
   const [pathnameCheck, setPathnameCheck] = useState<PathnameCheck>('available');
   const [pathnameLoading, setPathnameLoading] = useState(false);

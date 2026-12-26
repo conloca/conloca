@@ -4,6 +4,7 @@ import { fragmentEditableFields } from '../../content-form-fields.js';
 import { useUnsavedWork } from '../../unsaved-work.js';
 import { ApplyClashError, withTheirs } from '../../utils/apply-clash.js';
 import * as Dialog from '../dialog.js';
+import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Button } from '../ui/index.js';
 import { type DialogFailure, DialogFailureBanner } from './DialogFailure.js';
@@ -41,7 +42,8 @@ export function FragmentPropertiesDialog({
   );
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>(initialValues);
-  useUnsavedWork(isOpen && JSON.stringify(formValues) !== JSON.stringify(initialValues));
+  const drafts = useHoldsDrafts();
+  useUnsavedWork(isOpen && (drafts || JSON.stringify(formValues) !== JSON.stringify(initialValues)), true);
   const [saveError, setSaveError] = useState<DialogFailure | null>(null);
 
   // Reset form when dialog opens with new data

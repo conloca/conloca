@@ -24,7 +24,7 @@ import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
-import { DiscardNewEntryDialog, LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
+import { DiscardDialog, LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { OutdatedSchemaNotice, SchemaForm } from '../forms/SchemaForm.js';
 
@@ -120,6 +120,8 @@ interface DataEditorProps {
   draftMenu?: boolean;
   /** What shows under a field of the form that Save stores, by field name. */
   fieldNotes?: Record<string, ReactNode>;
+  /** Whether something is typed in `fieldNotes`: text the form does not hold, which leaving drops with it. */
+  notesUnsaved?: boolean;
 }
 
 /**
@@ -169,6 +171,7 @@ function EntryEditor({
   onDiscarded,
   draftMenu = true,
   fieldNotes,
+  notesUnsaved = false,
   left,
   carrying,
   onCreated,
@@ -540,7 +543,13 @@ function EntryEditor({
     <>
       {/* Wanting the shared doc, `DataEditor`'s live guard asks instead, Save's typing included. */}
       {!docWanted && (
-        <SaveLeaveGuard dirty={hasChanges && !gone} creating={isNew && saving} id={id} name={title} save={save} />
+        <SaveLeaveGuard
+          dirty={(hasChanges || notesUnsaved) && !gone}
+          creating={isNew && saving}
+          id={id}
+          name={title}
+          save={save}
+        />
       )}
       <div className="space-y-6">
         {!isNew && <DraftNoticeStrip id={id} locale={currentLocale} />}
@@ -689,7 +698,18 @@ function SaveLeaveGuard({
     if (creating && blocker.state === 'blocked') blocker.reset();
   }, [creating, blocker]);
   if (blocker.state !== 'blocked' || creating) return null;
-  if (id === '') return <DiscardNewEntryDialog onDiscard={() => blocker.proceed()} onCancel={() => blocker.reset()} />;
+  if (id === '') {
+    return (
+      <DiscardDialog
+        title="Discard this new entry?"
+        discardLabel="Discard"
+        onDiscard={() => blocker.proceed()}
+        onCancel={() => blocker.reset()}
+      >
+        It hasn't been created yet, so what you typed will be lost.
+      </DiscardDialog>
+    );
+  }
   return (
     <UnsavedChangesDialog
       pageName={name}

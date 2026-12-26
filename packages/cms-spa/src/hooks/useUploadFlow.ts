@@ -62,7 +62,7 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [activeTab, setActiveTab] = useState<'file' | 'url'>('file');
   const [importUrl, setImportUrl] = useState('');
-  useUnsavedWork(altText !== '' || importUrl !== '');
+  useUnsavedWork(altText !== '' || importUrl !== '', true);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   /** A file refused in the browser, before any request. */
   const [processingError, setProcessingError] = useState<Error | null>(null);

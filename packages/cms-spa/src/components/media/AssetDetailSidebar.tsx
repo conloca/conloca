@@ -102,7 +102,9 @@ export function AssetDetailSidebar({
   const saveAlt = useUpdateAssetMetadata();
   const saveTags = useUpdateAssetMetadata();
   const typed = altText !== storedAlt || JSON.stringify(parseTags(tagsInput)) !== JSON.stringify(storedTags);
-  useUnsavedWork(typed || saveAlt.isPending || saveTags.isPending);
+  useUnsavedWork(typed, true);
+  // Sent already: leaving the screen no longer loses it, only closing the page does.
+  useUnsavedWork(saveAlt.isPending || saveTags.isPending);
   const deleteAsset = useDeleteAsset();
   const moveAssets = useMoveAssets();
   const { data: usageData, isLoading: isLoadingUsage } = useAssetUsage(path);

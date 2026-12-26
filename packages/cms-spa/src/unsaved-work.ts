@@ -1,10 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { notifyEditorDirtyChanged } from './editor-dirty-event.js';
 
 /** One per editor, form or field with typed text that nothing has stored yet. */
 const holders = new Set<symbol>();
+/** Those of them in a window over a list or an editor: leaving either closes the window, and the text goes with it. */
+const windows = new Set<symbol>();
 const listeners = new Set<() => void>();
 
-const hasUnsavedWork = (): boolean => holders.size > 0;
+export const hasUnsavedWork = (): boolean => holders.size > 0;
+
+/** Whether an open window holds typed text that leaving the screen under it would drop. */
+export const holdsWindowText = (): boolean => windows.size > 0;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -24,22 +30,42 @@ function askBeforeUnload(event: BeforeUnloadEvent): void {
 }
 
 /**
- * While `unsaved`, the browser asks before the page closes or loads again. For a form or field whose text goes nowhere
- * until it is submitted or left; an editor that navigation can leave uses `useUnsavedChangesGuard`.
+ * While `unsaved`, the browser asks before the page closes or loads again, and a reload the dev server sends waits (see
+ * `ReloadHold`). For a form or field whose text goes nowhere until it is submitted or left. `inWindow`: it is one of a
+ * window, so the editor asks before it shows something else, too (see `WindowLeaveGuard`); an editor that navigation can
+ * leave uses `useUnsavedChangesGuard`.
  */
-export function useUnsavedWork(unsaved: boolean): void {
+export function useUnsavedWork(unsaved: boolean, inWindow = false): void {
   useEffect(() => {
     if (!unsaved) return undefined;
     const holder = Symbol('unsaved work');
     holders.add(holder);
-    notify();
+    if (inWindow) windows.add(holder);
+    const changed = () => {
+      notify();
+      // A host around the editor asks before it leaves, too.
+      if (inWindow) notifyEditorDirtyChanged();
+    };
+    changed();
     window.addEventListener('beforeunload', askBeforeUnload);
     return () => {
       window.removeEventListener('beforeunload', askBeforeUnload);
       holders.delete(holder);
-      notify();
+      windows.delete(holder);
+      changed();
     };
-  }, [unsaved]);
+  }, [unsaved, inWindow]);
+}
+
+/** What an open window holds is stored, and the editor goes to what it made: that leaves nothing behind. */
+export function releaseWindowText(): void {
+  windows.clear();
+  notify();
+  notifyEditorDirtyChanged();
+}
+
+export function useHoldsWindowText(): boolean {
+  return useSyncExternalStore(subscribe, holdsWindowText);
 }
 
 /** `latest`, or while there is unsaved work the value from before it: for a change that opens the editor afresh. */

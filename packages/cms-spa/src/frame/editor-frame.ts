@@ -20,6 +20,7 @@ import type { AssetScope, MediaIssue } from '../media/types.js';
 import { saveDrafts } from '../selected-block.js';
 import { applyTheme, resolveTheme, THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { setEditorReadOnly, setPageConversion, setPreviewCapability, type UIConfig } from '../ui-config.js';
+import { holdsWindowText } from '../unsaved-work.js';
 import { type FrameChannel, type FramePort, openFrameChannel, RpcError } from './channel.js';
 import { clearMediaCache } from './media-cache.js';
 import {
@@ -409,15 +410,18 @@ function start(
   // Before the page renders, so its first paint is already in the parent's scheme.
   applyTheme(resolveTheme(init.theme));
   let dirty = false;
+  let windowText = false;
   const controller = new AbortController();
   const options = { signal: controller.signal };
   window.addEventListener(
     EDITOR_DIRTY_CHANGED_EVENT,
     () => {
       const next = isOpenEditorDirty();
-      if (next === dirty) return;
+      const nextWindowText = holdsWindowText();
+      if (next === dirty && nextWindowText === windowText) return;
       dirty = next;
-      emit('editor.dirty', { dirty });
+      windowText = nextWindowText;
+      emit('editor.dirty', { dirty, ...(windowText && { windowText }) });
     },
     options,
   );

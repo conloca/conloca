@@ -14,7 +14,7 @@ interface CreateFolderDialogProps {
 
 export function CreateFolderDialog({ open, isPending, error, onClose, onCreate }: CreateFolderDialogProps) {
   const [folderName, setFolderName] = useState('');
-  useUnsavedWork(open && folderName !== '');
+  useUnsavedWork(open && folderName !== '', true);
   // The name last sent to onCreate, so a refusal is shown only while the field still holds that name
   const [submittedName, setSubmittedName] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);

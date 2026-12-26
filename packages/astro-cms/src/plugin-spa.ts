@@ -400,7 +400,7 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
 }
 
 // Template for content change listener virtual module
-const contentChangeListener = () => {
+export const contentChangeListener = () => {
   return `
 // Content change listener that uses Vite HMR
 if (import.meta.hot) {
@@ -414,7 +414,7 @@ if (import.meta.hot) {
   });
 
   import.meta.hot.send('${EDITOR_PAGE_EVENT}');
-  // Resolves once the editor holds no text that is not saved.
+  // Resolves once the editor holds no text that is not saved. Until then the editor says so, and offers the reload.
   const mayReload = () => {
     const waitingFor = [];
     window.dispatchEvent(new CustomEvent('${BEFORE_RELOAD_EVENT}', { detail: waitingFor }));
@@ -426,9 +426,23 @@ if (import.meta.hot) {
   // restart. The editor is asked only when it is back, because text may be typed until then.
   const isServerBack = () => fetch(import.meta.url, { cache: 'no-store' }).then(({ status }) => status < 500, () => false);
   import.meta.hot.on('vite:beforeFullReload', mayReload);
+  // With an error over the editor, Vite loads the page again for the first update, too, and asks nobody.
+  let updated = false;
+  import.meta.hot.on('vite:beforeUpdate', () => {
+    if (updated) return;
+    updated = true;
+    if (document.querySelector('vite-error-overlay')) return mayReload();
+  });
+  let askedToLeave = false;
+  window.addEventListener('beforeunload', (event) => {
+    // Once every listener has seen the event: one that prevents it has the browser ask.
+    setTimeout(() => { askedToLeave ||= event.defaultPrevented; });
+  });
   import.meta.hot.on('vite:ws:disconnect', async () => {
     while (!(await isServerBack())) await new Promise((resolve) => setTimeout(resolve, 1000));
     await mayReload();
+    // Vite takes a page the browser once asked about for gone, and never loads it again. Its author stayed.
+    if (askedToLeave) window.location.reload();
   });
   // Read the open content again. One change sends several events.
   let reading;

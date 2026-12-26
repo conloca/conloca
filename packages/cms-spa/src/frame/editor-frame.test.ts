@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test';
 import { QueryClient } from '@tanstack/react-query';
+import { renderHook } from '@testing-library/react';
 import { createFakeDocChannel } from '../../test/fake-doc-channel.js';
 import { type FakePort, fakePortPair } from '../../test/fake-ports.js';
 import type { PageConflict } from '../draft-tools.js';
@@ -12,6 +13,7 @@ import type { MediaIssue } from '../media/types.js';
 import { trackDraft } from '../selected-block.js';
 import { THEME_CHANGED_EVENT, THEME_STORAGE_KEY } from '../theme.js';
 import { configureUI, getUIConfig } from '../ui-config.js';
+import { useUnsavedWork } from '../unsaved-work.js';
 import { type FrameChannel, openFrameChannel, RpcError } from './channel.js';
 import { connectEditorFrame } from './editor-frame.js';
 import { clearMediaCache, loadedMedia, mediaLoadState } from './media-cache.js';
@@ -308,6 +310,21 @@ describe('connecting the editor to its parent frame', () => {
 
     expect(events).toEqual([
       ['editor.dirty', { dirty: true }],
+      ['editor.dirty', { dirty: false }],
+    ]);
+  });
+
+  test('text typed in a window is reported beside the dirty flag, which is only for what a flush saves', async () => {
+    await connected();
+    const { rerender, unmount } = renderHook(({ typed }) => useUnsavedWork(typed, true), {
+      initialProps: { typed: false },
+    });
+    rerender({ typed: true });
+    unmount();
+    await delivered();
+
+    expect(events).toEqual([
+      ['editor.dirty', { dirty: false, windowText: true }],
       ['editor.dirty', { dirty: false }],
     ]);
   });

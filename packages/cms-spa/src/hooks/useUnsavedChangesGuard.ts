@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { type Blocker, useBlocker } from 'react-router-dom';
+import { type Blocker, type Location, useBlocker } from 'react-router-dom';
 import { shouldBlockLeave } from '../components/dialogs/unsaved-guard.js';
 import { commitDrafts } from '../selected-block.js';
 import { getUIConfig } from '../ui-config.js';
@@ -7,6 +7,17 @@ import { useUnsavedWork } from '../unsaved-work.js';
 
 /** Search parameters that open another editor on the same path: a locale, or the Data page's open or new entry. */
 const EDITOR_PARAMS = ['locale', 'entry', 'new'] as const;
+
+/** Whether a move leaves the open editor or list; `entry` as in {@link useUnsavedChangesGuard}. */
+export function opensAnotherEditor(from: Location, to: Location, entry?: string): boolean {
+  if (from.pathname !== to.pathname) return true;
+  const current = new URLSearchParams(from.search);
+  const next = new URLSearchParams(to.search);
+  const opensOwnEntry = !!entry && next.get('entry') === entry;
+  return EDITOR_PARAMS.some(
+    (param) => !(opensOwnEntry && param !== 'locale') && (current.get(param) ?? '') !== (next.get(param) ?? ''),
+  );
+}
 
 /** Whether leaving now loses work. Live, a field's typed text is written first, as any other edit was when typed. */
 function losesWork(isDirty: boolean, live: boolean): boolean {
@@ -46,14 +57,8 @@ export function useUnsavedChangesGuard(isDirty: boolean, live = false, entry?: s
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [isDirty, live]);
 
-  return useBlocker(({ currentLocation, nextLocation }) => {
-    if (!losesWork(isDirty, live)) return false;
-    if (currentLocation.pathname !== nextLocation.pathname) return true;
-    const current = new URLSearchParams(currentLocation.search);
-    const next = new URLSearchParams(nextLocation.search);
-    const opensOwnEntry = !!entry && next.get('entry') === entry;
-    return EDITOR_PARAMS.some(
-      (param) => !(opensOwnEntry && param !== 'locale') && (current.get(param) ?? '') !== (next.get(param) ?? ''),
-    );
-  });
+  return useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      losesWork(isDirty, live) && opensAnotherEditor(currentLocation, nextLocation, entry),
+  );
 }

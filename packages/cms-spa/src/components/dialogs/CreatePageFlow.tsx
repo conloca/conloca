@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { CreatePageData } from '../../types.js';
 import { getUIConfig, inEditorFrame } from '../../ui-config.js';
+import { releaseWindowText } from '../../unsaved-work.js';
 import { contentFailureMessage } from '../../utils/content-failure.js';
 import { editorWriteAccess } from '../../write-access.js';
 import type { PageOpenHint } from '../editor/EditorBodySkeleton.js';
@@ -123,6 +124,7 @@ export function CreatePageFlow({ open, onOpenChange, site, documentation }: Crea
         // PageEditorWrapper dispatches by content.type so MDX pages
         // land on MdxPageEditor and Puck pages on the Puck canvas.
         const hint: PageOpenHint = { type: data.format === 'mdx' ? 'mdx' : 'puck', pathname: data.path };
+        releaseWindowText();
         void navigate(`/pages/${result.id}`, { state: { page: hint } });
         return;
       }

@@ -22,6 +22,7 @@ import type * as Y from 'yjs';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
 import type { DraftToolsHost } from '../../draft-tools.js';
+import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { flushOpenEditor, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
@@ -78,6 +79,8 @@ interface MountOptions {
   locales?: Record<string, string>;
   entry?: (id: string) => string;
   channel?: boolean;
+  /** A host around the editor shows its header in a bar of its own. */
+  embeddedChrome?: boolean;
   draftTools?: DraftToolsHost;
 }
 
@@ -110,6 +113,7 @@ async function mount(mdx: string, options: MountOptions = {}) {
   configureUI({
     locales: { list: ['en', 'nl'], defaultLocale: 'en' },
     ...(channel ? { docChannel: fake.channel } : {}),
+    embeddedChrome: options.embeddedChrome,
     ...(options.draftTools ? { draftTools: options.draftTools, siteId: 'web' } : {}),
   });
   const router = createMemoryRouter(
@@ -932,6 +936,36 @@ const canvasText = () => screen.queryByRole('region', { name: 'Canvas' })?.textC
 function goBackToPage(): void {
   fireEvent.click(screen.getByRole('button', { name: 'Back to page' }));
 }
+
+const pickInBar = (locale: string) => act(() => requestEditorChrome({ action: 'locale', locale }));
+
+describe('a language picked in the bar over an open window', () => {
+  it.each([true, false])('asks before it drops the text typed in the window (live: %s)', async (channel) => {
+    const locales = { en: 'Hello\n', nl: 'Hallo\n' };
+    const { root } = await openLive(locales.en, { locales, channel, embeddedChrome: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Insert' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Picture' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'From URL' }));
+    const alt = await screen.findByLabelText('Alt Text');
+    fireEvent.change(alt, { target: { value: 'The team at work' } });
+
+    // The language already open: nothing changes, so nothing is asked and nothing is lost.
+    pickInBar('en');
+    expect(screen.queryByRole('button', { name: 'Leave' }) === null).toBe(true);
+    pickInBar('nl');
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' }) === null).toBe(true));
+    expect(openEditorChrome().locale?.current).toBe('en');
+    expect(alt.isConnected).toBe(true);
+    expect(alt).toHaveValue('The team at work');
+
+    pickInBar('nl');
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave' }));
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('nl'));
+    await waitFor(() => expect(alt.isConnected || root.isConnected).toBe(false));
+  });
+});
 
 describe('back on the page after editing its fragment live', () => {
   it('shows the edited text without a reload', async () => {

@@ -4,10 +4,12 @@ import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../main.css';
 import type { PageMetadata } from '../types.js';
+import { useUnsavedWork } from '../unsaved-work.js';
 import { PageMetadataDialog } from './dialogs/PageMetadataDialog.js';
 import { ReloadHold } from './ReloadHold.js';
+import { Toaster } from './toast.js';
 
-const NOTICE = 'The editor will load again once you close this window.';
+const NOTICE = 'The editor will load again once your changes are saved or discarded.';
 
 const page: PageMetadata = {
   title: 'Home',
@@ -27,6 +29,22 @@ function Editor() {
   return (
     <QueryClientProvider client={queryClient}>
       <PageMetadataDialog open={open} onOpenChange={setOpen} page={page} onSave={() => {}} />
+      <ReloadHold />
+    </QueryClientProvider>
+  );
+}
+
+/** The hold beside an editor with unsaved text and no window open. */
+function UnsavedPage() {
+  const [queryClient] = useState(() => new QueryClient());
+  const [unsaved, setUnsaved] = useState(true);
+  useUnsavedWork(unsaved);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <button type="button" onClick={() => setUnsaved(false)}>
+        Save
+      </button>
+      <Toaster />
       <ReloadHold />
     </QueryClientProvider>
   );
@@ -55,7 +73,29 @@ export const TypedTextHoldsTheReload: Story = {
     const notice = await within(dialog).findByText(NOTICE);
     await waitFor(() => expect(notice).toBeVisible());
     // Inside the window's own frame, not cut off below it.
-    await expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(dialog.getBoundingClientRect().bottom);
+    const reload = within(dialog).getByRole('button', { name: 'Reload now' });
+    const frame = dialog.getBoundingClientRect();
+    const shown = [notice, reload].map((element) => element.getBoundingClientRect());
+    await expect(Math.max(...shown.map(({ bottom }) => bottom))).toBeLessThanOrEqual(frame.bottom);
+    await expect(Math.max(...shown.map(({ right }) => right))).toBeLessThanOrEqual(frame.right);
     await expect(description).toHaveValue('Everything we bake');
+  },
+};
+
+/** With no window open the toast says it, stays until the text is saved, and offers the reload. */
+export const UnsavedTextHoldsTheReload: Story = {
+  render: () => <UnsavedPage />,
+  play: async ({ canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    const waitingFor: Promise<void>[] = [];
+    window.dispatchEvent(new CustomEvent('conloca:before-reload', { detail: waitingFor }));
+    await expect(waitingFor).toHaveLength(1);
+    const notice = await body.findByText(NOTICE);
+    await waitFor(() => expect(notice).toBeVisible());
+    await expect(body.getByRole('button', { name: 'Reload now' })).toBeVisible();
+
+    await userEvent.click(body.getByRole('button', { name: 'Save' }));
+    await Promise.all(waitingFor);
+    await waitFor(() => expect(body.queryByText(NOTICE)).not.toBeInTheDocument());
   },
 };

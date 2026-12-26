@@ -12,6 +12,7 @@ import { CMSDashboard } from './components/CMSDashboard.js';
 import { CMSLayout } from './components/CMSLayout.js';
 import { DataCollectionPage } from './components/data/DataCollectionPage.js';
 import { DataOverview } from './components/data/DataOverview.js';
+import { WindowLeaveGuard } from './components/dialogs/WindowLeaveGuard.js';
 import { FragmentEditor } from './components/editor/FragmentEditor.js';
 import { PageEditorWrapper } from './components/editor/PageEditorWrapper.js';
 import { FragmentList } from './components/pages/FragmentList.js';
@@ -89,7 +90,12 @@ export default function App({ basename, memoryRouter }: { basename?: string; mem
   const dataSchemas = useDataSchemas();
 
   const router = useMemo(() => {
-    const routes = createRoutesFromElements(routeElements({ puckConfig, dataSchemas }));
+    const routes = createRoutesFromElements(
+      // First of the top-level routes, so its `errorElement` answers an address that matches none.
+      <Route element={<WindowLeaveGuard />} errorElement={<RouteErrorPage />}>
+        {routeElements({ puckConfig, dataSchemas })}
+      </Route>,
+    );
     return memoryRouter
       ? createMemoryRouter(routes, { initialEntries: [memoryRouter.initialPath] })
       : createBrowserRouter(routes, { basename });

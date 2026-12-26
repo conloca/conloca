@@ -25,6 +25,7 @@ import {
 import { formatFieldLabel } from '../../utils/schema-fields.js';
 import { type ConflictChoice, FieldConflictPicker } from '../conflicts/FieldConflictPicker.js';
 import * as Dialog from '../dialog.js';
+import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { HintForm } from '../forms/HintForm.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Banner, Button, Field, Input } from '../ui/index.js';
@@ -272,10 +273,13 @@ function PageMetadataForm({
   const opened = useRef(pageProp);
   // The values of that page, to tell which fields the person changed.
   const opening = useRef(shown.current);
+  const drafts = useHoldsDrafts();
   useUnsavedWork(
-    changedFields(coreValues, opening.current.core).length +
-      changedFields(customValues, opening.current.custom).length >
-      0,
+    drafts ||
+      changedFields(coreValues, opening.current.core).length +
+        changedFields(customValues, opening.current.custom).length >
+        0,
+    true,
   );
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ variant: 'danger' | 'info'; text: string } | null>(null);

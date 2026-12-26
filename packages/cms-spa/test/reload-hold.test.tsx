@@ -5,12 +5,13 @@ import { ContentAPIClient, setContentAPIClient } from '@conloca/content-api-clie
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { type ReactNode, useState } from 'react';
+import { FieldConflictPicker } from '../src/components/conflicts/FieldConflictPicker.js';
 import { CreatePageDialog } from '../src/components/dialogs/CreatePageDialog.js';
 import { PageMetadataDialog } from '../src/components/dialogs/PageMetadataDialog.js';
 import { AssetDetailSidebar } from '../src/components/media/AssetDetailSidebar.js';
 import { ReloadHold } from '../src/components/ReloadHold.js';
 
-const NOTICE = 'The editor will load again once you close this window.';
+const NOTICE = 'The editor will load again once your changes are saved or discarded.';
 
 /** How the server answers a write; a read finds nothing in use and every path free. */
 let answerWrite: () => Response | Promise<Response>;
@@ -95,7 +96,7 @@ test.each([
 
     fireEvent.click(screen.getByRole('button', { name: end }));
     await waitFor(() => expect(isAllowed()).toBe(true));
-    expect(screen.queryByText(NOTICE) === null).toBe(true);
+    await waitFor(() => expect(screen.queryByText(NOTICE) === null).toBe(true));
   },
 );
 
@@ -105,6 +106,40 @@ test('a saved window lets the reload go on', async () => {
   const isAllowed = await askToReload();
 
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(isAllowed()).toBe(true));
+});
+
+test('a field saved as it is left lets the reload go on, with its window still open', async () => {
+  openWindow(mediaDetails);
+  const alt = await screen.findByLabelText('Alt Text');
+  fireEvent.input(alt, { target: { value: 'Our team at work' } });
+  const isAllowed = await askToReload();
+  await aWhile();
+  expect(isAllowed()).toBe(false);
+
+  fireEvent.blur(alt);
+  await waitFor(() => expect(isAllowed()).toBe(true));
+  expect(alt).toHaveValue('Our team at work');
+});
+
+test('a value typed to settle a field two people changed holds a reload', async () => {
+  const conflict = { anchor: 'meta.title', base: 'House', ours: 'Home', theirs: 'Start' };
+  openWindow(() => (
+    <FieldConflictPicker
+      conflict={conflict}
+      label={{ field: 'Title', component: null }}
+      sourceLabel="from GitHub"
+      onPick={() => {}}
+    />
+  ));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  expect((await askToReload())()).toBe(true);
+  fireEvent.input(screen.getByLabelText('New value for Title'), { target: { value: 'Our bakery' } });
+  const isAllowed = await askToReload();
+  await aWhile();
+  expect(isAllowed()).toBe(false);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(isAllowed()).toBe(true));
 });
 

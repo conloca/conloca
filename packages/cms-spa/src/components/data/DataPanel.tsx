@@ -340,6 +340,7 @@ function DataPanel({ entryId, newIn = '', items, dataSchemas, values, languages,
               onCreated(createdId);
             }}
             fieldNotes={row ? undefined : newEntry.fieldNotes}
+            notesUnsaved={!row && newEntry.idTyped}
             onStatus={setStatus}
             onValues={reportValues}
             onInput={takeInput}

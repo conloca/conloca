@@ -31,7 +31,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDialogState } from '../../hooks/index.js';
 import type { Fragment } from '../../types.js';
-import { useUnsavedWork } from '../../unsaved-work.js';
+import { releaseWindowText, useUnsavedWork } from '../../unsaved-work.js';
 import { ApplyClashError } from '../../utils/apply-clash.js';
 import { editableEntryMeta, entryMetaPatch } from '../../utils/entry-meta.js';
 import { slugify } from '../../utils/slugify.js';
@@ -63,7 +63,7 @@ export function FragmentList() {
     failure?: DialogFailure;
   }>({ fragmentId: '', currentName: '', etag: '' });
   const [newName, setNewName] = useState('');
-  useUnsavedWork(renameDialog.isOpen && newName !== renameDialog.currentName);
+  useUnsavedWork(renameDialog.isOpen && newName !== renameDialog.currentName, true);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const [propertiesDialog, openPropertiesDialog, closePropertiesDialog] = useDialogState({
@@ -157,6 +157,7 @@ export function FragmentList() {
   // unsaved-changes guarding, conflict recovery, and locale switching.
   const handleFragmentCreated = ({ id: newId }: { id: string }) => {
     closeCreateDialog();
+    releaseWindowText();
     navigate(`/fragments/${newId}`);
   };
 

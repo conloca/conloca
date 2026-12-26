@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 /**
- * Text typed in a form when a library is added to the site's code while the local editor is open: the dev server then
- * loads the page again, or hands the editor the changed code. The whole app runs here over the real client, router and
- * files, so what a test expects of a save is read from the files.
+ * Text typed in a form when the page loads again, the dev server asks for that, or the author goes elsewhere in the
+ * editor, and when a library is added to the site's code while the local editor is open. The whole app runs here over
+ * the real client, router and files, so what a test expects of a save is read from the files.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,9 +11,12 @@ import { join } from 'node:path';
 import { AssetOperations, createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import { ReloadHold } from '../src/components/ReloadHold.js';
+import { Toaster, toast } from '../src/components/toast.js';
 import { setDataSchemas } from '../src/data-schemas.js';
 import { setMdxComponents } from '../src/mdx-components.js';
 import { setPuckConfig } from '../src/puck-config.js';
@@ -24,6 +27,10 @@ import { requiredBio } from './fixtures/typia/host-schemas.js';
 let dir: string;
 let files: FileSystemContentAPI;
 let pageId: string;
+/** Goes to a path of the editor, as Back and the controls of a host around it do. */
+let goTo: (path: string) => void;
+/** Where the editor is now. */
+let shownPath: string;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'unsaved-text-'));
@@ -70,6 +77,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  toast.dismiss();
   cleanup();
   configureUI({});
   setPuckConfig({ components: {} });
@@ -96,9 +104,43 @@ function openEditor(path: string) {
     }),
     apiBaseUrl: '/__cms/api',
     locales: { list: ['en'], defaultLocale: 'en' },
-    memoryRouter: { initialPath: path, onNavigate: () => {}, subscribe: () => () => {} },
+    memoryRouter: {
+      initialPath: path,
+      onNavigate: (next) => {
+        shownPath = next;
+      },
+      subscribe: (navigate) => {
+        goTo = (next) => act(() => navigate(next));
+        return () => {};
+      },
+    },
   });
+  shownPath = path;
   render(<CmsSpaApp />);
+  const { __QUERY_CLIENT__: client } = window;
+  if (!client) throw new Error('the app has no query client');
+  // Beside the app, as the local editor mounts them.
+  render(
+    <QueryClientProvider client={client}>
+      <Toaster />
+      <ReloadHold />
+    </QueryClientProvider>,
+  );
+}
+
+const WAITS = 'The editor will load again once your changes are saved or discarded.';
+
+/** The dev server asks to load the editor again, as astro-cms passes it on. Answers whether it may by now. */
+async function serverSendsReload() {
+  const waitingFor: Promise<void>[] = [];
+  act(() => void window.dispatchEvent(new CustomEvent('conloca:before-reload', { detail: waitingFor })));
+  let allowed = false;
+  void Promise.all(waitingFor).then(() => {
+    allowed = true;
+  });
+  // Longer than the editor takes to look again whether anything holds the reload.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+  return () => allowed;
 }
 
 /** Whether the browser asks before it closes the page or loads it again. */
@@ -287,6 +329,77 @@ const forms: Form[] = [
 ];
 
 describe('text typed in a form', () => {
+  test.each(forms)('$form: holds a reload the dev server sends, which the author sees and can take', async (form) => {
+    const field = await form.open();
+    expect((await serverSendsReload())()).toBe(true);
+    fireEvent.input(field, { target: { value: form.typed } });
+
+    const isAllowed = await serverSendsReload();
+    expect(isAllowed()).toBe(false);
+    expect(field).toHaveValue(form.typed);
+    const notice = screen.getByText(WAITS);
+    // Where the author can reach it: everything outside an open window is inert.
+    expect(notice.closest('[role="dialog"]')).not.toBeNull();
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    try {
+      press('Reload now');
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      reload.mockRestore();
+    }
+    // The browser asks then; whoever stays still has the text, and the reload still waits.
+    expect(isAllowed()).toBe(false);
+    expect(field).toHaveValue(form.typed);
+
+    if (form.save) await form.save(field);
+    else press('Cancel');
+    await waitFor(() => expect(isAllowed()).toBe(true));
+    await waitFor(() => expect(screen.queryByText(WAITS) === null).toBe(true));
+    // Create opens what it made, which leaves nothing behind.
+    expect(screen.queryByRole('button', { name: 'Leave' }) === null).toBe(true);
+  });
+
+  test.each(forms)('$form: is asked about before the editor shows something else', async (form) => {
+    const field = await form.open();
+    const start = shownPath;
+    fireEvent.input(field, { target: { value: form.typed } });
+    // A field that keeps its text to itself says so in a task of its own.
+    await act(() => Bun.sleep(5));
+
+    goTo('/');
+    press(/^(Keep editing|Cancel)$/);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep editing' }) === null).toBe(true));
+    expect(shownPath).toBe(start);
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(form.typed);
+
+    goTo('/');
+    fireEvent.click(await screen.findByRole('button', { name: /^(Leave|Discard)$/ }));
+    await screen.findByRole('heading', { name: 'Dashboard' });
+    expect(asksBeforeReload()).toBe(false);
+  });
+
+  test('Escape answers the question about leaving, and the window under it stays open', async () => {
+    openEditor(`/pages/${pageId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
+    const field = await within(await screen.findByRole('dialog')).findByLabelText(/^Description/);
+    fireEvent.input(field, { target: { value: 'Who we are' } });
+    goTo('/');
+    const question = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    fireEvent.keyDown(within(question).getByRole('button', { name: 'Keep editing' }), { key: 'Escape' });
+    await waitFor(() => expect(question.isConnected).toBe(false));
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue('Who we are');
+  });
+
+  test('a form that was only opened does not stop the editor from showing something else', async () => {
+    openEditor(`/pages/${pageId}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
+    await within(await screen.findByRole('dialog')).findByLabelText(/^Description/);
+    goTo('/');
+    await screen.findByRole('heading', { name: 'Dashboard' });
+  });
+
   test.each(forms)('$form: is asked about before a reload and outlives a change to the site’s code', async (form) => {
     const field = await form.open();
     fireEvent.focus(field);
@@ -504,6 +617,25 @@ describe('text typed in a field of the text editor that is not in the document y
     expect(asksBeforeReload()).toBe(true);
     press('Set URL');
     await saveTexts(typed);
+  });
+
+  test('a link being typed holds a reload the dev server sends and is asked about before the editor leaves', async () => {
+    await openLink();
+    const url = 'https://example.com/opening-hours';
+    typeInLink('url', url);
+    const isAllowed = await serverSendsReload();
+    expect(isAllowed()).toBe(false);
+    await screen.findByText(WAITS);
+    expect(screen.getByRole('button', { name: 'Reload now' })).toBeTruthy();
+
+    goTo('/');
+    const question = await screen.findByRole('dialog', { name: /^Save changes/ });
+    fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(question.isConnected).toBe(false));
+    expect(document.querySelector('input[name="url"]')).toHaveValue(url);
+
+    press('Cancel change');
+    await waitFor(() => expect(isAllowed()).toBe(true));
   });
 
   test('a link dialog is not asked about once cancelled, nor when opened again', async () => {

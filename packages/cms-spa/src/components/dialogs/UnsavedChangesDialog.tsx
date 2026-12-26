@@ -66,7 +66,14 @@ function Frame({
 }) {
   return (
     <Dialog.Root open onOpenChange={(open) => open || onCancel()}>
-      <Dialog.Content size="sm" initialFocus={keep}>
+      <Dialog.Content
+        size="sm"
+        initialFocus={keep}
+        // Escape answers this question only: a window it was asked over closes on any Escape the document gets.
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') event.stopPropagation();
+        }}
+      >
         <Dialog.Header title={title} closeLabel="Close dialog" />
         <Dialog.Body className="flex flex-col gap-2 text-sm leading-5">{children}</Dialog.Body>
         <Dialog.Footer>{actions}</Dialog.Footer>
@@ -75,15 +82,22 @@ function Frame({
   );
 }
 
-/** Asks before a move away drops a new entry that was never created: nothing of it is stored to save. */
-export function DiscardNewEntryDialog({
+/** Asks before a move away drops text that only the form it is typed in can store. */
+export function DiscardDialog({
+  title,
+  discardLabel,
   onDiscard,
   onCancel,
-}: Pick<UnsavedChangesDialogProps, 'onDiscard' | 'onCancel'>) {
+  children,
+}: Pick<UnsavedChangesDialogProps, 'onDiscard' | 'onCancel'> & {
+  title: string;
+  discardLabel: string;
+  children: ReactNode;
+}) {
   const keep = useRef<HTMLButtonElement>(null);
   return (
     <Frame
-      title="Discard this new entry?"
+      title={title}
       onCancel={onCancel}
       keep={keep}
       actions={
@@ -92,12 +106,12 @@ export function DiscardNewEntryDialog({
             Keep editing
           </Button>
           <Button variant="danger" size="sm" onClick={onDiscard}>
-            Discard
+            {discardLabel}
           </Button>
         </>
       }
     >
-      <p className="text-foreground">It hasn't been created yet, so what you typed will be lost.</p>
+      <p className="text-foreground">{children}</p>
     </Frame>
   );
 }

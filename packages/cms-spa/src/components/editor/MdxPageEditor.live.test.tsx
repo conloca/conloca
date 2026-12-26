@@ -1259,6 +1259,16 @@ function markUnsynced(persisted = false): void {
   });
 }
 
+/** Opens Page settings over an English page that also has a Georgian version, as the bar around the editor does. */
+async function openSettings(live: boolean) {
+  await mount('Hello\n', undefined, { live, embeddedChrome: true, existingLocales: ['ka'], confirmVersions: true });
+  await waitFor(() => expect(openEditorChrome().page?.settings).toBe(true));
+  act(() => requestEditorChrome({ action: 'pageSettings' }));
+  return within(await screen.findByRole('dialog')).getByDisplayValue('Old');
+}
+const pickInBar = (locale: string) => act(() => requestEditorChrome({ action: 'locale', locale }));
+const question = () => screen.queryByRole('dialog', { name: 'Leave without saving?' });
+
 describe('MdxPageEditor locale navigation', () => {
   it.each([false, true])('refreshes the live toolbar on a warm locale return (Stay: %s)', async (stay) => {
     const { id } = await mount('Guten Tag\n', undefined, {
@@ -1295,6 +1305,33 @@ describe('MdxPageEditor locale navigation', () => {
         preview: { path: '/de/live' },
       }),
     );
+  });
+
+  it.each([true, false])('asks before it drops text typed in Page settings (live: %s)', async (live) => {
+    const title = await openSettings(live);
+    fireEvent.change(title, { target: { value: 'Unsaved' } });
+    pickInBar('en');
+    expect(question() === null).toBe(true);
+
+    pickInBar('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(question() === null).toBe(true));
+    expect(openEditorChrome().locale?.current).toBe('en');
+    expect(title.isConnected).toBe(true);
+    expect(title).toHaveValue('Unsaved');
+
+    pickInBar('ka');
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave' }));
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('ka'));
+    await waitFor(() => expect(screen.queryByDisplayValue('Unsaved') === null).toBe(true));
+    expect(question() === null).toBe(true);
+  });
+
+  it.each([true, false])('asks nothing over Page settings that were only opened (live: %s)', async (live) => {
+    await openSettings(live);
+    pickInBar('ka');
+    await waitFor(() => expect(openEditorChrome().locale?.current).toBe('ka'));
+    expect(question() === null).toBe(true);
   });
 
   it('reopens the switched-to locale on Try again, not the one the editor opened in', async () => {

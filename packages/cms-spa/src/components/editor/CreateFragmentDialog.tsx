@@ -85,7 +85,7 @@ export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: Cre
   const createContent = useCreateContent();
   const newContentLocale = useNewContentLocale();
   const [titleInput, setTitleInput] = useState('');
-  useUnsavedWork(isOpen && titleInput !== '');
+  useUnsavedWork(isOpen && titleInput !== '', true);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // From the Create click until the create answers, including while a title with no a–z or 0–9

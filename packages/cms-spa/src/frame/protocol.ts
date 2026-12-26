@@ -193,7 +193,8 @@ export interface ChromeState {
 
 /** Each event name and its payload. */
 export interface FrameEventPayloads {
-  'editor.dirty': { dirty: boolean };
+  /** `windowText`: an open window holds typed text only it can store, so no flush saves it; absent for none. */
+  'editor.dirty': { dirty: boolean; windowText?: true };
   /** A data entry's unsaved edit changed; the parent hands it to the page that replaces this one. */
   'data.unsaved': UnsavedData;
   /** Whether an editable inside the child document owns focus. */

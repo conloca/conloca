@@ -11,6 +11,7 @@ import {
   type Realm,
   realmPlugin,
   updateLink$,
+  useCellValue,
   useNestedEditorContext,
   useRealm,
 } from '@mdxeditor/editor';
@@ -23,7 +24,7 @@ import {
 } from 'lexical';
 import { useEffect } from 'react';
 import { writeCell } from '../../live/markdown-live-plugin.js';
-import { trackDraft } from '../../selected-block.js';
+import { draftsChanged, trackDraft } from '../../selected-block.js';
 
 /**
  * Writes a component's body back to the document on each edit. The library writes it back only when the body loses
@@ -129,6 +130,10 @@ function linkDraft(realm: Realm, request: DraftRequest): boolean {
 function LinkDialogDraft() {
   const realm = useRealm();
   useEffect(() => trackDraft((request) => linkDraft(realm, request)), [realm]);
+  // Cancel takes the typed text away without an input, and with the focus already elsewhere nothing else tells of it.
+  const { type } = useCellValue(linkDialogState$);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the dialog opening or closing is the event.
+  useEffect(draftsChanged, [type]);
   return null;
 }
 

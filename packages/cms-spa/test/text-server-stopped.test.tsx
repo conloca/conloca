@@ -14,6 +14,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { ReloadHold } from '../src/components/ReloadHold.js';
+import { Toaster } from '../src/components/toast.js';
 import { configureUI } from '../src/ui-config.js';
 
 const NOT_ANSWERING = "Not saved: the server isn't answering. Press Save again once it's back.";
@@ -85,10 +86,13 @@ async function open(kind: Kind, mdx = 'Before\n') {
   if (!client) throw new Error('the app has no query client');
   render(
     <QueryClientProvider client={client}>
+      <Toaster />
       <ReloadHold />
     </QueryClientProvider>,
   );
 }
+
+const WAITS = 'The editor will load again once your changes are saved or discarded.';
 
 const editable = () => document.querySelector<HTMLElement>('[contenteditable="true"]');
 const shown = () => editable()?.textContent;
@@ -150,8 +154,12 @@ describe.each(['page', 'fragment'] as const)('a text %s while the dev server res
     await open(kind);
     type('Mine');
     const isAllowed = await askToReload();
+    // The author sees that the text holds a reload, and can take it.
+    await screen.findByText(WAITS);
+    expect(screen.getByRole('button', { name: 'Reload now' })).toBeTruthy();
     type('Before');
     await waitFor(() => expect(isAllowed()).toBe(true));
+    await waitFor(() => expect(screen.queryByText(WAITS) === null).toBe(true));
   });
 
   test('keeps the message for a save that the server refuses', async () => {

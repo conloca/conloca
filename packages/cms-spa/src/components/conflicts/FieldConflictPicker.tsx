@@ -1,6 +1,7 @@
 import type { FieldConflict, JsonValue } from '@conloca/content-api';
 import { Button, ChoiceRow, RadioGroup } from '@conloca/ui';
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
+import { useUnsavedWork } from '../../unsaved-work.js';
 import { cn } from '../../utils/cn.js';
 import { Input } from '../ui/index.js';
 import type { ConflictLabel } from './conflict-label.js';
@@ -74,6 +75,7 @@ export function FieldConflictPicker({
   const inputId = useId();
   const name = `${label.field}${label.component === null ? '' : ` on ${label.component}`}, ${sourceLabel}`;
   const theirs = conflict.theirs;
+  useUnsavedWork(draft !== null && draft !== theirs, true);
   // The other side by its source ("from GitHub" reads "GitHub"), or by who wrote it.
   const theirsTitle = theirsBy ?? sourceLabel.replace(/^from (.)/, (_, first: string) => first.toUpperCase());
   const [choice, setChoice] = useState<'mine' | 'theirs' | null>(null);
