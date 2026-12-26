@@ -1,8 +1,8 @@
-import type { FieldConflict } from '@conloca/content-api';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import React, { useState } from 'react';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
+import { expectButtonsReachable } from '../../../.storybook/reachable.js';
 import '../../main.css';
 import type { PageMetadata } from '../../types.js';
 import { pageSettingsSaveError } from '../../utils/pageMetadata.js';
@@ -67,6 +67,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+const windowOf = (width: number, height: number) => ({
+  parameters: {
+    viewport: {
+      options: { sized: { name: `${width}×${height}`, styles: { width: `${width}px`, height: `${height}px` } } },
+    },
+  },
+  globals: { viewport: { value: 'sized', isRotated: false } },
+});
+
+/** Whether `element` starts inside the window with nothing over it: a part scrolled out of view does not count. */
+function isInView(element: HTMLElement): boolean {
+  const { top, bottom, left, right } = element.getBoundingClientRect();
+  const shown = element.ownerDocument.elementFromPoint((left + right) / 2, top + Math.min(8, (bottom - top) / 2));
+  return top >= 0 && shown !== null && element.contains(shown);
+}
+
 async function startWrite(canvasElement: HTMLElement) {
   const view = within(canvasElement.ownerDocument.body);
   await userEvent.click(view.getByRole('button', { name: 'Page settings' }));
@@ -111,55 +127,73 @@ export const EditsDuringWriteSurvive: Story = {
 };
 export const FailedSaveKeepsDraft: Story = {
   args: { reject: true },
+  ...windowOf(1200, 600),
   play: async ({ canvasElement }) => {
     const view = await startWrite(canvasElement);
     await finish(view);
     await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('Storage unavailable'));
+    await expect(isInView(view.getByRole('alert'))).toBe(true);
     expect(view.getByRole('textbox', { name: /^Title/ })).toHaveValue('First saved draft');
     expect(view.getByRole('button', { name: 'Save' })).toBeEnabled();
   },
 };
 
-const TITLE_CLASH: FieldConflict = {
-  anchor: 'meta.title',
-  base: 'Saved article',
-  ours: 'Mine',
-  theirs: 'Pricing for teams',
-};
-const CLASH_MESSAGE = 'Title changed while you were editing (last edited by Maria). Check it and apply again.';
+const CLASH_MESSAGE =
+  'This page changed while you were editing (last edited by Maria), and nothing was saved. Choose which value to keep, then press Save.';
 
-/** Saves refused for a clash on the title until the person applies again. */
+/** Saves refused until one is sent from the page as it is now, whose title someone else changed. */
 function ClashHarness({ onSave }: { onSave: (metadata: PageMetadata) => void }) {
   const [open, setOpen] = useState(true);
-  const save = async (metadata: PageMetadata) => {
+  const save = async (metadata: PageMetadata, etag: string | undefined) => {
     onSave(metadata);
-    throw pageSettingsSaveError({
-      success: false,
-      reason: 'stale_write',
-      conflictDetails: { metaChanged: true, contentChanged: false, conflicts: [TITLE_CLASH], changedBy: 'Maria' },
-    });
+    if (etag === 'newer') return;
+    throw pageSettingsSaveError(
+      {
+        success: false,
+        reason: 'stale_write',
+        conflictDetails: { metaChanged: true, contentChanged: false, changedBy: 'Maria' },
+      },
+      { page: { ...savedPage, title: 'Pricing for teams' }, etag: 'newer' },
+    );
   };
-  return <PageMetadataDialog open={open} onOpenChange={setOpen} page={savedPage} onSave={save} />;
+  return <PageMetadataDialog open={open} onOpenChange={setOpen} page={savedPage} etag="opened" onSave={save} />;
 }
 
-/** A clash on the title loads the other value into the field, says so, and keeps the dialog open for another Save. */
-export const ClashReloadsField: StoryObj<typeof ClashHarness> = {
-  args: { onSave: fn() },
-  render: (args) => <ClashHarness {...args} />,
-  play: async ({ args, canvasElement }) => {
-    const view = within(canvasElement.ownerDocument.body);
-    const title = await view.findByRole('textbox', { name: /^Title/ });
-    await userEvent.clear(title);
-    await userEvent.type(title, 'Mine');
-    await userEvent.click(view.getByRole('button', { name: 'Save' }));
-    await expect(await view.findByRole('alert')).toHaveTextContent(CLASH_MESSAGE);
-    await expect(title).toHaveValue('Pricing for teams');
-    await expect(view.getByRole('dialog')).toBeInTheDocument();
-    await userEvent.click(view.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(args.onSave).toHaveBeenCalledTimes(2));
-    await expect(args.onSave).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Pricing for teams' }));
-  },
-};
+/** A title changed on both sides: the refusal shows beside Save, and the author's choice is what the next Save sends. */
+function clashAt(width: number, height: number): StoryObj<typeof ClashHarness> {
+  return {
+    args: { onSave: fn() },
+    render: (args) => <ClashHarness {...args} />,
+    ...windowOf(width, height),
+    play: async ({ args, canvasElement }) => {
+      await waitFor(() => expect(window.innerHeight).toBe(height));
+      const view = within(canvasElement.ownerDocument.body);
+      const title = await view.findByRole('textbox', { name: /^Title/ });
+      await userEvent.clear(title);
+      await userEvent.type(title, 'Mine');
+      await userEvent.click(view.getByRole('button', { name: 'Save' }));
+      const alert = await view.findByRole('alert');
+      await expect(alert).toHaveTextContent(CLASH_MESSAGE);
+      await expect(isInView(alert)).toBe(true);
+      await expectButtonsReachable(view.getByRole('dialog'), ['Save choice', 'Save']);
+      await expect(title).toHaveValue('Mine');
+      await expect(view.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
+      const picker = within(view.getByRole('group', { name: 'Title, changed elsewhere' }));
+      await userEvent.click(picker.getByRole('radio', { name: 'Yours' }));
+      await userEvent.click(picker.getByRole('button', { name: 'Save choice' }));
+      await userEvent.click(view.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(args.onSave).toHaveBeenCalledTimes(2));
+      await expect(args.onSave).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Mine' }));
+      await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    },
+  };
+}
+
+export const ClashAsksWhichToKeep = clashAt(1200, 900);
+export const ClashOnLaptop = clashAt(1200, 600);
+export const ClashInShortWindow = clashAt(800, 400);
+export const ClashInShortestWindow = clashAt(800, 300);
+export const ClashOnPhone = clashAt(320, 568);
 
 /** While the settings save, Save keeps focus and ignores click, Enter and Space, and its form does not submit. */
 export const SavingIgnoresPresses: Story = {

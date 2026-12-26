@@ -1,7 +1,6 @@
 import { type ContentMeta, type ContentMetaPatch, metaString, type UpdateResult } from '@conloca/content-api-client';
 import { getPageSchemas, type PageSchemaDescriptor, resolvePageSchemaEntry } from '../page-schemas.js';
 import type { PageMetadata } from '../types.js';
-import { ApplyClashError } from './apply-clash.js';
 import { contentFailureMessage } from './content-failure.js';
 
 interface LocaleVersionMetaSource {
@@ -182,18 +181,30 @@ function scheduleText(date: Date | null, stored: string | undefined): string | n
 }
 
 /**
- * What a page-settings save throws when the write failed, including one that resolved `{ success: false }`
- * instead of rejecting: the dialog then stays open with the author's edits and shows this message. A clash on
- * the same fields is an {@link ApplyClashError}, whose fields the dialog reloads, or with `latest`, the page read again.
+ * A page-settings save refused because the page changed meanwhile. `latest` is the page as it is now, which the dialog
+ * moves its edits onto. `changedBy` names the page's last other editor, not who changed these settings.
  */
-export function pageSettingsSaveError(result: UpdateResult, latest?: { page: PageMetadata; etag?: string }): Error {
-  const conflicts = result.conflictDetails?.conflicts;
-  if (conflicts && conflicts.length > 0)
-    return new ApplyClashError(conflicts, result.conflictDetails?.changedBy, latest);
+export class PageSettingsChangedError extends Error {
+  constructor(
+    readonly latest: { page: PageMetadata; etag: string },
+    changedBy?: string,
+  ) {
+    const by = changedBy ? ` (last edited by ${changedBy})` : '';
+    super(`This page changed while you were editing${by}, and nothing was saved.`);
+    this.name = 'PageSettingsChangedError';
+  }
+}
+
+/**
+ * What a page-settings save throws when the write failed: the dialog then stays open with the author's edits and shows
+ * this message. `latest` is the page read again after a stale write, if it could be read.
+ */
+export function pageSettingsSaveError(result: UpdateResult, latest?: PageSettingsChangedError['latest']): Error {
+  if (result.reason !== 'stale_write')
+    return new Error(contentFailureMessage(result, 'Saving the page settings failed.'));
+  if (latest) return new PageSettingsChangedError(latest, result.conflictDetails?.changedBy);
   return new Error(
-    result.reason === 'stale_write'
-      ? 'Someone else saved this page first. Close the dialog, reload to pick up their changes, then try again.'
-      : contentFailureMessage(result, 'Saving the page settings failed.'),
+    "This page changed while you were editing, and the latest settings couldn't be loaded. Nothing was saved, and your changes are still here. Try again.",
   );
 }
 

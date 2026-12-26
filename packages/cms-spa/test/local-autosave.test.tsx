@@ -19,7 +19,7 @@ import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { definePageSchema } from '../src/page-schema-define.js';
 import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
-import { authorImageFields } from './fixtures/typia/host-schemas.js';
+import { authorImageFields, starlightFields } from './fixtures/typia/host-schemas.js';
 
 /** The pause after typing, with room for the save after it. */
 const AFTER_PAUSE = { timeout: PUT_WRITER_DEBOUNCE_MS + 3_000 };
@@ -130,6 +130,11 @@ async function settingsWrittenElsewhere(meta: Record<string, string>) {
   await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), meta }));
   // As the dev server's file watcher does.
   await files.reindex([file]);
+  await readAgain();
+}
+
+/** The editor reads the page again, as after a change the dev server tells it of. */
+async function readAgain() {
   const { __QUERY_CLIENT__: client } = window;
   await act(async () => {
     await client?.invalidateQueries();
@@ -163,6 +168,28 @@ async function passTimeUntil(done: () => boolean) {
     await readFile(file);
   }
 }
+
+/** Page settings with the image address `/mine.png` typed, while another program writes `theirs` into the file. */
+async function typedWhileChanged(theirs: Record<string, string>) {
+  setPageSchemas({
+    '/': definePageSchema({
+      schema: authorImageFields,
+      ui: { featuredImage: { control: 'image', label: 'Featured image' } },
+    }),
+  });
+  await openPage();
+  fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  const image = dialog.getByLabelText<HTMLInputElement>('Featured image');
+  fireEvent.input(image, { target: { value: '/mine.png' } });
+  await settingsWrittenElsewhere({ title: 'Before', ...theirs });
+  expect(image.value).toBe('/mine.png');
+  fireEvent.blur(image);
+  return { dialog, image, save: () => fireEvent.click(dialog.getByRole('button', { name: 'Save' })) };
+}
+
+const settingsOnDisk = async () => JSON.parse(await readFile(file, 'utf8')).meta;
+const dialogClosed = () => waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
 
 describe('a visual page on local files', () => {
   test('has no Save, writes nothing when opened, and saves a change once typing pauses', async () => {
@@ -287,33 +314,91 @@ describe('a visual page on local files', () => {
     expect(JSON.parse(await readFile(file, 'utf8')).meta).toEqual({ title: 'Mine', description: 'Also theirs' });
   });
 
+  test('an image address typed while the file changes stays, and is saved beside another setting', async () => {
+    const { save } = await typedWhileChanged({ description: 'Theirs' });
+    save();
+    await dialogClosed();
+    expect(writes).toEqual([200]);
+    expect(await settingsOnDisk()).toEqual({ title: 'Before', description: 'Theirs', featuredImage: '/mine.png' });
+  });
+
   test.each([
-    [
-      'saved beside another setting',
-      { description: 'Theirs' },
-      200,
-      { description: 'Theirs', featuredImage: '/mine.png' },
-    ],
-    ['refused over the same setting', { featuredImage: '/theirs.png' }, 412, { featuredImage: '/theirs.png' }],
-  ])('an image address typed while the file changes stays, and is %s', async (_, theirs, status, stored) => {
-    setPageSchemas({
-      '/': definePageSchema({
-        schema: authorImageFields,
-        ui: { featuredImage: { control: 'image', label: 'Featured image' } },
-      }),
-    });
+    ['Yours', '/mine.png'],
+    ['The other version', '/theirs.png'],
+  ])('a setting changed here and in the file is saved as chosen: %s', async (answer, stored) => {
+    const theirs = { featuredImage: '/theirs.png', robots: 'noindex' };
+    const { dialog, image, save } = await typedWhileChanged(theirs);
+    fireEvent.change(dialog.getByLabelText(/^Title/), { target: { value: 'My title' } });
+    save();
+    const picker = within(await dialog.findByRole('group', { name: 'Featured image, changed elsewhere' }));
+    expect(image.value).toBe('/mine.png');
+    // Neither the button nor Enter in a field sends the form before the choice.
+    expect(dialog.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.submit(image.closest('form') ?? image);
+    expect(writes).toEqual([412]);
+    expect(await settingsOnDisk()).toEqual({ title: 'Before', ...theirs });
+
+    fireEvent.click(picker.getByRole('radio', { name: new RegExp(`^${answer}`) }));
+    fireEvent.click(picker.getByRole('button', { name: 'Save choice' }));
+    expect(image.value).toBe(stored);
+    save();
+    await dialogClosed();
+    expect(writes).toEqual([412, 200]);
+    expect(await settingsOnDisk()).toEqual({ title: 'My title', robots: 'noindex', featuredImage: stored });
+  });
+
+  test('a new page address, refused because another setting changed in the file, is saved with it by the next Save', async () => {
+    const { dialog, save } = await typedWhileChanged({ description: 'Theirs' });
+    fireEvent.change(dialog.getByLabelText(/^Pathname/), { target: { value: '/moved' } });
+    save();
+    expect((await dialog.findByRole('alert')).textContent).toContain('Press Save again');
+    expect(writes).toEqual([412]);
+    save();
+    await dialogClosed();
+    const moved = await files.getLocalized(id, 'en');
+    expect(moved?.localized.pathname).toBe('/moved');
+    expect(moved?.localized.meta).toEqual({ title: 'Before', description: 'Theirs', featuredImage: '/mine.png' });
+  });
+
+  test.each([
+    ['minimal', '/blocks', '/docs/x'],
+    ['minimal', '/docs/x', '/blocks'],
+    ['none', '/blocks', '/docs/x'],
+    ['none', '/docs/x', '/blocks'],
+  ] as const)('%s settings under /docs: a page moved from %s to %s is stored as the form shows it', async (...row) => {
+    const [mode, from, to] = row;
+    setPageSchemas({ '/docs': definePageSchema({ schema: starlightFields, coreFields: { mode } }) });
+    const written = async (data: { pathname: string; meta: Record<string, string> }) => {
+      const now = await files.getLocalized(id, 'en');
+      const result = await files.updateLocalized({ id, locale: 'en', etag: now?.localized.etag ?? '', data });
+      expect(result.success).toBe(true);
+    };
+    await written({ pathname: from, meta: { title: 'Before', description: 'Before' } });
     await openPage();
     fireEvent.click(screen.getByRole('button', { name: 'Page settings' }));
-    const dialog = await screen.findByRole('dialog');
-    const image = within(dialog).getByLabelText<HTMLInputElement>('Featured image');
-    fireEvent.input(image, { target: { value: '/mine.png' } });
-    await settingsWrittenElsewhere({ title: 'Before', ...theirs });
-    expect(image.value).toBe('/mine.png');
-
-    fireEvent.blur(image);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(writes).toEqual([status]));
-    expect(JSON.parse(await readFile(file, 'utf8')).meta).toEqual({ title: 'Before', ...stored });
+    const dialog = within(await screen.findByRole('dialog'));
+    const field = (name: RegExp) => dialog.getByLabelText<HTMLInputElement>(name, { selector: 'input, textarea' });
+    fireEvent.change(field(/^Title/), { target: { value: 'My title' } });
+    fireEvent.change(field(/^Description/), { target: { value: 'Mine' } });
+    await written({ pathname: to, meta: { title: 'Their title', description: 'Theirs' } });
+    await readAgain();
+    const save = () => fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    save();
+    const choose = async (label: string, answer: RegExp) => {
+      const picker = within(await dialog.findByRole('group', { name: `${label}, changed elsewhere` }));
+      fireEvent.click(picker.getByRole('radio', { name: answer }));
+      fireEvent.click(picker.getByRole('button', { name: 'Save choice' }));
+    };
+    await choose('Title', /^Yours/);
+    await choose('Description', /^The other version/);
+    const shown = {
+      pathname: field(/^Pathname/).value,
+      meta: { title: field(/^Title/).value, description: field(/^Description/).value },
+    };
+    expect(shown).toEqual({ pathname: to, meta: { title: 'My title', description: 'Theirs' } });
+    save();
+    await dialogClosed();
+    expect((await files.getLocalized(id, 'en'))?.localized).toMatchObject(shown);
   });
 
   test.each([

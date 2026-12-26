@@ -9,6 +9,7 @@ import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tans
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { EDITOR_DIRTY_CHANGED_EVENT, isOpenEditorDirty } from '../../editor-flush.js';
 import { useDocChannel } from '../../live/doc-channel.js';
+import type { PageSchemaDescriptor } from '../../page-schemas.js';
 import { holdsDrafts } from '../../selected-block.js';
 import { extractPageMetadata } from '../../utils/pageMetadata.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
@@ -184,6 +185,7 @@ export function usePageBody(id: string, locale: string, keepsRemoved = false) {
     writeEtag: string,
     readBack: LocalizedEntry | null | undefined,
     setBodyEtag: (etag: string) => void,
+    descriptor: PageSchemaDescriptor | null,
   ) => {
     if (!readBack) {
       // No paired read-back. Clear a confirmed deletion; otherwise recheck before offering settings again.
@@ -208,7 +210,7 @@ export function usePageBody(id: string, locale: string, keepsRemoved = false) {
       );
       setBodyEtag(writeEtag);
     }
-    return { page: extractPageMetadata(readBack), etag: writeEtag };
+    return { page: extractPageMetadata(readBack, descriptor), etag: writeEtag };
   };
   return {
     data,

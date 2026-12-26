@@ -34,10 +34,11 @@ import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { type HeldFragmentEdit, heldFragmentEdit, setHeldFragmentEdit } from '../../live/held-fragment-edits.js';
 import { hasHeldWork } from '../../live/held-work.js';
 import { useLiveDoc, usePresencePeers } from '../../live/use-live.js';
+import type { PageSchemaDescriptor } from '../../page-schemas.js';
 import { holdsDrafts, saveDrafts, setSelectedBlock } from '../../selected-block.js';
 import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
-import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
+import { extractPageMetadata } from '../../utils/pageMetadata.js';
 import { isUnanswered, NOT_SAVED_UNANSWERED, SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
@@ -564,8 +565,8 @@ function LiveMdxPageEditor({
           onOpenChange={setMetadataDialogOpen}
           page={pageMetadata}
           etag={settings?.localized.etag}
-          onSave={async (metadata, formEtag) => {
-            await liveSettings.save(metadata, formEtag ?? settings?.localized.etag ?? '');
+          onSave={async (metadata, formEtag, descriptor) => {
+            await liveSettings.save(metadata, formEtag ?? settings?.localized.etag ?? '', descriptor);
           }}
           pathnameNote={LIVE_PATHNAME_NOTE}
           live
@@ -743,6 +744,7 @@ function SavedMdxPageEditor({
   const { resolvedTheme } = useTheme();
 
   const [currentLocale, setCurrentLocale] = useState<string>(initialLocale);
+  const { save: saveSettings } = useLivePageSettings(id || '', currentLocale);
   const [currentEtag, setCurrentEtag] = useState<string>('');
   const [nativeDocument, setNativeDocument] = useState(false);
   // Never normalize an invalid source into a different document, or hide its imports from the author.
@@ -1015,18 +1017,15 @@ function SavedMdxPageEditor({
   // metadata save bumps the etag we'd hand to the next body save. We don't
   // touch `content`/`savedContentRef` here: this write only updates the
   // YAML head, body is rebuilt from the existing on-disk file.
-  const handleSaveMetadata = async (metadata: PageMetadata, formEtag: string | undefined) => {
+  const handleSaveMetadata = async (
+    metadata: PageMetadata,
+    formEtag: string | undefined,
+    descriptor: PageSchemaDescriptor | null,
+  ) => {
     if (!id) return undefined;
     if (formEtag === undefined) throw new Error('Reload page settings before saving.');
     const startedOnLoad = appliedLocaleLoads.current;
-    const result = await updateContent.mutateAsync({
-      id,
-      locale: currentLocale,
-      data: buildMetadataUpdate(metadata),
-      etag: formEtag,
-    });
-
-    if (!result.success) throw pageSettingsSaveError(result);
+    const result = await saveSettings(metadata, formEtag, descriptor);
     if (result.etag !== undefined && startedOnLoad === appliedLocaleLoads.current)
       return acknowledgeSettings(
         currentEtag,
@@ -1034,6 +1033,7 @@ function SavedMdxPageEditor({
         result.etag,
         'updatedContent' in result ? result.updatedContent : undefined,
         setCurrentEtag,
+        descriptor,
       );
     return undefined;
   };

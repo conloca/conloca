@@ -123,7 +123,8 @@ async function openSettings() {
   await screen.findByRole('dialog');
 }
 
-const field = (name: 'Description' | 'Robots') => screen.getByLabelText<HTMLInputElement>(new RegExp(`^${name}`));
+const field = (name: 'Description' | 'Robots') =>
+  screen.getByLabelText<HTMLInputElement>(new RegExp(`^${name}`), { selector: 'input, textarea' });
 
 /** Types a description and presses Save; the status the server answered. */
 async function saveDescription(text: string) {

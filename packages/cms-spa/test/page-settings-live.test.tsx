@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, onTestFinished, spyO
 import type { ContentMeta } from '@conloca/content-api';
 import { APIClientError, ErrorCodes, getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { MdxPageEditor } from '../src/components/editor/MdxPageEditor.js';
 import { PageEditorWrapper } from '../src/components/editor/PageEditorWrapper.js';
@@ -21,7 +21,7 @@ import { definePageSchema } from '../src/page-schema-define.js';
 import { setPageSchemas } from '../src/page-schemas.js';
 import { configureUI } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
-import { articleFields, titleFields } from './fixtures/typia/host-schemas.js';
+import { articleFields, authorFields, starlightFields, titleFields } from './fixtures/typia/host-schemas.js';
 import { API_ROUTES, mockAPIError, setupTestAPI, testApi } from './test-utils.js';
 
 const BASE_URL = '/__cms/api';
@@ -41,14 +41,15 @@ afterEach(() => {
 });
 
 /**
- * Opens a new page of `type` with `meta` (titled `Old`) in its editor, live through a doc channel when `live`. With
- * `withVersions` the MDX editor gets the page's versions first, as its route hands them over.
+ * Opens a new page of `type` with `meta` (titled `Old`) at `pathname` in its editor, live through a doc channel when
+ * `live`. With `withVersions` the MDX editor gets the page's versions first, as its route hands them over.
  */
 async function openPage(
   live: boolean,
   type: 'puck' | 'mdx' = 'puck',
   meta: ContentMeta = { title: 'Old' },
   withVersions = false,
+  pathname = '/old',
 ): Promise<string> {
   // An MDX page's doc holds its body alone: its front matter is the page's settings.
   const content = type === 'puck' ? { puckData: PUCK_DATA } : { mdx: 'Hello\n' };
@@ -58,7 +59,7 @@ async function openPage(
     collection: 'pages',
     type,
     meta,
-    locales: { en: { pathname: '/old', meta, content } },
+    locales: { en: { pathname, meta, content } },
   });
   const id = created.id ?? '';
   if (live) {
@@ -100,6 +101,27 @@ async function teammateRetitles(id: string, title: string): Promise<void> {
   });
   expect(result.success).toBe(true);
 }
+
+const fill = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+// The question about a setting has its label too.
+const shownIn = (label: RegExp) =>
+  screen.getByLabelText<HTMLInputElement>(label, { selector: 'input, textarea' }).value;
+
+/** Settles the open question about the setting labelled `label`. */
+async function choose(label: string, answer: RegExp) {
+  const picker = within(await screen.findByRole('group', { name: `${label}, changed elsewhere` }));
+  fireEvent.click(picker.getByRole('radio', { name: answer }));
+  fireEvent.click(picker.getByRole('button', { name: 'Save choice' }));
+}
+const chooseTitle = (answer: RegExp) => choose('Title', answer);
+
+/** Each of these settings the open form has a field for, with the value shown. */
+const shownSettings = () =>
+  (['title', 'description', 'pathname', 'robots'] as const).flatMap((name) => {
+    const field = `[data-field-name="${name}"]`;
+    const control = document.querySelector<HTMLInputElement>(`${field} input, ${field} textarea`);
+    return control ? [{ name, value: control.value }] : [];
+  });
 
 /** The editor's query reads the page again (focus, a host Save), and the version it now holds. */
 async function refetched(id: string): Promise<string> {
@@ -159,7 +181,7 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
     expect(stored?.localized.meta).toMatchObject({ title: 'Pricing for teams', description: 'Mine' });
   });
 
-  it('retry after a same-field clash lands, sent from the page read again after the clash', async () => {
+  it('the choice after a same-field clash lands, sent from the page read again after the clash', async () => {
     const id = await openPage(true, type);
     const dialog = await openSettings();
     await teammateRetitles(id, 'Theirs');
@@ -185,11 +207,12 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
     });
     onTestFinished(() => spy.mockRestore());
 
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Theirs'));
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    fill(/^Title/, 'Mine');
+    pressSave();
+    expect((await screen.findByRole('alert')).textContent).toContain('(last edited by Maria), and nothing was saved');
+    expect(shownIn(/^Title/)).toBe('Mine');
+    await chooseTitle(/^Yours/);
+    pressSave();
     await waitForElementToBeRemoved(dialog);
 
     expect((await testApi.getLocalized(id, 'en'))?.localized.meta.title).toBe('Mine');
@@ -198,61 +221,28 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
     expect(retry).not.toBe(first);
   });
 
-  it('a clash names every setting the person changed, with their values, as all reload', async () => {
+  it('a clash keeps every setting typed, asks only about the one changed on both sides, and asks again next time', async () => {
     const id = await openPage(true, type);
-    await openSettings();
+    const dialog = await openSettings();
     await teammateRetitles(id, 'Theirs');
-    const client = getContentAPIClient();
-    const spy = spyOn(client, 'updateLocalized').mockImplementation(async () => ({
-      success: false,
-      reason: 'stale_write',
-      currentEtag: (await testApi.getLocalized(id, 'en'))?.localized.etag ?? '',
-      conflictDetails: {
-        metaChanged: true,
-        contentChanged: false,
-        conflicts: [{ anchor: 'meta.title', base: 'Old', ours: 'Mine', theirs: 'Theirs' }],
-      },
-    }));
-    onTestFinished(() => spy.mockRestore());
+    fill(/^Title/, 'Mine');
+    fill(/^Description/, 'My desc');
+    pressSave();
+    await chooseTitle(/^Yours/);
+    expect(screen.queryByRole('group', { name: /changed elsewhere/ })).toBeNull();
+    expect([shownIn(/^Title/), shownIn(/^Description/)]).toEqual(['Mine', 'My desc']);
 
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'My desc' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-
-    expect((await screen.findByRole('alert')).textContent).toBe(
-      'Title changed while you were editing. Check it and apply again. You had set Title: “Mine” and Description: “My desc”.',
-    );
-  });
-
-  it('a second clash names only what the person changed since the reload', async () => {
-    const id = await openPage(true, type);
-    await openSettings();
-    await teammateRetitles(id, 'Theirs');
-    const client = getContentAPIClient();
-    const clashes = [
-      { anchor: 'meta.title', base: 'Old', ours: 'Mine', theirs: 'Theirs' },
-      { anchor: 'meta.description', base: null, ours: 'My desc', theirs: 'Their desc' },
-    ];
-    let call = 0;
-    const spy = spyOn(client, 'updateLocalized').mockImplementation(async () => ({
-      success: false,
-      reason: 'stale_write',
-      currentEtag: (await testApi.getLocalized(id, 'en'))?.localized.etag ?? '',
-      conflictDetails: { metaChanged: true, contentChanged: false, conflicts: clashes.slice(call, ++call) },
-    }));
-    onTestFinished(() => spy.mockRestore());
-
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Theirs'));
-    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'My desc' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-
-    await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toBe(
-        'Description changed while you were editing. Check it and apply again. You had set Description: “My desc”.',
-      ),
-    );
+    // Changed again before the choice was saved.
+    await teammateRetitles(id, 'Theirs again');
+    pressSave();
+    await chooseTitle(/^The other version/);
+    expect(shownIn(/^Title/)).toBe('Theirs again');
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toEqual({
+      title: 'Theirs again',
+      description: 'My desc',
+    });
   });
 
   it('an untouched schedule is sent as the dialog opened with it, after a refetch moved its text', async () => {
@@ -303,7 +293,7 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
 
     fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-    expect((await screen.findByRole('alert')).textContent).toContain("the latest couldn't be loaded");
+    expect((await screen.findByRole('alert')).textContent).toContain("the latest settings couldn't be loaded");
     expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Mine');
   });
 
@@ -338,7 +328,7 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
       // Save reads the page again only once its write has answered: move the clock once that read and its wait run.
       await act(() => readStarted.promise);
       await act(async () => jest.advanceTimersByTime(PAGE_SETTINGS_READ_WAIT_MS));
-      expect(screen.getByRole('alert').textContent).toContain("the latest couldn't be loaded");
+      expect(screen.getByRole('alert').textContent).toContain("the latest settings couldn't be loaded");
       expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Mine');
     } finally {
       await act(async () => jest.runOnlyPendingTimers());
@@ -420,7 +410,7 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
   });
 
   it('Save after a clash does not bring back a setting a teammate removed', async () => {
-    // The site schema holds the title, so the form holds no description key once the clash reloads it.
+    // The site schema holds the title, so the form holds no description key once it moved to the page as it is now.
     setPageSchemas({ '/': definePageSchema({ schema: titleFields, coreFields: { mode: 'minimal' } }) });
     onTestFinished(() => setPageSchemas({}));
     const id = await openPage(true, type, { title: 'Old', description: 'Old desc' });
@@ -433,29 +423,10 @@ describe.each(['puck', 'mdx'] as const)('Page settings while editing a %s page l
       data: { meta: { title: 'Theirs', description: null } },
     });
     expect(removed.success).toBe(true);
-    const client = getContentAPIClient();
-    const update = client.updateLocalized.bind(client);
-    const spy = spyOn(client, 'updateLocalized').mockImplementation(async (input) => {
-      const etag = (await testApi.getLocalized(input.id, input.locale))?.localized.etag ?? '';
-      if (input.etag === etag) return update(input);
-      return {
-        success: false,
-        reason: 'stale_write',
-        currentEtag: etag,
-        conflictDetails: {
-          metaChanged: true,
-          contentChanged: false,
-          conflicts: [{ anchor: 'meta.title', base: 'Old', ours: 'Mine', theirs: 'Theirs' }],
-        },
-      };
-    });
-    onTestFinished(() => spy.mockRestore());
-
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
-    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Title/).value).toBe('Theirs'));
-    fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Mine' } });
-    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    fill(/^Title/, 'Mine');
+    pressSave();
+    await chooseTitle(/^Yours/);
+    pressSave();
     await waitForElementToBeRemoved(dialog);
 
     expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toEqual({ title: 'Mine' });
@@ -601,6 +572,108 @@ describe('Page settings the server took, when the read after the save fails', ()
       title: 'Second',
       description: 'First',
     });
+  });
+});
+
+describe.each(['puck', 'mdx'] as const)('Page settings of a %s page stored by Save', (type) => {
+  it.each([
+    [/^Yours/, 'Mine'],
+    [/^The other version/, 'Theirs'],
+  ])('ask about a setting changed on both sides, and store the choice %s', async (answer, stored) => {
+    const id = await openPage(false, type, { title: 'Old', description: 'Old desc', order: 3 });
+    const dialog = await openSettings();
+    const loaded = await testApi.getLocalized(id, 'en');
+    const theirs = { title: 'Theirs', description: 'Their desc' };
+    await testApi.updateLocalized({
+      id,
+      locale: 'en',
+      etag: loaded?.localized.etag ?? '',
+      data: { meta: theirs },
+    });
+    fill(/^Title/, 'Mine');
+    pressSave();
+    await chooseTitle(answer);
+    expect((await testApi.getLocalized(id, 'en'))?.localized.meta).toMatchObject(theirs);
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+    const now = await testApi.getLocalized(id, 'en');
+    expect(now?.localized.meta).toEqual({ title: stored, description: 'Their desc', order: 3 });
+    expect(now?.localized.content).toEqual(type === 'puck' ? { puckData: PUCK_DATA } : { mdx: 'Hello\n' });
+  });
+});
+
+describe('Page settings refused after a teammate changed the page', () => {
+  const docsSettings = {
+    default: definePageSchema({ schema: authorFields }),
+    minimal: definePageSchema({ schema: starlightFields, coreFields: { mode: 'minimal' } }),
+    none: definePageSchema({ schema: starlightFields, coreFields: { mode: 'none' } }),
+  };
+  const routes = [
+    ['/old', '/docs/x'],
+    ['/docs/x', '/old'],
+    ['/docs/x', '/docs/x'],
+  ] as const;
+  const answers = ['Yours', 'The other version'] as const;
+  const cases = [
+    ...(['default', 'minimal', 'none'] as const).flatMap((mode) =>
+      routes.flatMap(([from, to]) => answers.map((answer) => ['puck', 'live', mode, from, to, answer] as const)),
+    ),
+    // Each editor hands the settings of the open form on itself.
+    ['mdx', 'live', 'minimal', '/old', '/docs/x', 'Yours'] as const,
+    ['puck', 'by Save', 'minimal', '/old', '/docs/x', 'Yours'] as const,
+    ['mdx', 'by Save', 'minimal', '/old', '/docs/x', 'Yours'] as const,
+  ];
+
+  it.each(cases)('%s stored %s, %s settings, %s to %s: Save stores what the form shows after %s', async (...row) => {
+    const [type, storedBy, mode, from, to, answer] = row;
+    setPageSchemas({ '/docs': docsSettings[mode] });
+    onTestFinished(() => setPageSchemas({}));
+    const id = await openPage(storedBy === 'live', type, { title: 'Old', description: 'Old desc' }, false, from);
+    const dialog = await openSettings();
+    fill(/^Title/, 'Mine');
+    fill(/^Description/, 'My desc');
+    const loaded = await testApi.getLocalized(id, 'en');
+    const theirs = await testApi.updateLocalized({
+      id,
+      locale: 'en',
+      etag: loaded?.localized.etag ?? '',
+      data: { pathname: to, meta: { description: 'Their desc', robots: 'noindex' } },
+    });
+    expect(theirs.success).toBe(true);
+    pressSave();
+    await choose('Description', new RegExp(`^${answer}`));
+
+    const meta = { title: 'Mine', description: answer === 'Yours' ? 'My desc' : 'Their desc', robots: 'noindex' };
+    const stored = { ...meta, pathname: to };
+    const shown = shownSettings();
+    expect(shown.map(({ name }) => name)).toEqual(expect.arrayContaining(['title', 'description', 'pathname']));
+    expect(shown).toEqual(shown.map(({ name }) => ({ name, value: stored[name] })));
+    const saysMoved = screen.queryByText(/other fields/) !== null;
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+
+    const now = (await testApi.getLocalized(id, 'en'))?.localized;
+    expect(now?.meta).toEqual(meta);
+    expect(now?.pathname).toBe(to);
+    expect(saysMoved).toBe(from !== to);
+  });
+
+  it('what is typed while a save moves the page to other settings is stored by the next save', async () => {
+    setPageSchemas({ '/docs': docsSettings.minimal });
+    onTestFinished(() => setPageSchemas({}));
+    const id = await openPage(false, 'puck', { title: 'Old', description: 'Old desc' });
+    const dialog = await openSettings();
+    fill(/^Pathname/, '/docs/x');
+    pressSave();
+    fill(/^Title/, 'Typed later');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDefined());
+    expect((await testApi.getLocalized(id, 'en'))?.localized.pathname).toBe('/docs/x');
+    expect([shownIn(/^Title/), shownIn(/^Description/)]).toEqual(['Typed later', 'Old desc']);
+    pressSave();
+    await waitForElementToBeRemoved(dialog);
+
+    const now = (await testApi.getLocalized(id, 'en'))?.localized;
+    expect(now?.meta).toEqual({ title: 'Typed later', description: 'Old desc' });
   });
 });
 

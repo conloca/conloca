@@ -76,6 +76,7 @@ export const EnterInAnImageField: Story = {
     await expect(args.onSave).toHaveBeenCalledWith(
       expect.objectContaining({ customMeta: { featuredImage: '/assets/typed.png' } }),
       undefined,
+      expect.objectContaining({ schema: authorImageFields }),
     );
   },
 };

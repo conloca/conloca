@@ -30,10 +30,9 @@ import { useDocChannel } from '../../live/doc-channel.js';
 import { readPuckData } from '../../live/puck-binding.js';
 import { useLiveDoc } from '../../live/use-live.js';
 import { mergeDefaultProps } from '../../merge-default-props.js';
-import type { PageMetadata } from '../../types.js';
 import { getUIConfig } from '../../ui-config.js';
 import { useOnceSaved } from '../../unsaved-work.js';
-import { buildMetadataUpdate, extractPageMetadata, pageSettingsSaveError } from '../../utils/pageMetadata.js';
+import { extractPageMetadata } from '../../utils/pageMetadata.js';
 import { PageMetadataDialog } from '../dialogs/PageMetadataDialog.js';
 import { type ContentFragmentOption, ContentFragmentSelectorField } from '../fields/ContentFragmentSelectorField.js';
 import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/FrameNoticeRow.js';
@@ -1054,29 +1053,15 @@ function PuckPageEditorInner({
         page={pageMetadata!}
         etag={settings?.localized.etag}
         live={live !== undefined}
-        onSave={async (metadata: PageMetadata, formEtag: string | undefined) => {
+        onSave={async (metadata, formEtag, descriptor) => {
           if (live) {
             // Live, the write merges from the version the form's values came from, not one a refetch moved to.
-            const etag = await liveSettings.save(metadata, formEtag ?? currentEtag);
+            const { etag } = await liveSettings.save(metadata, formEtag ?? currentEtag, descriptor);
             if (etag) setCurrentEtag(etag);
             return undefined;
           }
           if (formEtag === undefined) throw new Error('Reload page settings before saving.');
-          const result = await updateContent.mutateAsync({
-            id: content.id,
-            locale: currentLocale,
-            data: buildMetadataUpdate(metadata),
-            etag: formEtag,
-          });
-
-          if (!result.success) {
-            // A failure must throw so the dialog stays open and shows what
-            // happened; some storage clients resolve failed writes as
-            // { success: false } instead of throwing, so a resolved failure
-            // takes the same exit. A same-field clash throws ApplyClashError,
-            // whose fields the dialog reloads.
-            throw pageSettingsSaveError(result);
-          }
+          const result = await liveSettings.save(metadata, formEtag, descriptor);
           if (result.etag !== undefined)
             return contentQuery.acknowledgeSettings(
               currentEtag,
@@ -1084,6 +1069,7 @@ function PuckPageEditorInner({
               result.etag,
               'updatedContent' in result ? result.updatedContent : undefined,
               setCurrentEtag,
+              descriptor,
             );
           return undefined;
         }}

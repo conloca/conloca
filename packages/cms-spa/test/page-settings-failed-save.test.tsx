@@ -103,7 +103,7 @@ describe('Page settings save that resolves unsuccessfully', () => {
     // The failure must surface inside the dialog, not close it.
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /page metadata/i })).toBeDefined();
-      expect(screen.getByText(/someone else saved/i)).toBeDefined();
+      expect(screen.getByText(/this page changed while you were editing/i)).toBeDefined();
     });
   });
 });
@@ -114,7 +114,7 @@ const rejectWrite: ContentAPIClient['updateLocalized'] = async () => {
 
 describe('Page settings save that fails on an MDX page', () => {
   test.each([
-    ['resolves unsuccessfully', resolveStaleWrite, /someone else saved/i],
+    ['resolves unsuccessfully', resolveStaleWrite, /this page changed while you were editing/i],
     ['throws', rejectWrite, /did not answer/i],
   ] as const)(
     'a save that %s keeps the dialog open with the edits and says what happened',

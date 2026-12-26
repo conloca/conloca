@@ -21,6 +21,8 @@ export interface FieldConflictPickerProps {
   pending?: boolean;
   /** The field's block was removed: only `Yours` can settle it. */
   mineOnly?: boolean;
+  /** Off where the field itself is beside the picker, with its own control to type another value in. */
+  editable?: boolean;
   onPick: (choice: ConflictChoice) => void;
 }
 
@@ -64,6 +66,7 @@ export function FieldConflictPicker({
   age,
   pending = false,
   mineOnly = false,
+  editable = true,
   onPick,
 }: FieldConflictPickerProps) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -125,7 +128,7 @@ export function FieldConflictPicker({
               >
                 Save choice
               </Button>
-              {typeof theirs === 'string' ? (
+              {editable && typeof theirs === 'string' ? (
                 <Button
                   ref={editButton}
                   size="sm"
