@@ -113,22 +113,17 @@ describe('Dashboard New page button', () => {
     expect(screen.queryByRole('button', { name: 'New documentation page' })).toBeNull();
   });
 
-  test('creates the page from the dialog and opens its editor', async () => {
+  test('creates the page for a click right after the title, and opens its editor', async () => {
     renderDashboardWithRoutes();
 
     await screen.findByRole('heading', { name: 'No pages yet' });
     fireEvent.click(screen.getByRole('button', { name: 'New page' }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Visual page (Puck)' }));
     fireEvent.change(await screen.findByTestId('page-title-input'), { target: { value: 'Team' } });
-    // Create waits for the path check; a short error keeps each poll cheap.
-    await waitFor(() => {
-      if (screen.getByTestId('create-page-submit').hasAttribute('disabled'))
-        throw new Error('Create is still disabled');
-    });
     fireEvent.click(screen.getByTestId('create-page-submit'));
 
     expect(await screen.findByTestId('page-editor-route')).toBeDefined();
-    const titles = Array.from(testApi.listAllContent()).map((page) => page.locales.en?.meta.title);
-    expect(titles).toEqual(['Team']);
+    const pages = Array.from(testApi.listAllContent(), ({ locales: { en } }) => [en?.meta.title, en?.pathname]);
+    expect(pages).toEqual([['Team', '/team']]);
   });
 });

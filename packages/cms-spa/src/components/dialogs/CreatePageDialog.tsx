@@ -28,7 +28,7 @@ interface CreatePageDialogProps {
   documentation?: boolean;
 }
 
-/** The answer of the latest pathname check; only 'available' lets the page be created. */
+/** The answer of the latest finished pathname check; only 'available' lets the page be created. */
 type PathnameCheck = 'available' | 'taken' | 'failed';
 
 /**
@@ -145,6 +145,11 @@ function CreatePageForm({
   const typedPath = normalizeAndValidatePathname(path);
   const { valid: newPathValid, value: newPathValue, message: newPathMessage } = newPagePath(typedPath, pathPrefix);
 
+  // Create pressed while the path is checked: the draft it was pressed for, sent once that path proves free.
+  const [pendingDraft, setPendingDraft] = useState<string | null>(null);
+  const draft = JSON.stringify([site, title, path, newPathValue, locale, format, template]);
+  const busy = creating || pendingDraft !== null;
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: A "Try again" click is the event; it repeats the check for the same path.
   useLayoutEffect(() => {
     if (!path) {
@@ -171,8 +176,9 @@ function CreatePageForm({
     // loading text must not overwrite the newer check's, whichever comes first.
     let superseded = false;
 
-    // The last answer was for another path or locale: keep Create disabled
-    // from now on, not only once the debounced request below goes out.
+    // The last answer was for another path or locale: from now on, not only
+    // once the debounced request below goes out, a pressed Create waits for
+    // this check's answer.
     setPathnameLoading(true);
 
     // Add a small debounce to avoid rapid consecutive requests
@@ -234,17 +240,9 @@ function CreatePageForm({
     setFormat(next);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!format || creating) return;
-    // Submit the path that was checked: tidied (missing leading slash,
-    // doubled slashes, trailing slash) and under the template's prefix.
-    if (!newPathValid) {
-      setPathShapeError(newPathMessage ?? 'Invalid path');
-      return;
-    }
+  const createPage = async () => {
+    if (!format) return;
     setCreating(true);
-    setCreateFailure(null);
     try {
       await onCreatePage?.({
         title,
@@ -262,6 +260,27 @@ function CreatePageForm({
     }
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!format || creating) return;
+    // Submit the path that was checked: tidied (missing leading slash,
+    // doubled slashes, trailing slash) and under the template's prefix.
+    if (!newPathValid) {
+      setPathShapeError(newPathMessage ?? 'Invalid path');
+      return;
+    }
+    setCreateFailure(null);
+    if (pathnameLoading) setPendingDraft(draft);
+    else void createPage();
+  };
+
+  // A changed draft drops the pending create; so does an answer other than 'available', which the dialog shows.
+  useLayoutEffect(() => {
+    if (pendingDraft === null || (pendingDraft === draft && pathnameLoading)) return;
+    setPendingDraft(null);
+    if (pendingDraft === draft && pathnameCheck === 'available') void createPage();
+  });
+
   const pathError = Boolean(pathShapeError || (pathnameCheck === 'taken' && path));
   // A title such as 'Фото' makes no path, so the field stays empty until the author types one.
   const titleMakesNoPath = title.trim() !== '' && !slugify(title);
@@ -274,6 +293,7 @@ function CreatePageForm({
       onOpenChange={(next) => {
         // The create's answer belongs to this dialog: it shows here, so the dialog stays until it arrives.
         if (creating) return;
+        setPendingDraft(null);
         setCreateFailure(null);
         onOpenChange?.(next);
       }}
@@ -283,7 +303,7 @@ function CreatePageForm({
     >
       <Dialog.Content size="md" initialFocus={titleRef} data-testid="create-page-dialog">
         <Dialog.Header title={documentation ? 'New documentation page' : 'Create New Page'} closeDisabled={creating} />
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-col">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
           {/* The bottom padding is the last field's focus outline (2px, 2px out), which the scrolling body would clip. */}
           <Dialog.Body className="space-y-4 pb-1">
             {!documentation && (
@@ -455,17 +475,16 @@ function CreatePageForm({
               variant="primary"
               disabled={
                 Boolean(pathShapeError) ||
-                pathnameCheck !== 'available' ||
-                pathnameLoading ||
+                (pathnameCheck !== 'available' && !pathnameLoading) ||
                 !format ||
                 !title ||
                 !path ||
-                creating
+                busy
               }
-              focusableWhenDisabled={creating}
+              focusableWhenDisabled={busy}
               data-testid="create-page-submit"
             >
-              {creating ? 'Creating...' : 'Create'}
+              {busy ? 'Creating...' : 'Create'}
             </Button>
           </Dialog.Footer>
         </form>

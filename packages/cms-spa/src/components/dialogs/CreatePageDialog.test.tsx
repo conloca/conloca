@@ -90,6 +90,12 @@ function localeSelect() {
   return screen.getByLabelText<HTMLSelectElement>('Primary Locale');
 }
 
+/** Enter in Title submits the way a browser does: through Create, so not at all while Create is disabled. */
+function pressEnterInTitle() {
+  const { form } = screen.getByLabelText<HTMLInputElement>('Title');
+  if (form && !createButton().disabled) fireEvent.submit(form);
+}
+
 function openVisualPage(onCreatePage?: () => void) {
   render(<CreatePageDialog open site="default" onCreatePage={onCreatePage} />);
   fireEvent.click(screen.getByRole('radio', { name: 'Visual page (Puck)' }));
@@ -117,15 +123,16 @@ describe('page type', () => {
     expect(screen.getByLabelText<HTMLInputElement>('URL Path').value).toBe('/articles/guide');
     fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
     expect(screen.queryByLabelText('Template')).toBeNull();
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
-    expect(create).toHaveBeenCalledWith({
-      title: 'Guide',
-      path: '/guide',
-      locale: 'en',
-      format: 'mdx',
-      mdxPageSource: 'native',
-    });
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        title: 'Guide',
+        path: '/guide',
+        locale: 'en',
+        format: 'mdx',
+        mdxPageSource: 'native',
+      }),
+    );
   });
 
   test('says a page type is missing once the author types a title, on the choice itself', () => {
@@ -156,15 +163,16 @@ describe('page type', () => {
     typeTitle('Help');
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByLabelText('Template')).toBeNull();
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
-    expect(create).toHaveBeenCalledWith({
-      title: 'Help',
-      path: '/help',
-      locale: 'en',
-      format: 'mdx',
-      mdxPageSource: 'external',
-    });
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith({
+        title: 'Help',
+        path: '/help',
+        locale: 'en',
+        format: 'mdx',
+        mdxPageSource: 'external',
+      }),
+    );
   });
 });
 
@@ -173,19 +181,21 @@ describe('the languages of the site', () => {
 
   test('a late answer moves an untouched default, and Create waits for the path check in the new language', async () => {
     configureUI({});
+    const onCreatePage = mock(() => {});
     const isPathnameAvailable = installClient(onePageAt('/guide', 'de'));
-    const { rerender } = render(<CreatePageDialog open documentation />);
+    const { rerender } = render(<CreatePageDialog open documentation onCreatePage={onCreatePage} />);
     typeTitle('Guide');
-    await waitFor(() => expect(createButton().disabled).toBe(false));
-    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'en');
+    await waitFor(() => expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'en'));
 
-    rerender(<CreatePageDialog open documentation siteConfig={german} />);
+    rerender(<CreatePageDialog open documentation onCreatePage={onCreatePage} siteConfig={german} />);
 
     expect(Array.from(localeSelect().options, (option) => option.value)).toEqual(['de', 'fr']);
     expect(localeSelect().value).toBe('de');
-    expect(createButton().disabled).toBe(true);
+    fireEvent.click(createButton());
     expect(await screen.findByText(TAKEN_MESSAGE)).toBeTruthy();
     expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'de');
+    expect(onCreatePage).not.toHaveBeenCalled();
+    expect(createButton().disabled).toBe(true);
     expect(screen.getByLabelText<HTMLInputElement>('Title').value).toBe('Guide');
   });
 
@@ -202,17 +212,19 @@ describe('the languages of the site', () => {
 
     rerender(page(german));
     expect(localeSelect().value).toBe('fr');
-    await waitFor(() => expect(createButton().disabled).toBe(false));
+    await waitFor(() => expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'fr'));
 
     rerender(page({ locales: ['de', 'en'], defaultLocale: 'de' }));
     expect(localeSelect().value).toBe('de');
-    expect(createButton().disabled).toBe(true);
-    await waitFor(() => expect(createButton().disabled).toBe(false));
-    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'de');
     fireEvent.click(createButton());
-    expect(onCreatePage).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Guide', path: '/guide', locale: 'de' }),
+    expect(onCreatePage).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(onCreatePage).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Guide', path: '/guide', locale: 'de' }),
+      ),
     );
+    expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', '/guide', undefined, 'de');
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -244,25 +256,27 @@ describe('CreatePageDialog pathname check', () => {
 
     fireEvent.change(screen.getByLabelText('Primary Locale'), { target: { value: 'en' } });
 
-    await waitFor(() => expect(createButton().disabled).toBe(false));
-    expect(screen.queryByText(TAKEN_MESSAGE)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(TAKEN_MESSAGE) === null).toBe(true));
+    expect(createButton().disabled).toBe(false);
     expect(isPathnameAvailable).toHaveBeenCalledWith('default', '/kontakt', undefined, 'en');
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
   test('lets a free pathname through without a warning', async () => {
     configureUI({});
+    const onCreatePage = mock(() => {});
     const isPathnameAvailable = installClient(onePageAt('/contact'));
-    openVisualPage();
+    openVisualPage(onCreatePage);
 
     typeTitle('Brand New');
+    fireEvent.click(createButton());
 
-    await waitFor(() => expect(isPathnameAvailable).toHaveBeenCalledWith('default', '/brand-new', undefined, 'en'));
-    await waitFor(() => expect(createButton().disabled).toBe(false));
+    await waitFor(() => expect(onCreatePage).toHaveBeenCalledTimes(1));
+    expect(isPathnameAvailable).toHaveBeenCalledWith('default', '/brand-new', undefined, 'en');
     expect(screen.queryByText(TAKEN_MESSAGE)).toBeNull();
   });
 
-  test('keeps Create disabled for a new pathname until that pathname is checked', async () => {
+  test('sends no create for a new pathname until that pathname is checked, and none when it is taken', async () => {
     configureUI({});
     const onCreatePage = mock(() => {});
     const openCheck = installHoldingClient();
@@ -276,17 +290,18 @@ describe('CreatePageDialog pathname check', () => {
     // Before the dialog even asks about '/contact', the answer for
     // '/brand-new' must not let a quick click create a page there.
     typePath('/contact');
-    expect(createButton().disabled).toBe(true);
     fireEvent.click(createButton());
     expect(onCreatePage).not.toHaveBeenCalled();
 
     const contact = await openCheck('/contact');
+    expect(onCreatePage).not.toHaveBeenCalled();
     await act(async () => contact.resolve(false));
     expect(screen.getByText(TAKEN_MESSAGE)).toBeTruthy();
     expect(createButton().disabled).toBe(true);
+    expect(onCreatePage).not.toHaveBeenCalled();
   });
 
-  test('keeps Create disabled for a new locale until the pathname is checked in it', async () => {
+  test('sends no create for a new locale until the pathname is checked in it, and none when it is taken', async () => {
     configureUI({ locales: { list: ['en', 'de'], defaultLocale: 'en' } });
     const onCreatePage = mock(() => {});
     const openCheck = installHoldingClient();
@@ -298,14 +313,15 @@ describe('CreatePageDialog pathname check', () => {
     expect(createButton().disabled).toBe(false);
 
     fireEvent.change(screen.getByLabelText('Primary Locale'), { target: { value: 'de' } });
-    expect(createButton().disabled).toBe(true);
     fireEvent.click(createButton());
     expect(onCreatePage).not.toHaveBeenCalled();
 
     const german = await openCheck('/kontakt');
+    expect(onCreatePage).not.toHaveBeenCalled();
     await act(async () => german.resolve(false));
     expect(screen.getByText(TAKEN_MESSAGE)).toBeTruthy();
     expect(createButton().disabled).toBe(true);
+    expect(onCreatePage).not.toHaveBeenCalled();
   });
 
   test('ignores a late answer for a pathname the author already moved away from', async () => {
@@ -328,23 +344,28 @@ describe('CreatePageDialog pathname check', () => {
 
   test('keeps waiting for the newer pathname when the abandoned check answers first', async () => {
     configureUI({});
+    const onCreatePage = mock(() => {});
     const openCheck = installHoldingClient();
-    openVisualPage();
+    openVisualPage(onCreatePage);
 
     typeTitle('Contact');
     const contact = await openCheck('/contact');
     typePath('/about');
     const about = await openCheck('/about');
+    fireEvent.click(createButton());
     expect(await screen.findByText(CHECKING_MESSAGE)).toBeTruthy();
 
-    await act(async () => contact.resolve(false));
+    await act(async () => contact.resolve(true));
 
-    expect(createButton().disabled).toBe(true);
+    expect(onCreatePage).not.toHaveBeenCalled();
+    expect(createButton().textContent).toBe('Creating...');
     expect(screen.getByText(CHECKING_MESSAGE)).toBeTruthy();
     expect(screen.queryByText(TAKEN_MESSAGE)).toBeNull();
 
     await act(async () => about.resolve(true));
 
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
+    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/about' }));
     expect(createButton().disabled).toBe(false);
     expect(screen.queryByText(CHECKING_MESSAGE)).toBeNull();
     expect(screen.queryByText(TAKEN_MESSAGE)).toBeNull();
@@ -370,7 +391,7 @@ describe('CreatePageDialog pathname check', () => {
     await act(async () => contact.reject(new Error('network down')));
 
     expect(consoleError).toHaveBeenCalledWith('Failed to check pathname availability:', expect.any(Error));
-    expect(createButton().disabled).toBe(true);
+    expect(createButton().disabled).toBe(false);
     expect(screen.getByText(CHECKING_MESSAGE)).toBeTruthy();
     expect(screen.getByText(TAKEN_MESSAGE)).toBeTruthy();
     expect(screen.queryByText(CHECK_FAILED_MESSAGE)).toBeNull();
@@ -399,10 +420,230 @@ describe('CreatePageDialog pathname check', () => {
     await act(async () => contact.resolve(true));
 
     typePath('/slow');
-    await waitFor(() => expect(createButton().disabled).toBe(true));
 
     expect(screen.queryByText(CHECKING_MESSAGE)).toBeNull();
     expect(await screen.findByText(CHECKING_MESSAGE)).toBeTruthy();
+  });
+});
+
+describe('CreatePageDialog when Create is pressed before the path check answers', () => {
+  const templates = { landing: { label: 'Landing page', component: 'LandingTemplate' } };
+  const presses = { click: () => fireEvent.click(createButton()), Enter: pressEnterInTitle };
+
+  test.each([
+    { press: 'click', moment: 'before the check is sent' },
+    { press: 'click', moment: 'while the check is unanswered' },
+    { press: 'Enter', moment: 'before the check is sent' },
+    { press: 'Enter', moment: 'while the check is unanswered' },
+  ] as const)('$press $moment makes one page, once the path is free', async ({ press, moment }) => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+
+    typeTitle('Team');
+    if (moment === 'before the check is sent') presses[press]();
+    const team = await openCheck('/team');
+    if (moment === 'while the check is unanswered') presses[press]();
+
+    expect(createButton().textContent).toBe('Creating...');
+    expect(createButton().getAttribute('aria-disabled')).toBe('true');
+    expect(onCreatePage).not.toHaveBeenCalled();
+
+    await act(async () => team.resolve(true));
+
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
+    expect(onCreatePage).toHaveBeenCalledWith({
+      title: 'Team',
+      path: '/team',
+      locale: 'en',
+      format: 'puck',
+      template: 'blank',
+    });
+  });
+
+  test('makes a document page with the description typed after the click', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    render(<CreatePageDialog open onCreatePage={onCreatePage} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
+
+    typeTitle('Guide');
+    fireEvent.click(createButton());
+    fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'How to start' } });
+    const guide = await openCheck('/guide');
+    await act(async () => guide.resolve(true));
+
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
+    expect(onCreatePage).toHaveBeenCalledWith({
+      title: 'Guide',
+      path: '/guide',
+      locale: 'en',
+      format: 'mdx',
+      mdxPageSource: 'native',
+      description: 'How to start',
+    });
+  });
+
+  test('makes one page for a double click', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+
+    typeTitle('Team');
+    fireEvent.click(createButton());
+    fireEvent.click(createButton());
+    const team = await openCheck('/team');
+    await act(async () => team.resolve(true));
+
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
+  });
+
+  test('makes no page at a taken path, and says why', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+
+    typeTitle('Contact');
+    fireEvent.click(createButton());
+    const contact = await openCheck('/contact');
+    await act(async () => contact.resolve(false));
+
+    expect(screen.getByText(TAKEN_MESSAGE)).toBeTruthy();
+    expect(createButton().textContent).toBe('Create');
+    expect(createButton().disabled).toBe(true);
+    expect(onCreatePage).not.toHaveBeenCalled();
+  });
+
+  test('makes no page after a failed check, nor when a second try finds the path free', async () => {
+    configureUI({});
+    silenceCheckFailureLog();
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+
+    typeTitle('Contact');
+    fireEvent.click(createButton());
+    const contact = await openCheck('/contact');
+    await act(async () => contact.reject(new TypeError('Failed to fetch')));
+
+    expect(screen.getByText(CHECK_FAILED_MESSAGE)).toBeTruthy();
+    expect(createButton().textContent).toBe('Create');
+    expect(createButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    const retry = await openCheck('/contact');
+    await act(async () => retry.resolve(true));
+
+    expect(createButton().disabled).toBe(false);
+    expect(onCreatePage).not.toHaveBeenCalled();
+  });
+
+  // The path is typed, so a new title, template or page type leaves it, and its running check, as they are.
+  test.each([
+    { changed: 'title', change: () => typeTitle('Our team'), checked: '/crew' },
+    { changed: 'path', change: () => typePath('/people'), checked: '/people' },
+    {
+      changed: 'language',
+      change: () => fireEvent.change(localeSelect(), { target: { value: 'de' } }),
+      checked: '/crew',
+    },
+    {
+      changed: 'template',
+      change: () => fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'landing' } }),
+      checked: '/crew',
+    },
+    {
+      changed: 'page type',
+      change: () => fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' })),
+      checked: '/crew',
+    },
+  ])('a change of $changed after the click drops it', async ({ change, checked }) => {
+    configureUI({ templates, locales: { list: ['en', 'de'], defaultLocale: 'en' } });
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+
+    typeTitle('Team');
+    typePath('/crew');
+    fireEvent.click(createButton());
+    expect(createButton().textContent).toBe('Creating...');
+    change();
+
+    expect(createButton().textContent).toBe('Create');
+    const check = await openCheck(checked);
+    await act(async () => check.resolve(true));
+    expect(onCreatePage).not.toHaveBeenCalled();
+    expect(createButton().disabled).toBe(false);
+  });
+
+  test('a language that moves with a late answer about the site drops the click', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    const { rerender } = render(<CreatePageDialog open documentation onCreatePage={onCreatePage} />);
+    typeTitle('Guide');
+    fireEvent.click(createButton());
+
+    const german = { locales: ['de', 'fr'], defaultLocale: 'de' };
+    rerender(<CreatePageDialog open documentation onCreatePage={onCreatePage} siteConfig={german} />);
+
+    const guide = await openCheck('/guide');
+    await act(async () => guide.resolve(true));
+    expect(onCreatePage).not.toHaveBeenCalled();
+  });
+
+  test('Cancel after the click makes no page', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const onOpenChange = mock(() => {});
+    const openCheck = installHoldingClient();
+    render(<CreatePageDialog open documentation onCreatePage={onCreatePage} onOpenChange={onOpenChange} />);
+
+    typeTitle('Team');
+    fireEvent.click(createButton());
+    const team = await openCheck('/team');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await act(async () => team.resolve(true));
+
+    expect(onCreatePage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { answer: 'taken', settle: (check: OpenCheck) => check.resolve(false) },
+    { answer: 'failed', settle: (check: OpenCheck) => check.reject(new Error('network down')) },
+  ])('a $answer answer for an earlier path does not hold back the click for the next one', async ({ settle }) => {
+    configureUI({});
+    silenceCheckFailureLog();
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    openVisualPage(onCreatePage);
+    typeTitle('Contact');
+    const contact = await openCheck('/contact');
+    await act(async () => settle(contact));
+    expect(createButton().disabled).toBe(true);
+
+    typePath('/contact-us');
+    fireEvent.click(createButton());
+    const contactUs = await openCheck('/contact-us');
+    await act(async () => contactUs.resolve(true));
+
+    expect(onCreatePage).toHaveBeenCalledTimes(1);
+    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/contact-us' }));
+  });
+
+  test('stays off while the check runs for a path without a title', () => {
+    configureUI({});
+    installHoldingClient();
+    openVisualPage();
+
+    typePath('/team');
+
+    expect(createButton().disabled).toBe(true);
   });
 });
 
@@ -437,10 +678,11 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
     chooseTemplate('blog');
     typeTitle('Hello');
     typePath('/hello');
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
 
-    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/blog/hello', template: 'blog' }));
+    await waitFor(() =>
+      expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/blog/hello', template: 'blog' })),
+    );
     expect(isPathnameAvailable).not.toHaveBeenCalledWith('default', '/hello', undefined, 'en');
   });
 
@@ -452,10 +694,9 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
 
     chooseTemplate('blog');
     typeTitle('Hello');
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
 
-    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/blog/hello' }));
+    await waitFor(() => expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/blog/hello' })));
     expect(screen.queryByText(/The page will be created at/)).toBeNull();
   });
 
@@ -475,11 +716,10 @@ describe('CreatePageDialog with a template whose pages live under a path prefix'
     chooseTemplate('blog');
     typeTitle('Post');
     typePath(typed);
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
 
+    await waitFor(() => expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: created })));
     expect(isPathnameAvailable).toHaveBeenLastCalledWith('default', created, undefined, 'en');
-    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: created }));
   });
 });
 
@@ -524,7 +764,7 @@ describe('CreatePageDialog when the pathname check fails', () => {
     const retry = await openCheck('/contact');
 
     expect(screen.queryByText(CHECK_FAILED_MESSAGE)).toBeNull();
-    expect(createButton().disabled).toBe(true);
+    expect(createButton().disabled).toBe(false);
 
     await act(async () => retry.resolve(true));
 
@@ -588,9 +828,10 @@ describe('CreatePageDialog when the author types the URL path', () => {
 
       expect(pathInput().value).toBe('/news/hello-2');
       expect(screen.queryByText(/The page will be created at/)).toBeNull();
-      await waitFor(() => expect(createButton().disabled).toBe(false));
       fireEvent.click(createButton());
-      expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/news/hello-2', template: 'news' }));
+      await waitFor(() =>
+        expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/news/hello-2', template: 'news' })),
+      );
     });
 
     // 'blog/hello-2' is created at '/blog/hello-2' under Blog, so it is under the old prefix too.
@@ -606,9 +847,10 @@ describe('CreatePageDialog when the author types the URL path', () => {
       fireEvent.change(screen.getByLabelText('Template'), { target: { value: 'news' } });
 
       expect(pathInput().value).toBe('/news/hello-2');
-      await waitFor(() => expect(createButton().disabled).toBe(false));
       fireEvent.click(createButton());
-      expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/news/hello-2', template: 'news' }));
+      await waitFor(() =>
+        expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/news/hello-2', template: 'news' })),
+      );
     });
 
     test('takes the old prefix off when the new template has none', () => {
@@ -638,9 +880,10 @@ describe('CreatePageDialog when the author types the URL path', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Document page (MDX)' }));
 
     expect(pathInput().value).toBe('/guide-v2');
-    await waitFor(() => expect(createButton().disabled).toBe(false));
     fireEvent.click(createButton());
-    expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/guide-v2', format: 'mdx' }));
+    await waitFor(() =>
+      expect(onCreatePage).toHaveBeenCalledWith(expect.objectContaining({ path: '/guide-v2', format: 'mdx' })),
+    );
   });
 
   test('makes the path from the title again once the author clears it', async () => {

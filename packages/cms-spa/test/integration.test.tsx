@@ -260,25 +260,7 @@ describe('CMS Integration Tests', () => {
       // We'll use the auto-generated path for this test
       logTiming('Using auto-generated path');
 
-      // Check button state before waiting
-      const buttonBefore = screen.getByTestId('create-page-submit') as HTMLButtonElement;
-      console.log(`[Timing] Button disabled state before wait: ${buttonBefore.disabled}`);
-
-      // Wait for validation to complete and button to be enabled
-      let checkCount = 0;
-      await waitFor(() => {
-        checkCount++;
-        const createButton = screen.getByTestId<HTMLButtonElement>('create-page-submit');
-        const checkTime = performance.now() - startTime;
-        console.log(`[Timing] Check #${checkCount} at ${checkTime.toFixed(2)}ms: disabled=${createButton.disabled}`);
-        // Create stays disabled until the path check answers, so this polls.
-        // A plain boolean keeps each miss cheap: toBeDisabled() prints the
-        // whole element tree on every miss, seconds per poll under Happy DOM.
-        expect(createButton.disabled).toBe(false);
-      });
-      logTiming('Button enabled after validation');
-
-      // Submit form
+      // Submit form; the create goes out once the path check answers
       console.log('[Integration Test] Clicking create button');
       fireEvent.click(screen.getByTestId('create-page-submit'));
       logTiming('Clicked submit button');

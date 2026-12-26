@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import type { UserEvent } from 'vitest/browser';
 import { expectBusyIgnoresPresses } from '../../../.storybook/press-busy.js';
 import '../../main.css';
 import { ThemeProvider } from '../../hooks/useTheme.js';
@@ -17,8 +18,12 @@ import { CreatePageFlow } from './CreatePageFlow.js';
 
 const TAKEN_PATH = '/about';
 
+/** Every path answer waits for this; a story that acts during the check holds it. */
+let answersHeld: Promise<void> | undefined;
+
 async function respond(input: RequestInfo | URL): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+  await answersHeld;
   const available = url.searchParams.get('pathname') !== TAKEN_PATH;
   return new Response(JSON.stringify({ available }), {
     status: 200,
@@ -58,7 +63,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Typing a title makes the path from it, and Create unlocks once the content API says that path is free. */
+/** Typing a title makes the path from it and unlocks Create. */
 export const TitleUnlocksCreate: Story = {
   play: async () => {
     const dialog = within(document.body);
@@ -104,8 +109,51 @@ export const CreatingIgnoresPresses: Story = {
     await waitFor(() => expect(create).toBeEnabled());
     await userEvent.click(create);
     await expect(create).toHaveTextContent('Creating...');
+    // Pressed during the path check, the create goes out once the path is free.
+    await waitFor(() => expect(heldCreate.calls).toBe(1));
     await expectBusyIgnoresPresses(create, () => heldCreate.calls);
     heldCreate.settle();
     await waitFor(() => expect(dialog.queryByRole('dialog')).toBeNull());
   },
 };
+
+/**
+ * Create pressed by `press` with the real mouse or keyboard, right after the title and before the path check answers,
+ * makes one page once the answer comes.
+ */
+function pressedDuringCheck(press: (real: UserEvent, create: HTMLElement) => Promise<void>): Story {
+  return {
+    tags: ['!dev', '!autodocs'],
+    render: () => <CreatePageFlowStory onCreatePage={holdCreate} />,
+    play: async () => {
+      const { promise, resolve: answer } = Promise.withResolvers<void>();
+      answersHeld = promise;
+      heldCreate.calls = 0;
+      try {
+        const { userEvent: real } = await import('vitest/browser');
+        const dialog = within(document.body);
+        await real.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
+        await real.click(dialog.getByTestId('page-title-input'));
+        await real.keyboard('Team');
+        const create = dialog.getByTestId('create-page-submit');
+        await press(real, create);
+        await expect(create).toHaveTextContent('Creating...');
+        await expectBusyIgnoresPresses(create, () => heldCreate.calls);
+        await expect(heldCreate.calls).toBe(0);
+        answer();
+        await waitFor(() => expect(heldCreate.calls).toBe(1));
+        heldCreate.settle();
+        await waitFor(() => expect(dialog.queryByRole('dialog')).toBeNull());
+        await expect(heldCreate.calls).toBe(1);
+      } finally {
+        answer();
+        answersHeld = undefined;
+      }
+    },
+  };
+}
+
+// Without `force` the click waits until the button is enabled, which an author's does not.
+export const ClickDuringCheckMakesOnePage = pressedDuringCheck((real, create) => real.click(create, { force: true }));
+
+export const EnterDuringCheckMakesOnePage = pressedDuringCheck((real) => real.keyboard('{Enter}'));

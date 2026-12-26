@@ -354,16 +354,10 @@ describe('Create Page Dialog', () => {
     fireEvent.click(getByRole('radio', { name: 'Visual page (Puck)' }));
     fireEvent.change(pathInput, { target: { value: '/foo/' } });
 
-    // Wait for the debounced availability check to complete so the
-    // submit button becomes enabled.
-    await waitFor(() => {
-      const submitBtn = getByTestId('create-page-submit') as HTMLButtonElement;
-      expect(submitBtn.disabled).toBe(false);
-    });
-
     fireEvent.click(getByTestId('create-page-submit'));
 
-    expect(onCreatePage).toHaveBeenCalledTimes(1);
+    // The page is created once the debounced availability check has answered.
+    await waitFor(() => expect(onCreatePage).toHaveBeenCalledTimes(1));
     expect(onCreatePage.mock.calls[0][0].path).toBe('/foo');
   });
 });

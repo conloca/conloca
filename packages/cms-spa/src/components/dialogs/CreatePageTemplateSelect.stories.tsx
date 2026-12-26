@@ -113,7 +113,7 @@ export const TemplateSelectorKeyboardOrder: Story = {
   play: async () => {
     const dialog = within(document.body);
     await userEvent.click(await dialog.findByRole('radio', { name: 'Visual page (Puck)' }));
-    // Create takes focus only when enabled, so give the page a title and wait for the path check.
+    // Create takes focus only when enabled, so give the page a title.
     await userEvent.type(await dialog.findByTestId('page-title-input'), 'Hello');
     await waitFor(() => expect(dialog.getByTestId('create-page-submit')).toBeEnabled());
     await userEvent.click(dialog.getByTestId('page-path-input'));

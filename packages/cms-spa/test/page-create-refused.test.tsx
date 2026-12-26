@@ -10,7 +10,7 @@
  * "Failed to create page. Please try again." — advice that can never work for
  * a taken path.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
 import { type ContentAPIClient, getContentAPIClient } from '@conloca/content-api-client';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { PageList } from '../src/components/pages/PageList.js';
@@ -44,11 +44,11 @@ async function createPageTitled(title: string, afterCheck?: () => Promise<unknow
   await waitFor(() => expect(document.querySelector('[aria-busy="true"]') === null).toBe(true));
   fireEvent.click(screen.getByTestId('new-page-button'));
   fireEvent.click(await screen.findByRole('radio', { name: 'Visual page (Puck)' }));
+  const pathCheck = spyOn(getContentAPIClient(), 'isPathnameAvailable');
+  onTestFinished(() => pathCheck.mockRestore());
   fireEvent.change(await screen.findByTestId('page-title-input'), { target: { value: title } });
-  // Create waits for the path check; a plain boolean keeps each poll cheap.
-  await waitFor(() => {
-    expect((screen.getByTestId('create-page-submit') as HTMLButtonElement).disabled).toBe(false);
-  });
+  await waitFor(() => expect(pathCheck).toHaveBeenCalledTimes(1));
+  expect(await pathCheck.mock.results[0]?.value).toBe(true);
   await afterCheck?.();
   fireEvent.click(screen.getByTestId('create-page-submit'));
 }
