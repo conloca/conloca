@@ -1259,6 +1259,66 @@ function markUnsynced(persisted = false): void {
   });
 }
 
+const tryAgain = () => fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+/**
+ * Opens a page of three languages live, in English, repeating a failed read once as the editor does. `answer` sets what
+ * the next German reads answer, first asked first (404: no such translation); later ones find the page.
+ */
+async function openEnglish(embeddedChrome = false) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: 1, retryDelay: 0 } },
+  });
+  const existingLocales = ['en', 'de', 'fr'];
+  const page = await openLive('Hello\n', undefined, { embeddedChrome, existingLocales, confirmVersions: true, client });
+  const { id } = page;
+  const api = getContentAPIClient();
+  const german = await testApi.getLocalized(id, 'de');
+  await testApi.updateLocalized({
+    id,
+    locale: 'de',
+    etag: german?.localized.etag ?? '',
+    data: { meta: { title: 'Deutscher Titel' } },
+  });
+  const manifest = await api.getContentManifest(id);
+  if (!manifest) throw new Error('Missing page versions');
+  page.confirm(manifest);
+
+  let answers: number[] = [];
+  const readPage = api.getLocalized.bind(api);
+  const read = spyOn(api, 'getLocalized').mockImplementation(async (...args) => {
+    const status = args[1] === 'de' ? answers.shift() : undefined;
+    if (status === undefined) return readPage(...args);
+    if (status === 404) return null;
+    throw new APIClientError(`Answered ${status}`, ErrorCodes.FETCH_ERROR, { status });
+  });
+  onTestFinished(() => read.mockRestore());
+
+  return {
+    id,
+    answer: (...next: number[]) => {
+      answers = next;
+    },
+    /** Waits until every answer set was given and nothing is being read. */
+    answered: () =>
+      waitFor(() => {
+        expect(answers).toEqual([]);
+        expect(client.isFetching()).toBe(0);
+      }),
+    readAgain: () => act(() => client.invalidateQueries({ queryKey: ['content', id, 'de'], exact: true })),
+    pick: async (locale: string) => {
+      if (embeddedChrome) act(() => requestEditorChrome({ action: 'locale', locale }));
+      else await chooseLocale(locale);
+    },
+    /** What the toolbar says of the page; empty while an embedding shell has nothing to show. */
+    toolbar: () => {
+      if (!embeddedChrome) return document.querySelector('header')?.textContent ?? '';
+      const { page: shown, locale, preview } = openEditorChrome();
+      return shown ? `${locale?.current} ${shown.title} ${preview?.path}` : '';
+    },
+  };
+}
+
 /** Opens Page settings over an English page that also has a Georgian version, as the bar around the editor does. */
 async function openSettings(live: boolean) {
   await mount('Hello\n', undefined, { live, embeddedChrome: true, existingLocales: ['ka'], confirmVersions: true });
@@ -1305,6 +1365,111 @@ describe('MdxPageEditor locale navigation', () => {
         preview: { path: '/de/live' },
       }),
     );
+  });
+
+  describe('when a translation cannot be read', () => {
+    const NOTICE = 'Could not check for changes to this translation. Your edits are still here.';
+    const FAILED = { name: "This page didn't load" };
+    const notices = () => screen.queryAllByText(NOTICE).length;
+
+    it.each([
+      ['shell toolbar', true],
+      ['own header', false],
+    ])('offers Try again over the open text, which brings the %s and keeps the text', async (_toolbar, embedded) => {
+      const { id, pick, answer, answered, toolbar } = await openEnglish(embedded);
+      const named = embedded ? 'de Deutscher Titel /de/live' : 'Edit: /de/live';
+      answer(503, 503);
+      await pick('de');
+      expect(await screen.findByText(NOTICE)).toBeTruthy();
+      expect(toolbar()).not.toContain(named);
+
+      const root = document.querySelector<HTMLElement>('[contenteditable]');
+      const editor = getNearestEditorFromDOMNode(root);
+      if (!editor) throw new Error('The German text is not open');
+      const german = fake.parent(`mdx:web:${id}:de#2`).getText('body');
+      const caret = () =>
+        editor.getEditorState().read(() => {
+          const selection = $getSelection();
+          return $isRangeSelection(selection) ? `${selection.anchor.key}:${selection.anchor.offset}` : null;
+        });
+      typeAtEnd(editor, ' before');
+      await waitFor(() => expect(german.toJSON()).toBe('Hello before\n'));
+      const typedAt = caret();
+      expect(typedAt).toEndWith(':12');
+
+      answer(503, 503);
+      tryAgain();
+      await answered();
+      await waitFor(() => expect(notices()).toBe(1));
+      expect(toolbar()).not.toContain(named);
+
+      tryAgain();
+      await waitFor(() => expect(toolbar()).toContain(named));
+      expect(notices()).toBe(0);
+      expect(document.querySelector('[contenteditable]') === root).toBe(true);
+      expect(caret()).toBe(typedAt);
+      expect(german.toJSON()).toBe('Hello before\n');
+
+      act(() => void editor.dispatchCommand(UNDO_COMMAND, undefined));
+      await waitFor(() => expect(german.toJSON()).toBe('Hello\n'));
+      typeAtEnd(editor, ' after');
+      await waitFor(() => expect(german.toJSON()).toBe('Hello after\n'));
+    });
+
+    it('says nothing when the automatic repeat succeeds', async () => {
+      const { pick, answer, answered, toolbar } = await openEnglish();
+      answer(503);
+      await pick('de');
+      await answered();
+      await waitFor(() => expect(toolbar()).toContain('Edit: /de/live'));
+      expect(notices()).toBe(0);
+    });
+
+    it.each([
+      ['fr', 'Edit: /fr/live'],
+      ['en', 'Edit: /live'],
+    ])('takes the notice away when the author goes on to %s', async (next, title) => {
+      const { pick, answer, toolbar } = await openEnglish();
+      answer(503, 503);
+      await pick('de');
+      expect(await screen.findByText(NOTICE)).toBeTruthy();
+      await pick(next);
+      await waitFor(() => expect(toolbar()).toContain(title));
+      expect(notices()).toBe(0);
+    });
+
+    it.each([401, 403])('shows the failure screen when the first read is refused with %p', async (status) => {
+      const { pick, answer } = await openEnglish();
+      answer(status, status);
+      await pick('de');
+      expect(await screen.findByRole('heading', FAILED)).toBeTruthy();
+      expect(notices()).toBe(0);
+    });
+
+    it('shows the failure screen when Try again is refused', async () => {
+      const { pick, answer } = await openEnglish();
+      answer(503, 503, 403, 403);
+      await pick('de');
+      expect(await screen.findByText(NOTICE)).toBeTruthy();
+      tryAgain();
+      expect(await screen.findByRole('heading', FAILED)).toBeTruthy();
+      expect(notices()).toBe(0);
+    });
+
+    it('shows one notice when a later read fails, and the failure screen once the translation is removed', async () => {
+      const { pick, answer, readAgain, toolbar } = await openEnglish();
+      await pick('de');
+      await waitFor(() => expect(toolbar()).toContain('Edit: /de/live'));
+      answer(503, 503);
+      await readAgain();
+      await waitFor(() => expect(notices()).toBe(1));
+      expect(toolbar()).toContain('Edit: /de/live');
+
+      answer(404);
+      await readAgain();
+      expect(await screen.findByRole('heading', FAILED)).toBeTruthy();
+      expect(notices()).toBe(0);
+    });
   });
 
   it.each([true, false])('asks before it drops text typed in Page settings (live: %s)', async (live) => {

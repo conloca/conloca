@@ -540,7 +540,8 @@ function LiveMdxPageEditor({
         onBack={() => navigate('/pages')}
       />
       <DraftNoticeStrip id={id} locale={currentLocale} docKey={live.docKey} />
-      {retryableError && <PageBodyRetryNotice retry={retry} isRetrying={isRetrying} />}
+      {/* A `bodyError` that gets here is a passing one on this translation's first read: the toolbar waits for that read. */}
+      {(retryableError || bodyError) && <PageBodyRetryNotice retry={retry} isRetrying={isRetrying} />}
       <div className="flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0">
         <div
           className={cn('flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround', {
