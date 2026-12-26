@@ -2,17 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
+import { testTempDir } from './test-temp-dir.js';
 
 describe('FileSystemContentAPI - fragments without collection subdirectory', () => {
   let tempDir: string;
   let api: FileSystemContentAPI;
-  let testId = 0;
 
   beforeEach(async () => {
-    testId++;
-    tempDir = join(import.meta.dir, `.test-fragments-no-collection-${testId}-${Date.now()}`);
-    await rm(tempDir, { recursive: true, force: true });
-    await mkdir(tempDir, { recursive: true });
+    tempDir = testTempDir('fragments-no-collection');
     await mkdir(join(tempDir, 'fragments'), { recursive: true });
   });
 

@@ -1078,11 +1078,18 @@ describe('copy-assets', () => {
   it('ships the preview page handler byte-identical to the page handler', async () => {
     // A second file, so a site build can inject it at the preview route without Astro merging the two routes.
     const packageRoot = fileURLToPath(new URL('..', import.meta.url));
-    const run = Bun.spawnSync({ cmd: ['bun', 'run', 'copy-assets.ts'], cwd: packageRoot });
-    expect(run.exitCode).toBe(0);
-    const internal = join(packageRoot, 'dist', 'internal');
-    const handler = await Bun.file(join(internal, 'page-handler.astro')).text();
-    expect(await Bun.file(join(internal, 'preview-page-handler.astro')).text()).toBe(handler);
+    // The script works in the folder it runs in. Never the package: packing copies its `dist` while tests run.
+    const root = mkdtempSync(join(tmpdir(), 'conloca-copy-assets-'));
+    try {
+      symlinkSync(join(packageRoot, 'src'), join(root, 'src'));
+      const run = Bun.spawnSync({ cmd: ['bun', join(packageRoot, 'copy-assets.ts')], cwd: root });
+      expect(run.exitCode).toBe(0);
+      const internal = join(root, 'dist', 'internal');
+      const handler = await Bun.file(join(internal, 'page-handler.astro')).text();
+      expect(await Bun.file(join(internal, 'preview-page-handler.astro')).text()).toBe(handler);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

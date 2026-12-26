@@ -141,7 +141,8 @@ const assertPublishableExports = (packageName: string, exportsMap: Record<string
  * `node_modules`, caches): none of them can reach the tarball. Bun opens every
  * folder under the one it packs before it applies `files`, so packing the
  * checkout itself fails whenever a task running beside this one deletes a
- * folder there, as cloud-astro's fixture builds do under its `tmp/`.
+ * folder there. This copy fails the same way on a folder it does not leave out,
+ * so tests make theirs outside every package.
  */
 const copyForPacking = (project: string, files: string[], root: string) => {
   const packageDir = packageDirOf(project);

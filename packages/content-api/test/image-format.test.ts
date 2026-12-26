@@ -1,9 +1,24 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import sharp from 'sharp';
 import { type ImageFormat, sniffImageFormat } from '../src/image-format.js';
 import { jpegBytes, pngBytes } from './helpers/image-fixtures.js';
 
 const text = (value: string) => new TextEncoder().encode(value);
+
+/** How many characters the `indexOf` calls of `run` go through, each up to the end of what it finds. */
+function charactersSearched(run: () => void): number {
+  const search = spyOn(String.prototype, 'indexOf');
+  try {
+    run();
+    const { calls, contexts, results } = search.mock;
+    return calls.reduce((searched, [wanted, from = 0], call) => {
+      const found = Number(results[call].value);
+      return searched + (found === -1 ? String(contexts[call]).length : found + wanted.length) - from;
+    }, 0);
+  } finally {
+    search.mockRestore();
+  }
+}
 
 describe('sniffImageFormat — a file is what its bytes hold', () => {
   it.each([
@@ -38,11 +53,15 @@ describe('sniffImageFormat — a file is what its bytes hold', () => {
   it.each([
     ['comments', '<!---->'],
     ['processing instructions', '<??>'],
-    ['DOCTYPEs', '<!DOCTYPE[]>'],
-  ])('reads 5000 %s that never reach an element in linear time', (_name, repeated) => {
+    ['DOCTYPEs', '<!DOCTYPE>'],
+    ['DOCTYPEs with a subset', '<!DOCTYPE[]>'],
+  ])('reads 5000 %s that never reach an element without searching any of it over and over', (_name, repeated) => {
     const bytes = text(`${repeated.repeat(5000)}x`);
-    const start = performance.now();
-    expect(sniffImageFormat(bytes)).toBeNull();
-    expect(performance.now() - start).toBeLessThan(100);
+    const searched = charactersSearched(() => expect(sniffImageFormat(bytes)).toBeNull());
+    // Each one is searched for its end, and a DOCTYPE for its subset too. Searching the rest of the text for each of the
+    // 5000 goes through about 2500 times the text.
+    expect(searched).toBeLessThan(10 * bytes.length);
+    // Read without `indexOf`, nothing is counted and the limit above would hold for any scan.
+    expect(searched).toBeGreaterThan(0);
   });
 });

@@ -5,14 +5,13 @@ import { parseDualEtag } from '../src/etag-utils.js';
 import { FileSystemContentAPI } from '../src/filesystem-content-api.js';
 import type { ContentAPIOptions, CreateContentInput } from '../src/types.js';
 import { getCreatedId } from './test-helpers.js';
+import { testTempDir } from './test-temp-dir.js';
 
 describe('Dual ETag System', () => {
-  const testDir = join(import.meta.dir, 'test-content-dual-etag');
+  const testDir = testTempDir('dual-etag');
   let api: FileSystemContentAPI;
 
   beforeAll(async () => {
-    // Clean up and create test directory
-    await rm(testDir, { recursive: true, force: true });
     await mkdir(testDir, { recursive: true });
 
     // Create sites.json

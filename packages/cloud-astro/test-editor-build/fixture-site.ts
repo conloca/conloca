@@ -6,8 +6,14 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** This package's folder: fixtures sit two folders below its `node_modules`, which holds Astro. */
+/** This package's folder; its `node_modules` holds Astro. */
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+/**
+ * Where fixture sites are built: the repository's own git-ignored `tmp/`. Never a folder in the package: packing copies
+ * the package while the build lanes run, and fails on a folder that is deleted under it.
+ */
+export const SITES_ROOT: string = fileURLToPath(new URL('../../../tmp/astro-build-tests', import.meta.url));
 
 /** A test that runs a real Astro build. */
 export const BUILD_TIMEOUT = 180_000;
@@ -150,7 +156,7 @@ function astroConfig(options: FixtureSiteOptions): string {
     "import sitemap from '@astrojs/sitemap';",
     "import { conlocaCMS } from '@conloca/astro-cms/node';",
     `import { defineConfig${options.imageService === undefined ? '' : ', passthroughImageService'} } from 'astro/config';`,
-    ...(options.withoutIntegration ? [] : ["import { conlocaCloud } from '../../dist/src/index.js';"]),
+    ...(options.withoutIntegration ? [] : ["import { conlocaCloud } from '@conloca/cloud-astro';"]),
     ...(options.adapter === undefined ? [] : [`import ${options.adapter} from '${ADAPTERS[options.adapter].module}';`]),
     '',
     'export default defineConfig({',
@@ -182,14 +188,41 @@ function astroConfig(options: FixtureSiteOptions): string {
 const sites = new Set<string>();
 
 /**
- * Writes a fresh site under this package's `tmp/` (gitignored), with no `node_modules` of its own: Astro and the
- * integrations resolve from the folders above, as in a workspace whose dependencies are hoisted. This package is linked
- * into `tmp/node_modules`, because the preview build injects its routes, and the dispatcher imports it, by package name.
- * Only its manifest, `dist` and `src` are linked: a link to the whole package would hold `tmp` itself, a cycle for any
- * walk that follows links. A test file that creates sites removes them with {@link removeFixtureSites} when done.
+ * Links every package this one has installed, and this package itself, into the `node_modules` beside the sites. One
+ * link per package: the Vercel and Netlify bundlers resolve a relative link by the path they reached it on, so through
+ * a link to the whole folder they look for the workspace packages in the wrong place.
+ */
+async function linkPackages(): Promise<void> {
+  const installed = join(PACKAGE_ROOT, 'node_modules');
+  // `.bin` holds the `astro` a site's preview build starts; any other dot entry is a cache.
+  const entries = (await readdir(installed)).filter((entry) => !entry.startsWith('.') || entry === '.bin');
+  const names = await Promise.all(
+    entries.map(async (entry) =>
+      entry.startsWith('@') ? (await readdir(join(installed, entry))).map((name) => `${entry}/${name}`) : [entry],
+    ),
+  );
+  const targets = new Map(names.flat().map((name) => [name, join(installed, name)]));
+  targets.set('@conloca/cloud-astro', PACKAGE_ROOT);
+  await Promise.all(
+    [...targets].map(async ([name, target]) => {
+      const path = join(SITES_ROOT, 'node_modules', name);
+      await mkdir(dirname(path), { recursive: true });
+      // The build lanes run in parallel processes: whichever links a package first, the others find it there.
+      await symlink(target, path).catch((error: unknown) => {
+        if (!existsSync(path)) throw error;
+      });
+    }),
+  );
+}
+
+/**
+ * Writes a fresh site under {@link SITES_ROOT}, with no `node_modules` of its own: Astro and the integrations resolve
+ * from the folder above, as in a workspace whose dependencies are hoisted. So does this package, which the site config,
+ * the routes the preview build injects and the dispatcher import by name. A test file that creates sites removes them
+ * with {@link removeFixtureSites} when done.
  */
 export async function createFixtureSite(name: string, options: FixtureSiteOptions = {}): Promise<string> {
-  const site = join(PACKAGE_ROOT, 'tmp', name);
+  const site = join(SITES_ROOT, name);
   sites.add(site);
   await rm(site, { recursive: true, force: true });
   const files = {
@@ -205,21 +238,12 @@ export async function createFixtureSite(name: string, options: FixtureSiteOption
       await writeFile(target, content);
     }),
   );
-  const link = join(PACKAGE_ROOT, 'tmp', 'node_modules', '@conloca', 'cloud-astro');
-  await mkdir(link, { recursive: true });
-  // The build lanes run in parallel processes: whichever links an entry first, the other finds it there.
-  await Promise.all(
-    ['package.json', 'dist', 'src'].map((entry) =>
-      symlink(join(PACKAGE_ROOT, entry), join(link, entry)).catch((error: unknown) => {
-        if (!existsSync(join(link, entry))) throw error;
-      }),
-    ),
-  );
+  await linkPackages();
   return site;
 }
 
 /**
- * Removes every site this test process created, so finished runs do not pile up built sites in `tmp/`. Bun tells an
+ * Removes every site this test process created, so finished runs do not pile up built sites there. Bun tells an
  * `afterAll` hook nothing about failed tests, so the site of a failed test goes too.
  */
 export async function removeFixtureSites(): Promise<void> {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { waitFor } from '@testing-library/react';
 import { awaitParentHello, type HelloWindow } from './parent-hello.js';
 import { HELLO_TYPE } from './protocol.js';
 
@@ -69,8 +70,9 @@ describe('the editor page accepting its parent', () => {
     const accepted = awaitParentHello(win, accept, PAGE);
     const { replies, port } = sendHello(win);
     expect(await accepted).toBe(port);
-    await settle();
-    expect(replies).toEqual([{ kind: 'accepted', protocol: 1, repo: 'acme/site', siteId: 'default', reinit: true }]);
+    await waitFor(() =>
+      expect(replies).toEqual([{ kind: 'accepted', protocol: 1, repo: 'acme/site', siteId: 'default', reinit: true }]),
+    );
   });
 
   test('only the first good hello is accepted', async () => {
@@ -78,6 +80,7 @@ describe('the editor page accepting its parent', () => {
     const accepted = awaitParentHello(win, accept, PAGE);
     const first = sendHello(win);
     await accepted;
+    await waitFor(() => expect(first.replies).toHaveLength(1));
     const second = sendHello(win);
     await settle();
     expect(first.replies).toHaveLength(1);
@@ -88,8 +91,8 @@ describe('the editor page accepting its parent', () => {
     const win = childWindow();
     const accepted = awaitParentHello(win, accept, PAGE);
     const rejected = sendHello(win, { origin: 'https://other.example.org' });
+    await waitFor(() => expect(rejected.replies).toEqual([{ kind: 'nack', code: 'origin-rejected' }]));
     expect(await isPending(accepted)).toBe(true);
-    expect(rejected.replies).toEqual([{ kind: 'nack', code: 'origin-rejected' }]);
     const good = sendHello(win);
     expect(await accepted).toBe(good.port);
   });
@@ -99,10 +102,12 @@ describe('the editor page accepting its parent', () => {
     const accepted = awaitParentHello(win, accept, PAGE);
     const refused = sendHello(win, { data: { type: HELLO_TYPE, protocols: { min: 2, max: 3 } } });
     await Promise.resolve(expect(accepted).rejects.toThrow('unsupported-protocol'));
+    await waitFor(() => {
+      expect(refused.replies).toEqual([{ kind: 'nack', code: 'unsupported-protocol', page: 1 }]);
+      expect(refused.closed).toBe(true);
+    });
     const later = sendHello(win);
     await settle();
-    expect(refused.replies).toEqual([{ kind: 'nack', code: 'unsupported-protocol', page: 1 }]);
-    expect(refused.closed).toBe(true);
     expect(later.replies).toEqual([]);
   });
 

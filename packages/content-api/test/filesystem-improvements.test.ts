@@ -248,36 +248,27 @@ This is a hero fragment without timestamps.`;
       const result = await contentApi.createContent(createData);
       const id = getCreatedId(result);
 
-      // Track file reads by intercepting readFile
-      const fileReads: Array<{ path: string; startTime: number }> = [];
+      // Every read is held once it has started, so a read that waits for another one never starts.
+      const started: string[] = [];
+      const held = Promise.withResolvers<void>();
       const originalReadFile = FileSystemContentReader.prototype['readLocaleFile'];
 
       FileSystemContentReader.prototype['readLocaleFile'] = async function (filePath: string, locale: string) {
-        fileReads.push({ path: filePath, startTime: Date.now() });
-        // Simulate some IO delay
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        started.push(locale);
+        await held.promise;
         return originalReadFile.call(this, filePath, locale);
       };
 
       try {
-        const content = await contentApi.getContent(id);
+        const reading = contentApi.getContent(id);
+        await new Promise(setImmediate);
+        expect(started).toHaveLength(3);
 
-        // Verify all locales were read
-        expect(fileReads.length).toBe(3);
+        held.resolve();
+        const content = await reading;
         expect(content?.locales.en.content.puckData.root.en).toBe(true);
         expect(content?.locales.nl.content.puckData.root.nl).toBe(true);
         expect(content?.locales.de.content.puckData.root.de).toBe(true);
-
-        // Verify reads happened in parallel by checking they all started close to each other.
-        // We check start time proximity rather than total execution time because:
-        // 1. Total time depends on CI runner performance (flaky)
-        // 2. Start time proximity directly proves parallel execution
-        // 3. If reads were sequential with 10ms delay each, maxDiff would be 20ms+
-        // This assertion style was adopted after intermittent CI timing failures
-        // on total-duration checks.
-        const readTimes = fileReads.map((r) => r.startTime);
-        const maxDiff = Math.max(...readTimes) - Math.min(...readTimes);
-        expect(maxDiff).toBeLessThan(50);
       } finally {
         FileSystemContentReader.prototype['readLocaleFile'] = originalReadFile;
       }

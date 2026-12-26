@@ -8,6 +8,7 @@ import {
   type FixtureSiteOptions,
   removeFixtureSites,
   runAstroBuild,
+  SITES_ROOT,
   snapshotTree,
 } from './fixture-site.js';
 
@@ -94,7 +95,7 @@ describe('conlocaCloud() with no options and no key', () => {
         ]);
         expect(assets.filter((file) => file.endsWith('.woff2'))).toHaveLength(2);
 
-        const site = join(import.meta.dirname, '..', 'tmp', name);
+        const site = join(SITES_ROOT, name);
         const html = await readFile(join(site, editor, 'index.html'), 'utf8');
         expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
         const importMap = /<script type="importmap">(.*?)<\/script>/.exec(html)?.[1] ?? '{}';

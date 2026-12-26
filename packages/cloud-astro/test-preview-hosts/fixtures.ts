@@ -388,7 +388,7 @@ function astroBuild(cwd: string, env: Record<string, string>): Promise<{ status:
 }
 
 /**
- * Writes and builds `tmp/d8-<adapter>-<shape>-<preview|plain><copy>`, with preview (d8) on or off; `copy` names a
+ * Writes and builds the site `d8-<adapter>-<shape>-<preview|plain><copy>`, with preview (d8) on or off; `copy` names a
  * second build of the same fixture, `env` the deploy settings it builds with (e.g. `VERCEL_ENV`), `endpoint` the
  * Conloca it calls, `files` extra site files and `beforeBuild` what runs in the written site before its build. Throws
  * when the build fails.

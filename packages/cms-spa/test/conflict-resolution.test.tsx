@@ -6,7 +6,16 @@ import {
   type UpdateResult,
 } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { ConflictDialog } from '../src/components/dialogs/ConflictDialog.js';
@@ -311,13 +320,18 @@ describe('Conflict Resolution', () => {
       fireEvent.click(screen.getByTestId('mock-puck-change'));
       await waitFor(() => expect(screen.getByTestId('mock-puck-data').textContent).toContain('changed'));
 
-      releaseSave();
+      // The header looks the same before the answer as after it, so nothing on screen says it has landed: wait for the
+      // answer itself, and for the editor to show what it made of it.
+      await act(async () => {
+        releaseSave();
+        await onSave.mock.results[0].value;
+      });
 
-      // The save succeeded — for a document older than the one on screen.
-      const saveButton = await screen.findByRole('button', { name: /^save$/i });
-      // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
-      await waitFor(() => expect(screen.queryByText('Saved') === null).toBe(true));
-      expect(saveButton.hasAttribute('disabled')).toBe(false);
+      // The save succeeded — for a document older than the one on screen, so Save still takes that one. A disabled Save
+      // stays focusable: it has `aria-disabled`, never `disabled`.
+      const saveButton = screen.getByRole('button', { name: /^save$/i });
+      await waitFor(() => expect(saveButton.getAttribute('aria-disabled')).not.toBe('true'));
+      expect(screen.queryByText('Saved')).toBeNull();
     });
   });
 

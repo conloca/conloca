@@ -1,9 +1,26 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { SiteIndex } from '../src/site-index.js';
 import type { ContentManifest } from '../src/types.js';
 
+/** How often `run` goes through the entries of a map instead of asking it for one key. */
+function walksThroughMaps(run: () => void): number {
+  const walks = [
+    spyOn(Map.prototype, Symbol.iterator),
+    spyOn(Map.prototype, 'entries'),
+    spyOn(Map.prototype, 'keys'),
+    spyOn(Map.prototype, 'values'),
+    spyOn(Map.prototype, 'forEach'),
+  ];
+  try {
+    run();
+    return walks.reduce((sum, walk) => sum + walk.mock.calls.length, 0);
+  } finally {
+    for (const walk of walks) walk.mockRestore();
+  }
+}
+
 describe('SiteIndex optimization', () => {
-  test('pathname lookups should be fast with many entries', () => {
+  test('pathname lookups should go straight to the entry among many', () => {
     const siteIndex = new SiteIndex(['en', 'nl', 'de']);
 
     // Add many pages
@@ -38,28 +55,13 @@ describe('SiteIndex optimization', () => {
       siteIndex.addContent(manifest, manifest.locales.en!, undefined);
     }
 
-    // Time lookups
-    const startTime = performance.now();
-
-    // Do 10000 lookups
-    for (let i = 0; i < 10000; i++) {
-      const idx = Math.floor(Math.random() * 1000);
-      const found = siteIndex.getByPathname(`/page-${idx}`, 'en');
-      expect(found).toBeDefined();
-      expect(found?.id).toBe(`page-${idx}`);
-    }
-
-    const endTime = performance.now();
-    const totalTime = endTime - startTime;
-
-    // Verifies O(1) lookup complexity (hash map, not linear search).
-    // Threshold is generous (500ms) because:
-    // 1. CI runners have variable performance
-    // 2. We're testing algorithmic complexity, not absolute speed
-    // 3. Even at 500ms, 10000 lookups = 0.05ms each, proving O(1)
-    // 4. Linear O(n) search would take seconds with 1000 entries × 10000 lookups
-    expect(totalTime).toBeLessThan(500);
-    console.log(`10000 pathname lookups took ${totalTime.toFixed(2)}ms`);
+    const found: (string | undefined)[] = [];
+    const walks = walksThroughMaps(() => {
+      for (const { id } of manifests) found.push(siteIndex.getByPathname(`/${id}`, 'en')?.id);
+    });
+    expect(found).toEqual(manifests.map(({ id }) => id));
+    // One key per lookup: a linear search would go through the entries.
+    expect(walks).toBe(0);
   });
 
   test('pathname updates should maintain consistency', () => {

@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setSystemTime, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest, setSystemTime, spyOn } from 'bun:test';
 import { Transaction } from '@codemirror/state';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
+import * as mdx from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
   addNestedEditorChild$,
@@ -1323,8 +1324,20 @@ async function openWithRealm(body: string): Promise<{ live: Live; realm: Realm }
   return { live, realm };
 }
 
-/** Waits out the pause after the last key that the Source view's text is written after. */
-const sourcePause = () => act(() => Bun.sleep(400));
+/**
+ * Runs `step` with the clock held, then moves it past the pause after the last key: whatever of the Source view `step`
+ * left to be written is written by then. For a test that expects no write; one that expects a write waits for its text.
+ * A `waitFor` in `step` would wait on the held clock.
+ */
+async function pastSourcePause(step: () => void | Promise<void>) {
+  jest.useFakeTimers();
+  try {
+    await step();
+    act(() => void jest.advanceTimersByTime(1000));
+  } finally {
+    jest.useRealTimers();
+  }
+}
 
 test('text typed in the Source view is in the shared text once typing pauses', async () => {
   const { live, realm } = await openWithRealm('Hello\n');
@@ -1332,8 +1345,7 @@ test('text typed in the Source view is in the shared text once typing pauses', a
     realm.pub(viewMode$, 'source');
     realm.pub(markdownSourceEditorValue$, 'Hello there');
   });
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Hello there\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello there\n'));
 });
 
 test('typing in the Source view of a large page reads the page once typing pauses, not on every key', async () => {
@@ -1341,12 +1353,19 @@ test('typing in the Source view of a large page reads the page once typing pause
   // About 300 KB: reading it as MDX takes about 200 ms, so thirty keys each read would take seconds.
   const page = `Hello\n\n${'A paragraph of a large page, with enough words in it to count.\n\n'.repeat(4700)}`;
   act(() => realm.pub(viewMode$, 'source'));
-  const started = performance.now();
-  act(() => {
-    for (let typed = 1; typed <= 30; typed++) realm.pub(markdownSourceEditorValue$, `${page}${'x'.repeat(typed)}`);
-  });
-  expect(performance.now() - started).toBeLessThan(300);
-  await sourcePause();
+  const reads = spyOn(mdx, 'parseMdx');
+  try {
+    act(() => {
+      for (let typed = 1; typed <= 30; typed++) realm.pub(markdownSourceEditorValue$, `${page}${'x'.repeat(typed)}`);
+    });
+    expect(reads).toHaveBeenCalledTimes(0);
+    expect(live.writes()).toBe(0);
+    await waitFor(() => expect(live.writes()).toBe(1));
+    // The same count sees the read once typing paused, so none during the keys is none.
+    expect(reads.mock.calls.length).toBeGreaterThan(0);
+  } finally {
+    reads.mockRestore();
+  }
   expect(live.text.toJSON()).toBe(`${page}${'x'.repeat(30)}\n`);
 });
 
@@ -1356,7 +1375,7 @@ test('a teammate edit made while in the Source view shows there at once and in r
     realm.pub(viewMode$, 'source');
     realm.pub(markdownSourceEditorValue$, 'Hello there');
   });
-  await sourcePause();
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello there\n'));
   live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
   await frames();
   // The Source view takes it as it comes, so what the user types there next is diffed against it.
@@ -1402,8 +1421,7 @@ test("a component deleted in the open Source view takes with it a teammate's key
   await frames();
   // The view still shows "Note": the user deletes the component it shows, with the key the teammate typed in it.
   act(() => view.pub(markdownSourceEditorValue$, 'Other\n'));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Other\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Other\n'));
 });
 
 /** The open Source view's CodeMirror, once its text has `shown`, and its content element. */
@@ -1518,8 +1536,7 @@ test("a teammate's change during an input-method composition in the open Source 
   });
   await frames();
   expect(view.state.doc.toString()).toBe('Intro\n\nHelloに');
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Intro\n\nHelloに\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Intro\n\nHelloに\n'));
 });
 
 test("undo in the open Source view takes back this user's keys, never a teammate's change shown there", async () => {
@@ -1528,15 +1545,13 @@ test("undo in the open Source view takes back this user's keys, never a teammate
   act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: 'XY' }, userEvent: 'input.type' }));
   live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
   await frames();
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Intro\n\nHelloXY\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Intro\n\nHelloXY\n'));
   // The view's own undo key, as the user presses it.
   act(() => {
     expect(runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }), 'editor')).toBe(true);
   });
-  await sourcePause();
+  await waitFor(() => expect(live.text.toJSON()).toBe('Intro\n\nHello\n'));
   expect(view.state.doc.toString()).toBe('Intro\n\nHello');
-  expect(live.text.toJSON()).toBe('Intro\n\nHello\n');
 });
 
 test("a teammate's change shows in the open Diff view's editable side, in the same view", async () => {
@@ -1589,23 +1604,27 @@ for (const [mode, editable] of [
     live.teammate((shared) => shared.insert(0, 'Intro\n\n'));
     await frames();
     const typedIn = await shownIn(live, 'Intro');
-    // Typed there and not written yet when the panel's key rebuilds the view.
-    act(() => typedIn.dispatch({ changes: { from: typedIn.state.doc.length, insert: 'Y' }, userEvent: 'input.type' }));
     const title = await waitFor(() => live.getByLabelText('title'));
-    act(() => {
-      title.focus();
-      fireEvent.change(title, { target: { value: 'Tip' } });
+    await pastSourcePause(async () => {
+      // Typed there and not written yet when the panel's key rebuilds the view.
+      act(() =>
+        typedIn.dispatch({ changes: { from: typedIn.state.doc.length, insert: 'Y' }, userEvent: 'input.type' }),
+      );
+      act(() => {
+        title.focus();
+        fireEvent.change(title, { target: { value: 'Tip' } });
+      });
+      await frames();
+      act(() => title.blur());
     });
-    await frames();
-    act(() => title.blur());
-    await sourcePause();
     expect(live.text.toJSON()).toBe('Intro\n\n<Callout title="Tip">\n\nHello!\n\n</Callout>\n\nOtherY\n');
     // The view shows the page, so a key typed there next keeps all of it.
     const view = await shownIn(live, 'title="Tip"');
     expect(view.state.doc.toString()).toBe('Intro\n\n<Callout title="Tip">\n\nHello!\n\n</Callout>\n\nOtherY');
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: 'Z' }, userEvent: 'input.type' }));
-    await sourcePause();
-    expect(live.text.toJSON()).toBe('Intro\n\n<Callout title="Tip">\n\nHello!\n\n</Callout>\n\nOtherYZ\n');
+    await waitFor(() =>
+      expect(live.text.toJSON()).toBe('Intro\n\n<Callout title="Tip">\n\nHello!\n\n</Callout>\n\nOtherYZ\n'),
+    );
   });
 }
 
@@ -1618,13 +1637,14 @@ test('a side-panel prop typed in a component a teammate removed in the open Sour
   await frames();
   await waitFor(() => expect(realm.getValue(markdownSourceEditorValue$)).toBe('Other'));
   const title = await waitFor(() => live.getByLabelText('title'));
-  act(() => {
-    title.focus();
-    fireEvent.change(title, { target: { value: 'Tip' } });
+  await pastSourcePause(async () => {
+    act(() => {
+      title.focus();
+      fireEvent.change(title, { target: { value: 'Tip' } });
+    });
+    await frames();
+    act(() => title.blur());
   });
-  await frames();
-  act(() => title.blur());
-  await sourcePause();
   expect(live.text.toJSON()).toBe('Other\n');
   await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Not saved'));
   expect(live.getByRole('alert').textContent).toContain('title="Tip"');
@@ -1636,15 +1656,15 @@ test('a side-panel prop typed after text written from the Source view keeps that
   act(() => realm.pub(viewMode$, 'source'));
   const { view } = await sourceView(live, 'Hello');
   act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: 'Y' }, userEvent: 'input.type' }));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('<Callout>\n\nHello!\n\n</Callout>\n\nOtherY\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('<Callout>\n\nHello!\n\n</Callout>\n\nOtherY\n'));
   const title = await waitFor(() => live.getByLabelText('title'));
-  act(() => {
-    title.focus();
-    fireEvent.change(title, { target: { value: 'Tip' } });
+  await pastSourcePause(() => {
+    act(() => {
+      title.focus();
+      fireEvent.change(title, { target: { value: 'Tip' } });
+    });
+    act(() => title.blur());
   });
-  act(() => title.blur());
-  await sourcePause();
   expect(live.text.toJSON()).toBe('<Callout title="Tip">\n\nHello!\n\n</Callout>\n\nOtherY\n');
 });
 
@@ -1677,17 +1697,19 @@ async function editAsTheSwitchBackLands(edit: () => void, insert = 'Intro\n\n'):
   await typeInBody(live);
   act(() => realm.pub(viewMode$, 'source'));
   await sourceView(live, 'Hello');
-  live.teammate((shared) => shared.insert(0, insert));
-  await frames();
-  await sourcePause();
+  await pastSourcePause(async () => {
+    live.teammate((shared) => shared.insert(0, insert));
+    await frames();
+  });
   const editor = realm.getValue(rootEditor$);
   if (!editor) throw new Error('no editor');
-  act(() => {
-    realm.pub(viewMode$, 'rich-text');
-    // A rich-text edit in the same task as the switch, as a side-panel field committing on it would make.
-    editor.update(edit, { discrete: true });
-  });
-  await sourcePause();
+  await pastSourcePause(() =>
+    act(() => {
+      realm.pub(viewMode$, 'rich-text');
+      // A rich-text edit in the same task as the switch, as a side-panel field committing on it would make.
+      editor.update(edit, { discrete: true });
+    }),
+  );
   await frames();
   return live;
 }
@@ -1709,10 +1731,11 @@ test("a rich-text edit made as the switch back lands is written alone, with a te
   );
   expect(live.text.toJSON()).toBe('Intro __b__\n\n<Callout>\n\nHello!\n\n</Callout>\n\nOther\n\nNew\n');
   // Once that import has landed, a teammate's change shows and nothing of it is written back.
-  live.teammate((shared) => shared.insert(shared.length, '\nTail\n'));
-  await frames();
+  await pastSourcePause(async () => {
+    live.teammate((shared) => shared.insert(shared.length, '\nTail\n'));
+    await frames();
+  });
   await waitFor(() => expect(live.container.textContent).toContain('Tail'));
-  await sourcePause();
   expect(live.text.toJSON()).toBe('Intro __b__\n\n<Callout>\n\nHello!\n\n</Callout>\n\nOther\n\nNew\n\nTail\n');
 });
 
@@ -1733,24 +1756,18 @@ test("text typed in the Source view and not written yet keeps its place when a t
   expect(realm.getValue(markdownSourceEditorValue$)).toBe('Oh Hello <Cal');
   expect(live.text.toJSON()).toBe('Oh Hello\n');
   act(() => realm.pub(markdownSourceEditorValue$, 'Oh Hello there'));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Oh Hello there\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Oh Hello there\n'));
 });
 
 test('text typed in the Source view that does not parse yet is written once it parses, so no teammate gets a page their editor cannot read', async () => {
   const { live, realm } = await openWithRealm('Hello\n');
-  act(() => {
-    realm.pub(viewMode$, 'source');
-    realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Cal');
-  });
-  await sourcePause();
+  act(() => realm.pub(viewMode$, 'source'));
+  await pastSourcePause(() => act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Cal')));
   expect(live.text.toJSON()).toBe('Hello\n');
-  act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout>'));
-  await sourcePause();
+  await pastSourcePause(() => act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout>')));
   expect(live.text.toJSON()).toBe('Hello\n');
   act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout />'));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Hello\n\n<Callout />\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello\n\n<Callout />\n'));
 });
 
 /** The tab is hidden (switched away from, the window minimised), as the browser says it. */
@@ -1812,8 +1829,7 @@ test('a teammate text the editor cannot read opens the Source view, editable, so
   expect(realm.getValue(viewMode$)).toBe('source');
   expect(realm.getValue(readOnly$)).toBe(false);
   act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout />'));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Hello\n\n<Callout />');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello\n\n<Callout />'));
   act(() => realm.pub(viewMode$, 'rich-text'));
   await frames();
   await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
@@ -1878,14 +1894,13 @@ test('fixing in the Source view with nothing typed yet, a teammate fix shows the
   await waitFor(() => expect(realm.getValue(markdown$)).toContain('<Callout />'));
   await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
   act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout title="a" />'));
-  await sourcePause();
-  expect(live.text.toJSON()).toBe('Hello\n\n<Callout title="a" />\n');
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello\n\n<Callout title="a" />\n'));
 });
 
 test('fixed from the Source view and shown by a teammate change, an edit in the rich-text editor is written against the page', async () => {
   const { live, realm } = await openToFix('Hello\n\n<Cal\n');
   act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout />'));
-  await sourcePause();
+  await waitFor(() => expect(live.text.toJSON()).toBe('Hello\n\n<Callout />\n'));
   live.teammate((shared) => shared.insert(shared.length, '\nMore\n'));
   await frames();
   await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
@@ -1893,10 +1908,11 @@ test('fixed from the Source view and shown by a teammate change, an edit in the 
   // An edit the rich-text editor makes while the Source view stays open, as a side-panel field's.
   const editor = realm.getValue(rootEditor$);
   if (!editor) throw new Error('no editor');
-  act(() =>
-    editor.update(() => $getRoot().append($createParagraphNode().append($createTextNode('New'))), { discrete: true }),
+  await pastSourcePause(() =>
+    act(() =>
+      editor.update(() => $getRoot().append($createParagraphNode().append($createTextNode('New'))), { discrete: true }),
+    ),
   );
-  await sourcePause();
   expect(live.text.toJSON()).toBe('Hello\n\n<Callout />\n\nMore\n\nNew\n');
 });
 
@@ -1913,8 +1929,7 @@ test('fixing in the Source view with text not written yet, a teammate change is 
     await frames();
     await waitFor(() => expect(live.getByRole('alert').textContent).toContain('changed this page'));
     expect(hasHeldWork()).toBe(true);
-    act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout title="a" />'));
-    await sourcePause();
+    await pastSourcePause(() => act(() => realm.pub(markdownSourceEditorValue$, 'Hello\n\n<Callout title="a" />')));
     act(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
@@ -3373,9 +3388,11 @@ describe('in a fragment, an edit the save check refuses', () => {
     const live = openChecked((markdown) => (refuse && markdown.includes('Hello!') ? 'no shouting' : null));
     await holdShout(live);
     const realm = live.realm();
-    act(() => realm.pub(viewMode$, 'source'));
-    live.text.doc?.transact(() => live.text.insert(0, 'Intro\n\n'), REMOTE);
-    await sourcePause();
+    await pastSourcePause(async () => {
+      act(() => realm.pub(viewMode$, 'source'));
+      live.text.doc?.transact(() => live.text.insert(0, 'Intro\n\n'), REMOTE);
+      await frames();
+    });
     // Neither the Source view nor its write takes the teammate's text in, and the held edit is not sent by it.
     expect(realm.getValue(markdownSourceEditorValue$)).not.toContain('Intro');
     expect(live.text.toJSON()).toBe(`Intro\n\n${BODY}`);
@@ -3423,13 +3440,11 @@ describe('in a fragment, an edit the save check refuses', () => {
     const realm = live.realm();
     act(() => realm.pub(viewMode$, 'source'));
     act(() => realm.pub(markdownSourceEditorValue$, '<Callout>\n\nHello!!\n\n</Callout>\n\nOther\n'));
-    await sourcePause();
-    expect(checked.at(-1)).toContain('Hello!!');
+    await waitFor(() => expect(checked.at(-1)).toContain('Hello!!'));
     expect(live.writes()).toBe(0);
     expect(live.getByRole('alert').textContent).toContain('Not saved: no shouting');
     act(() => realm.pub(markdownSourceEditorValue$, '<Callout>\n\nHello.\n\n</Callout>\n\nOther\n'));
-    await sourcePause();
-    expect(live.text.toJSON()).toContain('Hello.');
+    await waitFor(() => expect(live.text.toJSON()).toContain('Hello.'));
     expect(live.writes()).toBe(1);
     await waitFor(() => expect(live.queryByRole('alert') === null).toBe(true));
     act(() => realm.pub(viewMode$, 'rich-text'));
@@ -3444,10 +3459,9 @@ describe('in a fragment, an edit the save check refuses', () => {
     const realm = live.realm();
     act(() => realm.pub(viewMode$, 'source'));
     act(() => realm.pub(markdownSourceEditorValue$, refusedSource));
-    await sourcePause();
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('Not saved: unknown component Bogus731'));
     expect(live.text.toJSON()).toBe(BODY);
     expect(live.writes()).toBe(0);
-    expect(live.getByRole('alert').textContent).toContain('Not saved: unknown component Bogus731');
     expect(live.held.at(-1)).toEqual(['Not saved: unknown component Bogus731', refusedSource]);
   });
 
@@ -3458,11 +3472,12 @@ describe('in a fragment, an edit the save check refuses', () => {
     });
     await bodyWith(live.container, 'Hello');
     const realm = live.realm();
-    act(() => realm.pub(viewMode$, 'source'));
-    live.text.doc?.transact(() => live.text.insert(0, 'Intro\n\n'), REMOTE);
-    await frames();
-    expect(realm.getValue(markdownSourceEditorValue$)).toContain('Intro');
-    await sourcePause();
+    await pastSourcePause(async () => {
+      act(() => realm.pub(viewMode$, 'source'));
+      live.text.doc?.transact(() => live.text.insert(0, 'Intro\n\n'), REMOTE);
+      await frames();
+      expect(realm.getValue(markdownSourceEditorValue$)).toContain('Intro');
+    });
     expect(live.queryByRole('alert')).toBeNull();
     expect(live.held).toEqual([]);
     expect(live.writes()).toBe(0);

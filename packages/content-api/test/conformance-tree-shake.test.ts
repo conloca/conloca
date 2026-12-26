@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { testTempDir } from './test-temp-dir.js';
 
 /**
  * Tree-shake gate for the @conloca/content-api browser entries.
@@ -37,15 +38,15 @@ describe('@conloca/content-api tree-shaking', () => {
   ];
 
   async function bundle(entrySource: (src: string) => string, entryModule: string): Promise<string> {
-    // Temp dir INSIDE the package so bare imports resolve up to the real
-    // node_modules regardless of the runner's cwd — Bun anchors resolution at the entry.
-    const dir = mkdtempSync(join(pkgDir, '.tree-shake-'));
+    // The entry can sit outside the package: it imports the source by absolute path, and Bun resolves the source's
+    // own bare imports from the source file, not from the entry.
+    const dir = testTempDir('tree-shake');
+    mkdirSync(dir, { recursive: true });
     const entry = join(dir, 'tree-shake-entry.ts');
     writeFileSync(entry, entrySource(join(pkgDir, 'src', entryModule)));
     try {
       const result = await Bun.build({
         entrypoints: [entry],
-        root: pkgDir,
         target: 'browser',
         format: 'esm',
         minify: true,

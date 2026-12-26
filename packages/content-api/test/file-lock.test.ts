@@ -1,6 +1,6 @@
 // Real time on purpose: these drive proper-lockfile's own mtime refresh and stale takeover on a real disk, which fake
 // timers cannot reach; the short sleeps only give a waiter time to start waiting.
-import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, setSystemTime, spyOn } from 'bun:test';
 import { type FileHandle, link, mkdir, open, readdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -27,6 +27,11 @@ const held: Array<() => Promise<void>> = [];
 
 /** graceful-fs's callback `utimes`, the one proper-lockfile refreshes a lock with. */
 type Utimes = (path: string, atime: Date, mtime: Date, callback: (error: Error | null) => void) => void;
+type Mkdir = (path: string, callback: (error: Error | null) => void) => void;
+/** The file system proper-lockfile takes a lock through, with `mkdir`, and refreshes it. */
+const gracefulFs: { utimes: Utimes; mkdir: Mkdir } = createRequire(import.meta.resolve('proper-lockfile'))(
+  'graceful-fs',
+);
 
 function pageText(meta: Record<string, string>): string {
   const file: VXJSONFile = {
@@ -76,6 +81,13 @@ function holdLock(): Promise<void> {
   return lockfile
     .lock(pagePath, { realpath: false, lockfilePath: lockPathFor(pagePath, lockDir), onCompromised: () => {} })
     .then((release) => void held.push(release));
+}
+
+/** Counts the tries to take the page's lock from here on: whoever waits for a held lock tries again until it is free. */
+function countLockTries(): () => number {
+  const mkdirs = spyOn(gracefulFs, 'mkdir');
+  onTestFinished(() => mkdirs.mockRestore());
+  return () => mkdirs.mock.calls.filter(([path]) => path === lockPathFor(pagePath, lockDir)).length;
 }
 
 beforeEach(async () => {
@@ -150,7 +162,6 @@ describe('withFileLock', () => {
   it('releases its lock when a refresh is on disk but not yet recorded during the release check', async () => {
     // proper-lockfile refreshes the lock through graceful-fs. The refresh's utimes can be on disk before its callback
     // records the new mtime, and on a busy machine that callback can trail by more than a few milliseconds.
-    const gracefulFs: { utimes: Utimes } = createRequire(import.meta.resolve('proper-lockfile'))('graceful-fs');
     const realUtimes = gracefulFs.utimes;
     const { promise: refreshOnDisk, resolve: refreshLanded } = Promise.withResolvers<void>();
     try {
@@ -249,19 +260,19 @@ describe('locked content writes', () => {
 
   it('a write to a file that needs repair does not wait on its own lock', async () => {
     await writeFile(pagePath, legacyText());
-    const t0 = Date.now();
+    const lockTries = countLockTries();
     const res = await api.updateLocalized({ id, locale: 'en', etag: legacyEtag(), data: { meta: { title: 'X' } } });
     expect(res).toMatchObject({ success: true }); // the in-lock repair set startBytes, so step 3 sees no outside change
-    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(lockTries()).toBe(1); // the write's own, which got it
     expect(await titleOnDisk()).toBe('X');
   });
 
   it('a GET never blocks on a held lock and writes nothing', async () => {
     await writeFile(pagePath, legacyText());
     await holdLock();
-    const t0 = Date.now();
+    const lockTries = countLockTries();
     expect(await api.getLocalized(id, 'en')).not.toBeNull();
-    expect(Date.now() - t0).toBeLessThan(500);
+    expect(lockTries()).toBe(1); // the repair's, given up at once while the lock is still held
     expect(await readFile(pagePath, 'utf8')).toBe(legacyText());
   });
 
