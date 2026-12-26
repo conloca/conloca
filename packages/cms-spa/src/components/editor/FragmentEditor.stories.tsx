@@ -1006,7 +1006,9 @@ export const StaleSaveIsAConflict: Story = {
     await userEvent.type(surface, ' edited');
     await userEvent.click(saveButton(canvas));
 
-    await expect(await screen.findByRole('dialog', { name: 'This page changed while you were editing' })).toBeVisible();
+    await expect(
+      await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' }),
+    ).toBeVisible();
     await expect(status(canvas)).toHaveTextContent('Someone else changed this fragment. Your changes are not saved.');
     await expect(saveBadge(canvas, true)).toHaveTextContent('Conflict');
     await expect(saveButton(canvas, true)).toHaveAttribute('aria-disabled', 'false');
@@ -1514,7 +1516,7 @@ function explicitSaveRace(outcome: 'conflict' | 'error' | 'success', errorFirst 
         }
         if (outcome === 'conflict')
           await expect(
-            await screen.findByRole('dialog', { name: 'This page changed while you were editing' }),
+            await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' }),
           ).toBeVisible();
         else if (outcome === 'error')
           await expect(await screen.findByRole('heading', { name: 'Save Failed' })).toBeVisible();

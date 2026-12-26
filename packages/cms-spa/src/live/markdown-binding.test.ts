@@ -8,6 +8,7 @@ import {
   componentDeleted,
   createEditorReplica,
   deleteStranded,
+  editedMarkdown,
   markdownBlockRanges,
   syncEditorReplica,
   writeEditorEdit,
@@ -107,6 +108,29 @@ function mergeConcurrent(start: string, nexts: string[]): string {
   for (const doc of docs.slice(1)) Y.applyUpdate(docs[0], Y.encodeStateAsUpdate(doc));
   return docs[0].getText('body').toJSON();
 }
+
+describe('editedMarkdown', () => {
+  const raw = '* a\n* b\n\n| H | I |\n|---|---|\n| c | long |\n\nLast.\n';
+  const shadow = '- a\n- b\n\n| H | I    |\n| - | ---- |\n| c | long |\n\nLast.';
+
+  it.each([
+    ['typed in a paragraph', shadow.replace('Last.', 'Last, mine.'), raw.replace('Last.', 'Last, mine.')],
+    ['a paragraph added', `${shadow}\n\nNew.`, raw.replace('Last.', 'Last.\n\nNew.')],
+    ['a block deleted', shadow.replace('- a\n- b\n\n', ''), raw.replace('* a\n* b\n\n', '')],
+    ['nothing', shadow, raw],
+    ['everything deleted', '', '\n'],
+  ])('writes %s into the stored text, as a shared document gets it', (_, next, expected) => {
+    expect(editedMarkdown(raw, shadow, next)).toBe(expected);
+    const text = new Y.Doc().getText('body');
+    text.insert(0, raw);
+    applyMarkdownEdit(text, shadow, next, LOCAL);
+    expect(text.toJSON()).toBe(expected);
+  });
+
+  it('takes the blank lines typed in the source of a text the editor writes the same way', () => {
+    expect(editedMarkdown('A\n\nB\n', 'A\n\nB\n', 'A\n\n\nB\n')).toBe('A\n\n\nB\n');
+  });
+});
 
 describe('applyMarkdownEdit', () => {
   it('keeps untouched raw blocks byte-for-byte when one block changes', () => {

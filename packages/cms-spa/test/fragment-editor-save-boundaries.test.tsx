@@ -146,7 +146,7 @@ for (const failure of ['error', 'conflict'] as const) {
       fireEvent.click(screen.getByRole('button', { name: 'Save and go back' }));
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
       if (failure === 'error') await screen.findByRole('heading', { name: 'Save Failed' });
-      else await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+      else await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
       // Give a wrongly continuing navigation the chance to land before asserting that it did not.
       await settle();
 
@@ -155,7 +155,7 @@ for (const failure of ['error', 'conflict'] as const) {
       // A conflict hands the decision to its own dialog; a plain failure leaves the Back prompt open.
       if (failure === 'error')
         expect(screen.getByRole('heading', { name: 'Save changes to save-boundary?', hidden: true })).toBeTruthy();
-      else expect(screen.getByRole('dialog', { name: 'This page changed while you were editing' })).toBeTruthy();
+      else expect(screen.getByRole('dialog', { name: 'This fragment changed while you were editing' })).toBeTruthy();
       expect(screen.getByLabelText('Fragment markdown')).toBe(surface);
       expect(surface.value).toBe('# Draft that must survive');
       expect(isOpenEditorDirty()).toBe(true);

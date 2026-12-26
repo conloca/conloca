@@ -208,9 +208,9 @@ test('the conflict overwrite refuses', async () => {
   writes.mockImplementation(async (input) => ({ success: false, reason: 'stale_write', currentEtag: input.etag }));
   fireEvent.change(surface, { target: { value: '<Callout tone="info">x</Callout>' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
   act(() => editorChange?.('<Unknown />'));
-  const conflict = screen.getByRole('dialog', { name: 'This page changed while you were editing' });
+  const conflict = screen.getByRole('dialog', { name: 'This fragment changed while you were editing' });
   fireEvent.click(within(conflict).getByRole('button', { name: 'Overwrite theirs' }));
   // The refusal's reason shows inside the conflict dialog; no Save Failed modal covers it.
   expect((await within(conflict).findByRole('alert')).textContent).toContain(unknownMessage);
@@ -225,7 +225,7 @@ test('backing out of a refused overwrite keeps the editor on its own etag', asyn
   writes.mockImplementation(async () => ({ success: false, reason: 'stale_write', currentEtag: 'etag-theirs' }));
   fireEvent.change(surface, { target: { value: '# Mine' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  const conflict = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  const conflict = await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
   const ownEtag = writes.mock.calls[0]?.[0].etag;
   act(() => editorChange?.('<Unknown />'));
   fireEvent.click(within(conflict).getByRole('button', { name: 'Overwrite theirs' }));
@@ -236,7 +236,7 @@ test('backing out of a refused overwrite keeps the editor on its own etag', asyn
   await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
   act(() => editorChange?.('# Mine again'));
   fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
   expect(writes).toHaveBeenCalledTimes(2);
   expect(ownEtag).not.toBe('etag-theirs');
   expect(writes.mock.calls[1]?.[0].etag).toBe(ownEtag);
@@ -251,7 +251,7 @@ test('without the server etag the conflict downloads the fragment as MDX', async
   });
   fireEvent.change(surface, { target: { value: '# Mine' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-  const conflict = await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+  const conflict = await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
   fireEvent.click(within(conflict).getByRole('button', { name: 'Download my version' }));
   expect(downloads).toEqual([`${id}.mdx`]);
 });

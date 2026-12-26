@@ -1736,14 +1736,16 @@ for (const cancel of [false, true]) {
       });
       expect(remote.success).toBe(true);
       expect((await flushEditor()).result).toEqual({ ok: false, message: 'Could not save editor changes.' });
-      await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+      await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Overwrite theirs' }));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       });
       await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' }) === null).toBe(true),
+        expect(screen.queryByRole('dialog', { name: 'This fragment changed while you were editing' }) === null).toBe(
+          true,
+        ),
       );
       expect(screen.getByLabelText('Fragment markdown') === surface).toBe(true);
       expect(screen.queryAllByText(/Invalid blocker state transition/)).toHaveLength(0);
@@ -1831,7 +1833,7 @@ test('a pending navigation cancelled by conflict stays cancelled while its reset
     });
     reset.armed = true;
     expect((await flushEditor()).result).toEqual({ ok: false, message: 'Could not save editor changes.' });
-    await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
     await waitFor(() => expect(reset.attempted).toBe(true));
     expect([...router.state.blockers.values()].every((blocker) => blocker.state === 'unblocked')).toBe(true);
     await act(async () => {

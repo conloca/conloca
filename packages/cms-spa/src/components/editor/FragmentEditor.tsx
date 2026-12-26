@@ -79,6 +79,7 @@ import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
 import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
+import type { Overwrite, StoredText } from './overwrite-clashes.js';
 import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
 import { useEntryDeadline } from './use-entry-deadline.js';
 import { type HostChromeHandlers, useDraftChromeActions, useHostChrome } from './use-host-chrome.js';
@@ -394,6 +395,8 @@ function SavedFragmentEditor({
   const [pendingLocaleSwitch, setPendingLocaleSwitch] = useState<string | null>(null);
 
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
+  // The text that refused the save; null when it is not known.
+  const [theirs, setTheirs] = useState<string | null>(null);
   const { showError, errorModalProps } = useErrorModal();
   // Set while the conflict dialog's overwrite runs: that dialog shows the save's failure itself, so no modal covers it.
   const saveErrorSinkRef = useRef<((message: string, reason?: string) => void) | null>(null);
@@ -409,6 +412,7 @@ function SavedFragmentEditor({
   // editor until the loaded value has been written into state.
   const [isContentLoaded, setIsContentLoaded] = useState(false);
   const savedContentRef = useRef<string>('');
+  const storedRef = useRef<StoredText>({ mdx: '', shown: '', opened: '' });
 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   // A save has landed since this fragment and locale were opened: lets the status line keep saying the draft
@@ -442,6 +446,7 @@ function SavedFragmentEditor({
     if (!isContentLoaded && loadedContent) {
       currentEtagRef.current = loadedContent.localized.etag;
       const mdx = loadedContent.localized.content.mdx;
+      storedRef.current = { mdx, shown: mdx, opened: mdx };
       savedContentRef.current = mdx;
       setContent(mdx);
       setIsContentLoaded(true);
@@ -466,13 +471,16 @@ function SavedFragmentEditor({
   useLayoutEffect(() => {
     if (!isContentLoaded || !isMdxFragment(newer, id, currentLocale) || commitDrafts()) return;
     const { mdx } = newer.localized.content;
+    const stored = storedRef.current;
     currentEtagRef.current = newer.localized.etag;
-    savedContentRef.current = mdx;
     // With the same text, as after a change to the front matter alone, the caret and the undo steps stay.
+    if (mdx === stored.mdx && content === stored.shown) return;
+    storedRef.current = mdxEditor?.storedAfterReload(stored, mdx) ?? { mdx, shown: mdx, opened: mdx };
+    savedContentRef.current = mdx;
     if (mdx === content) return;
     setContent(mdx);
     setReplaced((count) => count + 1);
-  }, [newer, isContentLoaded, id, currentLocale, content]);
+  }, [newer, isContentLoaded, id, currentLocale, content, mdxEditor]);
 
   useEffect(() => {
     if (!isDirty && saveState === 'error') setSaveState('idle');
@@ -491,13 +499,24 @@ function SavedFragmentEditor({
   const writeContent = async (
     newContent: string,
     saveIdentity: typeof saveIdentityRef.current,
-    forceEtag?: string,
+    overwrite?: Overwrite,
   ): Promise<PersistStatus> => {
-    if (!id) return 'error';
+    if (!id || !mdxEditor) return 'error';
     setSaveState('saving');
+    const reportConflict = async (refused: UpdateResult): Promise<PersistStatus> => {
+      const text = await mdxEditor.textStoredUnder(contentClient, id, currentLocale, refused.currentEtag);
+      if (saveIdentityRef.current !== saveIdentity) return 'error';
+      setTheirs(text);
+      setConflict(refused);
+      setSaveState('conflict');
+      return 'conflict';
+    };
 
     let answered = false;
     try {
+      const stored = storedRef.current;
+      const mine = mdxEditor.editedMarkdown(stored.mdx, stored.shown, newContent);
+      const mdx = overwrite?.mdx ?? mine;
       const result = await trackFragmentSave(
         contentClient,
         id,
@@ -505,8 +524,8 @@ function SavedFragmentEditor({
         updateContent.mutateAsync({
           id,
           locale: currentLocale,
-          data: { content: { mdx: newContent } },
-          etag: forceEtag ?? currentEtagRef.current,
+          data: { content: { mdx } },
+          etag: overwrite?.etag ?? currentEtagRef.current,
         }),
       );
       answered = true;
@@ -515,27 +534,23 @@ function SavedFragmentEditor({
       if (saveIdentityRef.current !== saveIdentity) return 'error';
 
       if (result.success && result.etag) {
-        currentEtagRef.current = result.etag;
+        // Otherwise text the author has not seen came along: the editor keeps its version until it shows that one.
+        if (mdx === mine) currentEtagRef.current = result.etag;
+        storedRef.current = { ...stored, mdx: mine, shown: newContent };
         savedContentRef.current = newContent;
         setSavedSinceOpen(true);
         setSaveState('saved');
         return 'saved';
       }
 
-      if (result.reason === 'stale_write') {
-        setConflict(result);
-        setSaveState('conflict');
-        return 'conflict';
-      }
+      if (result.reason === 'stale_write') return await reportConflict(result);
 
       throw new Error(`Save failed: ${result.reason}`);
     } catch (err) {
       if (saveIdentityRef.current !== saveIdentity) return 'error';
       // HTTP clients throw stale writes; storage adapters may resolve the same conflict as a result.
       if (err instanceof StaleWriteError) {
-        setConflict({ success: false, reason: 'stale_write', currentEtag: err.currentEtag });
-        setSaveState('conflict');
-        return 'conflict';
+        return reportConflict({ success: false, reason: 'stale_write', currentEtag: err.currentEtag });
       }
       console.error('Failed to save fragment:', err);
       setErrorOperation('save');
@@ -547,7 +562,7 @@ function SavedFragmentEditor({
     }
   };
 
-  const persist = (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
+  const persist = (newContent: string, overwrite?: Overwrite): Promise<PersistStatus> => {
     const identity = saveIdentityRef.current;
     return queueSave(
       identity,
@@ -556,7 +571,7 @@ function SavedFragmentEditor({
         if (!mdxEditor || !isContentLoaded || identity.id !== id || identity.locale !== currentLocale) {
           return Promise.resolve('error');
         }
-        if (forceEtag === undefined && newContent === savedContentRef.current) return Promise.resolve('saved');
+        if (!overwrite && newContent === savedContentRef.current) return Promise.resolve('saved');
         const committed = flushRef.current;
         const refusal =
           mdxEditor.checkPicturesSave(newContent) ??
@@ -568,7 +583,7 @@ function SavedFragmentEditor({
           refusalRef.current = refusal.message;
           return Promise.resolve('error');
         }
-        return writeContent(newContent, identity, forceEtag);
+        return writeContent(newContent, identity, overwrite);
       },
       () => saveIdentityRef.current === identity,
     );
@@ -689,6 +704,7 @@ function SavedFragmentEditor({
       exitIntentRef.current = null;
       currentEtagRef.current = newLocaleContent.localized.etag;
       const mdx = newLocaleContent.localized.content.mdx;
+      storedRef.current = { mdx, shown: mdx, opened: mdx };
       savedContentRef.current = mdx;
       setContent(mdx);
       setSavedSinceOpen(false);
@@ -803,6 +819,8 @@ function SavedFragmentEditor({
     );
   }
 
+  const merged =
+    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, content, theirs) : null;
   return (
     <div className="conloca-editor-route h-full flex flex-col bg-page">
       <FragmentHostChrome
@@ -875,7 +893,10 @@ function SavedFragmentEditor({
           }
           setContent(next);
           // Normalize the initial parse without making the fragment dirty.
-          if (initialNormalize) savedContentRef.current = next;
+          if (initialNormalize) {
+            savedContentRef.current = next;
+            storedRef.current.shown = next;
+          }
         }}
         onSave={bindSaveShortcut ? saveDraft : undefined}
       />
@@ -907,6 +928,8 @@ function SavedFragmentEditor({
       {conflict && conflict.reason === 'stale_write' && (
         <ConflictDialog
           conflict={conflict}
+          what="fragment"
+          keepsOtherChanges={merged !== null}
           onReload={() => {
             setConflict(null);
             window.location.reload();
@@ -920,7 +943,7 @@ function SavedFragmentEditor({
             };
             let status: PersistStatus;
             try {
-              status = await persist(content, newEtag);
+              status = await persist(content, { etag: newEtag, mdx: merged });
             } finally {
               saveErrorSinkRef.current = null;
             }

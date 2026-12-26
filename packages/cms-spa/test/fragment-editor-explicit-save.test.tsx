@@ -191,7 +191,7 @@ for (const order of [
         });
       }
       if (order.includes('conflict'))
-        await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+        await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
       else if (order.includes('error')) {
         await screen.findByRole('heading', { name: 'Save Failed' });
         expect(
@@ -284,7 +284,7 @@ test('a host flush joins the pending explicit save without a duplicate stale wri
     });
     expect(pending.writes.mock.calls).toHaveLength(1);
     expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# First draft' });
-    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'This fragment changed while you were editing' })).toBeNull();
   } finally {
     await pending.close();
   }
@@ -321,7 +321,7 @@ test('host flush drains newer edits with the returned ETag before reporting succ
       expect(await flushed).toEqual({ ok: true });
     });
     expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# Latest draft' });
-    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'This fragment changed while you were editing' })).toBeNull();
     expect(isOpenEditorDirty()).toBe(false);
   } finally {
     await pending.close();
@@ -376,7 +376,7 @@ test('a joined host flush preserves a real concurrent-write conflict', async () 
       pending.release(0);
       expect(await flushed).toMatchObject({ ok: false });
     });
-    await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
     expect(pending.writes.mock.calls).toHaveLength(1);
     expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({
       mdx: '# Concurrent edit',
@@ -404,7 +404,7 @@ test('repeated save shortcuts join one pending write', async () => {
     expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({
       mdx: '# Keyboard draft',
     });
-    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'This fragment changed while you were editing' })).toBeNull();
   } finally {
     await pending.close();
   }
@@ -601,7 +601,7 @@ test('a real HTTP conflict keeps the selected-locale draft dirty and force-saves
     const rejected = { ...expectedWrite, etag: dutch.localized.etag, status: 412 };
 
     fireEvent.click(screen.getByRole('button', { name: 'Save edits' }));
-    await screen.findByRole('dialog', { name: 'This page changed while you were editing' });
+    await screen.findByRole('dialog', { name: 'This fragment changed while you were editing' });
     expect(puts).toEqual([rejected]);
     expect(isOpenEditorDirty()).toBe(true);
     expect(fragmentTextarea()).toBe(surface);
@@ -613,7 +613,7 @@ test('a real HTTP conflict keeps the selected-locale draft dirty and force-saves
 
     fireEvent.click(screen.getByRole('button', { name: 'Overwrite theirs' }));
     await screen.findByText('Saved', { selector: '[aria-label="Save status"] [data-slot="badge"]' });
-    expect(screen.queryByRole('dialog', { name: 'This page changed while you were editing' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'This fragment changed while you were editing' })).toBeNull();
     expect(fragmentTextarea()).toBe(surface);
     expect(fragmentTextarea().value).toBe(draft);
     expect(router.state.location.pathname).toBe(`/fragments/${id}`);

@@ -1,4 +1,5 @@
 import {
+  getContentAPIClient,
   isRetryableReadFailure,
   metaString,
   StaleWriteError,
@@ -54,6 +55,7 @@ import { EditorHeader, PublishedPageLink, SaveButton, SaveStatusSlot } from './E
 import { editorModules, useEditorModule } from './editor-modules.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
+import type { Overwrite, StoredText } from './overwrite-clashes.js';
 import { PageBodyRetryNotice } from './PageBodyRetryNotice.js';
 import { PagePreviewButton } from './PageEditorHeaderActions.js';
 import { MDX_PREVIEW_NO_ADDRESS } from './preview-availability.js';
@@ -749,6 +751,8 @@ function SavedMdxPageEditor({
   const [showLocaleUnsavedDialog, setShowLocaleUnsavedDialog] = useState(false);
 
   const [conflict, setConflict] = useState<UpdateResult | null>(null);
+  // The text that refused the save; null when it is not known.
+  const [theirs, setTheirs] = useState<string | null>(null);
   const { showError, errorModalProps } = useErrorModal();
   // Set while the conflict dialog's overwrite runs: that dialog shows the save's failure itself, so no modal covers it.
   const saveErrorSinkRef = useRef<((message: string, reason?: string) => void) | null>(null);
@@ -776,6 +780,7 @@ function SavedMdxPageEditor({
   // Mirror of the saved-on-disk content, used only as the dirty-check anchor.
   // Force Save persists the current editor content.
   const savedContentRef = useRef<string>('');
+  const storedRef = useRef<StoredText>({ mdx: '', shown: '', opened: '' });
 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
@@ -830,9 +835,13 @@ function SavedMdxPageEditor({
       version.localized.mdxPageSource === 'native' ? mdxEditor.checkDocumentSave(mdx)?.message : undefined,
     );
     // With the same text, as after a change to the front matter alone, the caret and the undo steps stay.
-    if (isContentLoaded && mdx !== contentRef.current) setDiscardVersion((count) => count + 1);
-    savedContentRef.current = mdx;
-    setContent(mdx);
+    const stored = storedRef.current;
+    if (!isContentLoaded || mdx !== stored.mdx || contentRef.current !== stored.shown) {
+      if (isContentLoaded && mdx !== contentRef.current) setDiscardVersion((count) => count + 1);
+      storedRef.current = isContentLoaded ? mdxEditor.storedAfterReload(stored, mdx) : { mdx, shown: mdx, opened: mdx };
+      savedContentRef.current = mdx;
+      setContent(mdx);
+    }
     setNativeDocument(version.localized.mdxPageSource === 'native');
     setCurrentEtag(version.localized.etag);
     setIsContentLoaded(true);
@@ -879,7 +888,7 @@ function SavedMdxPageEditor({
   }, [saveState]);
 
   const saveRefusal = useRef<string | undefined>(undefined);
-  const persist = async (newContent: string, forceEtag?: string): Promise<PersistStatus> => {
+  const persist = async (newContent: string, overwrite?: Overwrite): Promise<PersistStatus> => {
     saveRefusal.current = undefined;
     if (!id || refused || closed || !mdxEditor) return 'error';
     const problem =
@@ -895,13 +904,16 @@ function SavedMdxPageEditor({
     // it saved, not to the one on screen when it ends, even when that is the same locale read again.
     const startedOnLoad = appliedLocaleLoads.current;
     const switchedAway = () => appliedLocaleLoads.current !== startedOnLoad;
-    const reportConflict = (conflictResult: UpdateResult): PersistStatus => {
+    const reportConflict = async (conflictResult: UpdateResult): Promise<PersistStatus> => {
+      const { currentEtag: etag } = conflictResult;
+      const text = await mdxEditor.textStoredUnder(getContentAPIClient(), id, currentLocale, etag);
       if (switchedAway()) {
         showError(`The ${currentLocale} version changed elsewhere, so this save was not applied`);
         setSaveState('idle');
       } else {
         // Don't throw: the conflict dialog handles recovery and the editor stays mounted on the same route. Throwing
         // would also flip saveState to 'error', which fights the conflict pill.
+        setTheirs(text);
         setConflict(conflictResult);
         setSaveState('conflict');
       }
@@ -910,11 +922,14 @@ function SavedMdxPageEditor({
 
     let answered = false;
     try {
+      const stored = storedRef.current;
+      const mine = mdxEditor.editedMarkdown(stored.mdx, stored.shown, newContent);
+      const mdx = overwrite?.mdx ?? mine;
       const result = await updateContent.mutateAsync({
         id,
         locale: currentLocale,
-        data: { content: { mdx: newContent } },
-        etag: forceEtag ?? currentEtag,
+        data: { content: { mdx } },
+        etag: overwrite?.etag ?? currentEtag,
       });
       answered = true;
 
@@ -923,14 +938,16 @@ function SavedMdxPageEditor({
           setSaveState('idle');
           return 'saved';
         }
-        setCurrentEtag(result.etag);
+        // Otherwise text the author has not seen came along: the editor keeps its version until it shows that one.
+        if (mdx === mine) setCurrentEtag(result.etag);
+        storedRef.current = { ...stored, mdx: mine, shown: newContent };
         savedContentRef.current = newContent;
         if (contentRef.current === newContent) setSourceProblem(undefined);
         setSaveState('saved');
         return 'saved';
       }
 
-      if (result.reason === 'stale_write') return reportConflict(result);
+      if (result.reason === 'stale_write') return await reportConflict(result);
 
       throw new Error(`Save failed: ${result.reason}`);
     } catch (err) {
@@ -1061,6 +1078,7 @@ function SavedMdxPageEditor({
         // unsaved-changes dialog can't write OLD content under the NEW locale.
         setCurrentEtag('');
         setSourceProblem(undefined);
+        storedRef.current = { mdx: '', shown: '', opened: '' };
         savedContentRef.current = '';
         setContent('');
       } else {
@@ -1073,6 +1091,7 @@ function SavedMdxPageEditor({
             ? mdxEditor?.checkDocumentSave(mdx)?.message
             : undefined,
         );
+        storedRef.current = { mdx, shown: mdx, opened: mdx };
         savedContentRef.current = mdx;
         setContent(mdx);
       }
@@ -1144,6 +1163,8 @@ function SavedMdxPageEditor({
         onBack={() => navigate('/pages')}
       />
     );
+  const merged =
+    conflict && theirs !== null && mdxEditor ? mdxEditor.overwriteClashes(storedRef.current, content, theirs) : null;
   return (
     <SavedMdxPageLoadState
       isContentLoaded={isContentLoaded}
@@ -1252,6 +1273,7 @@ function SavedMdxPageEditor({
                     // unsaved edits, once a closed page opens, it is no saved text.
                     if (initialNormalize && !isDirtyRef.current) {
                       savedContentRef.current = next;
+                      storedRef.current.shown = next;
                     }
                   }}
                   onSave={bindSaveShortcut ? persist : undefined}
@@ -1324,6 +1346,7 @@ function SavedMdxPageEditor({
           {conflict && conflict.reason === 'stale_write' && (
             <ConflictDialog
               conflict={conflict}
+              keepsOtherChanges={merged !== null}
               onReload={() => {
                 setConflict(null);
                 window.location.reload();
@@ -1337,7 +1360,7 @@ function SavedMdxPageEditor({
                 };
                 let status: PersistStatus;
                 try {
-                  status = await persist(content, newEtag);
+                  status = await persist(content, { etag: newEtag, mdx: merged });
                 } finally {
                   saveErrorSinkRef.current = null;
                 }

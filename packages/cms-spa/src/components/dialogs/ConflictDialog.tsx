@@ -16,6 +16,10 @@ interface ConflictDialogProps {
   onDownload: () => void;
   /** The Puck config, so compared fields read by their labels. */
   config?: Config;
+  /** What the author edits, as the dialog names it. */
+  what?: 'page' | 'fragment';
+  /** `onForceSave` replaces only what both changed, and the dialog says so; otherwise their whole version. */
+  keepsOtherChanges?: boolean;
 }
 
 type SaveOutcome = 'saved' | 'conflict' | 'error';
@@ -37,6 +41,8 @@ export function ConflictDialog({
   onCancel,
   onDownload,
   config = NO_COMPONENTS,
+  what = 'page',
+  keepsOtherChanges = false,
 }: ConflictDialogProps) {
   const [reloadConfirmationConflict, setReloadConfirmationConflict] = useState<UpdateResult | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -57,8 +63,8 @@ export function ConflictDialog({
   const fieldConflicts = conflictDetails?.conflicts ?? [];
   const hasDiff = fieldConflicts.length > 0;
   const title = conflictDetails?.changedBy
-    ? `${conflictDetails.changedBy} changed this page while you were editing`
-    : 'This page changed while you were editing';
+    ? `${conflictDetails.changedBy} changed this ${what} while you were editing`
+    : `This ${what} changed while you were editing`;
   const theirData = conflictDetails?.currentContent?.puckData ?? conflictDetails?.currentContent;
 
   // Both actions are destructive: one run at a time, and a failure stays here with the editor's text untouched.
@@ -80,6 +86,9 @@ export function ConflictDialog({
       setBusy(false);
     }
   };
+  const overwriteText = keepsOtherChanges
+    ? 'Overwrite theirs replaces only the parts you both changed; their other changes stay.'
+    : 'Overwrite theirs replaces their changes with yours.';
   const actionProps = { 'aria-disabled': busy || undefined };
   // Leaving mid-run would drop the run's outcome and hand the editor back while its write is still in flight.
   const cancel = () => running.current || onCancel();
@@ -175,7 +184,7 @@ export function ConflictDialog({
             </p>
             <p className="text-muted">
               {currentEtag
-                ? 'Overwrite theirs replaces their changes with yours. Discard mine and reload loses your unsaved changes.'
+                ? `${overwriteText} Discard mine and reload loses your unsaved changes.`
                 : 'Discard mine and reload loses your unsaved changes; download your version first to keep a copy.'}
             </p>
 

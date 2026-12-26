@@ -8,7 +8,7 @@ export {
   parsePlaceAnchor,
 } from './anchor.js';
 export { applyAnchorValue, valueAtAnchor } from './apply.js';
-export { MDX_MAX_EDIT_LENGTH, tokenizeBody } from './body.js';
+export { MDX_MAX_EDIT_LENGTH, openedBodyUnder, overwriteBodyClashes, tokenizeBody } from './body.js';
 export { changedAnchors, mergeContent } from './merge-content.js';
 export { putBackBlocks } from './places.js';
 export { deepEqual } from './record.js';

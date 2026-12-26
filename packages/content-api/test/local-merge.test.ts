@@ -365,6 +365,20 @@ describe('a stale local write', () => {
   });
 });
 
+/** Saves `saved` as the MDX text, lets another program put `replaced` in its place, and saves `next`, made from `saved`. */
+async function saveAfter(saved: string, replaced: string, next: string) {
+  const read = must(await dev.getLocalized(mdxId, 'en'));
+  const save = (etag: string, mdx: string) =>
+    dev.updateLocalized({ id: mdxId, locale: 'en', etag, data: { content: { mdx } } });
+  const first = await save(read.localized.etag, saved);
+  expect(first).toMatchObject({ success: true });
+  const file = await readFile(mdxPath, 'utf8');
+  expect(file).toContain(saved);
+  await writeFile(mdxPath, file.replace(saved, replaced));
+  const answer = await save(must(first.etag), next);
+  return { answer, body: (await readFile(mdxPath, 'utf8')).split('---\n').at(-1)?.trimStart() };
+}
+
 describe('lost writes', () => {
   it("reports a write that was silently replaced, only on the writer's own GET", async () => {
     const read = await dev.getLocalized(id, 'en');
@@ -447,6 +461,41 @@ describe('lost writes', () => {
     expect(next).toMatchObject({ success: false, reason: 'stale_write', lostWrite: { etag: res.etag } });
     expect(titles(await dev.getLocalized(id, 'en'))).toEqual({ a: 'Stalled' }); // nothing written, nothing reverted
     expect(must(await dev.getLocalized(id, 'en', { ownWrite: res.etag })).lostWrite).toMatchObject({ etag: res.etag });
+  });
+
+  describe('a saved MDX text, when another program then changes the paragraph right beside the saved change', () => {
+    it.each([
+      [
+        'a changed one',
+        'one\n\ntwo\n\nmine\n',
+        'one\n\nCLI\n\nmine\n',
+        'one\n\ntwo\n\nmine 2\n',
+        'one\n\nCLI\n\nmine 2\n',
+      ],
+      [
+        'an added one',
+        'one\n\nmine\n\ntwo\n\nthree\n',
+        'CLI\n\nmine\n\ntwo\n\nthree\n',
+        'one\n\nmine 2\n\ntwo\n\nthree\n',
+        'CLI\n\nmine 2\n\ntwo\n\nthree\n',
+      ],
+      ['a deleted one', 'one\n\nthree\n', 'CLI\n\nthree\n', 'one\n\nmine\n', 'CLI\n\nmine\n'],
+    ])('keeps both and does not take it for lost: %s', async (_, saved, replaced, next, both) => {
+      const { answer, body } = await saveAfter(saved, replaced, next);
+      expect(answer).toMatchObject({ success: true, merged: true });
+      expect(body).toBe(both);
+    });
+
+    it.each([
+      ['a changed one', 'one\n\ntwo\n\nmine\n', 'one\n\nCLI\n\nthree\n'],
+      ['an added one', 'one\n\nmine\n\ntwo\n\nthree\n', 'CLI\n\ntwo\n\nthree\n'],
+      ['a deleted one', 'one\n\nthree\n', 'CLI\n\ntwo\n\nthree\n'],
+      ['a moved one', 'two\n\none\n\nthree\n', 'one\n\ntwo\n\nCLI\n'],
+    ])('still refuses the next save where the saved change is gone: %s', async (_, saved, replaced) => {
+      const { answer, body } = await saveAfter(saved, replaced, `${saved}\nnew\n`);
+      expect(answer).toMatchObject({ reason: 'stale_write', lostWrite: {} });
+      expect(body).toBe(replaced);
+    });
   });
 
   it("reports a lost write recorded only in another process's clobber store", async () => {

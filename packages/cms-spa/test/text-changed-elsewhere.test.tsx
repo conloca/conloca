@@ -11,7 +11,7 @@ import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-a
 import { ContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, getNearestEditorFromDOMNode } from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { setMdxComponents } from '../src/mdx-components.js';
@@ -58,8 +58,8 @@ const source = ({ theirs, mine }: typeof TEXT, middle: string) => `${theirs}\n\n
 
 type Kind = 'page' | 'fragment';
 
-/** Opens a stored text of `kind` in the app, with `middle` between its two paragraphs. */
-async function open(kind: Kind, middle = 'Middle') {
+/** Opens a stored text of `kind` in the app: `middle` between its two paragraphs, or the text `mdx`. */
+async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle)) {
   const entry =
     kind === 'page'
       ? ({ kind, site: 'default', collection: 'pages', type: 'mdx' } as const)
@@ -70,7 +70,7 @@ async function open(kind: Kind, middle = 'Middle') {
       en: {
         ...(kind === 'page' && { pathname: '/guide' }),
         meta: { title: 'Before' },
-        content: { mdx: source(TEXT, middle) },
+        content: { mdx },
       },
     },
   });
@@ -95,7 +95,10 @@ async function open(kind: Kind, middle = 'Middle') {
     memoryRouter: { initialPath: `/${kind}s/${id}`, onNavigate: () => {}, subscribe: () => () => {} },
   });
   render(<CmsSpaApp />);
-  await waitFor(() => expect(paragraphs()).toEqual(expect.arrayContaining(Object.values(TEXT))));
+  await waitFor(() => {
+    expect(editable() === null).toBe(false);
+    for (const text of Object.values(TEXT)) if (mdx.includes(text)) expect(paragraphs()).toContain(text);
+  });
 }
 
 const editable = () => document.querySelector<HTMLElement>('[contenteditable="true"]');
@@ -110,10 +113,55 @@ function type(text: string) {
   act(() => editor.update(() => void $getRoot().getAllTextNodes().at(-1)?.setTextContent(text), { discrete: true }));
 }
 
+/** Types `text` over the text node that shows `shown`. */
+function retype(shown: string, text: string) {
+  const root = editable();
+  const editor = root && getNearestEditorFromDOMNode(root);
+  if (!editor) throw new Error('no text editor is open');
+  const write = () =>
+    $getRoot()
+      .getAllTextNodes()
+      .find((node) => node.getTextContent() === shown)
+      ?.setTextContent(text);
+  act(() => editor.update(() => void write(), { discrete: true }));
+}
+
+/** Moves the first item of the list in the text to its end. */
+function moveFirstItemLast() {
+  const root = editable();
+  const editor = root && getNearestEditorFromDOMNode(root);
+  if (!editor) throw new Error('no text editor is open');
+  act(() =>
+    editor.update(
+      () => {
+        const list = $getRoot()
+          .getChildren()
+          .find((node) => node.getType() === 'list');
+        const item = $isElementNode(list) && list.getFirstChild();
+        if (!item) throw new Error('there is no list');
+        list.append(item);
+      },
+      { discrete: true },
+    ),
+  );
+}
+
+/** Makes the paragraphs `texts` the whole text, as an author who types, adds and deletes some does. */
+function typeParagraphs(texts: string[]) {
+  const root = editable();
+  const editor = root && getNearestEditorFromDOMNode(root);
+  if (!editor) throw new Error('no text editor is open');
+  const write = () =>
+    void $getRoot()
+      .clear()
+      .append(...texts.map((text) => $createParagraphNode().append($createTextNode(text))));
+  act(() => editor.update(write, { discrete: true }));
+}
+
 /** Puts the caret in the table cell that shows `shown`, once it is there. */
-async function enterCell(shown: string) {
+async function enterCell(shown: string, tag = 'td') {
   const cell = await waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLElement>('td [contenteditable="true"]')].find(
+    const found = [...document.querySelectorAll<HTMLElement>(`${tag} [contenteditable="true"]`)].find(
       (editor) => editor.textContent === shown,
     );
     if (!found) throw new Error(`no cell shows ${shown}`);
@@ -124,8 +172,8 @@ async function enterCell(shown: string) {
 }
 
 /** Types `text` over the cell that shows `shown`, the caret staying in it. */
-async function typeInCell(shown: string, text: string) {
-  const cell = await enterCell(shown);
+async function typeInCell(shown: string, text: string, tag = 'td') {
+  const cell = await enterCell(shown, tag);
   const editor = getNearestEditorFromDOMNode(cell);
   act(() => editor?.update(() => void $getRoot().getAllTextNodes().at(-1)?.setTextContent(text), { discrete: true }));
   expect(cell.contains(document.activeElement)).toBe(true);
@@ -289,6 +337,388 @@ describe.each(['page', 'fragment'] as const)('a text %s open while another progr
     save();
     await shows({ theirs: 'Elsewhere', mine: 'Mine' });
     expect(await onDisk()).toEqual({ theirs: 'Elsewhere', mine: 'Mine' });
+  });
+});
+
+/** The text in the file, without its front matter. */
+const bodyOnDisk = async () => (await readFile(file, 'utf8')).replace(/^---\n[\s\S]*?\n---\n+/, '');
+
+describe.each(['page', 'fragment'] as const)('text of a %s that the editor writes in a form of its own', (kind) => {
+  test.each([
+    ['a table', '| Head | Other |\n|---|:-:|\n| Longer cell | Old |'],
+    ['a list', '* One\n* Old\n    * Nested'],
+    ['an ordered list', '1) One\n1) Old'],
+    ['a heading', 'Old\n==='],
+    ['emphasis', '_One_ and __Old__\nover two lines'],
+    ['a code block', '~~~ts\nconst Old = 1;\n~~~'],
+  ])('is not the change of an author who typed elsewhere: %s changed by another program', async (_, middle) => {
+    await open(kind, middle);
+    type('Mine');
+    expect(await written('Old', 'New')).toBe(false);
+    save();
+    await waitFor(() => expect(writes).toEqual([200]));
+    await waitFor(() => expect(notice(kind)).toBeNull());
+    expect(await bodyOnDisk()).toBe(source({ ...TEXT, mine: 'Mine' }, middle.replace('Old', 'New')));
+    expect(isOpenEditorDirty()).toBe(false);
+    await waitFor(() => expect(editable()?.textContent).toContain('New'));
+
+    // The next save starts from what the first one stored.
+    type('Mine again');
+    expect(await written('New', 'Newer')).toBe(false);
+    save();
+    await waitFor(() => expect(writes).toEqual([200, 200]));
+    expect(await bodyOnDisk()).toBe(source({ ...TEXT, mine: 'Mine again' }, middle.replace('Old', 'Newer')));
+  });
+
+  test('is asked about where the author changed it too, and overwriting replaces their version, as it says', async () => {
+    await open(kind, '| Head | Other |\n|---|---|\n| Cell | Old |\n\n* One\n* Two');
+    await typeInCell('Old', 'Typed');
+    await written(TEXT.theirs, 'Elsewhere');
+    await written('Old', 'New');
+    await written('* Two', '* Two\n* Three');
+    save();
+    const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+    expect(dialog.textContent).toContain('Overwrite theirs replaces their changes with yours.');
+    expect(dialog.textContent).not.toContain('their other changes stay');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([412, 200]));
+    await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+    const table = '| Head | Other |\n| ---- | ----- |\n| Cell | Typed |';
+    const shown = source(TEXT, `${table}\n\n* One\n* Two`);
+    expect(await bodyOnDisk()).toBe(shown);
+    expect(notice(kind)).toBeNull();
+    expect(isOpenEditorDirty()).toBe(false);
+
+    type('Mine');
+    save();
+    await waitFor(() => expect(writes).toEqual([412, 200, 200]));
+    expect(await bodyOnDisk()).toBe(shown.replace(TEXT.mine, 'Mine'));
+  });
+
+  test('is overwritten with what the author saved before too, where another program had put the old text back', async () => {
+    const table = '| Head | Other |\n|---|---|\n| Cell | Old |';
+    await open(kind, table);
+    const before = await readFile(file, 'utf8');
+    type('Mine');
+    save();
+    await waitFor(() => expect(writes).toEqual([200]));
+    await saveEnded();
+    await typeInCell('Old', 'Typed');
+    await changedElsewhere(() => writeFile(file, before.replace(TEXT.theirs, 'Elsewhere')));
+    save();
+    const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+    await waitFor(() => expect(writes).toEqual([200, 412, 200]));
+    const typed = '| Head | Other |\n| ---- | ----- |\n| Cell | Typed |';
+    expect(await bodyOnDisk()).toBe(source({ theirs: 'Elsewhere', mine: 'Mine' }, typed));
+  });
+
+  test('keeps the caret and the undo steps over a change to the front matter alone', async () => {
+    await open(kind, '| Head | Other |\n|---|---|\n| Cell | Old |');
+    const before = editable();
+    type('Mine');
+    save();
+    await waitFor(() => expect(writes).toEqual([200]));
+    await saveEnded();
+    await typeInCell('Old', 'Typed');
+    await written('title: Before', 'title: After');
+    expect(editable() === before).toBe(true);
+    save();
+    await waitFor(() => expect(writes).toEqual([200, 200]));
+    await saveEnded();
+    expect(await readFile(file, 'utf8')).toMatch(/title: After[\s\S]*Typed[\s\S]*Mine/);
+    expect(editable() === before).toBe(true);
+  });
+});
+
+/** Presses Save, which asks, and overwrites. Answers whether the window says that their other changes stay. */
+async function overwrite(kind: Kind) {
+  const before = writes.length;
+  save();
+  const dialog = await screen.findByRole('dialog', { name: `This ${kind} changed while you were editing` });
+  const keeps = dialog.textContent.includes('their other changes stay');
+  expect(dialog.textContent.includes('Overwrite theirs replaces their changes with yours.')).toBe(!keeps);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Overwrite theirs' }));
+  await waitFor(() => expect(writes.slice(before)).toEqual([412, 200]));
+  await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
+  return keeps;
+}
+
+const markdown = (texts: string[]) => `${texts.join('\n\n')}\n`;
+const editorTable = (cell: string) => `| Head | Other |\n| ---- | ----- |\n| Cell | ${cell} |`;
+
+async function typeAndSave(texts: string[]) {
+  const before = writes.length;
+  typeParagraphs(texts);
+  save();
+  await waitFor(() => expect(writes.slice(before)).toEqual([200]));
+  await saveEnded();
+  expect(await bodyOnDisk()).toBe(markdown(texts));
+}
+
+describe.each(['page', 'fragment'] as const)('"Overwrite theirs" in a text %s', (kind) => {
+  const [first, second] = ['The first text', 'Another second one'];
+  const mine = `${first} of mine`;
+  const typedOn = `${mine}, typed on`;
+  const [firstTheirs, secondTheirs] = [`${first} of theirs`, `${second} of theirs`];
+
+  test.each<{
+    name: string;
+    opened: string[];
+    saves: string[][];
+    shown: string[];
+    theirs: string[];
+    file: string[];
+    /** The window says that it replaces their whole version. */
+    whole?: boolean;
+  }>([
+    {
+      name: 'stores the opened wording an author went back to after a save',
+      opened: [first, second],
+      saves: [[mine, second]],
+      shown: [first, second],
+      theirs: [firstTheirs, secondTheirs],
+      file: [first, secondTheirs],
+    },
+    {
+      name: 'stores the opened wording an author went back to after two saves',
+      opened: [first, second],
+      saves: [
+        [mine, second],
+        [typedOn, second],
+      ],
+      shown: [first, second],
+      theirs: [firstTheirs, second, 'Added'],
+      file: [first, second, 'Added'],
+    },
+    {
+      name: 'replaces a paragraph that was added, saved and typed on',
+      opened: [second],
+      saves: [[second, mine]],
+      shown: [second, typedOn],
+      theirs: [second, firstTheirs],
+      file: [second, typedOn],
+    },
+    {
+      name: 'replaces only the clash in a text that was empty when it was opened',
+      opened: [],
+      saves: [[first, second]],
+      shown: [mine, second],
+      theirs: [firstTheirs, secondTheirs],
+      file: [mine, secondTheirs],
+    },
+    {
+      name: 'keeps a paragraph they added to a text that was empty when it was opened',
+      opened: [],
+      saves: [[first, second]],
+      shown: [mine, second],
+      theirs: [firstTheirs, second, 'Added'],
+      file: [mine, second, 'Added'],
+    },
+    {
+      name: 'stores a paragraph once that was deleted, saved and put back by both',
+      opened: ['Top', first, second],
+      saves: [['Top', second]],
+      shown: ['Top', first, second],
+      theirs: ['Top', first, second, 'Added'],
+      file: ['Top', first, second, 'Added'],
+    },
+    {
+      name: 'keeps a paragraph that was deleted, saved and put back beside one they added there',
+      opened: ['Top', first, second],
+      saves: [['Top', second]],
+      shown: ['Top', first, second],
+      theirs: ['Top', 'Added', second],
+      file: ['Top', first, 'Added', second],
+    },
+    {
+      name: 'replaces only the clash when nothing was saved before',
+      opened: [first, second],
+      saves: [],
+      shown: [mine, second],
+      theirs: [firstTheirs, second, 'Added'],
+      file: [mine, second, 'Added'],
+    },
+    {
+      name: 'replaces only the clash in a paragraph over two lines',
+      opened: [first, `${second}\nover two lines`],
+      saves: [],
+      shown: [first, `${second} of mine\nover two lines`],
+      theirs: [firstTheirs, `${secondTheirs}\nover two lines`],
+      file: [firstTheirs, `${second} of mine\nover two lines`],
+    },
+    {
+      name: 'stores a saved paragraph again that they set back to its opened wording',
+      opened: [first, second, 'Last'],
+      saves: [[mine, second, 'Last']],
+      shown: [mine, second, 'Last of mine'],
+      theirs: [first, secondTheirs, 'Last'],
+      file: [mine, secondTheirs, 'Last of mine'],
+    },
+    {
+      name: 'stores the whole text, and says so, when they changed what the author only had saved',
+      opened: [second, 'Last'],
+      saves: [[first, second, 'Last']],
+      shown: [first, second, 'Last of mine'],
+      theirs: [firstTheirs, second, 'Last', 'Added'],
+      file: [first, second, 'Last of mine'],
+      whole: true,
+    },
+    {
+      name: 'stores the whole text, and says so, when they put a deleted paragraph back',
+      opened: ['Top', first, second],
+      saves: [['Top', second]],
+      shown: ['Top of mine', second],
+      theirs: ['Top', first, second],
+      file: ['Top of mine', second],
+      whole: true,
+    },
+    {
+      name: 'stores the whole text, and says so, when they split the paragraph the author changed',
+      opened: [first, second],
+      saves: [],
+      shown: [mine, second],
+      theirs: [firstTheirs, 'Added', second],
+      file: [mine, second],
+      whole: true,
+    },
+    {
+      name: 'stores the whole text, and says so, when they moved another paragraph in place of the changed one',
+      opened: [second, 'Middle', 'Last', first],
+      saves: [],
+      shown: [second, 'Middle', 'Last', mine],
+      theirs: ['Middle', 'Last', second],
+      file: [second, 'Middle', 'Last', mine],
+      whole: true,
+    },
+  ])('$name', async ({ opened, saves, shown, theirs, file: stored, whole = false }) => {
+    await open(kind, undefined, markdown(opened));
+    // oxlint-disable-next-line no-await-in-loop -- each save is made over the one before.
+    for (const texts of saves) await typeAndSave(texts);
+    typeParagraphs(shown);
+    await changedElsewhere(async () => {
+      const text = await readFile(file, 'utf8');
+      await writeFile(file, text.replace(/(?<=^---\n[\s\S]*?\n---\n)[\s\S]*/, `\n${markdown(theirs)}`));
+    });
+    expect(await overwrite(kind)).toBe(!whole);
+    expect(await bodyOnDisk()).toBe(markdown(stored));
+    await waitFor(() => expect(paragraphs()).toEqual(stored));
+    expect(isOpenEditorDirty()).toBe(false);
+  });
+
+  test('stores the whole text, and says so, with a table cell put back to the opened wording after a save', async () => {
+    await open(kind, '| Head | Other |\n|---|---|\n| Cell | Old |');
+    await typeInCell('Old', 'Typed');
+    save();
+    await waitFor(() => expect(writes).toEqual([200]));
+    await saveEnded();
+    expect(await bodyOnDisk()).toBe(source(TEXT, editorTable('Typed')));
+    await typeInCell('Typed', 'Old');
+    await written(TEXT.theirs, 'Elsewhere');
+    await written('Typed', 'New');
+    expect(await overwrite(kind)).toBe(false);
+    expect((await bodyOnDisk()).replace(/ +/g, ' ')).toBe(source(TEXT, editorTable('Old')).replace(/ +/g, ' '));
+  });
+
+  test('keeps their table and list when the clash is in a paragraph', async () => {
+    const middle = '| Head | Other |\n|---|---|\n| Cell | Old |\n\n* One\n* Two';
+    await open(kind, middle);
+    type('Mine');
+    await written(TEXT.mine, 'Elsewhere');
+    await written('Old', 'New');
+    await written('* Two', '* Two\n* Three');
+    expect(await overwrite(kind)).toBe(true);
+    const theirs = middle.replace('Old', 'New').replace('* Two', '* Two\n* Three');
+    expect(await bodyOnDisk()).toBe(source({ ...TEXT, mine: 'Mine' }, theirs));
+    await enterCell('New');
+  });
+
+  test.each<{
+    name: string;
+    middle: string;
+    change: () => Promise<void> | void;
+    from: string;
+    to: string;
+    stored: string;
+  }>([
+    {
+      name: 'another item of a list',
+      middle: '* One\n* Two',
+      change: () => retype('One', 'One of mine'),
+      from: '* Two',
+      to: '* Two\n* Three',
+      stored: '* One of mine\n* Two',
+    },
+    {
+      name: 'the item of a list that the author moved',
+      middle: '* One\n* Two\n* Three',
+      change: moveFirstItemLast,
+      from: '* One',
+      to: '* One of theirs',
+      stored: '* Two\n* Three\n* One',
+    },
+    {
+      name: 'the only item of a list',
+      middle: '* One',
+      change: () => retype('One', 'One of mine'),
+      from: '* One',
+      to: '* One of theirs',
+      stored: '* One of mine',
+    },
+    {
+      name: 'another cell of a table',
+      middle: '| Head | One |\n|---|---|\n| Cell | Two |',
+      change: () => typeInCell('One', 'One of mine', 'th'),
+      from: 'Two',
+      to: 'Changed',
+      stored: '| Head | One of mine |\n| ---- | ----------- |\n| Cell | Two         |',
+    },
+    {
+      name: 'the equal cell beside the one the author changed',
+      middle: '| Feature | Basic | Pro |\n|---|---|---|\n| Support | Yes | Yes |',
+      change: () => typeInCell('Yes', 'No'),
+      from: 'Yes | Yes',
+      to: 'Yes | No',
+      stored: '| Feature | Basic | Pro |\n| ------- | ----- | --- |\n| Support | No    | Yes |',
+    },
+    {
+      name: 'another paragraph of a quote',
+      middle: '> One\n>\n> Two',
+      change: () => retype('One', 'One of mine'),
+      from: '> Two',
+      to: '> Two of theirs',
+      stored: '> One of mine\n>\n> Two',
+    },
+    {
+      name: 'the paragraph the author changed into a list',
+      middle: 'One',
+      change: () => retype('One', 'One of mine'),
+      from: 'One',
+      to: '* One\n* Two',
+      stored: 'One of mine',
+    },
+  ])('stores the whole text, and says so, when they changed $name', async ({ middle, change, from, to, stored }) => {
+    await open(kind, middle);
+    await change();
+    await written(from, to);
+    await written(TEXT.theirs, 'Elsewhere');
+    expect(await overwrite(kind)).toBe(false);
+    expect(await bodyOnDisk()).toBe(source(TEXT, stored));
+  });
+
+  test('stores what was saved with a change of theirs, and what is typed after it', async () => {
+    await open(kind, undefined, markdown([first, second, 'Last']));
+    typeParagraphs([mine, second, 'Last']);
+    await written(second, secondTheirs);
+    save();
+    await waitFor(() => expect(paragraphs()).toEqual([mine, secondTheirs, 'Last']));
+    expect(writes).toEqual([200]);
+    await saveEnded();
+    typeParagraphs([mine, secondTheirs, 'Last of mine']);
+    await written(mine, first);
+    await written('Last', 'Last\n\nAdded');
+    expect(await overwrite(kind)).toBe(true);
+    expect(await bodyOnDisk()).toBe(markdown([mine, secondTheirs, 'Last of mine', 'Added']));
   });
 });
 

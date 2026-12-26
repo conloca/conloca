@@ -1,4 +1,6 @@
 import { valueAtAnchor } from './merge/apply.js';
+import { holdsBodyChange } from './merge/body.js';
+import { splitMdx } from './merge/mdx.js';
 import { deepEqual } from './merge/record.js';
 import type { Field, MergeKind } from './merge/types.js';
 import type { JsonValue } from './types.js';
@@ -142,9 +144,14 @@ export class VersionLog {
       const doc = mergeInputOf(kind, currentText);
       const baseText = log.versions.get(own.baseEtag);
       const base = baseText === undefined ? undefined : mergeInputOf(kind, baseText);
+      const written = log.versions.get(own.etag);
       const held = Object.entries(own.values).every(([anchor, value]) => {
         const found = valueAtAnchor({ kind, doc, anchor, base });
-        return deepEqual(found.found ? found.value : undefined, value);
+        if (deepEqual(found.found ? found.value : undefined, value)) return true;
+        // Text changed right beside it moves the place of an MDX block, so the blocks themselves tell.
+        if (kind !== 'mdx' || !anchor.startsWith('body') || baseText === undefined || !written) return false;
+        const [from, to, now] = [baseText, written, currentText].map((text) => splitMdx(text).body);
+        return holdsBodyChange(from, to, now);
       });
       return held ? { lost: false } : lost;
     } catch {

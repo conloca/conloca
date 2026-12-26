@@ -402,6 +402,170 @@ export function locateBodyRegion(
   return range;
 }
 
+/**
+ * Whether `current` still has the change made from `base` to `next`, whatever else changed since, also right beside it:
+ * each block it put in is there, and none it took out is back in that place. False past the cost cap, and for a moved
+ * block, whose old and new place a diff can tell either way.
+ */
+export function holdsBodyChange(base: string, next: string, current: string): boolean {
+  const [before, after] = [tokenizeBody(base), tokenizeBody(next)];
+  const own = diffSide(before, after);
+  const since = own && diffSide(after, tokenizeBody(current));
+  if (!own || !since) return false;
+  const added = new Set(own.hunks.flatMap((hunk) => hunk.tokens.map((token) => token.key)));
+  return writtenRanges(before, own.hunks).every(({ start, end, removed }) => {
+    for (let i = start; i < end; i++) if (!since.kept.has(i)) return false;
+    if ([...removed].some((key) => added.has(key))) return false;
+    return !since.hunks.some(
+      (hunk) => hunk.start <= end && hunk.end >= start && hunk.tokens.some((token) => removed.has(token.key)),
+    );
+  });
+}
+
+/** Where each hunk made from `before` sits in the text after it: the blocks it put in, and the keys it took out. */
+function writtenRanges(before: Token[], hunks: Hunk[]) {
+  let shift = 0;
+  return hunks.map((hunk) => {
+    const start = hunk.start + shift;
+    shift += hunk.tokens.length - (hunk.end - hunk.start);
+    const removed = new Set(before.slice(hunk.start, hunk.end).map((token) => token.key));
+    return { start, end: start + hunk.tokens.length, removed };
+  });
+}
+
+/** How much two blocks have in common, 0 to 1: the words both have, of the longer one's. */
+function likeness(a: Token, b: Token): number {
+  if (a.key === b.key) return 1;
+  const [x, y] = [a, b].map(({ key }) => new Set(key.match(/[\p{L}\p{N}]+/gu)));
+  let both = 0;
+  for (const word of x) if (y.has(word)) both++;
+  return both / Math.max(x.size, y.size, 1);
+}
+
+/** `hunk` cut into one per block, where it is certain which block became which; whole otherwise. */
+function blockHunks(base: Token[], hunk: Hunk): Hunk[] {
+  const { start, end, tokens } = hunk;
+  const from = base.slice(start, end);
+  if (from.length < 2 || (tokens.length > 0 && tokens.length !== from.length)) return [hunk];
+  const same = tokens.map((token, i) => likeness(from[i] ?? token, token));
+  // One of them may be written anew, with no word left: its place among the others tells.
+  const certain = tokens.every((token, i) =>
+    from.every((block, j) => {
+      const [own, other, cross] = [same[i] ?? 0, same[j] ?? 0, likeness(block, token)];
+      return i === j || (cross === 0 ? Math.max(own, other) >= 0.5 : cross < Math.min(own, other));
+    }),
+  );
+  return certain
+    ? from.map((_, i) => ({ start: start + i, end: start + i + 1, tokens: tokens.slice(i, i + 1) }))
+    : [hunk];
+}
+
+/** A line of a list, a table, a quote, code or a component. */
+const PART_LINE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|[<>{]|`{3}|~{3}|(?:im|ex)port\s)|\|/m;
+
+/** Whether a block has parts, as a list or a table: two sides may have changed different ones, which no diff tells. */
+const hasParts = ({ key }: Token) => LIST_ITEM.test(key) || (key.includes('\n') && PART_LINE.test(key));
+
+/**
+ * `theirs` with what the author has on screen, `mine`, in place of the blocks both changed since `saved`, the text the
+ * author last saw stored. A block they set back to its wording in `opened`, the text before the author's own saves,
+ * counts as changed by both. Null where it is not certain that each other change of theirs stays and that everything
+ * else in `mine` is there exactly once: where both changed a block that has parts, where blocks were split, joined,
+ * moved or repeated, or where theirs only clashes with what the author had saved.
+ */
+export function overwriteBodyClashes(opened: string, saved: string, mine: string, theirs: string): string | null {
+  const [before, base, screen] = [tokenizeBody(opened), tokenizeBody(saved), tokenizeBody(mine)];
+  const own = diffSide(before, base);
+  const ours = diffSide(base, screen);
+  const other = diffSide(base, tokenizeBody(theirs));
+  if (!own || !ours || !other) return null;
+  // The editor writes a block it moved in a form of its own.
+  const wording = ({ key }: Token) => key.replace(/[^\p{L}\p{N}]/gu, '') || key;
+  const count = (tokens: Token[], block: Token) => tokens.filter((token) => wording(token) === wording(block)).length;
+  const written = writtenRanges(
+    before,
+    own.hunks.flatMap((hunk) => blockHunks(before, hunk)),
+  );
+  const changed = ours.hunks.flatMap((hunk) => blockHunks(base, hunk));
+  const kept = new Map(other.kept);
+  const taken: Hunk[] = [];
+  const replaced: Token[] = [];
+  let clash = false;
+  let rewritten = false;
+  for (const hunk of other.hunks.flatMap((whole) => blockHunks(base, whole))) {
+    const { start, end, tokens } = hunk;
+    const block = base[start];
+    const mineHere = changed.find((edit) => overlaps(hunk, edit));
+    const writtenHere = start < end && written.find((range) => overlaps(hunk, range));
+    if (!mineHere && !writtenHere) {
+      taken.push(hunk);
+      continue;
+    }
+    if (start === end) {
+      // Both put blocks in at one place: all of them stay, one they have in common once.
+      if (!mineHere || mineHere.start !== mineHere.end) return null;
+      clash = true;
+      const keys = new Set(mineHere.tokens.map((token) => token.key));
+      taken.push({ start, end, tokens: tokens.filter((token) => !keys.delete(token.key)) });
+      continue;
+    }
+    if (end - start > 1 || tokens.length > 1 || !block || [block, ...tokens].some(hasParts)) return null;
+    const [next] = tokens;
+    // What the author took out here, back again.
+    const undone = next && writtenHere && writtenHere.removed.has(next.key) ? writtenHere.removed : null;
+    // More like another block: that one, moved there by them.
+    if (next && !undone) {
+      const same = likeness(block, next);
+      if (base.map((from) => likeness(from, next)).some((like) => like >= 0.5 && like > same)) return null;
+    }
+    if (mineHere) {
+      // Only moved by the author.
+      if (count(screen, block) > 0) return null;
+      if (!next || likeness(block, next) < 0.5) replaced.push(block);
+      clash = true;
+    } else if (!next) return null;
+    else if (undone) {
+      // `block` may stand for another one of those the author took out.
+      if (undone.size > 1) return null;
+      kept.set(start, block);
+      clash = true;
+    } else {
+      taken.push(hunk);
+      rewritten = true;
+    }
+  }
+  if (rewritten && !clash) return null;
+
+  // oxlint-disable-next-line unicorn/no-array-sort -- the target lib predates toSorted; this sorts a fresh local array.
+  const edits = [...changed, ...taken].sort((x, y) => x.start - y.start || x.end - y.end);
+  const merged = sideRegion({ hunks: edits, kept }, edits, 0, base.length);
+  // Their blocks are elsewhere than the author's: one the author sees twice then, or in an older wording, was moved.
+  const gone = [
+    ...changed.flatMap(({ start, end }) => base.slice(start, end)),
+    ...before.filter((token) => !count(base, token)),
+  ];
+  const uncertain = taken
+    .flatMap((hunk) => hunk.tokens)
+    .some((token) => {
+      const shown = count(screen, token);
+      return (
+        (shown === 0 ? count(gone, token) > 0 : count(merged, token) > shown) ||
+        replaced.some((block) => likeness(block, token) >= 0.5)
+      );
+    });
+  if (uncertain) return null;
+  return joinTokens(merged).replace(TRAILING_BREAKS, '') + (TRAILING_BREAKS.exec(theirs)?.[0] ?? '');
+}
+
+/**
+ * `opened`, the text before the author's saves up to `saved`, with what others changed since in `current`. Null where
+ * the two changes meet: it is not certain then which blocks of `current` the author wrote.
+ */
+export function openedBodyUnder(opened: string, saved: string, current: string): string | null {
+  const merged = mergeBodyBlocks(tokenizeBody(saved), tokenizeBody(current), tokenizeBody(opened));
+  return merged && merged.conflicts.length === 0 ? joinTokens(merged.tokens) : null;
+}
+
 /** `body` with tokens `[start, end)` replaced by `text`, keeping the range's final separator and the body's ending. */
 export function replaceBodyRegion(body: string, range: { start: number; end: number }, text: string): string {
   const tokens = tokenizeBody(body);

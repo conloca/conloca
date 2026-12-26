@@ -235,13 +235,7 @@ export function applyMarkdownEdit(text: Y.Text, shadow: string, next: string, or
   if (!doc) throw new Error('applyMarkdownEdit needs a Y.Text inside a Y.Doc');
   // `toJSON` is Y.Text's typed string form (its `toString` exists but is not declared).
   const raw = text.toJSON();
-  const rawRanges = markdownBlockRanges(raw);
-  const shadowRanges = markdownBlockRanges(shadow);
-  const nextRanges = markdownBlockRanges(next);
-  const edits: [from: number, to: number, insert: string][] =
-    rawRanges.length > 0 && shadowRanges.length > 0 && nextRanges.length > 0
-      ? alignedBlockEdits(raw, rawRanges, shadow, shadowRanges, next, nextRanges)
-      : [[0, raw.length, next + finalLineEnding(raw, next)]];
+  const edits = markdownEdits(raw, shadow, next);
   doc.transact(() => {
     // Back to front, so the offsets of earlier edits stay valid.
     for (let i = edits.length - 1; i >= 0; i--) {
@@ -252,6 +246,33 @@ export function applyMarkdownEdit(text: Y.Text, shadow: string, next: string, or
       replacePieces(text, raw.slice(start, to), start, raw.slice(start, from) + insert);
     }
   }, origin);
+}
+
+/** The edits, in order, that make the change from `shadow` to `next` in `raw`, see {@link applyMarkdownEdit}. */
+function markdownEdits(raw: string, shadow: string, next: string): [from: number, to: number, insert: string][] {
+  const rawRanges = markdownBlockRanges(raw);
+  const shadowRanges = markdownBlockRanges(shadow);
+  const nextRanges = markdownBlockRanges(next);
+  return rawRanges.length > 0 && shadowRanges.length > 0 && nextRanges.length > 0
+    ? alignedBlockEdits(raw, rawRanges, shadow, shadowRanges, next, nextRanges)
+    : [[0, raw.length, next + finalLineEnding(raw, next)]];
+}
+
+/**
+ * `raw` with the change from `shadow`, the editor's own form of it, to `next`: what {@link applyMarkdownEdit} writes,
+ * for a text that is stored by Save.
+ */
+export function editedMarkdown(raw: string, shadow: string, next: string): string {
+  // Nothing to keep that the editor wrote otherwise. The blank lines between blocks, typed in a source view, count too.
+  if (raw === shadow) return next;
+  if (shadow === next) return raw;
+  let out = '';
+  let at = 0;
+  for (const [from, to, insert] of markdownEdits(raw, shadow, next)) {
+    out += raw.slice(at, from) + insert;
+    at = to;
+  }
+  return out + raw.slice(at);
 }
 
 /** The editor trims its output, so a whole-text replace puts back raw's final line endings, trailing blank lines too. */
