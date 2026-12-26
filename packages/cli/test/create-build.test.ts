@@ -234,12 +234,16 @@ describe('a created project', () => {
 
 describe('waitForServer', () => {
   let server: Server;
-  beforeEach(() => {
+  let dir: string;
+  beforeEach(async () => {
+    await mkdir(SCRATCH, { recursive: true });
+    dir = await mkdtemp(join(SCRATCH, 'conloca-create-probe-'));
     server = Bun.spawn(['sleep', '60'], { stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' });
   });
   afterEach(async () => {
     setSystemTime();
     await stopServer(server);
+    await rm(dir, { recursive: true, force: true });
   });
 
   test.each([
@@ -248,8 +252,6 @@ describe('waitForServer', () => {
     [36_500, 97_000, false],
     [145_000, 171_000, false],
   ])('checks startup at %ims and an editor response at %ims against both deadlines', async (listen, answer, onTime) => {
-    await mkdir(SCRATCH, { recursive: true });
-    const dir = await mkdtemp(join(SCRATCH, 'conloca-create-probe-'));
     const start = Date.now();
     const editor = Bun.serve({
       port: 0,
@@ -273,20 +275,19 @@ describe('waitForServer', () => {
       }
     } finally {
       await editor.stop(true);
-      await rm(dir, { recursive: true, force: true });
     }
   });
 
   test('bounds startup without a listener', async () => {
     const start = Date.now();
-    const pending = waitForEditor(server, SCRATCH, start + 170_000);
+    const pending = waitForEditor(server, dir, start + 170_000);
     setSystemTime(start + 151_000);
     await rejects(pending, /Astro startup timed out/);
   }, 2_000);
 
   test('reports a child exit instead of polling until the deadline', async () => {
     await stopServer(server);
-    await rejects(waitForEditor(server, SCRATCH, Date.now() + 170_000), /exited during Astro startup/);
+    await rejects(waitForEditor(server, dir, Date.now() + 170_000), /exited during Astro startup/);
     await rejects(waitForServer(server, 'http://127.0.0.1/', Date.now() + 60_000), /exited during http:/);
   }, 2_000);
 
