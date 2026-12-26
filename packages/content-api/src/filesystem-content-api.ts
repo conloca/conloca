@@ -678,7 +678,7 @@ export class FileSystemContentAPI implements ContentAPI {
   /** The id of the file at `filePath`, and whether it only comes from its path; null for one that cannot be read. */
   private async fileIdOf(filePath: string): Promise<{ id: string; idFromPath: boolean } | null> {
     try {
-      const text = await readFile(filePath, 'utf8');
+      const text = textDecoder.decode(await readFile(filePath));
       const fileId: unknown = filePath.endsWith('.mdx') ? matter(text, FRONT_MATTER).data.id : JSON.parse(text).id;
       if (fileId) return typeof fileId === 'string' ? { id: fileId, idFromPath: false } : null;
       const layout = this.parseFilePath(filePath);
@@ -2180,8 +2180,17 @@ export class FileSystemContentAPI implements ContentAPI {
 
       if (isIndexed) {
         if (!paths) {
-          // Skip already indexed files when doing a full scan
-          filesSkipped++;
+          // A full scan skips an indexed file, but a data file replaced since may hold another id by now. All old
+          // entries go before the first file is indexed, so files that swap their ids each find the new one free.
+          // oxlint-disable-next-line no-await-in-loop -- reading a large folder at once can run out of file handles.
+          const file = parsed.kind === 'data' ? await this.fileIdOf(filePath) : null;
+          const held = file && this.entryAt(filePath);
+          if (held && held.id !== file.id) {
+            this.contentIndex.removeLocale(held.id, parsed.locale);
+            filesToIndex.push(filePath);
+          } else {
+            filesSkipped++;
+          }
         } else {
           // For specific paths, check if the file has changed
           const fileStats = await readFile(filePath);

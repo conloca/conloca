@@ -382,18 +382,133 @@ describe('a file that declares an id and cannot be parsed keeps it', () => {
   }
 });
 
+/** A data file with its dates, declaring `id` when it is given. */
+function dataFile(id: string | null, title: string): string {
+  const date = '2024-01-01T00:00:00.000Z';
+  const file = { ...(id && { id }), type: 'json', created: date, modified: date, meta: { title }, data: {} };
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+/** The files each of five scans in a row reports as updated. */
+async function fiveScans(api: FileSystemContentAPI) {
+  const reported: (string | undefined)[][] = [];
+  for (let scan = 0; scan < 5; scan++) {
+    // oxlint-disable-next-line no-await-in-loop -- the scans follow each other.
+    const { updated } = await api.reindex();
+    reported.push(updated.map(({ localized }) => localized.sourcePath?.slice(contentRoot.length + 1)));
+  }
+  return reported;
+}
+const quiet = [[], [], [], [], []];
+
+async function titleOf(api: FileSystemContentAPI, id: string, locale: string) {
+  return (await api.getLocalized(id, locale))?.localized.meta.title;
+}
+
+describe('a data file replaced by one with another id, before the watcher reports it', () => {
+  const english = 'data/authors/jane.en.json';
+  const german = 'data/authors/jane.de.json';
+
+  /** An open site whose two languages of one entry share an id, and what its watcher tells the editor. */
+  async function openShared() {
+    await put(english, dataFile('jane', 'English'));
+    await put(german, dataFile('jane', 'German'));
+    const api = await open();
+    const sent: string[] = [];
+    const { onChange } = createContentWatchHandlers(
+      api,
+      { contentRoot },
+      { send: ({ data }) => void sent.push(`${data.action} ${data.manifest.id} ${data.manifest.localized.locale}`) },
+    );
+    return { api, sent, onChange };
+  }
+
+  for (const [changed, kept, locale, keptLocale, keptTitle] of [
+    [german, english, 'de', 'en', 'English'],
+    [english, german, 'en', 'de', 'German'],
+  ] as const) {
+    for (const [replacement, content] of [
+      ['another id', dataFile('other', 'Replaced')],
+      ['another id, after a byte order mark', `\uFEFF${dataFile('other', 'Replaced')}`],
+      ['no id', dataFile(null, 'Replaced')],
+    ] as const) {
+      const id = replacement === 'no id' ? layoutId(changed, content) : 'other';
+
+      test(`${locale}, ${replacement}: a query for a missing id finds both, and the event is still announced`, async () => {
+        const { api, sent, onChange } = await openShared();
+        await put(changed, content);
+        expect(await api.getLocalized('missing', 'en')).toBeNull();
+
+        const expectBoth = async (index: FileSystemContentAPI) => {
+          expect(new Set(claims(index).held)).toEqual(
+            new Set([`jane ${keptLocale} ${kept}`, `${id} ${locale} ${changed}`]),
+          );
+          expect(claims(index).refused).toEqual([]);
+          const named = [keptLocale, locale].map((each) => index.data.getByName('authors', 'jane', each)?.id);
+          expect(named).toEqual(['jane', id]);
+          expect(await titleOf(index, 'jane', keptLocale)).toBe(keptTitle);
+          expect(await titleOf(index, id, locale)).toBe('Replaced');
+          expect(await index.getLocalized('jane', locale)).toBeNull();
+          expect(await fiveScans(index)).toEqual(quiet);
+        };
+        await expectBoth(api);
+        await onChange(at(changed));
+        expect(sent).toEqual([`update ${id} ${locale}`]);
+        await expectBoth(api);
+        await expectBoth(await open());
+        expect(await text(kept)).toBe(dataFile('jane', keptTitle));
+        expect(await text(changed)).toBe(content);
+      });
+    }
+  }
+
+  test('a query for its new id finds it, and a save writes there and leaves the other language as it is', async () => {
+    const { api } = await openShared();
+    await put(german, dataFile('other', 'Replaced'));
+    const { etag } = must(await api.getLocalized('other', 'de')).localized;
+    const data = { content: { data: { bio: 'Edited text.' } } };
+    expect((await api.updateLocalized({ id: 'other', locale: 'de', etag, data })).success).toBe(true);
+    expect(JSON.parse(await text(german))).toMatchObject({ id: 'other', data: { bio: 'Edited text.' } });
+    expect(await text(english)).toBe(dataFile('jane', 'English'));
+  });
+
+  test('a query and the event at the same time agree, and the event is announced once', async () => {
+    const { api, sent, onChange } = await openShared();
+    await put(german, dataFile('other', 'Replaced'));
+    await Promise.all([api.getLocalized('missing', 'en'), onChange(at(german)), api.getLocalized('other', 'de')]);
+    expect(sent).toEqual(['update other de']);
+    expect(claims(api)).toEqual({ held: [`jane en ${english}`, `other de ${german}`], refused: [] });
+    expect(await fiveScans(api)).toEqual(quiet);
+  });
+
+  test('two files that swap their ids are both found by one query', async () => {
+    const { api } = await openShared();
+    const bob = 'data/authors/bob.en.json';
+    await put(bob, dataFile('bob', 'Bob'));
+    expect(await titleOf(api, 'bob', 'en')).toBe('Bob');
+    await put(english, dataFile('bob', 'English'));
+    await put(bob, dataFile('jane', 'Bob'));
+    expect(await api.getLocalized('missing', 'en')).toBeNull();
+    expect(claims(api)).toEqual({ held: [`bob en ${english}`, `jane de ${german}`, `jane en ${bob}`], refused: [] });
+    expect(await fiveScans(api)).toEqual(quiet);
+  });
+
+  test('one that takes the id of another file is refused, and the other file keeps it', async () => {
+    const { api } = await openShared();
+    const bob = 'data/authors/bob.de.json';
+    await put(bob, dataFile('bob', 'Bob'));
+    expect(await titleOf(api, 'bob', 'de')).toBe('Bob');
+    await put(german, dataFile('bob', 'Copy'));
+    expect(await api.getLocalized('missing', 'en')).toBeNull();
+    expect(await fiveScans(api)).toEqual(quiet);
+    expect(claims(api)).toEqual({ held: [`bob de ${bob}`, `jane en ${english}`], refused: [german] });
+    expect(await titleOf(api, 'bob', 'de')).toBe('Bob');
+  });
+});
+
 describe('two files with one name in two languages hold an id each', () => {
   for (const { kind, folder, extension, fileOf } of [
-    {
-      kind: 'data',
-      folder: 'data/authors',
-      extension: 'json',
-      fileOf: (id: string | null, title: string) => {
-        const date = '2024-01-01T00:00:00.000Z';
-        const file = { ...(id && { id }), type: 'json', created: date, modified: date, meta: { title }, data: {} };
-        return `${JSON.stringify(file, null, 2)}\n`;
-      },
-    },
+    { kind: 'data', folder: 'data/authors', extension: 'json', fileOf: dataFile },
     { kind: 'fragment', folder: 'fragments/authors', extension: 'mdx', fileOf: page },
   ] as const) {
     const english = `${folder}/jane.en.${extension}`;
@@ -401,17 +516,6 @@ describe('two files with one name in two languages hold an id each', () => {
     const find = (api: FileSystemContentAPI, locale?: string) =>
       (kind === 'data' ? api.data : api.fragments).getByName('authors', 'jane', locale);
     const found = (api: FileSystemContentAPI) => ['en', 'de'].map((locale) => find(api, locale)?.id);
-    /** The files each of five scans in a row reports as updated. */
-    const fiveScans = async (api: FileSystemContentAPI) => {
-      const reported: (string | undefined)[][] = [];
-      for (let scan = 0; scan < 5; scan++) {
-        // oxlint-disable-next-line no-await-in-loop -- the scans follow each other.
-        const { updated } = await api.reindex();
-        reported.push(updated.map(({ localized }) => localized.sourcePath?.slice(contentRoot.length + 1)));
-      }
-      return reported;
-    };
-    const quiet = [[], [], [], [], []];
 
     for (const [changed, other, order] of [
       [german, english, ['jane', 'new']],
