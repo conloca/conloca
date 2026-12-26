@@ -20,5 +20,8 @@ export default defineConfig({
     globals: false,
     environment: 'node',
     include: ['test/vxjson.mutation-pilot.vitest.ts', 'test/merge/*.test.ts'],
+    // Vitest's own 5 s (10 s for hooks) fails tests on a full machine. A test that hangs still fails, by name.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

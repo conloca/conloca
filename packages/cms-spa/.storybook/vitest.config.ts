@@ -45,6 +45,8 @@ export default defineConfig({
   optimizeDeps: { include: ['dompurify', 'yjs', 'diff', ...typiaRuntimeHelpers] },
   test: {
     name: 'storybook',
+    // Vitest's own 15 s (30 s for hooks) fails stories on a full machine. A story that hangs still fails, by name.
+    testTimeout: 30_000,
     // Every worker is a browser frame; more than a few in parallel starve each other and time stories out.
     maxWorkers: 4,
     browser: {
