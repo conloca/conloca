@@ -3,7 +3,7 @@
 import { expect, onTestFinished, spyOn, test } from 'bun:test';
 import { getContentAPIClient } from '@conloca/content-api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { ImageFieldRender } from './ImageField.js';
 
@@ -106,6 +106,16 @@ test('Enter reports the text typed over a new address, once', () => {
   fireEvent.blur(image());
   expect(reported).toEqual(['/typed.png']);
   expect(image().value).toBe('/typed.png');
+});
+
+test('the image window of an empty library says there is nothing yet', async () => {
+  const listed = spyOn(getContentAPIClient(), 'listFolder').mockResolvedValue({ assets: [], folders: [] });
+  onTestFinished(() => listed.mockRestore());
+  openField('');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Browse images' }));
+  const picker = await screen.findByRole('dialog', { name: 'Select Image' });
+  await within(picker).findByText('No assets yet. Click Upload to add your first image.');
 });
 
 test('a picked image shows at once, and so does an address from elsewhere after it', async () => {

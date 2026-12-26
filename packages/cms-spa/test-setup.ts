@@ -51,7 +51,17 @@ expect.extend(matchers);
 // per-file cleanup() calls remain harmless duplicates.
 // Persisted editor prefs leak the same way: a test that opened the live preview left it open for every later file,
 // whose debounced preview could then remount mid-test. Every test starts with empty storage.
+// So do the answers a test gives the editor: its content client and its `fetch` answered every later file that brought
+// none of its own. After each test the client is the default one again, asking whichever `fetch` the running test
+// installs; `new ContentAPIClient()` alone would keep the `fetch` of the moment it was made. Both modules load here,
+// after the DOM is registered: they check for a window as they load.
 const { cleanup, configure } = await import('@testing-library/react');
+const { ContentAPIClient, setContentAPIClient } = await import('@conloca/content-api-client');
+const ownFetch = globalThis.fetch;
+const currentFetch: typeof fetch = Object.assign(
+  (...request: Parameters<typeof fetch>) => globalThis.fetch(...request),
+  { preconnect: ownFetch.preconnect },
+);
 // `findBy…` and `waitFor` give up after one second by default, which a busy machine does not meet. A wait still ends as
 // soon as its condition holds, so only a screen that never shows takes this long.
 configure({ asyncUtilTimeout: 10_000 });
@@ -60,6 +70,8 @@ setDefaultTimeout(0);
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  globalThis.fetch = ownFetch;
+  setContentAPIClient(new ContentAPIClient({ fetch: currentFetch }));
 });
 
 // `@lexical/react/LexicalTypeaheadMenuPlugin` ships a `node` export

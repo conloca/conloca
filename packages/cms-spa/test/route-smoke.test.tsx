@@ -486,6 +486,8 @@ describeRoute('/media', () => {
 
     await showingHeading('Media');
     await showing('folder-tree-sidebar');
+    // The server's own answer for a media folder with nothing in it.
+    await screen.findByText('No assets yet. Click Upload to add your first image.');
   });
 
   test('Upload opens the upload dialog', async () => {
