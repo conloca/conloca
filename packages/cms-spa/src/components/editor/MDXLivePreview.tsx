@@ -148,7 +148,7 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
   const { Component } = rendered;
   const content = (
     // The prose floor is scoped to this id; editor utility classes do not reach into the frame.
-    <div id="__sandbox_root" className="mdx-content conloca-prose" style={{ padding: '1.5rem' }}>
+    <div id="__sandbox_root" className="mdx-content conloca-prose">
       <Component />
     </div>
   );

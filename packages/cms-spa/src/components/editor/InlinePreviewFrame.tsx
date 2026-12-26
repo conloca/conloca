@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useSandboxPreviewStyles } from '../../sandbox-preview-styles.js';
+import { PAGE_PREVIEW_L0_CSS, useSandboxPreviewStyles } from '../../sandbox-preview-styles.js';
 
 // flow-root keeps child margins inside the body, so its box is the content height and can shrink.
 const EMPTY_DOCUMENT = '<!doctype html><html><head></head><body style="margin:0;display:flow-root"></body></html>';
@@ -28,15 +28,33 @@ export function preventLinkNavigation(event: Pick<Event, 'type' | 'target' | 'pr
 }
 
 /**
+ * The page's paper as the browser paints it behind the whole document: the background of `html`, else of `body`, else
+ * the canvas of the page's colour scheme. A site with both schemes is pinned to its light one, as its dark media
+ * sections are removed from the preview.
+ */
+function readPaper(body: HTMLElement, view: Window): CSSProperties {
+  const html = body.ownerDocument.documentElement;
+  html.style.colorScheme = '';
+  const declared = view.getComputedStyle(html).colorScheme.split(/\s+/);
+  const colorScheme = declared.includes('dark') && !declared.includes('light') ? 'dark' : 'light';
+  html.style.colorScheme = colorScheme;
+  const painted = [html, body]
+    .map((element) => view.getComputedStyle(element).backgroundColor)
+    .find((color) => color !== 'rgba(0, 0, 0, 0)');
+  return { colorScheme, backgroundColor: painted ?? 'Canvas' };
+}
+
+/**
  * A same-origin frame the children render into, so the site's styles (and the
  * prose floor) apply to them without reaching the editor's own UI. Its height
  * follows its body.
  */
 export function InlinePreviewFrame({ children, title }: { children: ReactNode; title: string }) {
-  const styles = useSandboxPreviewStyles();
+  const styles = useSandboxPreviewStyles(PAGE_PREVIEW_L0_CSS);
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [body, setBody] = useState<HTMLElement | null>(null);
   const [height, setHeight] = useState(0);
+  const [paper, setPaper] = useState<CSSProperties>();
 
   useEffect(() => {
     if (!frame) return undefined;
@@ -62,8 +80,15 @@ export function InlinePreviewFrame({ children, title }: { children: ReactNode; t
     };
   }, [body]);
 
+  useEffect(() => {
+    const view = body?.ownerDocument.defaultView;
+    if (body && view && styles) setPaper(readPaper(body, view));
+  }, [body, styles]);
+
   return (
-    <>
+    // The padding is around the frame: inside it would narrow the site's column, and a site's `min-height: 100vh` plus
+    // the padding would grow the frame without end. It continues the page's own paper.
+    <div className="p-6" style={paper}>
       <iframe
         ref={setFrame}
         title={title}
@@ -73,6 +98,6 @@ export function InlinePreviewFrame({ children, title }: { children: ReactNode; t
       />
       {body && createPortal(<style data-conloca-preview-styles="">{styles}</style>, body.ownerDocument.head)}
       {body && createPortal(children, body)}
-    </>
+    </div>
   );
 }

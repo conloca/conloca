@@ -1,6 +1,39 @@
 import { useMemo } from 'react';
 import { type SiteStyles, useSiteStyles } from './site-styles.js';
 
+const TEXT_FLOOR_CSS = `
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 1rem;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.7;
+  letter-spacing: normal;
+  color: #181818;
+`.trim();
+
+const elementFloor = (root: string, link: string) =>
+  `
+:where(${root} h1) { font-size: 2.25em; font-weight: 700; line-height: 1.2; margin: 0.67em 0; }
+:where(${root} h2) { font-size: 1.75em; font-weight: 700; line-height: 1.25; margin: 0.75em 0; }
+:where(${root} h3) { font-size: 1.375em; font-weight: 600; line-height: 1.3; margin: 0.75em 0; }
+:where(${root} h4) { font-size: 1.125em; font-weight: 600; line-height: 1.35; margin: 0.75em 0; }
+:where(${root} h5) { font-size: 1em; font-weight: 600; line-height: 1.4; margin: 0.75em 0; }
+:where(${root} h6) { font-size: 0.875em; font-weight: 600; line-height: 1.4; margin: 0.75em 0; }
+:where(${root} p) { margin: 0.75em 0; }
+:where(${root} ul), :where(${root} ol) { margin: 0.75em 0; padding-left: 1.5em; }
+:where(${root} a) { color: ${link}; }
+:where(${root} code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 0.9em;
+}
+:where(${root} pre) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 0.875em;
+  overflow: auto;
+  padding: 0.75em 1em;
+}
+`.trim();
+
 /**
  * L0 floor for sandboxed MDX/HTML preview — the styles channel into the frame.
  * Host cascade cannot enter the opaque iframe; without an explicit sheet the
@@ -27,38 +60,63 @@ html, body {
 }
 #__sandbox_root {
   display: flow-root;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  font-size: 1rem;
-  font-weight: 400;
-  font-style: normal;
-  line-height: 1.7;
-  letter-spacing: normal;
-  color: #181818;
+  ${TEXT_FLOOR_CSS}
   background: transparent;
 }
-:where(#__sandbox_root h1) { font-size: 2.25em; font-weight: 700; line-height: 1.2; margin: 0.67em 0; }
-:where(#__sandbox_root h2) { font-size: 1.75em; font-weight: 700; line-height: 1.25; margin: 0.75em 0; }
-:where(#__sandbox_root h3) { font-size: 1.375em; font-weight: 600; line-height: 1.3; margin: 0.75em 0; }
-:where(#__sandbox_root h4) { font-size: 1.125em; font-weight: 600; line-height: 1.35; margin: 0.75em 0; }
-:where(#__sandbox_root h5) { font-size: 1em; font-weight: 600; line-height: 1.4; margin: 0.75em 0; }
-:where(#__sandbox_root h6) { font-size: 0.875em; font-weight: 600; line-height: 1.4; margin: 0.75em 0; }
-:where(#__sandbox_root p) { margin: 0.75em 0; }
-:where(#__sandbox_root ul), :where(#__sandbox_root ol) { margin: 0.75em 0; padding-left: 1.5em; }
-:where(#__sandbox_root a) { color: #0b57d0; }
-:where(#__sandbox_root code) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 0.9em;
+${elementFloor('#__sandbox_root', '#0b57d0')}
+`.trim();
+
+/** A page the site makes dark by its colour scheme alone has the browser's dark paper, so it gets that ink too. */
+const PAGE_LINK = 'light-dark(#0b57d0, LinkText)';
+
+/**
+ * Our own text look for a page preview whose content matches `root`. The text
+ * style sits on `html`, so the site's `body` rules reach the content by
+ * inheritance, and in our layer, so it loses to site rules in layers of their
+ * own. The element rules stay outside the layer, or a layered reset such as
+ * Tailwind's would flatten headings and lists.
+ */
+const pageTextFloor = (root: string) =>
+  `
+${elementFloor(root, PAGE_LINK)}
+@layer conloca-preview-floor {
+html:has(${root}) {
+  ${TEXT_FLOOR_CSS}
+  color: light-dark(#181818, CanvasText);
 }
-:where(#__sandbox_root pre) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 0.875em;
-  overflow: auto;
-  padding: 0.75em 1em;
 }
 `.trim();
 
 /**
- * Applied LAST. A layout guarantee only, never ink: the chip must stay
+ * The base of a preview that shows the site's page around the content. It only
+ * holds what the frame needs, in the document's first cascade layer: where the
+ * site's CSS is silent, the published page has the browser's defaults, so the
+ * preview has them too. The site's page background stays, since its ink is
+ * made for it; without a transition, so InlinePreviewFrame can read it as soon
+ * as the styles are in.
+ *
+ * Content straight in `body` has no site frame around it, and so no wrapper
+ * such as Tailwind's `prose`: only there our own text look fills in. A raw
+ * HTML block has no wrapper either and keeps SANDBOX_L0_CSS.
+ */
+export const PAGE_PREVIEW_L0_CSS = `
+html, body {
+  overflow: hidden;
+  transition: none !important;
+}
+@layer conloca-preview-floor {
+html, body {
+  margin: 0;
+  padding: 0;
+}
+html { color-scheme: light; }
+#__sandbox_root { display: flow-root; }
+}
+${pageTextFloor('body > #__sandbox_root')}
+`.trim();
+
+/**
+ * Applied LAST to a chip, never to a page preview. A layout guarantee only, never ink: the chip must stay
  * transparent so the article card underneath shows through, whatever the
  * host sheet paints on html/body.
  *
@@ -144,14 +202,17 @@ function skipBlock(css: string, open: number): number {
 /**
  * Join L0 floor + host sheets (dark-scheme sections removed) + the
  * background guard for ContentSandbox. Empty host sheets still produce L0 so
- * the frame never falls back to Times.
+ * the frame never falls back to Times. A page preview has no guard: it shows
+ * the site's page background under the site's ink, and our own text look
+ * inside a site frame only when the site has no CSS.
  */
-export function joinSandboxPreviewStyles(hostSheets: SiteStyles = []): string {
-  const parts: string[] = [SANDBOX_L0_CSS];
+export function joinSandboxPreviewStyles(hostSheets: SiteStyles = [], floor = SANDBOX_L0_CSS): string {
+  const parts: string[] = [floor];
   for (const sheet of hostSheets) {
     if (sheet?.trim()) parts.push(stripDarkSchemeBlocks(sheet));
   }
-  parts.push(SANDBOX_SURFACE_GUARD_CSS);
+  if (floor !== PAGE_PREVIEW_L0_CSS) parts.push(SANDBOX_SURFACE_GUARD_CSS);
+  else if (parts.length === 1) parts.push(pageTextFloor('#__sandbox_root'));
   return parts.join('\n');
 }
 
@@ -160,7 +221,7 @@ export function joinSandboxPreviewStyles(hostSheets: SiteStyles = []): string {
  * iframe already loads. No route fetch here — fragments sit on a page that has
  * already registered host CSS.
  */
-export function useSandboxPreviewStyles(): string {
+export function useSandboxPreviewStyles(floor?: string): string {
   const siteStyles = useSiteStyles();
-  return useMemo(() => joinSandboxPreviewStyles(siteStyles), [siteStyles]);
+  return useMemo(() => joinSandboxPreviewStyles(siteStyles, floor), [siteStyles, floor]);
 }

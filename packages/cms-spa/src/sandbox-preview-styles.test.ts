@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { joinSandboxPreviewStyles, SANDBOX_L0_CSS, stripDarkSchemeBlocks } from './sandbox-preview-styles.js';
+import {
+  joinSandboxPreviewStyles,
+  PAGE_PREVIEW_L0_CSS,
+  SANDBOX_L0_CSS,
+  stripDarkSchemeBlocks,
+} from './sandbox-preview-styles.js';
 
 describe('sandbox-preview-styles', () => {
   test('L0 baseline targets sandbox root and is never Times', () => {
@@ -22,6 +27,11 @@ describe('sandbox-preview-styles', () => {
     const css = joinSandboxPreviewStyles(['.hero { color: red; }']);
     expect(css.indexOf('ui-sans-serif')).toBeLessThan(css.indexOf('.hero'));
     expect(css).toContain('.hero { color: red; }');
+  });
+
+  test('the page preview floor is the first cascade layer, so a host rule in a layer of its own wins too', () => {
+    const css = joinSandboxPreviewStyles(['@layer base { body { color: red; } }'], PAGE_PREVIEW_L0_CSS);
+    expect([...new Set(css.match(/@layer [\w-]+/g))]).toEqual(['@layer conloca-preview-floor', '@layer base']);
   });
 
   test('host ink survives: no color lock anywhere in the joined output', () => {
