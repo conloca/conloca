@@ -246,7 +246,7 @@ describe('runD8Checks', () => {
 
   describe('CC28 Node', () => {
     it('errors without security.allowedDomains, and passes with it', () => {
-      const files = { ...ASTRO, ...installed('@astrojs/node', '11.1.9', '^7.2.1') };
+      const files = { ...ASTRO, ...installed('@astrojs/node', '11.1.15', '^7.2.1') };
       const without = config(`${SITE} adapter: node({ mode: 'standalone' }),`, IMPORTS.node);
       expect(problems(checks({ 'astro.config.mjs': without, ...files }).get('CC28'))).toEqual([
         'error: add security.allowedDomains with your domains (connect writes it): without it every preview entry fails behind a TLS proxy',
@@ -258,7 +258,7 @@ describe('runD8Checks', () => {
       expect(checks({ 'astro.config.mjs': allowed, ...files }).get('CC28')?.problems).toEqual([]);
     });
     it('warns on an empty allowedDomains', () => {
-      const files = { ...ASTRO, ...installed('@astrojs/node', '11.1.9', '^7.2.1') };
+      const files = { ...ASTRO, ...installed('@astrojs/node', '11.1.15', '^7.2.1') };
       const empty = config(
         `${SITE} adapter: node({ mode: 'standalone' }), security: { allowedDomains: [] },`,
         IMPORTS.node,

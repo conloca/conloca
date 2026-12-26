@@ -9,7 +9,7 @@ import { type PackageManager, packageManagerCommands } from './package-manager.j
  */
 export const THIRD_PARTY_VERSIONS = {
   astro: '^7.3.1',
-  '@astrojs/node': '11.1.9',
+  '@astrojs/node': '11.1.15',
   '@astrojs/react': '^6.0.5',
   '@puckeditor/core': '^0.23.0',
   '@vitejs/plugin-react': '^5.2.0',
@@ -33,7 +33,7 @@ export const ADAPTER_VERSIONS = {
   '@astrojs/vercel': '11.0.18',
   '@astrojs/netlify': '8.2.11',
   '@astrojs/cloudflare': '14.3.2',
-  '@astrojs/node': '11.1.9',
+  '@astrojs/node': '11.1.15',
 } as const;
 
 // No @astrojs/check: a created project runs no `astro check`, and its TypeScript <=6 peer would hold the project below

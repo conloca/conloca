@@ -33,6 +33,11 @@ describe('renderPackageJson', () => {
     expect(unplugin).toBe(ttsc);
   });
 
+  test('starts above the @astrojs/node releases with a known security problem, the last of which is 11.1.11', async () => {
+    const rendered = JSON.parse(renderPackageJson({ name: 'my-site', manifest: await readCliManifest() }));
+    expect(Bun.semver.order(rendered.dependencies['@astrojs/node'], '11.1.11')).toBe(1);
+  });
+
   test('declares no two packages whose peer ranges for one package no version satisfies, so npm installs without ERESOLVE', async () => {
     const rendered = JSON.parse(renderPackageJson({ name: 'my-site', manifest: await readCliManifest() }));
     expect(await unsatisfiablePeers({ ...rendered.dependencies, ...rendered.devDependencies })).toEqual([]);

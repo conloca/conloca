@@ -3,7 +3,7 @@ export const D8_TESTED_ADAPTERS = {
   '@astrojs/vercel': '11.0.18',
   '@astrojs/netlify': '8.2.11',
   '@astrojs/cloudflare': '14.3.2',
-  '@astrojs/node': '11.1.9',
+  '@astrojs/node': '11.1.15',
 } as const;
 
 /** The host rate-limit rule for the preview route under `prefix`, as connect prints it and doctor names it. */

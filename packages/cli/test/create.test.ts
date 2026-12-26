@@ -318,7 +318,10 @@ describe('conloca create', () => {
       expect(output).toContain('Next:');
       expect(output).toContain('bun run dev');
       expect(output).toContain('bunx conloca --help');
-      expect(await readFile(join(dir, 'README.md'), 'utf-8')).toContain('`bunx conloca --help`');
+      const readme = await readFile(join(dir, 'README.md'), 'utf-8');
+      expect(readme).toContain('`bunx conloca --help`');
+      expect(readme).toContain('The first start or build takes a few minutes');
+      expect(readme).toContain('about 3 GB of disk space');
       expect(output).toContain('The first start or build takes a few minutes');
       expect(output).toContain('/__cms');
       expect(output).toContain('✓ C1');

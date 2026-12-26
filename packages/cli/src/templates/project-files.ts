@@ -226,6 +226,9 @@ An Astro site edited with [Conloca CMS](https://conloca.com).
 - \`${exec} conloca --help\` — list the commands that add pages, data entries and images. Run each of them with the
   same \`${exec} conloca\` in front.
 
+The first start or build takes a few minutes, the next ones seconds. It fills a cache in \`node_modules/.cache\` that needs
+about 3 GB of disk space. Deleting \`node_modules\` deletes it too, and the next start is a first one again.
+
 CI installs from the lockfile, so commit it.
 
 Pages live in \`content/\` as \`.vxjson\` files built from the components in \`src/components/puck/\`.
