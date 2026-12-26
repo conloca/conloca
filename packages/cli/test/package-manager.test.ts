@@ -32,13 +32,14 @@ describe('detectPackageManager', () => {
 });
 
 describe('packageManagerCommands', () => {
-  test('knows the install, frozen install, run, add and exec forms of each manager', () => {
+  test('knows the install, frozen install, run, add, exec and dlx forms of each manager', () => {
     expect(packageManagerCommands('bun')).toEqual({
       install: 'bun install',
       frozenInstall: 'bun install --frozen-lockfile',
       run: 'bun run',
       add: 'bun add',
       exec: 'bunx',
+      dlx: 'bunx',
     });
     expect(packageManagerCommands('npm')).toEqual({
       install: 'npm install',
@@ -46,6 +47,7 @@ describe('packageManagerCommands', () => {
       run: 'npm run',
       add: 'npm install',
       exec: 'npx',
+      dlx: 'npx',
     });
     expect(packageManagerCommands('pnpm')).toEqual({
       install: 'pnpm install',
@@ -53,6 +55,7 @@ describe('packageManagerCommands', () => {
       run: 'pnpm run',
       add: 'pnpm add',
       exec: 'pnpm exec',
+      dlx: 'pnpm dlx',
     });
     expect(packageManagerCommands('yarn')).toEqual({
       install: 'yarn install',
@@ -60,6 +63,7 @@ describe('packageManagerCommands', () => {
       run: 'yarn',
       add: 'yarn add',
       exec: 'yarn',
+      dlx: 'npx',
     });
   });
 

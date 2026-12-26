@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isRecord } from './is-record.js';
+import { type PackageManager, packageManagerCommands } from './package-manager.js';
 
 /** The first `@conloca/cloud-astro` release that renders drafts in the site's own build (d8). */
 export const D8_SINCE = '0.2.6-next.0';
@@ -63,6 +64,28 @@ export function compareVersions(a: string, b: string): number {
 /** The version a dependency spec starts from, or null for a tag such as `latest` or `*`. */
 export function versionFloor(spec: string): string | null {
   return spec.match(/\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?/)?.[0] ?? null;
+}
+
+/**
+ * The notice that npm has a newer CLI than `ours`, with the command that runs `args` on it. Null when there is none,
+ * and when npm cannot be asked or takes over a second: a command never fails or waits for this.
+ */
+export async function newerVersionNotice(ours: string, pm: PackageManager, args: string[]): Promise<string | null> {
+  const registry = (process.env.npm_config_registry || 'https://registry.npmjs.org').replace(/\/+$/, '');
+  let latest: unknown;
+  try {
+    const response = await fetch(`${registry}/@conloca/cli/latest`, { signal: AbortSignal.timeout(1000) });
+    if (!response.ok) return null;
+    latest = await response.json();
+  } catch {
+    return null;
+  }
+  if (!isRecord(latest) || typeof latest.version !== 'string') return null;
+  const { version } = latest;
+  // The version goes into a command people paste, so it must be nothing but a version.
+  if (versionFloor(version) !== version || compareVersions(version, ours) <= 0) return null;
+  const typed = args.map((arg) => (/\s/.test(arg) ? `'${arg}'` : arg)).join(' ');
+  return `Conloca ${version} is out, this is ${ours}. To use the new one: ${packageManagerCommands(pm).dlx} @conloca/cli@${version} ${typed}`;
 }
 
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;

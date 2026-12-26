@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { $ } from 'bun';
 import { type ConnectIo, exitCodeOf } from '../src/commands/connect.js';
 import { runUpgrade, type UpgradeOptions, type UpgradeReport } from '../src/commands/upgrade.js';
@@ -12,6 +12,7 @@ import type { Migration } from '../src/lib/migrations.js';
 import { type CliManifest, conlocaRange, readCliManifest } from '../src/lib/project-template.js';
 import { CONLOCA_SKILL_PATH } from '../src/lib/skills.js';
 import { OLD_WORKFLOW, treeHashes } from './fixture-repo.js';
+import { type LocalRegistry, startRegistry } from './local-registry.js';
 
 const CLI_MANIFEST = await readCliManifest();
 const TO = CLI_MANIFEST.version;
@@ -31,6 +32,10 @@ let template = '';
 let dir = '';
 let printed: string[] = [];
 const cleanup: string[] = [];
+const olderRelease = () => Response.json({ version: '0.0.1' });
+const newerRelease = () => Response.json({ version: '99.0.0' });
+let answer: () => Response | Promise<Response> = olderRelease;
+let registry: LocalRegistry;
 
 /** Sets the Conloca entries of a manifest: `@conloca/cli` in devDependencies, the rest in dependencies. */
 async function setConloca(manifestPath: string, specs: Record<string, string>): Promise<void> {
@@ -96,6 +101,7 @@ function stepOf(report: UpgradeReport, id: string) {
 }
 
 beforeAll(async () => {
+  registry = startRegistry(() => answer());
   const parent = await mkdtemp(join(tmpdir(), 'conloca-upgrade-template-'));
   cleanup.push(parent);
   template = join(parent, 'site');
@@ -117,10 +123,12 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  await registry.stop();
   await Promise.all(cleanup.map((folder) => rm(folder, { recursive: true, force: true })));
 });
 
 beforeEach(async () => {
+  answer = olderRelease;
   printed = [];
   spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     printed.push(args.join(' '));
@@ -432,6 +440,8 @@ describe('runUpgrade', () => {
   describe('with a pnpm-workspace.yaml naming Conloca packages', () => {
     // What pnpm itself adds when it installs a release younger than its minimum age.
     const AGE_LIST = "minimumReleaseAgeExclude:\n  - '@conloca/astro-cms@0.2.1'\n  - '@conloca/cli@0.2.1'\n";
+    const ONE_LINE = "minimumReleaseAgeExclude: ['@conloca/*']\n";
+    const SETTINGS = 'allowBuilds:\n  esbuild: true\n';
 
     beforeEach(async () => {
       await rm(join(dir, 'package-lock.json'));
@@ -440,8 +450,13 @@ describe('runUpgrade', () => {
 
     test.each([
       ['alone', AGE_LIST],
-      ['between other settings', `packages:\n  - .\n${AGE_LIST}allowBuilds:\n  esbuild: true\n`],
-    ])("upgrades past pnpm's own release-age list %s", async (_label, workspace) => {
+      ['between other settings', `packages:\n  - .\n${AGE_LIST}${SETTINGS}`],
+      ['on one line', `${ONE_LINE}${SETTINGS}`],
+      ['on one line with a comment', `minimumReleaseAgeExclude: ['@conloca/*'] # @conloca on day one\n${SETTINGS}`],
+      ['with Windows line ends', `packages:\n  - .\n${AGE_LIST}${SETTINGS}`.replaceAll('\n', '\r\n')],
+      ['on one line with Windows line ends', `${ONE_LINE}${SETTINGS}`.replaceAll('\n', '\r\n')],
+      ['left out', SETTINGS],
+    ])("upgrades with pnpm's own release-age list %s", async (_label, workspace) => {
       await writeFile(join(dir, 'pnpm-workspace.yaml'), workspace);
       const { io, calls } = fakeIo('ok');
       const report = await runUpgrade(dir, opts, io, CLI_MANIFEST);
@@ -453,15 +468,23 @@ describe('runUpgrade', () => {
     });
 
     test.each([
-      ['a catalog after it', `${AGE_LIST}catalog:\n  '@conloca/mdx': 0.2.1\n`],
-      ['an override before it', `overrides:\n  '@conloca/mdx': 0.2.1\n${AGE_LIST}`],
-    ])('still refuses %s', async (_label, workspace) => {
+      ['a catalog after it', 5, `${AGE_LIST}catalog:\n  '@conloca/mdx': 0.2.1\n`],
+      ['an override before it', 2, `overrides:\n  '@conloca/mdx': 0.2.1\n${AGE_LIST}`],
+      ['a catalog after it on one line', 3, `${ONE_LINE}catalog:\n  '@conloca/mdx': 0.2.1\n`],
+      [
+        'a catalog after it with Windows line ends',
+        5,
+        `${AGE_LIST}catalog:\n  '@conloca/mdx': 0.2.1\n`.replaceAll('\n', '\r\n'),
+      ],
+    ])('still refuses %s, naming the line', async (_label, line, workspace) => {
       await writeFile(join(dir, 'pnpm-workspace.yaml'), workspace);
       const before = await treeHashes(dir);
       const { io, calls } = fakeIo('ok');
       const report = await runUpgrade(dir, opts, io, CLI_MANIFEST);
       expect(exitCodeOf(report)).toBe(2);
-      expect(stepOf(report, 'packages')?.message).toContain('pnpm-workspace.yaml names @conloca packages');
+      expect(stepOf(report, 'packages')?.message).toBe(
+        `pnpm-workspace.yaml names @conloca packages on line ${line}, "'@conloca/mdx': 0.2.1" (a catalog or override): remove them first`,
+      );
       expect(calls).toEqual([]);
       expect(await treeHashes(dir)).toEqual(before);
     });
@@ -623,6 +646,83 @@ describe('runUpgrade', () => {
     expect(output).toContain(`+    "@conloca/astro-cms": "${ASTRO_CMS}"`);
     expect(output).toContain('-          CONLOCA_BUILD_TOKEN');
     expect(exitCodeOf(report)).toBe(0);
+  });
+});
+
+describe('conloca upgrade', () => {
+  test.each([
+    ['npm', 'npx'],
+    ['bun', 'bunx'],
+    ['pnpm', 'pnpm dlx'],
+    ['yarn', 'npx'],
+  ])('started by %s, says that a newer release is out and reports as without one', async (pm, dlx) => {
+    const before = await treeHashes(dir);
+    const run = () =>
+      $`${CLI} upgrade --dry-run --json`
+        .cwd(dir)
+        .env({ ...process.env, NODE_NO_WARNINGS: '1', npm_config_user_agent: `${pm}/1.0.0 npm/? node/v24.0.0` })
+        .quiet();
+    const without = await run();
+    answer = newerRelease;
+    const result = await run();
+    // The plan, which --json prints to stderr, follows the notice.
+    expect(result.stderr.toString()).toBe(
+      `Conloca 99.0.0 is out, this is ${TO}. To use the new one: ${dlx} @conloca/cli@99.0.0 upgrade --dry-run --json\n${without.stderr.toString()}`,
+    );
+    expect(result.stdout.toString()).toBe(without.stdout.toString());
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, to: TO });
+    expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  test('says so too on a site that is at the version this CLI pins', async () => {
+    await runUpgrade(dir, opts, fakeIo('ok').io, CLI_MANIFEST);
+    const before = await treeHashes(dir);
+    answer = newerRelease;
+    const result = await $`${CLI} upgrade`.cwd(dir).quiet();
+    expect(result.stderr.toString()).toContain(`Conloca 99.0.0 is out, this is ${TO}.`);
+    expect(result.stdout.toString()).toContain('every @conloca package is at the version this CLI pins');
+    expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  test.each<[string, (() => Response | Promise<Response>) | null]>([
+    ['cannot be reached', null],
+    ['answers a 404', () => Response.json({ version: '99.0.0' }, { status: 404 })],
+    ['answers no JSON', () => new Response('<html>Sign in</html>')],
+    ['never answers', () => new Promise<Response>(() => {})],
+  ])('upgrades the site as without a newer release when npm %s', async (_label, reply) => {
+    // Fills node_modules, so that the npm the command starts has nothing left to do but succeed.
+    await runUpgrade(dir, opts, fakeIo('ok').io, CLI_MANIFEST);
+    const bin = await mkdtemp(join(tmpdir(), 'conloca-upgrade-bin-'));
+    cleanup.push(bin);
+    await writeFile(join(bin, 'npm'), '#!/bin/sh\nexit 0\n');
+    await chmod(join(bin, 'npm'), 0o755);
+    const run = async (url = registry.url) => {
+      await cp(template, dir, { recursive: true });
+      const env = {
+        ...process.env,
+        NODE_NO_WARNINGS: '1',
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        npm_config_registry: url,
+      };
+      const result = await $`${CLI} upgrade`.cwd(dir).env(env).quiet();
+      return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), files: await treeHashes(dir) };
+    };
+    const without = await run();
+    expect(without.stdout).toContain('ran npm install');
+    expect(without.stderr).toBe('$ npm install\n');
+
+    const asked = registry.asked.length;
+    if (reply === null) {
+      const gone = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: newerRelease });
+      const url = gone.url.href;
+      await gone.stop(true);
+      expect(await run(url)).toEqual(without);
+    } else {
+      answer = reply;
+      expect(await run()).toEqual(without);
+      expect(registry.asked.slice(asked)).toEqual(['/@conloca/cli/latest']);
+    }
+    expect(JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')).devDependencies['@conloca/cli']).toBe(TO);
   });
 });
 

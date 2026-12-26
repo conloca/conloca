@@ -6,6 +6,7 @@ import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import { detectPackageManager, type PackageManager, packageManagerCommands } from '../lib/package-manager.js';
 import { writePage } from '../lib/page-write.js';
 import { packageNameOf, readCliManifest, renderPackageJson, renderWorkflow } from '../lib/project-template.js';
+import { newerVersionNotice } from '../lib/versions.js';
 import {
   CONTENT_CONFIG_TEMPLATE,
   GITIGNORE_TEMPLATE,
@@ -227,7 +228,7 @@ function printCreateReport(result: CreateReport, report: DoctorReport, contentRo
   console.log('\nThe first start or build takes a few minutes, the next ones seconds.');
 }
 
-export async function create(target: string, options: CreateOptions): Promise<void> {
+export async function create(target: string, options: CreateOptions): Promise<never> {
   const { json } = options;
   const directory = resolve(target);
   let pm: PackageManager;
@@ -250,6 +251,9 @@ export async function create(target: string, options: CreateOptions): Promise<vo
   // --json promises exactly one JSON object either way.
   let built: BuiltProject;
   try {
+    const { version } = await readCliManifest();
+    const notice = await newerVersionNotice(version, pm, process.argv.slice(2));
+    if (notice !== null) console.error(notice);
     built = await buildProject(directory, name, pm, options);
   } catch (error) {
     fail(json, error instanceof Error ? error.message : String(error));
@@ -267,5 +271,6 @@ export async function create(target: string, options: CreateOptions): Promise<vo
   if (result.git === 'failed') {
     console.error(`git init failed — rerun: git init (in ${directory})`);
   }
-  if (!result.ok) process.exit(1);
+  // Without it a question npm never answered keeps Node running for ten seconds, long after its one-second limit.
+  process.exit(result.ok ? 0 : 1);
 }

@@ -152,7 +152,10 @@ describe('a created project', () => {
     parents.push(parent);
 
     const dir = join(parent, 'demo');
-    const created = await $`${CLI} create --no-install --no-git --json ${dir}`.quiet();
+    const created = await $`${CLI} create --no-install --no-git --json ${dir}`
+      // Nothing answers there: a test never asks the real npm for a newer release.
+      .env({ ...process.env, npm_config_registry: 'http://127.0.0.1:9' })
+      .quiet();
     expect(JSON.parse(created.stdout.toString()).ok).toBe(true);
 
     const modules = join(dir, 'node_modules');

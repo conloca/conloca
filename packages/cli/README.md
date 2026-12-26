@@ -39,6 +39,11 @@ existing site use `conloca connect`.
 launched the CLI — `bunx` selects bun, `npx` npm, `pnpm dlx` pnpm — falling back to `npm`. Installing and `git init` are
 on unless you pass `--no-install` or `--no-git`, and the command never prompts.
 
+pnpm 11 does not install versions that are younger than one day, so on the day of a release `pnpm dlx @conloca/cli`
+starts the version before it. Name the exact version to get the new one:
+`pnpm dlx @conloca/cli@<version> create my-site`. When a newer version is out, `create` and `upgrade` print that command
+first and then go on with their own version.
+
 `--json` prints one object: `{ok, directory, packageManager, created, install, git, doctor: {ok, problems}}`.
 
 ### Connect a site

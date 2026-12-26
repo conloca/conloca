@@ -1,10 +1,24 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { $ } from 'bun';
+import { readCliManifest } from '../src/lib/project-template.js';
+import { type LocalRegistry, startRegistry } from './local-registry.js';
 
 const CLI = join(import.meta.dir, '..', 'dist', 'conloca.js');
+const { version: OURS } = await readCliManifest();
+
+const olderRelease = () => Response.json({ version: '0.0.1' });
+let answer: () => Response | Promise<Response> = olderRelease;
+let registry: LocalRegistry;
+beforeAll(() => {
+  registry = startRegistry(() => answer());
+});
+afterEach(() => {
+  answer = olderRelease;
+});
+afterAll(() => registry.stop());
 
 interface DoctorJson {
   ok: boolean;
@@ -121,6 +135,82 @@ describe('conloca create', () => {
       expect(home.content.puckData.content[0].type).toBe('Heading');
       expect(home.content.puckData.content[0].props.text).toBe('Welcome to my-site');
     } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ['npm', 'npx'],
+    ['bun', 'bunx'],
+    ['pnpm', 'pnpm dlx'],
+    ['yarn', 'npx'],
+  ])('with %s, says first that a newer release is out, then creates the site', async (pm, dlx) => {
+    answer = () => Response.json({ version: '99.0.0' });
+    const parent = await tempParent('conloca-create-newer-');
+    try {
+      const args = ['create', 'my site', '--pm', pm, '--no-install', '--no-git', '--json'];
+      const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+      const result = await $`${CLI} ${args}`.cwd(parent).env(env).quiet();
+      // Everything else --json prints to stderr follows it, the first written file included.
+      expect(result.stderr.toString()).toStartWith(
+        `Conloca 99.0.0 is out, this is ${OURS}. To use the new one: ${dlx} @conloca/cli@99.0.0 create 'my site' --pm ${pm} --no-install --no-git --json\n`,
+      );
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, packageManager: pm });
+      expect(await exists(join(parent, 'my site', 'package.json'))).toBe(true);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test.each<[string, () => Response | Promise<Response>]>([
+    ['has no newer release', olderRelease],
+    ['never answers', () => new Promise<Response>(() => {})],
+  ])('creates the site without a notice when npm %s', async (_label, npm) => {
+    answer = npm;
+    const asked = registry.asked.length;
+    const parent = await tempParent('conloca-create-no-notice-');
+    try {
+      const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+      const result = await $`${CLI} create site --no-install --no-git`.cwd(parent).env(env).quiet();
+      expect(registry.asked.slice(asked)).toEqual(['/@conloca/cli/latest']);
+      expect(result.stderr.toString()).toBe('');
+      expect(await exists(join(parent, 'site', 'package.json'))).toBe(true);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test('ends once the site is created when npm never answers the secure connection', async () => {
+    // Node gives such a connection up only after ten seconds, whatever the request's own limit says.
+    let connected = Number.NaN;
+    const silent = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open() {
+          connected = performance.now();
+        },
+        data() {},
+      },
+    });
+    const parent = await tempParent('conloca-create-silent-');
+    try {
+      const env = {
+        ...process.env,
+        NODE_NO_WARNINGS: '1',
+        npm_config_registry: `https://127.0.0.1:${silent.port}`,
+      };
+      const result = await $`${CLI} create site --no-install --no-git`.cwd(parent).env(env).quiet();
+      const open = performance.now() - connected;
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr.toString()).toBe('');
+      expect(result.stdout.toString()).toEndWith(
+        'The first start or build takes a few minutes, the next ones seconds.\n',
+      );
+      expect(await exists(join(parent, 'site', 'package.json'))).toBe(true);
+      expect(open).toBeLessThan(8000);
+    } finally {
+      silent.stop(true);
       await rm(parent, { recursive: true, force: true });
     }
   });

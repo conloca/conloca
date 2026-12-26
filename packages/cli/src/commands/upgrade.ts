@@ -17,6 +17,7 @@ import { isRecord } from '../lib/is-record.js';
 import { messageOf } from '../lib/message-of.js';
 import { MIGRATIONS, type Migration, type MigrationPlan, migrationsSince } from '../lib/migrations.js';
 import {
+  detectPackageManager,
   type LockfileInstall,
   lockfileInstall,
   type PackageManager,
@@ -25,7 +26,13 @@ import {
 } from '../lib/package-manager.js';
 import { type CliManifest, conlocaRange, readCliManifest } from '../lib/project-template.js';
 import { planSkillRefresh } from '../lib/skills.js';
-import { compareVersions, conlocaDependencies, installedVersion, versionFloor } from '../lib/versions.js';
+import {
+  compareVersions,
+  conlocaDependencies,
+  installedVersion,
+  newerVersionNotice,
+  versionFloor,
+} from '../lib/versions.js';
 import { type ConnectIo, exitCodeOf, gitText, patchOf, pickProject, terminalIo } from './connect.js';
 import { printReport, runDoctor } from './doctor.js';
 
@@ -134,9 +141,19 @@ async function refusalOf(
     }
   }
   const workspace = await readFile(join(installDir, 'pnpm-workspace.yaml'), 'utf8').catch(() => '');
-  // pnpm itself lists the young releases it installed there; that list pins nothing.
-  if (workspace.replace(/^minimumReleaseAgeExclude:\n(?:[ \t]*- .*(?:\n|$))*/m, '').includes('@conloca/')) {
-    return needsYou('pnpm-workspace.yaml names @conloca packages (a catalog or override): remove them first');
+  // pnpm itself lists the young releases it installed there, one per line; people also write that list on one line.
+  // It pins nothing, so it is blanked, keeping its line ends for the line number below.
+  const lines = workspace
+    .replaceAll('\r\n', '\n')
+    .replace(/^minimumReleaseAgeExclude:(?:[ \t]*\[[^\]]*\].*|\n(?:[ \t]*- .*(?:\n|$))*)/m, (list) =>
+      list.replace(/.+/g, ''),
+    )
+    .split('\n');
+  const pin = lines.findIndex((line) => line.includes('@conloca/'));
+  if (pin !== -1) {
+    return needsYou(
+      `pnpm-workspace.yaml names @conloca packages on line ${pin + 1}, "${lines[pin]?.trim()}" (a catalog or override): remove them first`,
+    );
   }
   // An installed release counts too: a range may have pulled in one newer than this CLI pins.
   const floors = [
@@ -479,6 +496,9 @@ export async function upgrade(path: string, options: UpgradeOptions): Promise<ne
   let report: UpgradeReport;
   try {
     const cli = await readCliManifest();
+    const pm = detectPackageManager({ userAgent: process.env.npm_config_user_agent });
+    const notice = await newerVersionNotice(cli.version, pm, process.argv.slice(2));
+    if (notice !== null) console.error(notice);
     report = await withStdoutRedirected(options.json, () => runUpgrade(path, options, terminalIo(options.json), cli));
   } catch (error) {
     fail(options.json, messageOf(error));

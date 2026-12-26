@@ -34,6 +34,8 @@ export interface PackageManagerCommands {
   add: string;
   /** Prefix that runs a binary the project installed, e.g. `npx wrangler deploy`. */
   exec: string;
+  /** Prefix that runs a package the project need not have, e.g. `npx @conloca/cli@0.4.8 upgrade`. */
+  dlx: string;
 }
 
 const COMMANDS = {
@@ -43,8 +45,16 @@ const COMMANDS = {
     run: 'bun run',
     add: 'bun add',
     exec: 'bunx',
+    dlx: 'bunx',
   },
-  npm: { install: 'npm install', frozenInstall: 'npm ci', run: 'npm run', add: 'npm install', exec: 'npx' },
+  npm: {
+    install: 'npm install',
+    frozenInstall: 'npm ci',
+    run: 'npm run',
+    add: 'npm install',
+    exec: 'npx',
+    dlx: 'npx',
+  },
   // `pnpm exec`, not `pnpm dlx`: it runs the project's own installed version, as npx and bunx do.
   pnpm: {
     install: 'pnpm install',
@@ -52,6 +62,7 @@ const COMMANDS = {
     run: 'pnpm run',
     add: 'pnpm add',
     exec: 'pnpm exec',
+    dlx: 'pnpm dlx',
   },
   yarn: {
     install: 'yarn install',
@@ -59,6 +70,8 @@ const COMMANDS = {
     run: 'yarn',
     add: 'yarn add',
     exec: 'yarn',
+    // Yarn 1 has no command of its own for this; npx comes with Node.
+    dlx: 'npx',
   },
 } satisfies Record<PackageManager, PackageManagerCommands>;
 
