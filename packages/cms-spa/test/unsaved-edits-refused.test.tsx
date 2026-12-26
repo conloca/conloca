@@ -232,6 +232,11 @@ async function open(kind: Kind, embeddedChrome = false) {
       account ??= 'ann@example.com';
       await readAgain(...reads);
     },
+    /** Someone deletes the page elsewhere. */
+    deleteElsewhere: async () => {
+      const etag = (await api.getLocalized(id, 'en'))?.localized.etag ?? '';
+      expect(await api.deleteContent(id, etag)).toMatchObject({ success: true });
+    },
     stored: async () => textOf((await api.getLocalized(id, 'en'))?.localized.content),
     /** A teammate saves the page elsewhere. */
     saveElsewhere: async (text: string) => {
@@ -401,6 +406,21 @@ describe('typed text when the page is closed by a refusal', () => {
     expect(await page.stored()).toBe('Their text');
   });
 });
+
+test.each(['mdx', 'puck'] as const)(
+  'typed text is offered once the page is deleted elsewhere: %s page',
+  async (kind) => {
+    // Inside a host, where an MDX page is saved with Save too.
+    const page = await open(kind, true);
+    await type(kind);
+    await page.deleteElsewhere();
+    await page.readAgain('versions');
+    expect(shown(kind)).toBe(TYPED);
+    await page.readAgain('body');
+    expect(await screen.findByRole('heading', { name: FAILED })).toBeTruthy();
+    expect(await download(kind)).toBe(TYPED);
+  },
+);
 
 describe.each(['mdx', 'puck'] as const)('a %s page in a shell that shows its header', (kind) => {
   test('gives the shell no actions while it is closed, also once a save sent before is refused, and gives them back', async () => {

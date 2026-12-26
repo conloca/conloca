@@ -193,16 +193,20 @@ describe('a saved page whose linked pages fail to load', () => {
     expect(await stored()).toBe('changed');
   });
 
-  test('opens again on the saved text after a failed read of the page itself', async () => {
+  test('stays on the saved text through a failed read of the page itself', async () => {
     const { readAgain, stored } = await openBlog();
     await edit();
     await save();
+    const editor = screen.getByTestId('mock-puck-data');
 
     await readAgain('body', 'dropped', 'dropped');
-    expect(failed()).toBe(true);
+    expect(failed()).toBe(false);
+    expect(screen.getByText(/^Could not check for changes/)).toBeTruthy();
     await readAgain('body', 'good');
 
-    await waitFor(() => expect(shown()).toBe('changed'));
+    await waitFor(() => expect(screen.queryByText(/^Could not check for changes/) === null).toBe(true));
+    expect(screen.getByTestId('mock-puck-data') === editor).toBe(true);
+    expect(shown()).toBe('changed');
     await save();
     expect(await stored()).toBe('changed');
   });

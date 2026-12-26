@@ -109,11 +109,21 @@ class HeldSaveContentAPI extends ContentAPIClient {
   }
 }
 
+/** Writes nothing over a version it was not told about, as the real one. */
+class StrictContentAPI extends HeldSaveContentAPI {
+  override async updateLocalized(input: UpdateInput) {
+    const { etag } = this.page.localized;
+    if (input.etag !== etag) return { success: false, reason: 'stale_write' as const, currentEtag: etag };
+    return super.updateLocalized(input);
+  }
+}
+
 /** Saves at once, and someone else saves the page between this save and its read-back. */
-class OtherWriterContentAPI extends HeldSaveContentAPI {
+class OtherWriterContentAPI extends StrictContentAPI {
   override async updateLocalized(input: UpdateInput) {
     this.release();
     const result = await super.updateLocalized(input);
+    if (!result.success) return result;
     const { localized } = this.page;
     this.page = {
       ...this.page,
@@ -830,15 +840,6 @@ export const TypingDuringASaveKeepsTheText: Story = {
   },
 };
 
-/** Writes nothing over a version it was not told about, as the real one. */
-class StrictContentAPI extends HeldSaveContentAPI {
-  override async updateLocalized(input: UpdateInput) {
-    const { etag } = this.page.localized;
-    if (input.etag !== etag) return { success: false, reason: 'stale_write' as const, currentEtag: etag };
-    return super.updateLocalized(input);
-  }
-}
-
 let autosaveClient: QueryClient;
 /**
  * On local files the page saves by itself. A block added elsewhere appears while the author stays in the field, and
@@ -898,10 +899,10 @@ export const SavesByItselfAndTakesInAChangeFromElsewhere: Story = {
 };
 
 /**
- * A page someone else saved between this save and its read-back is not this editor's own: the editor opens their
- * page, so the next save cannot write over their change without the conflict dialog.
+ * A page someone else saved between this save and its read-back is not this editor's own: the editor stays as the author
+ * left it, and the next save cannot write over their change without the conflict dialog.
  */
-export const AnotherSaveBeforeTheReadBackReloadsTheEditor: Story = {
+export const AnotherSaveBeforeTheReadBackKeepsTheEditor: Story = {
   parameters: WITH_SAVE,
   beforeEach: () => {
     const previous = getContentAPIClient();
@@ -919,7 +920,13 @@ export const AnotherSaveBeforeTheReadBackReloadsTheEditor: Story = {
     await waitFor(() => expect(api.reads).toBeGreaterThan(1));
     await afterTheSaveLands();
 
-    await expect(canvas.getByRole('textbox', { name: 'title' })).toHaveValue('Their title');
+    await expect(title.isConnected).toBe(true);
+    await expect(title).toHaveValue('My title');
+
+    await userEvent.type(title, ' again');
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+    await expect(await screen.findByRole('dialog', { name: /changed while you were editing/ })).toBeVisible();
+    await expect(api.page.localized.content.puckData.root.props.title).toBe('Their title');
   },
 };
 
@@ -1958,6 +1965,33 @@ export const ChangingFragmentsKeepTheTextSelectedOnTheCanvas: Story = {
     await waitFor(() => expect(editor.queryByTestId('drawer-item:Fragment_footer')).toBeNull());
     await expect(editor.getByTestId('drawer-item:Fragment_banner')).toBeVisible();
     await expectSelected();
+  },
+};
+
+/** Someone else stores `intro` in the page's block, and the open editor reads the page again. */
+async function changeIntroElsewhere(intro: string): Promise<void> {
+  const { localized } = api.page;
+  const puckData = { ...localized.content.puckData, content: [{ type: 'Feed', props: { id: 'Feed-1', intro } }] };
+  api.page = { ...api.page, localized: { ...localized, etag: intro, content: { puckData } } };
+  await fragmentClient.refetchQueries({ queryKey: ['content', PAGE.id] });
+}
+
+/** Text changed elsewhere shows on the canvas by itself, until the first press on the canvas. */
+export const TextChangedElsewhereShowsUntilTheCanvasIsPressed: Story = {
+  ...withChangingFragments,
+  play: async ({ canvasElement }) => {
+    await textOnCanvas(canvasElement);
+    await changeIntroElsewhere('First change');
+    await waitFor(async () => expect(await textOnCanvas(canvasElement)).toHaveTextContent('First change'), {
+      timeout: 10_000,
+    });
+
+    const text = await textOnCanvas(canvasElement);
+    await userEvent.click(text);
+    await changeIntroElsewhere('Second change');
+    await afterTheSaveLands();
+    await expect(text.isConnected).toBe(true);
+    await expect(text).toHaveTextContent('First change');
   },
 };
 

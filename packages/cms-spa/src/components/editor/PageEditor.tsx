@@ -74,6 +74,8 @@ interface PageEditorProps {
   resolvedWith?: DataContext; // The data context the entry's blocks were resolved with
   availableLocales: string[];
   onSave: (data: any, forceEtag?: string) => Promise<UpdateResult>;
+  /** Puck reported a change of a page saved with Save, other than new bound data. Keep it stable. */
+  onEdit?: () => void;
   onBack: () => void;
   /** Opens Page settings; `field` is a page setting a block showed on the canvas, to open the dialog at. */
   onOpenMetadata: (field?: string) => void;
@@ -492,6 +494,7 @@ export function PageEditor({
   resolvedWith = metadata,
   availableLocales,
   onSave,
+  onEdit,
   onBack,
   onOpenMetadata,
   onLocaleChange,
@@ -731,11 +734,12 @@ export function PageEditor({
       }
       // Puck hands a change over while it takes it.
       if (showingBoundData.current) return;
+      onEdit?.();
       editsRef.current += 1;
       setIsDirty(true);
       setSaveState('idle');
     },
-    [binding, puckAutosave],
+    [binding, puckAutosave, onEdit],
   );
 
   // Block in-app navigations (sidebar click, "Open fragment editor" from

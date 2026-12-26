@@ -86,9 +86,10 @@ export function useOpenEditorDirty(): boolean {
 
 /**
  * A previous visit's body must not initialize the draft until its revision is known. `keepsRemoved`: a page removed
- * while it has unsaved edits stays open with them, for an editor that says itself why they cannot be saved.
+ * while it has unsaved edits stays open with them, for an editor that says itself why they cannot be saved. `touched`:
+ * the open editor was worked in, so it outlasts a read that got no answer as one with unsaved edits does.
  */
-export function usePageBody(id: string, locale: string, keepsRemoved = false) {
+export function usePageBody(id: string, locale: string, keepsRemoved = false, touched = false) {
   const { confirmed, cached, checkingList, readHint, takeBody } = useContext(PageBodyVersions);
   const client = useQueryClient();
   const key = ['content', id, locale];
@@ -150,15 +151,16 @@ export function usePageBody(id: string, locale: string, keepsRemoved = false) {
     });
   }, [checking, etag, id, locale, query.isFetching, query.isPaused, query.refetch]);
 
-  // Live, every edit is in the shared doc and nothing is dirty: a read that fails, or is still being checked against
-  // the manifest, says nothing about the open editor.
-  const retryableError = admitted && (dirty || live) && isRetryableReadFailure(query.error) ? query.error : null;
+  // Live, every edit is in the shared doc and nothing is dirty: a read that fails says nothing about the open editor.
+  const retryableError =
+    admitted && (dirty || live || touched) && isRetryableReadFailure(query.error) ? query.error : null;
   const missing = !!admitted && query.isFetchedAfterMount && query.data === null;
   const keepRemoved = missing && dirty && keepsRemoved;
   const removed = missing && !keepRemoved;
   const error = removed ? REMOVED_PAGE_VERSION : retryableError ? null : query.error;
-  // Only protect a body actually admitted in this mount. Null and terminal refusals always withdraw it.
-  const keepDraft = !!admitted && (dirty || (!!live && checking)) && (!!query.data || keepRemoved) && !error;
+  // Only protect a body actually admitted in this mount, and one still being checked against the manifest does not
+  // replace it yet. Null and terminal refusals always withdraw it.
+  const keepDraft = !!admitted && (dirty || checking) && (!!query.data || keepRemoved) && !error;
   const accepted = offline || (query.isFetchedAfterMount && !checking) || (admitted && query.data === admitted);
   // Closed by `error`, unsaved edits still belong to the body they were made on: it is what they are saved against later.
   const closedDraft = dirty && !live && !!error;

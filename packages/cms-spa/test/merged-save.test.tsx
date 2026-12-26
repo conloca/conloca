@@ -11,7 +11,6 @@ import { join } from 'node:path';
 import type { ContentData, CreateContentInput, LocaleUpdateData, LocalizedEntry } from '@conloca/content-api';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
-import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { $getRoot, $getSelection, $isRangeSelection, getNearestEditorFromDOMNode } from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
@@ -347,17 +346,12 @@ describe("a block page saved over a teammate's new block", () => {
     expect((await stored(id)).meta.description).toBe('Typed in settings');
   });
 
-  test('removes it when the author does, once a later change opened the canvas on it', async () => {
+  test('removes it when the author does, once the page was opened again on it', async () => {
     const id = await saveOverNewBlock();
     await teammateAddsBlock(id, 'later');
-    const later = await files.getLocalized(id, 'en');
-    const { __QUERY_CLIENT__: client } = window;
-    // Told at once and inside act(), so React shows the loading screen between the old canvas and the new one.
-    notifyManager.setScheduler((notify) => notify());
-    act(() => void client?.setQueryData(['content', id, 'en'], later));
-    notifyManager.setScheduler(defaultScheduler);
-    await idle();
-    const shown = screen.getByTestId('mock-puck-data').textContent;
+    cleanup();
+    mountApp(`/pages/${id}`, true);
+    const shown = (await screen.findByTestId('mock-puck-data')).textContent;
     expect(blockIds(JSON.parse(shown ?? ''))).toEqual(['changed', 'later', 'teammate']);
     await saveOneBlock();
     expect(writes).toEqual([200, 200]);

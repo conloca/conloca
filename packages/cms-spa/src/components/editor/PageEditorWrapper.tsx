@@ -388,24 +388,29 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     error,
     refetch,
   } = useContentManifest(id || '', opening);
-  // A page deleted on disk stays open while its editor, which saves by itself, holds edits that are not saved.
-  const autosaves = usePagesAutosave();
-  const unsaved = useOpenEditorDirty();
-  const lastManifest = useRef(manifest);
-  if (manifest) lastManifest.current = manifest;
-  const known = manifest === null && autosaves && unsaved ? lastManifest.current : manifest;
-  // A list hint may open the editor while the full locale set loads, but never becomes confirmed cache data.
-  const content = known === undefined ? listManifest : known;
-  const isLoading = loadingManifest && !listManifest;
   const editorKey = `${id}:${requestedLocale ?? ''}`;
-  const [readyRoute, setReadyRoute] = useState<{ key: string; locale: string } | null>(null);
-  const readyRouteKey = readyRoute?.key;
-  const routeReady = readyRouteKey === editorKey;
-  const entryDeadline = useEntryDeadline(editorKey, !routeReady && isFetching);
   // Counts the page's fresh openings: Try again on a failed open, which opens the page's doc again, and the drop of
   // unsaved edits another account must not see.
   const [openAttempt, setOpenAttempt] = useState(0);
   const openAfresh = useCallback(() => setOpenAttempt((count) => count + 1), []);
+  // One per editor opened, with whether it was worked in (see `touched` in PuckPageEditorProps).
+  const editor = useMemo(
+    () => ({ key: `${editorKey}#${openAttempt}`, touched: { current: false } }),
+    [editorKey, openAttempt],
+  );
+  // A page deleted elsewhere stays open here while its editor holds edits or was worked in: the body's own read decides
+  // whether to close it, and offers the edits then.
+  const unsaved = useOpenEditorDirty();
+  const lastManifest = useRef(manifest);
+  if (manifest) lastManifest.current = manifest;
+  const known = manifest === null && (unsaved || editor.touched.current) ? lastManifest.current : manifest;
+  // A list hint may open the editor while the full locale set loads, but never becomes confirmed cache data.
+  const content = known === undefined ? listManifest : known;
+  const isLoading = loadingManifest && !listManifest;
+  const [readyRoute, setReadyRoute] = useState<{ key: string; locale: string } | null>(null);
+  const readyRouteKey = readyRoute?.key;
+  const routeReady = readyRouteKey === editorKey;
+  const entryDeadline = useEntryDeadline(editorKey, !routeReady && isFetching);
   const localeRefresh = useRef<{ key: string; request: ReturnType<typeof refetch> } | null>(null);
   const [settledLocaleRefresh, setSettledLocaleRefresh] = useState<ReturnType<typeof refetch> | null>(null);
   const retryableFailure = isRetryableReadFailure(error);
@@ -425,6 +430,8 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
       listManifest &&
       manifest &&
       !error &&
+      // As on a page deleted elsewhere, the body's own read decides about an editor that was worked in.
+      !editor.touched.current &&
       !hasPageLocale(manifest.locales, readyRoute.locale) &&
       Object.keys(manifest.locales).length
     ) {
@@ -476,6 +483,7 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
     };
   }, [
     content,
+    editor,
     editorKey,
     fatalRefreshError,
     isFetchedAfterMount,
@@ -573,13 +581,14 @@ function PageEditorRoute({ puckConfig }: PageEditorWrapperProps) {
               {ready &&
                 (ready.content.type === 'mdx' ? (
                   <MdxPageEditor
-                    key={`${editorKey}#${openAttempt}`}
+                    key={editor.key}
                     initialLocale={ready.readyRoute.locale}
                     existingLocales={pageLocales}
                   />
                 ) : (
                   <PuckPageEditor
-                    key={`${editorKey}#${openAttempt}`}
+                    key={editor.key}
+                    touched={editor.touched}
                     manifest={ready.content}
                     onRetry={openAfresh}
                     puckConfig={puckConfig}
@@ -716,6 +725,11 @@ interface PuckPageEditorProps extends PageEditorWrapperProps {
   locale: string;
   availableLocales: string[];
   onRetry: () => void;
+  /**
+   * Puck reads its data only as it mounts, so a body changed elsewhere opens a new editor. That ends for good with the
+   * first input, press or change in the editor or a dialog over it: a field may hold text that nothing else knows of.
+   */
+  touched: { current: boolean };
 }
 
 const useNoPutWriter: typeof UsePutWriter = () => ({ writer: null, answerLate: false });
@@ -738,6 +752,7 @@ function PuckPageEditorInner({
   manifest,
   availableLocales,
   onRetry,
+  touched,
   usePutWriter,
 }: PuckPageEditorProps & { usePutWriter: typeof UsePutWriter }) {
   const { id } = useParams();
@@ -750,7 +765,7 @@ function PuckPageEditorInner({
   const pageEditor = useEditorModule(editorModules.pageEditor());
   // Load page content for the active locale.
   const autosaves = usePagesAutosave();
-  const contentQuery = usePageBody(id || '', currentLocale, autosaves);
+  const contentQuery = usePageBody(id || '', currentLocale, autosaves, touched.current);
   const { data: content, settings } = contentQuery;
   const liveSettings = useLivePageSettings(id || '', currentLocale);
 
@@ -788,16 +803,21 @@ function PuckPageEditorInner({
   const [metadataFocusField, setMetadataFocusField] = useState<string>();
 
   // Pre-resolved Puck data (resolved BEFORE passing to Puck)
-  const [resolved, setResolved] = useState<{ puckData: Data; context?: DataContext } | null>(null);
+  const [resolved, setResolved] = useState<{ puckData: Data; context?: DataContext; changes: number } | null>(null);
   const [isResolving, setIsResolving] = useState(false);
 
-  // The editor's last own save: the page read back after it, and whether that page also holds a teammate's change the
-  // save was merged with. The editor does not show that change, so its blocks go on from the version the save answered
-  // until a new editor opens; from the page's own version the next save would take the change out.
-  const ownSaveRef = useRef<{ locale: string; etag: string; hidesMerge: boolean } | null>(null);
+  const touch = useCallback(() => {
+    touched.current = true;
+  }, [touched]);
+
+  // The latest version of the page that the open editor stays on for: the page read back after its own last save, or one
+  // changed elsewhere once the editor was touched. `hidesChange`: that version holds a teammate's change the editor does
+  // not show, so its blocks go on from the version they have until a new editor opens; from the page's own version the
+  // next save would take the change out.
+  const keptOverRef = useRef<{ locale: string; etag: string; hidesChange: boolean } | null>(null);
 
   useEffect(() => {
-    if (content?.localized?.etag && !ownSaveRef.current?.hidesMerge) {
+    if (content?.localized?.etag && !keptOverRef.current?.hidesChange) {
       setCurrentEtag(content.localized.etag);
     }
   }, [content]);
@@ -806,8 +826,8 @@ function PuckPageEditorInner({
   // resolving starts: one that ends before React renders again leaves the editor and its blocks in place.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the loading screen is the event; the page is read when it shows.
   useEffect(() => {
-    if (isResolving && content && ownSaveRef.current?.hidesMerge) {
-      ownSaveRef.current = null;
+    if (isResolving && content && keptOverRef.current?.hidesChange) {
+      keptOverRef.current = null;
       setCurrentEtag(content.localized.etag);
     }
   }, [isResolving]);
@@ -847,18 +867,27 @@ function PuckPageEditorInner({
   // a page that saves by itself the writer takes in every version, so only its
   // first blocks count. A new list of fragments changes no block: the open
   // editor takes it as it is.
+  //
+  // Nor does a change count while a touched editor is open. The render that
+  // asks is the one that takes an untouched editor down (`replaced`): were it
+  // to stay until its blocks resolve, a press in between would go with it.
   const blocksRef = useRef({ blocks, locale: currentLocale, changes: 0 });
   if (blocks !== blocksRef.current.blocks) {
-    const own = ownSaveRef.current;
-    const ownSave =
-      own !== null &&
-      own.locale === currentLocale &&
-      blocksRef.current.locale === currentLocale &&
-      own.etag === content?.localized?.etag;
-    const taken = ownSave || (writer !== null && blocksRef.current.blocks !== undefined);
+    const etag = content?.localized?.etag;
+    const sameLocale = blocksRef.current.locale === currentLocale;
+    const own = keptOverRef.current;
+    const ownSave = own !== null && own.locale === currentLocale && sameLocale && own.etag === etag;
+    const open = resolved !== null && !isResolving;
+    const stays =
+      touched.current && open && !ownSave && !channel && !writer && sameLocale && !!blocks && etag !== undefined;
+    if (stays) keptOverRef.current = { locale: currentLocale, etag, hidesChange: etag !== currentEtag };
+    const taken = ownSave || stays || (writer !== null && blocksRef.current.blocks !== undefined);
+    if (!taken) keptOverRef.current = null;
     blocksRef.current = { blocks, locale: currentLocale, changes: blocksRef.current.changes + (taken ? 0 : 1) };
   }
   const blockChanges = blocksRef.current.changes;
+  // Live, a handover to a new replica mounts the editor by its key.
+  const replaced = !channel && resolved !== null && resolved.changes !== blockChanges;
   const dataContextRef = useRef(dataContext);
   dataContextRef.current = dataContext;
   // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
@@ -870,12 +899,12 @@ function PuckPageEditorInner({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the blocks' changes, and the site's config and bound data to resolve them with, are the events; the page, its fragments and its data context are read when it runs.
   useEffect(() => {
     let cancelled = false;
-    // From here on the editor that saved is gone, and the next one opens on what this run resolves. Only an open one
-    // that hides a merged change may still stay, until the loading screen above.
-    const hidesMerge = ownSaveRef.current?.hidesMerge;
-    if (!hidesMerge || !resolved || !blocks || !enhancedConfig || !dataContextReady) {
-      ownSaveRef.current = null;
-      if (hidesMerge && content) setCurrentEtag(content.localized.etag);
+    // From here on the editor is gone, and the next one opens on what this run resolves. Only an open one that hides a
+    // change may still stay, until the loading screen above.
+    const hidesChange = keptOverRef.current?.hidesChange;
+    if (!hidesChange || !resolved || !blocks || !enhancedConfig || !dataContextReady) {
+      keptOverRef.current = null;
+      if (hidesChange && content) setCurrentEtag(content.localized.etag);
     }
 
     if (!blocks || !enhancedConfig || !dataContextReady) {
@@ -890,7 +919,7 @@ function PuckPageEditorInner({
       // Edited, or changed elsewhere, meanwhile: Puck loads what those blocks need itself.
       const opened = writer && writer.data() !== from ? mergeDefaultProps(writer.data(), enhancedConfig) : data;
       writer?.change(opened, false);
-      setResolved({ puckData: opened, context });
+      setResolved({ puckData: opened, context, changes: blockChanges });
     };
 
     // Always resolve — pass the data context when available, matching the production pattern in page-handler.astro
@@ -923,7 +952,7 @@ function PuckPageEditorInner({
   const loadScreen = getPuckPageLoadScreen(
     contentQuery,
     { error: dataContextFailure, isLoading: dataContextLoading },
-    isResolving,
+    isResolving || replaced,
   );
   if (loadScreen && !closed) return loadScreen;
   if (liveDoc.state === 'failed') {
@@ -950,7 +979,15 @@ function PuckPageEditorInner({
   };
 
   return (
-    <>
+    // React hands on what happens in the dialogs, Puck's windows and the canvas frame from where they are rendered.
+    <div
+      className="contents"
+      onPointerDownCapture={touch}
+      onClickCapture={touch}
+      onKeyDownCapture={touch}
+      onInputCapture={touch}
+      onChangeCapture={touch}
+    >
       {contentQuery.retryableError ? (
         <PageBodyRetryNotice retry={contentQuery.retry} isRetrying={contentQuery.isRetrying} />
       ) : (
@@ -982,6 +1019,7 @@ function PuckPageEditorInner({
           // The route guard protects unsaved changes; replacing preserves the editor's previous Back behavior.
           void navigate({ search: nextParams.toString() }, { replace: true });
         }}
+        onEdit={touch}
         onSave={async (newData, forceEtag) => {
           try {
             const result = await updateContent.mutateAsync({
@@ -998,12 +1036,12 @@ function PuckPageEditorInner({
             }
             // Recorded before this component renders the page the save read back: the cache tells its readers
             // on a later task, and `mutateAsync` settles first. Only a read-back of exactly this write, or of what
-            // it was merged into, is the editor's own; one someone else saved since must open, or the next save would
-            // write over it. Opening a merged one would drop text the editor and Page settings have not saved.
+            // it was merged into, is the editor's own; one someone else saved since is a change made elsewhere. Opening
+            // a merged one would drop text the editor and Page settings have not saved.
             const readBack = 'updatedContent' in result ? result.updatedContent : undefined;
             if (readBack && (result.merged || readBack.localized.etag === result.etag)) {
               const { etag } = readBack.localized;
-              ownSaveRef.current = { locale: currentLocale, etag, hidesMerge: etag !== result.etag };
+              keptOverRef.current = { locale: currentLocale, etag, hidesChange: etag !== result.etag };
             }
 
             return result;
@@ -1046,34 +1084,37 @@ function PuckPageEditorInner({
         }}
       />
 
-      <PageMetadataDialog
-        open={metadataDialogOpen && !closed}
-        onOpenChange={setMetadataDialogOpen}
-        focusField={metadataFocusField}
-        page={pageMetadata!}
-        etag={settings?.localized.etag}
-        live={live !== undefined}
-        onSave={async (metadata, formEtag, descriptor) => {
-          if (live) {
-            // Live, the write merges from the version the form's values came from, not one a refetch moved to.
-            const { etag } = await liveSettings.save(metadata, formEtag ?? currentEtag, descriptor);
-            if (etag) setCurrentEtag(etag);
+      {/* A page deleted elsewhere has no settings left, and is closed over the edits its editor holds. */}
+      {pageMetadata && (
+        <PageMetadataDialog
+          open={metadataDialogOpen && !closed}
+          onOpenChange={setMetadataDialogOpen}
+          focusField={metadataFocusField}
+          page={pageMetadata}
+          etag={settings?.localized.etag}
+          live={live !== undefined}
+          onSave={async (metadata, formEtag, descriptor) => {
+            if (live) {
+              // Live, the write merges from the version the form's values came from, not one a refetch moved to.
+              const { etag } = await liveSettings.save(metadata, formEtag ?? currentEtag, descriptor);
+              if (etag) setCurrentEtag(etag);
+              return undefined;
+            }
+            if (formEtag === undefined) throw new Error('Reload page settings before saving.');
+            const result = await liveSettings.save(metadata, formEtag, descriptor);
+            if (result.etag !== undefined)
+              return contentQuery.acknowledgeSettings(
+                currentEtag,
+                formEtag,
+                result.etag,
+                'updatedContent' in result ? result.updatedContent : undefined,
+                setCurrentEtag,
+                descriptor,
+              );
             return undefined;
-          }
-          if (formEtag === undefined) throw new Error('Reload page settings before saving.');
-          const result = await liveSettings.save(metadata, formEtag, descriptor);
-          if (result.etag !== undefined)
-            return contentQuery.acknowledgeSettings(
-              currentEtag,
-              formEtag,
-              result.etag,
-              'updatedContent' in result ? result.updatedContent : undefined,
-              setCurrentEtag,
-              descriptor,
-            );
-          return undefined;
-        }}
-      />
-    </>
+          }}
+        />
+      )}
+    </div>
   );
 }
