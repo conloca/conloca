@@ -1,8 +1,7 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { createServer, type HotPayload, type ViteDevServer } from 'vite';
 import { siteRenderPlugin, VIRTUAL_SITE_RENDER } from '../src/lib/site-render-plugin.js';
 
@@ -47,10 +46,6 @@ describe("the dev editor's module of the site's fragment components", () => {
   };
   /** Loads a stylesheet as the open editor does: only then Vite knows whether it takes in its own changes. */
   const loadStyles = (name: string) => server.environments.client.transformRequest(`/${name}`);
-
-  // Vite relies on timers the simulated browser of the test setup replaces.
-  beforeAll(() => GlobalRegistrator.unregister());
-  afterAll(() => GlobalRegistrator.register());
 
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), 'conloca-site-render-')));
