@@ -1515,14 +1515,16 @@ describe('MdxPageEditor locale navigation', () => {
     });
   });
 
-  it.each([true, false])('asks before it drops text typed in Page settings (live: %s)', async (live) => {
+  it.each([true, false])('asks before it drops text typed in the Page settings window (live: %s)', async (live) => {
     const title = await openSettings(live);
     fireEvent.change(title, { target: { value: 'Unsaved' } });
     pickInBar('en');
     expect(question() === null).toBe(true);
 
     pickInBar('ka');
-    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    const keep = await screen.findByRole('button', { name: 'Keep editing' });
+    expect(question()?.textContent).toContain("Leaving drops it, and any other change that isn't saved yet.");
+    fireEvent.click(keep);
     await waitFor(() => expect(question() === null).toBe(true));
     expect(openEditorChrome().locale?.current).toBe('en');
     expect(title.isConnected).toBe(true);

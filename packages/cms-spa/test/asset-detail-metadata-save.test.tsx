@@ -338,7 +338,7 @@ describe('AssetDetailSidebar metadata save', () => {
     expect(saves[0]?.base).toEqual({ alt: 'old alt', tags: ['old-tag'] });
   });
 
-  test('an edit over alt text someone else changed shows their value and asks to save again', async () => {
+  test('metadata close after a conflicting blur keeps the draft until the author revises it', async () => {
     const { altField, tagsField } = renderSidebar();
     store({ ...rootAsset, alt: 'their alt', tags: ['their-tag'] });
 
@@ -348,15 +348,20 @@ describe('AssetDetailSidebar metadata save', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Changed by someone else while you were editing. Check the new value and save again.',
     );
-    expect(altField).toHaveValue('their alt');
-    // Only the refused field reloads: the other one may hold text still being typed.
+    expect(screen.getByRole('alert')).toHaveTextContent('their alt');
+    expect(altField).toHaveValue('my alt');
     expect(tagsField).toHaveValue('old-tag');
     expect(stored.get('hero.png')?.alt).toBe('their alt');
 
-    fireEvent.change(altField, { target: { value: 'my alt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await settle();
+    expect(stored.get('hero.png')?.alt).toBe('their alt');
+    expect(saves).toHaveLength(1);
+
+    fireEvent.change(altField, { target: { value: 'revised alt' } });
     fireEvent.blur(altField);
 
-    await waitFor(() => expect(stored.get('hero.png')?.alt).toBe('my alt'));
+    await waitFor(() => expect(stored.get('hero.png')?.alt).toBe('revised alt'));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -370,7 +375,7 @@ describe('AssetDetailSidebar metadata save', () => {
     await waitFor(() => expect(stored.get('hero.png')).toMatchObject({ alt: 'their alt', tags: ['mine'] }));
   });
 
-  test('a write error that names no clashing fields is not taken for someone else’s change', async () => {
+  test('the window shows a write error without clashing fields as a failure, not someone else’s change', async () => {
     const { altField } = renderSidebar();
     const current = { ...rootAsset, alt: 'their alt' };
     nextSaveError = {
@@ -383,7 +388,7 @@ describe('AssetDetailSidebar metadata save', () => {
     await waitFor(() => expect(saves).toHaveLength(1));
     await settle();
 
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe("Couldn't save what you typed. disk full");
     expect(altField).toHaveValue('my alt');
   });
 });
@@ -490,6 +495,67 @@ describe('MediaPage detail panel', () => {
     await queryClient.invalidateQueries();
     await screen.findByTitle(rootAsset.originalName);
     expect(screen.queryByLabelText('Alt Text')).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ['Alt Text', 'my alt', 'their alt'],
+    ['Tags', 'my tag', 'their tag'],
+  ])('metadata close keeps both versions of %s after a conflict', async (label, draft, current) => {
+    renderMediaPage();
+    await openPanel();
+    const field = screen.getByLabelText(label);
+    store({ ...rootAsset, alt: 'their alt', tags: ['their tag'] });
+    fireEvent.change(field, { target: { value: draft } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('Changed by someone else');
+    expect(notice).toHaveTextContent(current);
+    expect(field).toHaveValue(draft);
+    expect(stored.get('hero.png')).toMatchObject({ alt: 'their alt', tags: ['their tag'] });
+
+    fireEvent.change(field, { target: { value: current } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(panelOpen()).toBe(false));
+    expect(saves).toHaveLength(1);
+  });
+
+  test('metadata close shows a tags refusal after reverting a failed alt edit', async () => {
+    renderMediaPage();
+    const alt = await openPanel();
+    failNextSave = true;
+    fireEvent.change(alt, { target: { value: 'my alt' } });
+    fireEvent.keyDown(alt, { key: 'Escape' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('the store is unavailable');
+    fireEvent.change(alt, { target: { value: 'old alt' } });
+
+    nextSaveError = { body: { error: { code: 'WRITE_ERROR', message: 'invalid tag' } }, status: 400 };
+    const tags = screen.getByLabelText('Tags');
+    fireEvent.change(tags, { target: { value: 'bakery' } });
+    fireEvent.keyDown(tags, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('invalid tag'));
+    expect(tags).toHaveValue('bakery');
+    expect(stored.get('hero.png')).toEqual(rootAsset);
+  });
+
+  test('a picture does not move while its window holds text that could not be stored', async () => {
+    renderMediaPage();
+    const alt = await openPanel();
+    failNextSave = true;
+    fireEvent.change(alt, { target: { value: 'our team at work' } });
+    fireEvent.blur(alt);
+    await screen.findByRole('alert');
+
+    fireEvent.click(screen.getByText('Move to Folder'));
+    const dialog = within(await screen.findByTestId('move-folder-dialog'));
+    fireEvent.click(await dialog.findByText('uploads'));
+    const move = dialog.getByRole('button', { name: 'Move' });
+    await waitFor(() => expect(move.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(move);
+
+    await dialog.findByText("Couldn't save what you typed. the store is unavailable");
+    expect(moves).toEqual([]);
+    expect(alt).toHaveValue('our team at work');
   });
 
   test('an asset gone from its folder closes its open panel once the listing reloads', async () => {

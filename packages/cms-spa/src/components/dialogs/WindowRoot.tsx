@@ -65,16 +65,20 @@ export function WindowRoot({
     >
       {children}
       {/* In the window's own root: a picker around both would count the question's end as this window's. */}
-      {asked && <LeaveQuestion onLeave={onClose} onStay={() => setAsked(null)} finalFocus={() => asked.field} />}
+      {asked && (
+        <LeaveQuestion windowOnly onLeave={onClose} onStay={() => setAsked(null)} finalFocus={() => asked.field} />
+      )}
     </Dialog.Root>
   );
 }
 
 export function LeaveQuestion({
+  windowOnly = false,
   onLeave,
   onStay,
   finalFocus,
 }: {
+  windowOnly?: boolean;
   onLeave: () => void;
   onStay: () => void;
   finalFocus?: Dialog.ContentProps['finalFocus'];
@@ -87,7 +91,8 @@ export function LeaveQuestion({
       onCancel={onStay}
       finalFocus={finalFocus}
     >
-      What you typed in the open window isn't saved. Leaving drops it, and any other change that isn't saved yet.
+      What you typed in the open window isn't saved. Leaving drops it
+      {windowOnly ? '.' : ", and any other change that isn't saved yet."}
     </DiscardDialog>
   );
 }

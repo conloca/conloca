@@ -8,7 +8,7 @@ import {
   Trash01Icon,
   X01Icon,
 } from '@conloca/ui';
-import { useMemo, useState } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from 'react';
 import type { AssetEntry } from '../../hooks/index.js';
 import { useAssetUsage, useDeleteAsset, useMoveAssets, useUpdateAssetMetadata } from '../../hooks/index.js';
 import { AssetScopePill } from '../../media/AssetScopePill.js';
@@ -50,7 +50,76 @@ function changedMeanwhile(error: Error): AssetEntry | null {
   return current;
 }
 
-const CHANGED_MEANWHILE = 'Changed by someone else while you were editing. Check the new value and save again.';
+type Metadata = { alt: string | null; tags: string[] | null };
+
+type FieldValue = Metadata[keyof Metadata];
+
+function fieldText(value: FieldValue): string {
+  return Array.isArray(value) ? value.join(', ') : (value ?? '');
+}
+
+function sameValue(a: FieldValue, b: FieldValue): boolean {
+  return (
+    a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((tag, i) => tag === b[i]))
+  );
+}
+
+/** One field per write. A listing reload may lag our save or contain somebody else's edit to the other field. */
+function useMetadataField(
+  field: keyof Metadata,
+  path: string,
+  stored: Metadata,
+  setStored: Dispatch<SetStateAction<Metadata>>,
+) {
+  const [text, setText] = useState(() => fieldText(stored[field]));
+  const { mutate, isPending, isPaused, error, reset } = useUpdateAssetMetadata();
+  const conflict = error && changedMeanwhile(error);
+  const value = useMemo(() => {
+    // Commas in a stored tag are indistinguishable from separators in the input.
+    if (text === fieldText(stored[field])) return stored[field];
+    if (field === 'alt') return text || null;
+    const tags = parseTags(text);
+    return tags.length ? tags : null;
+  }, [field, stored, text]);
+  const changed = !sameValue(value, stored[field]);
+
+  // A second blur or Escape can request another value before the first write finishes.
+  // Only the last requested value follows it; typing alone must not submit another save.
+  const [requested, setRequested] = useState<FieldValue>();
+  useEffect(() => {
+    if (requested === undefined || isPending) return;
+    setRequested(undefined);
+    if (sameValue(requested, stored[field])) return;
+    mutate(
+      { path, updates: { [field]: requested }, base: stored },
+      {
+        onSuccess: () => setStored((previous) => ({ ...previous, [field]: requested })),
+        onError: (failure) => {
+          setRequested(undefined);
+          const current = changedMeanwhile(failure);
+          if (current) setStored((previous) => ({ ...previous, [field]: current[field] ?? null }));
+        },
+      },
+    );
+  }, [requested, isPending, field, stored, path, mutate, setStored]);
+
+  const save = () => {
+    // A blur from closing must not retry a clash against the other author's new value.
+    if (!conflict && (changed || isPending)) setRequested(value);
+  };
+  const change = (next: string) => {
+    if (error) reset();
+    setText(next);
+  };
+  let notice = null;
+  if (changed && error) {
+    const label = field === 'alt' ? 'Alt Text' : 'Tags';
+    notice = conflict
+      ? `Changed by someone else while you were editing. Check the new value and save again. ${label}: “${fieldText(conflict[field] ?? null)}”`
+      : `Couldn't save what you typed. ${error.message}`;
+  }
+  return { text, change, save, changed, saving: isPending || requested !== undefined, isPaused, notice };
+}
 
 interface AssetDetailSidebarProps {
   /**
@@ -71,15 +140,12 @@ export function AssetDetailSidebar({
   assetsBasePath = '/__cms/api/assets/serve',
 }: AssetDetailSidebarProps) {
   // Local form state
-  const [altText, setAltText] = useState(asset.alt || '');
-  const [tagsInput, setTagsInput] = useState(asset.tags?.join(', ') || '');
-  // What the store holds for each field as far as this panel knows: the value
-  // it opened with, then each value it sent. See handleAltBlur.
-  const [storedAlt, setStoredAlt] = useState(asset.alt || '');
-  const [storedTags, setStoredTags] = useState<string[]>(asset.tags ?? []);
+  const [stored, setStored] = useState<Metadata>(() => ({
+    alt: asset.alt || null,
+    tags: asset.tags?.length ? asset.tags : null,
+  }));
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // Whether a save was refused because someone else changed the field meanwhile.
-  const [changedNotice, setChangedNotice] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   // Whether the pages using this image are known, so a move or delete cannot be confirmed before they are shown.
   const [usageSettled, setUsageSettled] = useState(false);
@@ -95,16 +161,13 @@ export function AssetDetailSidebar({
   // Folder + filename is the asset identity used by metadata, usage and delete routes.
   const path = useMemo(() => buildAssetPath(asset.folder, asset.filename), [asset.folder, asset.filename]);
 
-  // Hooks. Each field saves through its own hook: React Query runs the
-  // callbacks given to mutate() only for the latest call on a hook, so a tags
-  // save sent while an alt save is on its way would drop that alt save's
-  // rollback on failure. See handleAltBlur.
-  const saveAlt = useUpdateAssetMetadata();
-  const saveTags = useUpdateAssetMetadata();
-  const typed = altText !== storedAlt || JSON.stringify(parseTags(tagsInput)) !== JSON.stringify(storedTags);
-  useUnsavedWork(typed, true);
-  // Sent already: leaving the screen no longer loses it, only closing the page does.
-  useUnsavedWork(saveAlt.isPending || saveTags.isPending);
+  const alt = useMetadataField('alt', path, stored, setStored);
+  const tags = useMetadataField('tags', path, stored, setStored);
+  const typed = alt.changed || tags.changed;
+  const saving = alt.saving || tags.saving;
+  const notice =
+    alt.isPaused || tags.isPaused ? "You're offline. Reconnect to save what you typed." : (alt.notice ?? tags.notice);
+  useUnsavedWork(typed || saving, true);
   const deleteAsset = useDeleteAsset();
   const moveAssets = useMoveAssets();
   const { data: usageData, isLoading: isLoadingUsage } = useAssetUsage(path);
@@ -122,6 +185,7 @@ export function AssetDetailSidebar({
 
   // Handle move to folder
   const handleMove = async (targetFolder: string) => {
+    if (typed) throw new Error(notice ?? 'Save what you typed before moving this picture.');
     const result = await moveAssets.mutateAsync({
       filenames: [asset.filename],
       sourceFolder: assetFolder,
@@ -133,59 +197,18 @@ export function AssetDetailSidebar({
     onClose();
   };
 
-  // A save carries only the field the person just left, and only when they
-  // changed it since this panel opened or last saved it. The store merges a
-  // patch into the saved record — a field the patch leaves out keeps what is
-  // stored — so a one-field save is complete on its own. The change is measured
-  // against the panel's own last save, not against `asset`: the listing
-  // reloads `asset` a moment after each save, so an edit put back within that
-  // moment would look unchanged, and a reload can carry someone else's save, so
-  // an untouched field would look changed and be written over it. A save that
-  // fails changed nothing, so the next blur sends it again. Each save sends
-  // what the panel believes is stored, so a server can refuse it when someone
-  // else changed that field meanwhile; the panel then shows their value.
-  const base = { alt: storedAlt || null, tags: storedTags.length > 0 ? storedTags : null };
-  const handleAltBlur = () => {
-    if (altText === storedAlt) return;
-    const previous = storedAlt;
-    setStoredAlt(altText);
-    setChangedNotice(false);
-    saveAlt.mutate(
-      // null clears: undefined is dropped from the JSON body and the stored
-      // record would keep the old alt text.
-      { path, updates: { alt: altText || null }, base },
-      {
-        onError: (error) => {
-          const current = changedMeanwhile(error);
-          if (current === null) return setStoredAlt(previous);
-          setStoredAlt(current.alt || '');
-          setAltText(current.alt || '');
-          setChangedNotice(true);
-        },
-      },
-    );
+  // Escape need not blur a field. A click may already have sent it: wait for that same write.
+  const close = () => {
+    if (!typed && !saving) return onClose();
+    setClosing(true);
+    alt.save();
+    tags.save();
   };
-
-  // Save tags on blur, by the same rule as the alt text
-  const handleTagsBlur = () => {
-    const newTags = parseTags(tagsInput);
-    if (JSON.stringify(newTags) === JSON.stringify(storedTags)) return;
-    const previous = storedTags;
-    setStoredTags(newTags);
-    setChangedNotice(false);
-    saveTags.mutate(
-      { path, updates: { tags: newTags.length > 0 ? newTags : null }, base },
-      {
-        onError: (error) => {
-          const current = changedMeanwhile(error);
-          if (current === null) return setStoredTags(previous);
-          setStoredTags(current.tags ?? []);
-          setTagsInput(current.tags?.join(', ') || '');
-          setChangedNotice(true);
-        },
-      },
-    );
-  };
+  useEffect(() => {
+    if (!closing || saving) return;
+    setClosing(false);
+    if (!typed) onClose();
+  }, [closing, saving, typed, onClose]);
 
   // Delete asset
   const handleDelete = () => {
@@ -221,7 +244,7 @@ export function AssetDetailSidebar({
                 surface. Stacks beneath the scope pill. */}
           {issue ? <MediaIssueBadge issue={issue} size="md" /> : null}
         </div>
-        <IconButton tooltipSide="bottom" icon={X01Icon} label="Close" onClick={onClose} variant="ghost" size="sm" />
+        <IconButton tooltipSide="bottom" icon={X01Icon} label="Close" onClick={close} variant="ghost" size="sm" />
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -287,9 +310,9 @@ export function AssetDetailSidebar({
               size="sm"
               id="alt-text"
               type="text"
-              value={altText}
-              onChange={(e) => setAltText(e.target.value)}
-              onBlur={handleAltBlur}
+              value={alt.text}
+              onChange={(e) => alt.change(e.target.value)}
+              onBlur={alt.save}
               placeholder="Describe this image for accessibility"
             />
           </div>
@@ -301,16 +324,16 @@ export function AssetDetailSidebar({
               size="sm"
               id="tags"
               type="text"
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              onBlur={handleTagsBlur}
+              value={tags.text}
+              onChange={(e) => tags.change(e.target.value)}
+              onBlur={tags.save}
               placeholder="Comma-separated tags"
             />
             <p className="mt-1 text-xs text-grey-04 dark:text-grey-07">Separate tags with commas</p>
           </div>
-          {changedNotice && (
+          {notice && (
             <p role="alert" className="text-xs text-danger">
-              {CHANGED_MEANWHILE}
+              {notice}
             </p>
           )}
         </div>
@@ -392,7 +415,7 @@ export function AssetDetailSidebar({
         onMove={handleMove}
         onCancel={() => setShowMoveDialog(false)}
         isMoving={moveAssets.isPending}
-        confirmDisabled={!usageSettled}
+        confirmDisabled={!usageSettled || saving}
       >
         <AssetUsageList paths={[path]} onSettled={setUsageSettled} />
       </MoveFolderDialog>
@@ -401,7 +424,14 @@ export function AssetDetailSidebar({
 
   return (
     // Over the grid at every width, so the grid keeps its columns; full screen on a phone.
-    <DialogRoot open onOpenChange={(open) => open || onClose()}>
+    <DialogRoot
+      open
+      onOpenChange={(open, details) => {
+        if (open) return;
+        details.cancel();
+        close();
+      }}
+    >
       <SheetContent side="right" className="overflow-hidden max-md:w-full" aria-label={asset.filename}>
         {panel}
       </SheetContent>

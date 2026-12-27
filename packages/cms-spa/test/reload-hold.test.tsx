@@ -151,7 +151,7 @@ test('a window that was only opened does not hold a reload', async () => {
   expect(screen.queryByText(NOTICE) === null).toBe(true);
 });
 
-test('a reload waits for a save under way when the window closes', async () => {
+test('a reload waits, as the window does, for a save under way when it is closed', async () => {
   const save = Promise.withResolvers<Response>();
   answerWrite = () => save.promise;
   openWindow(mediaDetails);
@@ -161,10 +161,11 @@ test('a reload waits for a save under way when the window closes', async () => {
 
   fireEvent.blur(alt);
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
   await aWhile();
   expect(isAllowed()).toBe(false);
+  expect(alt.isConnected).toBe(true);
 
   save.resolve(Response.json({}));
+  await waitFor(() => expect(alt.isConnected).toBe(false));
   await waitFor(() => expect(isAllowed()).toBe(true));
 });

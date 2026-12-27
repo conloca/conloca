@@ -187,6 +187,82 @@ describe('the details panel of the media library', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  test.each([
+    ['Alt Text', 'Golden sand'],
+    ['Alt Text', ''],
+    ['Tags', 'sand, sea'],
+    ['Tags', ''],
+  ])('immediate reopen shows %s saved as "%s" before the folder responds', async (label, text) => {
+    const save = spyOn(client, 'updateAssetMetadata');
+    await openBeach();
+    holdListings();
+    const field = screen.getByLabelText(label);
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.keyDown(field, { key: 'Escape' });
+    await waitFor(() => expect(field.isConnected).toBe(false));
+
+    fireEvent.click(screen.getByTitle('beach.png'));
+    const reopened = screen.getByLabelText<HTMLInputElement>(label);
+    const immediate = reopened.value;
+
+    // A new tile proves the delayed listing reached the page, not just the server.
+    fireEvent.change(reopened, { target: { value: 'still typing' } });
+    await writeFile(join(assetsPath, 'coast.png'), new Uint8Array([0x89, 0x50]));
+    await releaseListings();
+    await screen.findByTitle('coast.png');
+    expect(screen.getByLabelText(label)).toHaveValue('still typing');
+    expect(save).toHaveBeenCalledTimes(1);
+    const stored = await savedBeach();
+    expect(stored).toBeDefined();
+    expect((label === 'Alt Text' ? stored?.alt : stored?.tags?.join(', ')) ?? '').toBe(text);
+    expect(immediate).toBe(text);
+  });
+
+  test('immediate reopen keeps both edits when the first reply arrives last, not on a namesake', async () => {
+    await mkdir(join(assetsPath, 'trip'));
+    await writeFile(join(assetsPath, 'trip', 'beach.png'), new Uint8Array([0x89, 0x50]));
+    const root = await openBeach();
+    fireEvent.keyDown(root, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('treeitem', { name: 'Folder: trip' }));
+    await repliesShown();
+    fireEvent.click(screen.getByTitle('beach.png'));
+    const alt = screen.getByLabelText('Alt Text');
+    expect(alt).toHaveValue('');
+    holdListings();
+
+    const update = client.updateAssetMetadata.bind(client);
+    const written = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    spyOn(client, 'updateAssetMetadata').mockImplementationOnce(async (...args) => {
+      const saved = await update(...args);
+      written.resolve();
+      await reply.promise;
+      return saved;
+    });
+    fireEvent.change(alt, { target: { value: 'Dunes' } });
+    fireEvent.blur(alt);
+    await written.promise;
+    const tags = screen.getByLabelText('Tags');
+    fireEvent.change(tags, { target: { value: 'trip' } });
+    fireEvent.keyDown(tags, { key: 'Escape' });
+    // The tags save has finished and started its refresh. The older reply has no tags.
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['asset-folders'] })).toBe(1));
+    reply.resolve();
+    await waitFor(() => expect(alt.isConnected).toBe(false));
+
+    fireEvent.click(screen.getByTitle('beach.png'));
+    expect(screen.getByLabelText('Alt Text')).toHaveValue('Dunes');
+    expect(screen.getByLabelText('Tags')).toHaveValue('trip');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('treeitem', { name: 'Folder: Root' }));
+    fireEvent.click(screen.getByTitle('beach.png'));
+    expect(screen.getByLabelText('Alt Text')).toHaveValue('Yellow sand');
+    expect(screen.getByLabelText('Tags')).toHaveValue('beach');
+    await releaseListings();
+    await repliesShown();
+  });
+
   test('saves alt text changed back to what it was', async () => {
     const alt = await openBeach();
     fireEvent.change(alt, { target: { value: 'Golden sand' } });

@@ -8,6 +8,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { focusSettled } from '../../../.storybook/focus.js';
 import '../../main.css';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { MediaPage } from './MediaPage.js';
@@ -71,6 +72,15 @@ let listingsFail = false;
 async function respond(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
   const method = init?.method ?? 'GET';
+  if (method === 'PATCH' && url.pathname.endsWith('/assets/meta/team.png')) {
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body for the metadata update.');
+    const { alt } = JSON.parse(init.body);
+    team.alt = alt;
+    return Response.json(team);
+  }
+  if (method === 'PATCH' && url.pathname.endsWith('/assets/meta/logo.png')) {
+    return Response.json({ error: { code: 'WRITE_ERROR', message: 'File locked' } }, { status: 409 });
+  }
   if (method === 'DELETE') {
     return url.pathname.endsWith('logo.png')
       ? Response.json({ error: 'locked' }, { status: 500 })
@@ -150,6 +160,47 @@ async function detailsAreASheet(canvasElement: HTMLElement) {
   await expect(details).toHaveAttribute('data-slot', 'sheet');
   await expect(canvas.queryByRole('complementary')).toBeNull();
 }
+
+export const EscapeSavesThePictureDescription: Story = {
+  // Real keys come from the browser runner, which isn't available in the static catalog.
+  tags: ['!dev', '!autodocs'],
+  beforeEach: () => {
+    const previous = getUIConfig();
+    configureUI({ ...previous, hosted: true });
+    return () => {
+      assetsHeld?.resolve();
+      assetsHeld = undefined;
+      delete team.alt;
+      configureUI(previous);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const { userEvent: real } = await import('vitest/browser');
+    const canvas = within(canvasElement);
+    const open = async (name: string) => {
+      await real.click(await canvas.findByTitle(name));
+      const field = await page.findByLabelText('Alt Text');
+      await focusSettled();
+      await real.click(field);
+      return field;
+    };
+    const alt = await open('team.png');
+    assetsHeld = Promise.withResolvers<void>();
+    await real.keyboard('Our bakers{Escape}');
+    await waitFor(() => expect(alt).not.toBeInTheDocument());
+    await expect(await open('team.png')).toHaveValue('Our bakers');
+    await real.keyboard('{Escape}');
+    await waitFor(() => expect(page.queryByRole('dialog')).toBeNull());
+    assetsHeld.resolve();
+    await canvas.findByAltText('Our bakers');
+
+    const logoAlt = await open('logo.png');
+    await expect(logoAlt).toHaveValue('');
+    await real.keyboard('Bakery logo{Escape}');
+    await expect(await page.findByRole('alert')).toHaveTextContent('File locked');
+    await expect(logoAlt).toHaveValue('Bakery logo');
+  },
+};
 
 /** Below 1280px the folder tree moves behind a "Folders" button, and an asset's details open as a sheet. */
 export const MediaDetailIsASheetBelow1280: Story = {

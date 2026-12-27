@@ -408,7 +408,8 @@ conlocaCMS({
 
 The module needs no package beyond `@conloca/astro-cms`. Before 0.4.8, import from `@conloca/mdx/render` instead. That
 path keeps working, but pnpm finds it only when the site's `package.json` lists `@conloca/mdx`:
-`npx @conloca/cli@latest upgrade` adds it when the site's own files import it.
+`npx @conloca/cli@latest upgrade` adds it when a file in `src/` imports it; if your module is elsewhere, run
+`pnpm add @conloca/mdx` with the same version as your other Conloca packages.
 
 Published pages, draft previews, the editor canvas and the fragment editor's live preview all render fragments from this
 module, with `evaluateMDXToComponent` from `@conloca/mdx/render`. That is why it is its own module and not part of

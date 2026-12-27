@@ -37,7 +37,7 @@ export function ReloadHold() {
     let check: ReturnType<typeof setInterval> | undefined;
     let released: Promise<void> | undefined;
     const isHeld = () => {
-      // A window may close before what it saved is stored: media details save a field as it is left.
+      // A write can outlive the window that sent it.
       if (hasUnsavedWork() || queryClient.isMutating() > 0 || isOpenEditorDirty()) return true;
       // Only now that nothing else holds the reload: a field that writes its text once it is left (see `trackDraft`).
       return commitDrafts();

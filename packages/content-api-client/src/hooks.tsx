@@ -1005,7 +1005,22 @@ export function useUpdateAssetMetadata() {
       updates: AssetMetadataPatch;
       base?: { alt: string | null; tags: string[] | null };
     }) => client.updateAssetMetadata(path, updates, base),
-    onSuccess: () => {
+    onSuccess: (saved, { updates }) => {
+      // Reopening seeds the fields from this listing before the refresh can finish.
+      // Alt and tags can be saved separately and their replies can arrive out of order.
+      queryClient.setQueryData<FolderListing>(queryKeys.assetFolders(saved.folder ?? '/'), (listing) => {
+        if (!listing) return listing;
+        const assets = listing.assets.map((asset) =>
+          asset.filename === saved.filename
+            ? {
+                ...asset,
+                alt: updates.alt === undefined ? asset.alt : saved.alt,
+                tags: updates.tags === undefined ? asset.tags : saved.tags,
+              }
+            : asset,
+        );
+        return { ...listing, assets };
+      });
       queryClient.invalidateQueries({ queryKey: queryKeys.assets() });
       queryClient.invalidateQueries({ queryKey: ['asset-folders'] });
     },

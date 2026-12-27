@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { AssetOperations, createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
@@ -28,6 +28,7 @@ import { authorImageFields, requiredBio } from './fixtures/typia/host-schemas.js
 
 let dir: string;
 let files: FileSystemContentAPI;
+let assets: AssetOperations;
 let pageId: string;
 /** Goes to a path of the editor, as Back and the controls of a host around it do. */
 let goTo: (path: string) => void;
@@ -35,6 +36,7 @@ let goTo: (path: string) => void;
 let shownPath: string;
 /** While set, a write reaches the server only once this resolves. */
 let writesHeld: Promise<void> | undefined;
+let patches = 0;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'unsaved-text-'));
@@ -72,16 +74,22 @@ beforeEach(async () => {
     meta: { title: 'Notice' },
     locales: { en: { meta: { title: 'Notice' }, content: { mdx: 'Closed.' } } },
   });
-  const assets = new AssetOperations({ assetsPath: join(dir, 'media'), contentRoot });
-  const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
-  const uploaded = await assets.upload(new File([picture], 'hero.svg', { type: 'image/svg+xml' }));
-  if (!uploaded.success) throw new Error(uploaded.error);
+  assets = new AssetOperations({ assetsPath: join(dir, 'media'), contentRoot });
+  await addPicture('hero.svg');
   setPuckConfig({ components: {} });
   setDataSchemas({ authors: requiredBio });
 });
 
+async function addPicture(name: string) {
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+  const uploaded = await assets.upload(new File([picture], name, { type: 'image/svg+xml' }));
+  if (!uploaded.success) throw new Error(uploaded.error);
+}
+
 afterEach(async () => {
   writesHeld = undefined;
+  patches = 0;
+  onlineManager.setOnline(true);
   toast.dismiss();
   cleanup();
   configureUI({});
@@ -94,17 +102,19 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function openEditor(path: string) {
+function openEditor(path: string, inHost = false) {
   const routes = createContentAPIRouter(files, {
     contentRoot: join(dir, 'content'),
     assetsPath: join(dir, 'media'),
   });
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+    if (init?.method === 'PATCH') patches++;
     if ((init?.method ?? 'GET') !== 'GET') await writesHeld;
     return routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init);
   };
   configureUI({
+    hosted: inHost,
     contentClient: new ContentAPIClient({
       baseUrl: '/__cms/api',
       fetch: Object.assign(transport, { preconnect() {} }),
@@ -392,18 +402,24 @@ describe('text typed in a form', () => {
     expect(asksBeforeReload()).toBe(false);
   });
 
-  test('Escape answers the question about leaving, and the window under it stays open', async () => {
-    openEditor(`/pages/${pageId}`);
-    fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
-    const field = await within(await screen.findByRole('dialog')).findByLabelText(/^Description/);
-    fireEvent.input(field, { target: { value: 'Who we are' } });
-    goTo('/');
-    const question = await screen.findByRole('dialog', { name: 'Leave without saving?' });
-    fireEvent.keyDown(within(question).getByRole('button', { name: 'Keep editing' }), { key: 'Escape' });
-    await waitFor(() => expect(question.isConnected).toBe(false));
-    expect(field.isConnected).toBe(true);
-    expect(field).toHaveValue('Who we are');
-  });
+  test.each([false, true])(
+    'Escape answers the question about leaving, and the window under it stays open (in host: %s)',
+    async (inHost) => {
+      openEditor(`/pages/${pageId}`, inHost);
+      fireEvent.click(await screen.findByRole('button', { name: 'Page settings' }));
+      const field = await within(await screen.findByRole('dialog')).findByLabelText(/^Description/);
+      fireEvent.input(field, { target: { value: 'Who we are' } });
+      goTo('/');
+      const question = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+      expect(question.textContent).toContain(
+        "What you typed in the open window isn't saved. Leaving drops it, and any other change that isn't saved yet.",
+      );
+      fireEvent.keyDown(within(question).getByRole('button', { name: 'Keep editing' }), { key: 'Escape' });
+      await waitFor(() => expect(question.isConnected).toBe(false));
+      expect(field.isConnected).toBe(true);
+      expect(field).toHaveValue('Who we are');
+    },
+  );
 
   test('a form that was only opened does not stop the editor from showing something else', async () => {
     openEditor(`/pages/${pageId}`);
@@ -452,14 +468,15 @@ describe('text typed in a form', () => {
 });
 
 const clickBeside = () => {
-  const backdrop = document.querySelector('[data-slot="dialog-backdrop"]');
+  const backdrop = document.querySelector('[data-slot="dialog-backdrop"], [data-slot="sheet-backdrop"]');
   if (!backdrop) throw new Error('the window has no backdrop');
   // A window closes on the click that completes a press beside it, not on the press alone.
   fireEvent.pointerDown(backdrop);
   return fireEvent.click(backdrop);
 };
 const pressEscape = (target: HTMLElement) => fireEvent.keyDown(target, { key: 'Escape' });
-const asked = () => screen.queryByRole('dialog', { name: 'Leave without saving?' }) !== null;
+const leaveQuestion = () => screen.queryByRole('dialog', { name: 'Leave without saving?' });
+const asked = () => leaveQuestion() !== null;
 
 /** What closes a window besides its Cancel. */
 const closings: [string, (field: HTMLElement) => boolean][] = [
@@ -467,9 +484,9 @@ const closings: [string, (field: HTMLElement) => boolean][] = [
   ['a click beside it', clickBeside],
   ['its X', () => press('Close')],
 ];
-const closedWindows = forms
-  .filter((form) => !form.ownClosing)
-  .flatMap((form) => closings.map(([how, close]) => ({ form: form.form, how, window: form, close })));
+const closingsOf = (windows: Form[]) =>
+  windows.flatMap((form) => closings.map(([how, close]) => ({ form: form.form, how, window: form, close })));
+const closedWindows = closingsOf(forms.filter((form) => !form.ownClosing));
 
 /** Opens the form with its window ready to be closed: it listens for clicks beside it a tick after it opens. */
 async function openWindow(form: Form) {
@@ -482,6 +499,11 @@ async function typeInto(field: HTMLElement, value: string) {
   // A field that keeps its text to itself says so in a task of its own.
   await act(() => Bun.sleep(5));
 }
+const formNamed = (name: string) => {
+  const form = forms.find((candidate) => candidate.form === name);
+  if (!form) throw new Error(`no form is ${name}`);
+  return form;
+};
 const windowGone = (field: HTMLElement) => waitFor(() => expect(field.isConnected).toBe(false));
 
 describe('a window closed over its text', () => {
@@ -494,6 +516,10 @@ describe('a window closed over its text', () => {
       close(field);
       // At once: a question that had to load first would leave the window unanswered without a network.
       expect(asked()).toBe(true);
+      // Only the window closes: nothing else goes with it.
+      expect(leaveQuestion()?.textContent).toContain(
+        "What you typed in the open window isn't saved. Leaving drops it.",
+      );
       press('Leave');
       await windowGone(field);
       expect(screen.queryByRole('dialog') === null).toBe(true);
@@ -547,12 +573,6 @@ describe('a window closed over its text', () => {
     await windowGone(field);
     expect(screen.queryByRole('dialog') === null).toBe(true);
   });
-
-  const formNamed = (name: string) => {
-    const form = forms.find((candidate) => candidate.form === name);
-    if (!form) throw new Error(`no form is ${name}`);
-    return form;
-  };
 
   test.each<[string, boolean, (field: HTMLElement) => Promise<void>]>([
     [
@@ -676,6 +696,214 @@ describe('a window closed over its text', () => {
     expect(description).toHaveValue('Who we are');
     pressEscape(description);
     await screen.findByRole('dialog', { name: 'Leave without saving?' });
+  });
+});
+
+describe('closing the picture details window over its text', () => {
+  const altText = formNamed('the alt text of a picture');
+  const fields = [altText, formNamed('the tags of a picture')];
+
+  test.each(closingsOf(fields))('$form, by $how: stores the text, then closes', async ({ window: form, close }) => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    const field = await openWindow(form);
+    await typeInto(field, form.typed);
+
+    close(field);
+    await act(() => Bun.sleep(5));
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(form.typed);
+    write.resolve();
+    await windowGone(field);
+    expect(asked()).toBe(false);
+    expect(asksBeforeReload()).toBe(false);
+    const stored = await assets.getAsset('hero.svg');
+    expect(form === altText ? stored?.alt : stored?.tags?.join()).toBe(form.typed);
+  });
+
+  test.each(closingsOf(fields))(
+    '$form, by $how: closes at once with nothing typed, or all of it removed',
+    async ({ window: form, close }) => {
+      // A write would keep the panel open.
+      writesHeld = new Promise(() => {});
+      const untouched = await openWindow(form);
+      close(untouched);
+      expect(untouched.isConnected).toBe(false);
+      cleanup();
+
+      const field = await openWindow(form);
+      await typeInto(field, form.typed);
+      await typeInto(field, '');
+      close(field);
+      expect(field.isConnected).toBe(false);
+      expect(asksBeforeReload()).toBe(false);
+    },
+  );
+
+  test.each(closingsOf(fields))(
+    '$form, by $how: a refused save keeps the panel with the text and the reason, until one is stored',
+    async ({ window: form, close }) => {
+      const field = await openWindow(form);
+      await typeInto(field, form.typed);
+      // The server's own refusal: the picture is not where it was.
+      const file = join(dir, 'media', 'hero.svg');
+      const picture = await readFile(file);
+      await rm(file);
+
+      close(field);
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe("Couldn't save what you typed. Asset not found");
+      expect(field.isConnected).toBe(true);
+      expect(field).toHaveValue(form.typed);
+      expect(asksBeforeReload()).toBe(true);
+
+      await writeFile(file, picture);
+      close(field);
+      await windowGone(field);
+      expect((await onDisk()).includes(form.typed)).toBe(true);
+    },
+  );
+
+  test.each(closings)('metadata close by %s preserves a comma inside an untouched tag', async (_, close) => {
+    await assets.updateMetadata('hero.svg', { tags: ['Paris, Texas'] });
+    const tags = await openWindow(formNamed('the tags of a picture'));
+    expect(tags).toHaveValue('Paris, Texas');
+    close(tags);
+    await windowGone(tags);
+    expect((await assets.getAsset('hero.svg'))?.tags).toEqual(['Paris, Texas']);
+    expect(patches).toBe(0);
+  });
+
+  test.each(fields)('metadata close waits for the earlier write before saving newer text in $form', async (form) => {
+    const first = Promise.withResolvers<void>();
+    writesHeld = first.promise;
+    const field = await openWindow(form);
+    await typeInto(field, form.typed);
+    pressEscape(field);
+    await waitFor(() => expect(patches).toBe(1));
+
+    // Let any second request reach the store before the first.
+    writesHeld = undefined;
+    await typeInto(field, 'Bakery');
+    pressEscape(field);
+    await act(() => Bun.sleep(5));
+    const waiting = field.isConnected && patches === 1;
+    first.resolve();
+    await windowGone(field);
+    const stored = await assets.getAsset('hero.svg');
+    expect(form === altText ? stored?.alt : stored?.tags?.join()).toBe('Bakery');
+    expect(waiting).toBe(true);
+    expect(patches).toBe(2);
+  });
+
+  test.each([false, true])('metadata close still asks on Back before a refusal (in host: %s)', async (inHost) => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    openEditor('/media', inHost);
+    fireEvent.click(await screen.findByTitle('hero.svg'));
+    const field = await screen.findByLabelText('Alt Text');
+    await typeInto(field, altText.typed);
+    pressEscape(field);
+    await waitFor(() => expect(patches).toBe(1));
+    goTo('/');
+    press('Keep editing');
+    await rm(join(dir, 'media', 'hero.svg'));
+    write.resolve();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Asset not found');
+    expect(shownPath).toBe('/media');
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(altText.typed);
+  });
+
+  test('metadata close stores tags after a refused alt edit was undone', async () => {
+    const alt = await openWindow(altText);
+    await typeInto(alt, altText.typed);
+    const file = join(dir, 'media', 'hero.svg');
+    const picture = await readFile(file);
+    await rm(file);
+    pressEscape(alt);
+    await screen.findByRole('alert');
+    await writeFile(file, picture);
+    await typeInto(alt, '');
+    const tags = screen.getByLabelText('Tags');
+    await typeInto(tags, 'bakery');
+    pressEscape(tags);
+    await windowGone(tags);
+    expect((await assets.getAsset('hero.svg'))?.tags).toEqual(['bakery']);
+  });
+
+  test('a save the field sent as it was left is waited for, and its refusal keeps the panel', async () => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    const field = await openWindow(altText);
+    await typeInto(field, altText.typed);
+    // As a real press beside the panel does before its click.
+    fireEvent.blur(field);
+    clickBeside();
+    await rm(join(dir, 'media', 'hero.svg'));
+    write.resolve();
+    await screen.findByRole('alert');
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(altText.typed);
+  });
+
+  test('text typed on while the save is on its way keeps the panel open', async () => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    const field = await openWindow(altText);
+    await typeInto(field, altText.typed);
+    pressEscape(field);
+    await typeInto(field, `${altText.typed} today`);
+    write.resolve();
+    await waitFor(async () => expect((await assets.getAsset('hero.svg'))?.alt).toBe(altText.typed));
+    await act(() => Bun.sleep(50));
+    expect(field.isConnected).toBe(true);
+
+    pressEscape(field);
+    await windowGone(field);
+    expect((await assets.getAsset('hero.svg'))?.alt).toBe(`${altText.typed} today`);
+  });
+
+  test.each([false, true])(
+    'the next picture opens with its own text, and each keeps what was typed for it (in host: %s)',
+    async (inHost) => {
+      await addPicture('team.svg');
+      openEditor('/media', inHost);
+      fireEvent.click(await screen.findByTitle('hero.svg'));
+      const hero = await screen.findByLabelText('Alt Text');
+      await typeInto(hero, 'The bakery');
+      // The other pictures are behind the panel: a press on one is a press beside it.
+      clickBeside();
+      await windowGone(hero);
+
+      fireEvent.click(await screen.findByTitle('team.svg'));
+      const team = await screen.findByLabelText('Alt Text');
+      expect(team).toHaveValue('');
+      await act(() => Bun.sleep(5));
+      await typeInto(team, 'Our team');
+      pressEscape(team);
+      await windowGone(team);
+      expect((await assets.getAsset('hero.svg'))?.alt).toBe('The bakery');
+      expect((await assets.getAsset('team.svg'))?.alt).toBe('Our team');
+
+      fireEvent.click(await screen.findByTitle('hero.svg'));
+      expect(await screen.findByLabelText('Alt Text')).toHaveValue('The bakery');
+    },
+  );
+
+  test('offline it says so, and stores the text and closes once back online', async () => {
+    const field = await openWindow(altText);
+    await typeInto(field, altText.typed);
+    act(() => onlineManager.setOnline(false));
+    pressEscape(field);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe("You're offline. Reconnect to save what you typed.");
+    expect(field.isConnected).toBe(true);
+    expect(field).toHaveValue(altText.typed);
+
+    act(() => onlineManager.setOnline(true));
+    await windowGone(field);
+    expect((await assets.getAsset('hero.svg'))?.alt).toBe(altText.typed);
   });
 });
 
