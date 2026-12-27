@@ -41,6 +41,15 @@ function checks(files: Record<string, string>, dir = P): Map<string, CheckOutcom
 const problems = (outcome: CheckOutcome | undefined) => outcome?.problems.map((p) => `${p.level}: ${p.message}`) ?? [];
 const vercelSite = (settings: string, files: Record<string, string> = {}) =>
   checks({ 'astro.config.mjs': config(`${SITE} ${settings}`, IMPORTS.vercel), ...VERCEL, ...files });
+/** CC25's problems for a site on `host`'s adapter in `version`, with this `astro` installed. */
+const adapterProblems = (host: keyof typeof IMPORTS, version: string, astro: string) =>
+  problems(
+    checks({
+      'astro.config.mjs': config(`${SITE} adapter: ${host}(),`, IMPORTS[host]),
+      'node_modules/astro/package.json': JSON.stringify({ version: astro }),
+      ...installed(`@astrojs/${host}`, version),
+    }).get('CC25'),
+  );
 
 describe('runD8Checks', () => {
   it('skips CC25-CC28 unless the site renders drafts through its adapter (d8)', () => {
@@ -81,6 +90,16 @@ describe('runD8Checks', () => {
       expect(problems(checks({ 'astro.config.mjs': text, ...files }).get('CC25'))).toContain(
         'error: @astrojs/cloudflare 14.4.4 needs astro 7.4.0 or later; this site has 7.3.1',
       );
+    });
+
+    it('warns on an astro below 7.4.7 on a Node server only', () => {
+      expect(adapterProblems('node', '11.1.15', '7.4.6')).toEqual([
+        'warn: this site has astro 7.4.6: on its own Node server, use Astro 7.4.7 or later, since older versions have a known security problem in the image address',
+      ]);
+      expect(adapterProblems('node', '11.1.15', '7.4.7')).toEqual([]);
+      expect(adapterProblems('vercel', '11.0.18', '7.4.6')).toEqual([]);
+      expect(adapterProblems('netlify', '8.2.11', '7.4.6')).toEqual([]);
+      expect(adapterProblems('cloudflare', '14.3.2', '7.4.6')).toEqual([]);
     });
   });
 
@@ -249,7 +268,7 @@ describe('runD8Checks', () => {
       const files = { ...ASTRO, ...installed('@astrojs/node', '11.1.15', '^7.2.1') };
       const without = config(`${SITE} adapter: node({ mode: 'standalone' }),`, IMPORTS.node);
       expect(problems(checks({ 'astro.config.mjs': without, ...files }).get('CC28'))).toEqual([
-        'error: add security.allowedDomains with your domains (connect writes it): without it every preview entry fails behind a TLS proxy',
+        'error: add security.allowedDomains with your domains (connect writes it): without it every preview entry fails, on Astro 7.3.6 or newer always, on older versions behind a TLS proxy',
       ]);
       const allowed = config(
         `${SITE} adapter: node({ mode: 'standalone' }), security: { allowedDomains: [{ hostname: 'www.acme.test' }] },`,
@@ -264,7 +283,7 @@ describe('runD8Checks', () => {
         IMPORTS.node,
       );
       expect(problems(checks({ 'astro.config.mjs': empty, ...files }).get('CC28'))).toEqual([
-        'warn: security.allowedDomains is empty: add your domains, or every preview entry fails behind a TLS proxy',
+        'warn: security.allowedDomains is empty: add your domains, or every preview entry fails, on Astro 7.3.6 or newer always, on older versions behind a TLS proxy',
       ]);
     });
   });

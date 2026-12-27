@@ -109,6 +109,12 @@ function adapterCheck(name: string | null, deps: D8Deps, projectDir: string): Ch
       message: `${name} ${version} needs astro ${floor.join('.')} or later; this site has ${astro}`,
     });
   }
+  // GHSA-r3h5-4585-7x3w: the image endpoint of a running Node server. The accepted range still starts below the fix.
+  if (name === '@astrojs/node' && astroParts !== undefined && below(astroParts, [7, 4, 7])) {
+    warn(
+      `this site has astro ${astro}: on its own Node server, use Astro 7.4.7 or later, since older versions have a known security problem in the image address`,
+    );
+  }
   outcome.detail = `${name} ${version}`;
   return outcome;
 }
@@ -206,7 +212,11 @@ function jsonStrings(deps: D8Deps, path: string): string[] | undefined {
   }
 }
 
-/** CC28: Node checks the forwarded host against `security.allowedDomains`, so a TLS proxy needs the site's domains there. */
+/**
+ * CC28: the Node server takes its address from the request only for a host in `security.allowedDomains`: since Astro
+ * 7.3.6 for the `Host` header too, before that only for a proxy's forwarded one. Conloca refuses a draft link's code
+ * from any other address.
+ */
 function nodeCheck(scan: ReadScan): CheckOutcome {
   const outcome = outcomeOf('CC28');
   const { text } = scan.config;
@@ -215,13 +225,14 @@ function nodeCheck(scan: ReadScan): CheckOutcome {
       check: 'CC28',
       level: 'error',
       message:
-        'add security.allowedDomains with your domains (connect writes it): without it every preview entry fails behind a TLS proxy',
+        'add security.allowedDomains with your domains (connect writes it): without it every preview entry fails, on Astro 7.3.6 or newer always, on older versions behind a TLS proxy',
     });
   } else if (/\ballowedDomains\s*:\s*\[\s*\]/u.test(text)) {
     outcome.problems.push({
       check: 'CC28',
       level: 'warn',
-      message: 'security.allowedDomains is empty: add your domains, or every preview entry fails behind a TLS proxy',
+      message:
+        'security.allowedDomains is empty: add your domains, or every preview entry fails, on Astro 7.3.6 or newer always, on older versions behind a TLS proxy',
     });
   }
   return outcome;
