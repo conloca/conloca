@@ -58,7 +58,7 @@ function middlewareNegotiates(deps: PreviewDeps, projectDir: string): boolean {
   );
 }
 
-const onlyD3 = (id: CheckId) => skipped(id, 'a separate preview deploy (D4) runs no dispatcher');
+const onlyD3 = (id: CheckId) => skipped(id, 'a separate preview deploy runs no dispatcher');
 
 /** CC15–CC21: the settings a D3 or D4 preview deploy needs, read from the project's files. Never networks. */
 export function runPreviewChecks(scan: ConfigScan, projectDir: string, deps: PreviewDeps): CheckOutcome[] {
@@ -73,8 +73,8 @@ export function runPreviewChecks(scan: ConfigScan, projectDir: string, deps: Pre
           : mode === 'unknown'
             ? 'doctor cannot read previewBuild from the config text'
             : mode === 'd8'
-              ? "drafts render in the site's own build (d8): CC25–CC28 check its adapter and host"
-              : 'only a static site previewing next to itself (D3) or on a separate deploy (D4) needs these';
+              ? "drafts render in the site's own build: CC25–CC28 check its adapter and host"
+              : 'only a static site previewing next to itself or on a separate deploy needs these';
     return IDS.map((id) => skipped(id, reason));
   }
   const base = scan.kind === 'read' ? (scan.config.site.base ?? '/') : '/';
@@ -145,12 +145,12 @@ export function runPreviewChecks(scan: ConfigScan, projectDir: string, deps: Pre
   // CC17
   const dispatcher = {
     ...(config === undefined ? skipped('CC17', 'no wrangler.jsonc (see CC15)') : outcomeOf('CC17')),
-    ...(mode === 'd4' ? { label: 'wrangler.jsonc keeps no D3 dispatcher settings' } : {}),
+    ...(mode === 'd4' ? { label: 'wrangler.jsonc keeps no preview dispatcher settings' } : {}),
   };
   const add = (message: string) => dispatcher.problems.push({ check: 'CC17', level: 'error', message, path });
   if (mode === 'd4' && config?.main === DISPATCHER_MAIN) {
     add(
-      `main is the D3 dispatcher, which a separate preview deploy (D4) inherits and its main deploy no longer builds ${UPDATE}`,
+      `main is the preview dispatcher, which a separate preview deploy inherits and its main deploy no longer builds ${UPDATE}`,
     );
   }
   // An assets-only deploy: Wrangler refuses both settings without a script to run.
@@ -284,7 +284,7 @@ export function runPreviewChecks(scan: ConfigScan, projectDir: string, deps: Pre
 
   // CC21
   let tags: CheckOutcome;
-  if (mode === 'd4') tags = skipped('CC21', 'a separate preview deploy (D4) serves no visitors');
+  if (mode === 'd4') tags = skipped('CC21', 'a separate preview deploy serves no visitors');
   else {
     tags = outcomeOf('CC21');
     const files = (deps.git(['ls-files', '--', 'src', 'public'], projectDir) ?? '')

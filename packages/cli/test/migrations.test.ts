@@ -175,7 +175,7 @@ const sitesFile = `${JSON.stringify({ sites: { default: { locales: ['en'], defau
 const D2_DOCKERFILE = 'FROM node:22\nCOPY . .\nCMD ["node", ".conloca/preview-server/server/entry.mjs"]\n';
 const ORPHANED = 'open preview tabs from before this upgrade stop working; editors reopen Preview';
 const ALREADY =
-  'the preview mode already changed when @conloca/cloud-astro was updated: the next build serves d8, or turns preview off while previewBuild.adapter remains';
+  "the preview mode already changed when @conloca/cloud-astro was updated: the next build renders drafts in the site's own build, or turns preview off while previewBuild.adapter remains";
 
 describe('the d8 migration', () => {
   const d8 = migration('d8');
@@ -267,7 +267,7 @@ describe('the d8 migration', () => {
       const before = await treeHashes(dir);
       const plan = await d8.plan({ projectDir: dir, repoRoot: dir });
       expect(plan).toMatchObject({ state: 'done', edits: [] });
-      expect(plan.message).not.toContain('d8');
+      expect(plan.message).toBe('the site runs no preview server of its own to move');
       expect(await treeHashes(dir)).toEqual(before);
     });
   }
@@ -339,7 +339,7 @@ describe('the d8 migration', () => {
     );
   });
 
-  test('names D3 for a static site whose previewBuild.adapter is cloudflare()', async () => {
+  test('says a static site whose previewBuild.adapter is cloudflare() previews next to itself', async () => {
     const config = D2_NODE_CONFIG.replace("  adapter: node({ mode: 'standalone' }),\n", '')
       .replace("import node from '@astrojs/node';", "import cloudflare from '@astrojs/cloudflare';")
       .replace('adapter: node()', 'adapter: cloudflare()');
@@ -347,7 +347,7 @@ describe('the d8 migration', () => {
     const plan = await d8.plan({ projectDir: dir, repoRoot: dir });
     expect(plan).toMatchObject({ state: 'needs-you', edits: [] });
     expect(plan.message).toStartWith(
-      'a static site previews next to itself on Cloudflare (D3): remove previewBuild.adapter and run conloca connect',
+      'a static site previews next to itself on Cloudflare: remove previewBuild.adapter and run conloca connect',
     );
   });
 

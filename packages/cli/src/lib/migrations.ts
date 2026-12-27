@@ -98,7 +98,7 @@ const dataSchemas: Migration = {
   id: 'data-schemas',
   package: '@conloca/astro-cms',
   since: '0.2.4',
-  description: 'wire data entries and uploaded media: schemas, conlocaData() and the Typia packages',
+  description: 'wire data entries and uploaded media',
   plan: ({ projectDir }) => wireDataSchemas(projectDir),
 };
 
@@ -106,7 +106,7 @@ const dataSchemas: Migration = {
 const DEAD_PREVIEW_OPTIONS: ReadonlySet<string> = new Set(['adapter', 'config', 'outDir', 'required']);
 const D8_NOTES = [
   'open preview tabs from before this upgrade stop working; editors reopen Preview',
-  'the preview mode already changed when @conloca/cloud-astro was updated: the next build serves d8, or turns preview off while previewBuild.adapter remains',
+  "the preview mode already changed when @conloca/cloud-astro was updated: the next build renders drafts in the site's own build, or turns preview off while previewBuild.adapter remains",
 ];
 
 /** The repository's Dockerfiles, package.json, Procfile and fly.toml that start the D2 preview server, pointed at d8's. */
@@ -130,11 +130,13 @@ async function startCommandEdits(dirs: string[]): Promise<FileEdit[]> {
 const done = (message: string): MigrationPlan => ({ state: 'done', message, edits: [], packages: [] });
 const needs = (message: string): MigrationPlan => ({ state: 'needs-you', message, edits: [], packages: [] });
 
+const NO_PREVIEW_SERVER = 'the site runs no preview server of its own to move';
+
 const d8: Migration = {
   id: 'd8',
   package: '@conloca/cloud-astro',
   since: D8_SINCE,
-  description: "move draft preview into the site's own build (d8)",
+  description: "move draft preview into the site's own build",
   async plan({ projectDir, repoRoot }) {
     const path = ASTRO_CONFIG_FILES.map((name) => join(projectDir, name)).find((file) => existsSync(file));
     if (path === undefined) return done('no astro.config');
@@ -151,7 +153,7 @@ const d8: Migration = {
     if (adapter === undefined && previewAdapter === '@astrojs/cloudflare' && !keys.separate) {
       return needs(
         [
-          'a static site previews next to itself on Cloudflare (D3): remove previewBuild.adapter and run conloca connect',
+          'a static site previews next to itself on Cloudflare: remove previewBuild.adapter and run conloca connect',
           ...D8_NOTES,
         ].join('; '),
       );
@@ -169,7 +171,7 @@ const d8: Migration = {
     // A separate preview deploy keeps its options; only the adapter the build refuses goes.
     if (setup.kind === 'd4' && keys.adapter) {
       const dropped = withoutPreviewBuildOptions(text, new Set(['adapter']));
-      if (dropped === null) return done('no D2 preview server to move');
+      if (dropped === null) return done(NO_PREVIEW_SERVER);
       if (dropped === 'computed') return needs(`remove adapter from previewBuild in conlocaCloud() in ${file}`);
       return {
         state: 'changed',
@@ -181,7 +183,7 @@ const d8: Migration = {
     }
     // Only a D2 site (previewBuild.adapter beside the site's adapter) or a d8 one: D3 and D4 still use these options.
     const d2 = setup.kind === 'off' && setup.refusal !== undefined && !keys.separate;
-    if (!d2 && setup.kind !== 'd8') return done('no D2 preview server to move');
+    if (!d2 && setup.kind !== 'd8') return done(NO_PREVIEW_SERVER);
     const dropped = withoutPreviewBuildOptions(text, DEAD_PREVIEW_OPTIONS);
     if (
       dropped === 'computed' &&
@@ -221,7 +223,7 @@ const d8: Migration = {
       }
     }
     const edits = [...(after === text ? [] : [{ path, before: text, after }]), ...starts];
-    if (edits.length === 0) return done("draft preview already renders in the site's own build (d8)");
+    if (edits.length === 0) return done("draft preview already renders in the site's own build");
     // Not a stop: the start command may also live in a host dashboard, which only the site owner can change.
     const reminder =
       adapter === '@astrojs/node'

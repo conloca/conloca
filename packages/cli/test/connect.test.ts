@@ -1424,6 +1424,15 @@ process.exit(1);
     });
   }
 
+  test('names Cloudflare, not our own name for the host, when a node() site has a dispatcher config', async () => {
+    const wrangler = '{ "name": "site", "main": ".conloca/dispatcher/index.mjs" }\n';
+    const dir = await makeRepo({ ...NODE_SITE, 'wrangler.jsonc': wrangler });
+    const report = await runConnect(dir, options(), fakeIo(false, [], PREFIX_ROUTES).io);
+    expect(messageOf(report, 'adapter')).toBe(
+      'astro.config uses @astrojs/node, but wrangler.jsonc says the site deploys to cloudflare: pass --host node if the adapter is right',
+    );
+  });
+
   test('needs --host node for a node() site with no start command in its files', async () => {
     const dir = await makeRepo(NODE_SITE);
     const report = await runConnect(dir, options(), fakeIo(false, [], PREFIX_ROUTES).io);

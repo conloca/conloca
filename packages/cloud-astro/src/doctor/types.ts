@@ -65,7 +65,7 @@ const CHECK_LABELS = {
   CC23: 'the recorded Cloudflare plan fits draft previews',
   CC25: 'the adapter is one draft preview supports',
   CC26: 'nothing in astro.config turns draft preview off',
-  CC27: 'the host routes the preview as d8 needs',
+  CC27: "the host routes the preview to the site's own build",
   CC28: 'the Node server allows the site domains',
   CC11: 'the deployed editor page answers',
   CC12: 'the deployed editor page may be framed',

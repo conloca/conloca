@@ -133,13 +133,13 @@ describe('runPreviewChecks', () => {
   it('CC17 under D4 reports a main that still names the D3 dispatcher', () => {
     const left = JSON.stringify({ name: 's', main: '.conloca/dispatcher/index.mjs' });
     expect(errors(checks({ 'astro.config.mjs': D4, 'wrangler.jsonc': left }).get('CC17'))).toEqual([
-      'error: main is the D3 dispatcher, which a separate preview deploy (D4) inherits and its main deploy no longer builds — run `conloca connect --update --yes`',
+      'error: main is the preview dispatcher, which a separate preview deploy inherits and its main deploy no longer builds — run `conloca connect --update --yes`',
     ]);
     expect(checks({ 'astro.config.mjs': D4, 'wrangler.jsonc': '{"name":"s"}' }).get('CC17')?.problems).toEqual([]);
   });
 
   it('CC17 under D4 says what it checks, and flags a binding or run_worker_first left without a script', () => {
-    expect(d4('{"name":"s"}')?.label).toBe('wrangler.jsonc keeps no D3 dispatcher settings');
+    expect(d4('{"name":"s"}')?.label).toBe('wrangler.jsonc keeps no preview dispatcher settings');
     expect(
       errors(d4(JSON.stringify({ name: 's', assets: { binding: 'ASSETS', run_worker_first: ['/mcp'] } }))),
     ).toEqual([

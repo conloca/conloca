@@ -236,14 +236,15 @@ export function runD8Checks(scan: ConfigScan, projectDir: string, deps: D8Deps):
     const reason =
       scan.kind === 'read' && scan.config.conlocaCloud === 'absent'
         ? INTEGRATION_NOT_CALLED
-        : "only drafts rendered in the site's own build, through its adapter (d8), need these";
+        : "only drafts rendered in the site's own build, through its adapter, need these";
     return IDS.map((id) => skipped(id, reason));
   }
   const name = siteAdapter(scan);
   const base = scan.config.site.base ?? '/';
   const guards = guardCheck(scan, name, base);
   if (mode !== 'd8') {
-    return [skipped('CC25', 'no d8 build'), guards, skipped('CC27', 'no d8 build'), skipped('CC28', 'no d8 build')];
+    const reason = "no drafts render in the site's own build (see CC26)";
+    return [skipped('CC25', reason), guards, skipped('CC27', reason), skipped('CC28', reason)];
   }
   return [
     adapterCheck(name ?? null, deps, projectDir),

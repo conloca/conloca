@@ -447,9 +447,10 @@ async function adapterSetup(input: {
     if (!answer.ok && answer.reason === 'conflict') return previewOff(needsYou(answer.message));
     const matches = answer.ok && (answer.host === host || (host === 'cloudflare' && answer.host === 'cloudflare-d3'));
     if (answer.ok && !matches) {
+      const deploysTo = answer.host === 'cloudflare-d3' ? 'cloudflare' : answer.host;
       return previewOff(
         needsYou(
-          `astro.config uses ${preview.adapter}, but ${answer.evidence.join(', ')} says the site deploys to ${answer.host}: pass --host ${host} if the adapter is right`,
+          `astro.config uses ${preview.adapter}, but ${answer.evidence.join(', ')} says the site deploys to ${deploysTo}: pass --host ${host} if the adapter is right`,
         ),
       );
     }

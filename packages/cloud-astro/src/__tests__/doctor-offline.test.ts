@@ -365,20 +365,20 @@ describe('CC8 — how the preview build serves drafts', () => {
     ].join('\n');
   }
 
-  it('reads a static project without an adapter as previews next to the site (D3)', async () => {
+  it('reads a static project without an adapter as previews next to the site', async () => {
     for (const text of [
       config("{ endpoint: 'https://x.test', previewBuild: {} }"),
       siteConfig("output: 'static',", "{ endpoint: 'https://x.test', previewBuild: {} }"),
     ]) {
       const outcome = check(await run({ [CONFIG]: text }), 'CC8');
       expect(outcome.problems).toEqual([]);
-      expect(outcome.detail).toBe('the preview server runs next to the static site on Cloudflare Workers (D3)');
+      expect(outcome.detail).toBe('the preview server runs next to the static site on Cloudflare Workers');
     }
   });
 
-  it('reads separate: true as a separate preview deploy (D4)', async () => {
+  it('reads separate: true as a separate preview deploy', async () => {
     const outcome = check(await run({ [CONFIG]: config('{ previewBuild: { separate: true } }') }), 'CC8');
-    expect(outcome.detail).toBe("a separate preview deploy (D4): its address goes in sites.json's previewUrl");
+    expect(outcome.detail).toBe("a separate preview deploy: its address goes in sites.json's previewUrl");
   });
 
   it('reports no preview build when previewBuild is absent, even on a static project', async () => {
@@ -399,14 +399,14 @@ describe('CC8 — how the preview build serves drafts', () => {
     expect(outcome.detail).toBe('previewBuild: false — no preview build runs');
   });
 
-  it("reads the site's own adapter as drafts rendered in the site build (d8)", async () => {
+  it("reads the site's own adapter as drafts rendered in the site build", async () => {
     const text = siteConfig(
       "output: 'server', adapter: node({ mode: 'standalone' }),",
       "{ endpoint: 'https://x.test', previewBuild: {} }",
     );
     const outcome = check(await run({ [CONFIG]: text }), 'CC8');
     expect(outcome.problems).toEqual([]);
-    expect(outcome.detail).toBe("drafts render in the site's own build, through its adapter (d8)");
+    expect(outcome.detail).toBe("drafts render in the site's own build, through its adapter");
   });
 
   it('names previewBuild.adapter as what to remove', async () => {

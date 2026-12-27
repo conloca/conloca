@@ -56,7 +56,7 @@ function bindingProblem(block: unknown, where: string): string | null {
  */
 export function runPreviewLimitChecks(scan: ConfigScan, projectDir: string, deps: LimitDeps): CheckOutcome[] {
   if (previewServeSetting(scan) !== 'd3') {
-    const reason = 'only a static site previewing next to itself (D3) shares a Worker with previews';
+    const reason = 'only a static site previewing next to itself shares a Worker with previews';
     return [skipped('CC22', reason), skipped('CC23', reason)];
   }
   const base = scan.kind === 'read' ? (scan.config.site.base ?? '/') : '/';

@@ -556,19 +556,3 @@ ttsc compiles with native TypeScript 7, and only one the site declares: a TypeSc
 workspace root's) keeps the package manager from adding 7 as ttsc's peer. It must be 7.0: typia 14 does not compile with
 7.1. To keep TypeScript 5 or 6, as `@astrojs/check` requires, replace `typescript@~7.0.2` above with
 `typescript@^6.0.3 '@typescript/native@npm:typescript@~7.0.2'`.
-
-## Development
-
-### Building
-
-```bash
-bun run build
-```
-
-### Testing
-
-```bash
-bun test
-```
-
-The CLI is bundled into a single executable file using Bun's build system.

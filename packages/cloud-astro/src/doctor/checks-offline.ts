@@ -62,9 +62,9 @@ export function checkWiring(scan: ConfigScan, repoUri: string | undefined): Chec
 }
 
 const SERVE_DETAIL = {
-  d8: "drafts render in the site's own build, through its adapter (d8)",
-  d3: 'the preview server runs next to the static site on Cloudflare Workers (D3)',
-  d4: "a separate preview deploy (D4): its address goes in sites.json's previewUrl",
+  d8: "drafts render in the site's own build, through its adapter",
+  d3: 'the preview server runs next to the static site on Cloudflare Workers',
+  d4: "a separate preview deploy: its address goes in sites.json's previewUrl",
   unknown: 'not verified — doctor cannot read previewBuild, output or the adapter from the config text',
 } as const;
 

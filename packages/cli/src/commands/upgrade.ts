@@ -57,6 +57,8 @@ export interface UpgradeReport {
 
 interface Step {
   id: string;
+  /** What a person reads instead of the id, which stays in `--json`: a migration's id says nothing to them. */
+  title?: string;
   result: StepResult;
 }
 
@@ -211,7 +213,7 @@ function reportOf(plan: Pick<Plan, 'start' | 'steps' | 'report'>): UpgradeReport
   report.ok = steps.every((step) => step.result.state !== 'failed' && step.result.state !== 'needs-you');
   console.log('');
   for (const step of steps) {
-    console.log(`${step.result.state.padEnd(9)} ${step.id}: ${step.result.message}`);
+    console.log(`${step.result.state.padEnd(9)} ${step.title ?? step.id}: ${step.result.message}`);
     if (step.result.state === 'needs-you')
       for (const line of step.result.lines ?? []) console.log(`            ${line}`);
   }
@@ -222,7 +224,7 @@ async function runMigrationPlan(migration: Migration, projectDir: string, repoRo
   try {
     return await migration.plan({ projectDir, repoRoot });
   } catch (error) {
-    return { state: 'failed', message: `${migration.id} could not plan: ${messageOf(error)}`, edits: [], packages: [] };
+    return { state: 'failed', message: `could not plan the change: ${messageOf(error)}`, edits: [], packages: [] };
   }
 }
 
@@ -303,7 +305,11 @@ async function planUpgrade(
   const planned = await Promise.all(
     migrationsSince(floors, migrations).map(async (migration) => ({
       migration,
-      step: { id: migration.id, result: await runMigrationPlan(migration, projectDir, repoRoot) },
+      step: {
+        id: migration.id,
+        title: migration.description,
+        result: await runMigrationPlan(migration, projectDir, repoRoot),
+      },
     })),
   );
   const added = planned.flatMap(({ step }) => step.result.packages);
@@ -327,7 +333,7 @@ async function planUpgrade(
     if (blocked !== undefined) {
       packages.result = {
         state: 'skipped',
-        message: `nothing written: the ${blocked.step.id} migration stopped the upgrade`,
+        message: `nothing written: "${blocked.step.title}" stopped the upgrade`,
         edits: [],
       };
     }

@@ -1,7 +1,14 @@
 # @conloca/content-api-client
 
-TypeScript client library for interacting with the Conloca Content API. Provides both HTTP client and React hooks for
-content operations.
+Reads and writes the content of a Conloca CMS site from the browser, over HTTP: a typed client and React hooks.
+
+## Do you need it?
+
+- **No, for an Astro site.** Install [`@conloca/astro-cms`](https://conloca.com/packages/astro-cms/) instead; it brings
+  this package along.
+- **No, for Node.js code next to the content files.** Use
+  [`@conloca/content-api`](https://conloca.com/packages/content-api/) to read and write them directly.
+- **Yes, for your own browser code** that shows or changes the content through the API.
 
 ## Overview
 
@@ -125,135 +132,6 @@ function TitleEditor({ contentId }: { contentId: string }) {
 }
 ```
 
-## Testing Approach
-
-The content-api-client package uses a **dual testing strategy** to ensure both unit-level correctness and integration
-reliability:
-
-### 1. Unit Tests with Mocks (`client.test.ts`)
-
-Unit tests focus on testing the client's behavior in isolation, ensuring proper request formation, response handling,
-and error cases.
-
-**When to use mocks:**
-
-- Testing specific HTTP status codes and error conditions
-- Testing request parameter formation and headers
-- Testing client configuration options
-- Testing edge cases that are hard to reproduce with real implementations
-- Testing network failures and timeouts
-
-**Example:**
-
-```typescript
-import { beforeEach, describe, expect, it, mock } from 'bun:test';
-import { ContentAPIClient, StaleWriteError } from '@conloca/content-api-client';
-import { type MockAPIResponses, setupFetchMock } from '@conloca/content-api-client/testing';
-
-describe('ContentAPIClient', () => {
-  let client: ContentAPIClient;
-  let responses: MockAPIResponses;
-
-  beforeEach(() => {
-    // setupFetchMock replaces the global fetch, so create the client after it:
-    // a client keeps the fetch it found when it was created.
-    ({ responses } = setupFetchMock(mock));
-    client = new ContentAPIClient();
-  });
-
-  it('should handle 404 responses', async () => {
-    responses.mockGetContent(null); // Returns 404
-
-    const result = await client.getContent('non-existent');
-    expect(result).toBeNull();
-  });
-
-  it('should handle stale writes', async () => {
-    responses.mockStaleWrite('current.etag');
-
-    await expect(
-      client.updateLocalized({
-        id: 'test-id',
-        locale: 'en',
-        data: {},
-        etag: 'stale.etag',
-      })
-    ).rejects.toThrow(StaleWriteError);
-  });
-});
-```
-
-### 2. Integration Tests with InMemoryContentAPI (`client-integration.test.ts`)
-
-Integration tests use the real `InMemoryContentAPI` implementation with the full middleware stack to test end-to-end
-behavior. `InMemoryContentAPI` and `createContentAPIRouter` come from `@conloca/content-api/node`; add
-`@conloca/content-api` to your dev dependencies to import them.
-
-**When to use InMemoryContentAPI:**
-
-- Testing complete workflows (create → read → update → delete)
-- Testing complex scenarios like conflict resolution
-- Testing batch operations and transactions
-- Testing API contract compliance
-- Testing React components and hooks
-
-**Example:**
-
-```typescript
-import { beforeEach, describe, expect, it } from 'bun:test';
-import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api/node';
-import { ContentAPIClient } from '@conloca/content-api-client';
-
-describe('ContentAPIClient Integration Tests', () => {
-  let client: ContentAPIClient;
-
-  beforeEach(() => {
-    // Create in-memory API
-    const contentApi = new InMemoryContentAPI({
-      sites: { default: { locales: ['en', 'nl'], defaultLocale: 'en' } },
-      globalLocales: ['en', 'nl'],
-    });
-
-    // The router answers the API routes from its root (`/content`, `/sites`, ...)
-    const router = createContentAPIRouter(contentApi);
-
-    // Send the client's requests straight to the router
-    client = new ContentAPIClient({
-      baseUrl: 'http://test',
-      fetch: ((input, init) => router.request(input, init)) as typeof fetch,
-    });
-  });
-
-  it('should handle complete content lifecycle', async () => {
-    // Create content
-    const createResult = await client.createContent({
-      kind: 'page',
-      site: 'default',
-      collection: 'pages',
-      type: 'puck',
-      locales: { en: { pathname: '/about', meta: { title: 'About' }, content: { puckData: { root: {} } } } },
-    });
-    const id = createResult.id!;
-
-    // Read it back
-    const content = await client.getContent(id);
-    expect(content?.locales.en.pathname).toBe('/about');
-
-    // Update it
-    await client.updateLocalized({
-      id,
-      locale: 'en',
-      data: { meta: { title: 'About Us' } },
-      etag: content!.locales.en.etag,
-    });
-
-    // Delete it: deleting a whole entry takes the current ETag of any one of its locales
-    const updated = await client.getContent(id);
-    await client.deleteContent(id, updated!.locales.en.etag);
-  });
-});
-```
-
 ## Test Helpers
 
 The package provides test helpers in `@conloca/content-api-client/testing`:
@@ -295,6 +173,25 @@ responses
 
 `jsonResponse(body, { status, headers })` builds a JSON `Response` for your own mocks, and `API_ROUTES` holds API route
 paths relative to `baseUrl`.
+
+To test whole workflows without preparing each answer, send the client's requests to an in-memory API. It comes from
+`@conloca/content-api`, which you add to your dev dependencies:
+
+```typescript
+import { createContentAPIRouter, InMemoryContentAPI } from '@conloca/content-api/node';
+import { ContentAPIClient } from '@conloca/content-api-client';
+
+const router = createContentAPIRouter(
+  new InMemoryContentAPI({
+    sites: { default: { locales: ['en'], defaultLocale: 'en' } },
+    globalLocales: ['en'],
+  })
+);
+const client = new ContentAPIClient({
+  baseUrl: 'http://test',
+  fetch: ((input, init) => router.request(input, init)) as typeof fetch,
+});
+```
 
 ## Dual ETag System
 
@@ -345,13 +242,7 @@ outdated ETag is refused.
 
 ## Best Practices
 
-### 1. Choose the Right Testing Approach
-
-- **Use mocks** for testing client behavior, error handling, and edge cases
-- **Use InMemoryContentAPI** for testing workflows, integrations, and React components
-- Don't mock what you can easily test with InMemoryContentAPI
-
-### 2. Handle Stale Writes Gracefully
+### 1. Handle Stale Writes Gracefully
 
 ```typescript
 import { ContentAPIClient, StaleWriteError } from '@conloca/content-api-client';
@@ -377,7 +268,7 @@ try {
 }
 ```
 
-### 3. Use React Query Features
+### 2. Use React Query Features
 
 The hooks are built on `@tanstack/react-query` 5 (`useQuery` and `useMutation`), so they return its usual results:
 `data`, `isLoading`, `error` and `refetch` from a read hook, `mutate`, `mutateAsync` and `isPending` from a write hook.
@@ -462,13 +353,3 @@ their existing behavior.
 - `useDeleteContent()` - Delete content mutation (takes `{ id, etag, locale? }`; with `locale`, deletes that locale)
 - `useSitePages(site: string, locale?: string)` - List site pages
 - `useFragments(collection?: string, locale?: string)` - List fragments
-
-## Building
-
-```bash
-# Build the library
-nx build content-api-client
-
-# Run tests
-nx run content-api-client:test
-```

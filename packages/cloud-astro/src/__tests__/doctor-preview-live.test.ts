@@ -70,7 +70,7 @@ describe('CC24 — the separate preview deploy runs this release', () => {
 
   it('skips CC24 on a site that previews next to itself, fetching no preview conloca.json', async () => {
     const { outcome, fetched } = await run(D3, null);
-    expect(outcome?.skipped).toBe('no separate preview deploy (D4)');
+    expect(outcome?.skipped).toBe('no separate preview deploy');
     expect(fetched.filter((url) => url.endsWith('conloca.json'))).toEqual([]);
   });
 
@@ -162,7 +162,14 @@ describe('CC29 — the preview route answers on the live site', () => {
 
   it('errors on a mode the config does not build, a missing no-store and a missing Vary', async () => {
     const cases: [Record<string, string>, string][] = [
-      [{ 'conloca-preview-mode': 'd3' }, 'serves preview mode d3, but astro.config builds d8'],
+      [
+        { 'conloca-preview-mode': 'd3' },
+        "serves previews next to the static site on Cloudflare Workers, but astro.config builds them in the site's own build",
+      ],
+      [
+        { 'conloca-preview-mode': 'off' },
+        "does not say how it serves previews, but astro.config builds them in the site's own build",
+      ],
       [{ 'cache-control': 'private' }, 'without cache-control: no-store and Vary: Cookie'],
       [{ vary: 'Accept' }, 'without cache-control: no-store and Vary: Cookie'],
     ];

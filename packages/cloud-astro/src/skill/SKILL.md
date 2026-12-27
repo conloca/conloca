@@ -58,8 +58,8 @@ This package's checks are `CC1` and `CC8`–`CC30`:
   `connect --update --yes`; for the plan, ask the site's owner which plan the Cloudflare account is on and run
   `connect --yes --cf-plan paid` (or `free`). On Free with API routes, CC23 warns that previews and those routes share
   one daily request quota; Cloudflare Workers Paid removes the limit.
-- **CC24** (live) — a separate preview deploy's `conloca.json` answers as D4.
-- **CC25–CC28** — draft previews in the site's own build (d8): one of the four official adapters, in the tested release
+- **CC24** (live) — a separate preview deploy's `conloca.json` answers as a separate deploy.
+- **CC25–CC28** — draft previews in the site's own build: one of the four official adapters, in the tested release
   range, on an astro at or above its floor; nothing that turns preview off (`isr` without the preview route excluded,
   edge middleware, `previewBuild.adapter`, `separate: true` under Vercel or Netlify); the host's routing (Vercel
   `build.format: 'file'`, `site` on Vercel and Netlify, a static Cloudflare site's `run_worker_first` and `"404-page"`);
@@ -71,11 +71,12 @@ This package's checks are `CC1` and `CC8`–`CC30`:
   canvas renders fragments inline inside that frame, so a drift shows the editor's prose in a different wrapper than the
   page. Fix: change the frame or the layout so both wrap the page root alike. Only warns.
 
-## Draft previews in the site's own build (d8)
+## Draft previews in the site's own build
 
-- Updating `@conloca/cloud-astro` switches a D2 site (preview from its own server) and an `@astrojs/cloudflare`
-  server-rendered site to d8 on the next build. Run `npx @conloca/cli upgrade` for the edits: the start command moves to
-  `node dist/server/entry.mjs`, and the `previewBuild` options d8 ignores go.
+- Updating `@conloca/cloud-astro` switches a site that previewed from its own preview server, and an
+  `@astrojs/cloudflare` server-rendered site, to drafts rendered in the site's own build on the next build. Run
+  `npx @conloca/cli upgrade` for the edits: the start command moves to `node dist/server/entry.mjs`, and the
+  `previewBuild` options that no longer have an effect go.
 - Read `Astro.locals.contentApi` inside each request. Never cache it, or anything read from it, at module level: on a
   server-rendered site drafts and published pages share one warm function.
 - A static Vercel site adds a `src/pages/404` page, or every miss runs the preview function.

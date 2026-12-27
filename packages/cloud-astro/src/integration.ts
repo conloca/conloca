@@ -568,7 +568,9 @@ export function conlocaCloud(options: ConlocaCloudOptions = {}): AstroIntegratio
             if (siteRoutesOnDemand?.length === 0 && buildServer !== undefined) {
               const wrangler: unknown = JSON.parse(readFileSync(new URL('wrangler.json', buildServer), 'utf8'));
               for (const problem of cloudflareD8Problems(wrangler, expected)) {
-                logger.warn(`${problem} (\`conloca connect --update --yes\` applies this once the CLI supports d8)`);
+                logger.warn(
+                  `${problem} (\`conloca connect --update --yes\` applies this once the CLI supports previews in the site's own build)`,
+                );
               }
             }
           } catch (error) {

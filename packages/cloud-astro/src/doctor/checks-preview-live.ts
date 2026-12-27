@@ -30,6 +30,14 @@ const LOGS = {
   node: "your server's own log output",
 } as const;
 
+/** How each preview mode a site names in its exit answer serves drafts, in words. */
+const SERVED = new Map([
+  ['d2', 'from its own preview server'],
+  ['d3', 'next to the static site on Cloudflare Workers'],
+  ['d4', 'as a separate deploy'],
+  ['d8', "in the site's own build"],
+]);
+
 /** The host whose logs to name: the one the production build recorded, else the adapter's, else D3's Cloudflare. */
 function logsOf(input: Input, mode: 'd3' | 'd8'): string {
   const recorded = input.info === undefined ? undefined : hostOf(input.info);
@@ -56,7 +64,10 @@ function exitProblem(answer: Response, url: string, mode: 'd3' | 'd8', prefix: s
     return `answered ${status} (location: ${location ?? 'none'})${label}, not the preview route's 302`;
   }
   const served = headers.get(PREVIEW_MODE_HEADER);
-  if (served !== mode) return `serves preview mode ${served ?? 'none'}, but astro.config builds ${mode}`;
+  if (served !== mode) {
+    const how = SERVED.get(served ?? '');
+    return `${how === undefined ? 'does not say how it serves previews' : `serves previews ${how}`}, but astro.config builds them ${SERVED.get(mode)}`;
+  }
   const hit = (name: string) =>
     headers.get(name)?.toUpperCase().includes('HIT') ? `${name}: ${headers.get(name)}` : null;
   const cached = [
@@ -79,7 +90,8 @@ function exitProblem(answer: Response, url: string, mode: 'd3' | 'd8', prefix: s
 async function checkPreviewExit(input: Input): Promise<CheckOutcome> {
   const { scan, deps, address } = input;
   const mode = previewServeSetting(scan);
-  if (mode !== 'd3' && mode !== 'd8') return skipped('CC29', 'only D3 and d8 serve the preview route on the site');
+  if (mode !== 'd3' && mode !== 'd8')
+    return skipped('CC29', "only previews next to a static site or in the site's own build use this route");
   const base = (scan.kind === 'read' ? (scan.config.site.base ?? '/') : '/').replace(/\/?$/u, '/');
   const url = `${address}_conloca/preview/__exit?to=${base}`;
   const outcome = outcomeOf('CC29');
@@ -137,7 +149,7 @@ export function runPreviewLiveChecks(input: Input): Promise<CheckOutcome[]> {
 
 async function checkSeparateDeploy(input: Input): Promise<CheckOutcome> {
   const { context, deps, scan } = input;
-  if (previewServeSetting(scan) !== 'd4') return skipped('CC24', 'no separate preview deploy (D4)');
+  if (previewServeSetting(scan) !== 'd4') return skipped('CC24', 'no separate preview deploy');
   const base = scan.kind === 'read' ? (scan.config.site.base ?? '/') : '/';
   const release = outcomeOf('CC24');
   const previewUrl = declaredPreviewUrl(context.contentRoot, deps);
@@ -177,7 +189,7 @@ async function checkSeparateDeploy(input: Input): Promise<CheckOutcome> {
       message: `the preview deploy runs ${String(served.builtWith)} and the site ${input.info.builtWith}: deploy both from the same commit`,
     });
   } else {
-    release.detail = 'the preview deploy answers as D4';
+    release.detail = 'the preview deploy answers as a separate deploy';
   }
   return release;
 }

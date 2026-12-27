@@ -244,7 +244,10 @@ describe('runUpgrade', () => {
     expect(await treeHashes(dir)).toEqual(before);
     expect(printed.join('\n')).toContain('+CMD ["node", "dist/server/entry.mjs"]');
     const report = await runUpgrade(dir, opts, fakeIo('ok').io, CLI_MANIFEST);
+    // The report names the step in words; only `--json` carries its id.
     expect(stepOf(report, 'd8')?.state).toBe('changed');
+    expect(printed.join('\n')).toContain("changed   move draft preview into the site's own build: removed");
+    expect(printed.join('\n')).not.toMatch(/\bd[2348]\b/i);
     expect(await readFile(join(dir, 'Dockerfile'), 'utf8')).toContain('"dist/server/entry.mjs"');
     expect(await readFile(config, 'utf8')).not.toContain('outDir');
   });
@@ -350,6 +353,9 @@ describe('runUpgrade', () => {
     expect(calls).toEqual([]);
     expect(await treeHashes(dir)).toEqual(before);
     expect(stepOf(report, 'keyless')?.state).toBe('needs-you');
+    expect(stepOf(report, 'packages')?.message).toBe(
+      'nothing written: "remove the old build key from the workflows and conlocaCloud()" stopped the upgrade',
+    );
     expect(exitCodeOf(report)).toBe(2);
   });
 

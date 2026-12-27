@@ -230,7 +230,7 @@ function d4Step(
   if (scriptless && (listed === true || kept.length > 0)) {
     const entries = listed === true ? 'run_worker_first: true' : kept.map(shown).join(', ');
     return needs(
-      `${name}: ${entries} needs a Worker script, and a separate preview deploy (D4) leaves the main deploy with none: remove ${listed === true ? 'it' : 'those entries'} (and the on-demand routes they serve), or set main to a script of your own`,
+      `${name}: ${entries} needs a Worker script, and a separate preview deploy leaves the main deploy with none: remove ${listed === true ? 'it' : 'those entries'} (and the on-demand routes they serve), or set main to a script of your own`,
     );
   }
   if (removed) after = setIn(after, ['main'], undefined);
@@ -239,7 +239,7 @@ function d4Step(
   }
   if (scriptless && assets.binding === 'ASSETS') after = setIn(after, ['assets', 'binding'], undefined);
   const edits = after === file.text ? [] : [{ path: file.path, before: file.text, after }];
-  const note = removed ? '; removed the D3 dispatcher (main and the preview route)' : '';
+  const note = removed ? '; removed the preview dispatcher (main and the preview route)' : '';
   if (input.previewUrl) {
     return {
       state: edits.length > 0 ? 'changed' : 'done',

@@ -425,7 +425,7 @@ describe('previewDeployStep, D4', () => {
     expect(after.main).toBeUndefined();
     // Wrangler refuses `binding` and any `run_worker_first` (even `[]`) without a script to run.
     expect(after.assets).toEqual({ directory: './dist', not_found_handling: 'none' });
-    expect(result.message).toContain('removed the D3 dispatcher');
+    expect(result.message).toContain('removed the preview dispatcher');
     expect(step(jsonc(result.edits[0]?.after ?? ''), D4, null, true).state).toBe('done');
   });
 

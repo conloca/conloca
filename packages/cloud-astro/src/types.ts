@@ -2,34 +2,33 @@ import type { AstroIntegration } from 'astro';
 
 /**
  * Draft previews. Off unless given as an object. A static site's preview server is a second build that runs on
- * Cloudflare Workers under `/_conloca/preview/` next to the site (D3; it needs `@astrojs/cloudflare` installed); a site
- * with an adapter renders drafts in its own build (D8); `separate: true` builds a separate preview deploy (D4).
- * `config` and `outDir` belong to D3 and D4 only (a D8 build warns they have no effect); `required` is ignored in every
- * mode, with a warning. `separate` is
- * refused under `@astrojs/vercel` and `@astrojs/netlify`.
+ * Cloudflare Workers under `/_conloca/preview/` next to the site (it needs `@astrojs/cloudflare` installed); a site with
+ * an adapter renders drafts in its own build; `separate: true` builds a separate preview deploy. `config` and `outDir`
+ * have no effect on a site with an adapter, and `required` has none on any site; the build warns about them. `separate`
+ * is refused under `@astrojs/vercel` and `@astrojs/netlify`.
  */
 export interface PreviewBuildOptions {
   /** Refused: drafts render through the adapter in astro.config. Kept in the type so the refusal can name it. */
   adapter?: AstroIntegration;
   /**
-   * Adapter-specific config overrides forwarded to the D3 or D4 preview build.
+   * Adapter-specific config overrides forwarded to the preview build of a static site or of a separate preview deploy.
    */
   config?: Record<string, unknown>;
   /**
-   * Output directory for the D3 or D4 preview build. Defaults to `.conloca/preview-server`
+   * Output directory for the preview build of a static site or of a separate preview deploy. Defaults to `.conloca/preview-server`
    * — outside `dist/`, so the preview server can never ride a wholesale static
    * upload of the site and Astro's dist-clearing cannot wipe it.
    */
   outDir?: string;
   /**
-   * Ignored in every mode (the build warns). A failed D3 preview build fails the site's build only when its server also
-   * serves the live site (`run_worker_first` lists routes beyond the preview route, or `not_found_handling` is
-   * `"none"`); otherwise the site ships and its preview route answers "preview unavailable". A D4 build is its deploy's
-   * own.
+   * Always ignored (the build warns). A failed preview build next to a static site fails the site's build only when its
+   * server also serves the live site (`run_worker_first` lists routes beyond the preview route, or `not_found_handling`
+   * is `"none"`); otherwise the site ships and its preview route answers "preview unavailable". A separate preview
+   * deploy fails on its own.
    */
   required?: boolean;
   /**
-   * Serve previews from a separate deploy (D4) instead of next to the site. The site's build then runs no preview
+   * Serve previews from a separate deploy instead of next to the site. The site's build then runs no preview
    * build; a second deploy builds with `CONLOCA_PREVIEW_BUILD=1`, and its address goes in sites.json `previewUrl`.
    */
   separate?: boolean;
@@ -78,8 +77,8 @@ export interface ConlocaCloudOptions {
    */
   siteStyles?: string | string[];
   /**
-   * Off unless given as an object: draft previews in the site's own build (d8, with an adapter), next to a static
-   * site (D3) or from a separate deploy (D4). `separate` is refused under @astrojs/vercel and @astrojs/netlify.
+   * Off unless given as an object: draft previews in the site's own build (with an adapter), next to a static site or
+   * from a separate deploy. `separate` is refused under @astrojs/vercel and @astrojs/netlify.
    */
   previewBuild?: PreviewBuildOptions | false;
   /**
