@@ -118,10 +118,10 @@ describe('the text column of the page', () => {
 describe('keepUnchanged', () => {
   const wrappers = { content: { tagName: 'div', className: 'w' }, codeBlock: null };
   const column = { width: 640, margins: { start: 24, end: 24 }, css: 'c' };
-  const prev = { css: 'a', styles: ['S'], wrappers, column };
+  const prev = { css: 'a', prose: true, styles: ['S'], wrappers, column };
 
   test('keeps the previous styles, wrappers and column when their content is the same', () => {
-    const probed = { css: 'b', styles: ['S'], wrappers: structuredClone(wrappers), column: structuredClone(column) };
+    const probed = { ...prev, css: 'b', styles: ['S'], wrappers: structuredClone(wrappers), column: { ...column } };
     const next = keepUnchanged(prev, probed);
     expect(next.css).toBe('b');
     expect(next.styles).toBe(prev.styles);
@@ -132,7 +132,7 @@ describe('keepUnchanged', () => {
   test('takes the new ones when their content differs', () => {
     const nextWrappers = { content: { tagName: 'div', className: 'v' }, codeBlock: null };
     const nextColumn = { ...column, width: 832 };
-    const probed = { css: 'a', styles: ['T'], wrappers: nextWrappers, column: nextColumn };
+    const probed = { ...prev, styles: ['T'], wrappers: nextWrappers, column: nextColumn };
     const next = keepUnchanged(prev, probed);
     expect(next.styles).toEqual(['T']);
     expect(next.wrappers).toBe(nextWrappers);

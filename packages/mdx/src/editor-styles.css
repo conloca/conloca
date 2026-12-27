@@ -240,6 +240,19 @@
   margin-block: 0;
 }
 
+/* MDXEditor colours these from the editor's theme, while the text around them and the paper are the site's: a dark
+   editor put light quotes on a light page, and inline code under dark ink on a dark chip. A quote takes the site's
+   colour, an expression that of its text, and inline code a tint of its own ink. (0,2,0) as above. */
+.conloca-prose [class*="_quote_"] {
+  color: revert-layer;
+}
+.conloca-prose [class*="_mdxExpression_"] {
+  color: inherit;
+}
+.conloca-prose code > [class*="_code_"] {
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
 /* MDXEditor wraps CodeMirror in a hash-suffixed `_codeMirrorWrapper_*`
    div that ships with `margin`, `padding`, `border`, `border-radius`,
    `background`, AND `position: relative` of its own. Attribute selector

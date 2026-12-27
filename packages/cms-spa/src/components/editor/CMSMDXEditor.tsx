@@ -152,10 +152,10 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // resolves to computed values but isn't reachable via a wrapper-
     // and-descendant cascade. The probe takes the discovered wrapper
     // class so it queries the same element inside the iframe — avoids
-    // duplicate find-wrapper logic. `css` is empty while the probe is in
-    // flight AND when the page has nothing probable; gate fallbacks on
-    // `settled`, not on the empty string alone, or the derived tier
-    // paints first and flips when the probe lands.
+    // duplicate find-wrapper logic. `prose` is false while the probe is in
+    // flight AND when the page has no content element to measure; gate
+    // fallbacks on `settled` too, or the derived tier paints first and flips
+    // when the probe lands.
     // Discover the host page's content-root shape (eg `<article class="card">`
     // on Starlight) AND its code-block chrome wrapper (eg `<div class=
     // "expressive-code">`). The editor wraps its contenteditable in a clone
@@ -175,7 +175,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       theme: resolvedTheme,
       discover: inFrame,
     });
-    const { css: probedStyles, settled: probeSettled } = probe;
+    const { css: probedStyles, prose: probedProse, settled: probeSettled } = probe;
     // Timing marks for scripted page-open runs: mounted with the loaded text, then first styled.
     useEffect(() => {
       performance.mark('cms:page-content-shown');
@@ -211,10 +211,11 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // Only a preview page the site chose has a say in the column; the build's `/` default does not.
     const column = fragment && getUIConfig().dataBindings?.fragmentPreviewRoute ? probe.column : null;
     const probedStack = useMemo<SiteStyles>(() => {
-      const prose = probedStyles || (probeSettled ? BROWSER_LISTS_AND_LINKS_CSS : '');
-      const stack = prose ? [prose] : [];
-      return column && column.width < EDITOR_COLUMN ? [...stack, columnStyles(column)] : stack;
-    }, [probedStyles, probeSettled, column]);
+      const stack = probedStyles ? [probedStyles] : [];
+      if (probeSettled && !probedProse) stack.push(BROWSER_LISTS_AND_LINKS_CSS);
+      if (column && column.width < EDITOR_COLUMN) stack.push(columnStyles(column));
+      return stack;
+    }, [probedStyles, probedProse, probeSettled, column]);
     // Injected here, AFTER the probe has been read, so the bridge inside this
     // hook can be gated on it. Head order is unchanged: this tier still lands
     // before `conloca-host-defaults` below, and the two never compete anyway —
@@ -230,10 +231,10 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // origin from the editor, or a production build with no dev server).
     useInjectHostStyles('conloca-host-preview', styleStack, {
       scopeSelector: '.conloca-mdx-editor-surround',
-      // Fallback bridge only after the probe has settled empty. While the
-      // probe is in flight, leave the contract unset rather than publishing
+      // Fallback bridge only after the probe has settled without prose. While
+      // the probe is in flight, leave the contract unset rather than publishing
       // derived vars that the probe will immediately overwrite.
-      bridgeHostVars: probeSettled && probedStyles === '',
+      bridgeHostVars: probeSettled && !probedProse,
     });
     useInjectHostStyles('conloca-host-defaults', probedStack, { layered: false });
     // Production styles tier: prose-safe rules derived from the siteStyles
@@ -267,18 +268,18 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       // is this tier. Without this gate a working probe would be a measurable
       // no-op wherever a host sets siteStyles.
       //
-      // `probeSettled` is the load-bearing half of the gate. `probedStyles === ''`
+      // `probeSettled` is the load-bearing half of the gate. `!probedProse`
       // alone is true on the initial render (probe still in flight) AND after a
-      // definitive empty failure, so gating only on the string paints this tier
+      // definitive empty failure, so gating only on that paints this tier
       // first, then tears it down when the probe lands — a visible flash on
       // every editor open that relies on siteStyles. Hold the tier
       // until the probe has resolved once; only then, if it settled empty, fill in
       // with derived rules.
       () =>
-        routeStyles.length === 0 && probeSettled && probedStyles === ''
+        routeStyles.length === 0 && probeSettled && !probedProse
           ? deriveProseSurfaceStyles(siteStyles, hostWrappers.content?.className)
           : [],
-      [routeStyles, probeSettled, probedStyles, siteStyles, hostWrappers],
+      [routeStyles, probeSettled, probedProse, siteStyles, hostWrappers],
     );
     useInjectHostStyles('conloca-prose-surface', proseSurface, { layered: false });
     // Recompose the plugins list whenever the wrappers change so the plugin

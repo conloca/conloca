@@ -176,8 +176,10 @@ export interface HostColumn {
 
 /** What one load of the real page yields. */
 export interface HostProbe {
-  /** The measured prose rules, unlayered; empty when nothing was probable. */
+  /** The measured rules, unlayered; empty when nothing was probable. */
   css: string;
+  /** Whether `css` holds the prose rules; without a content element it is at most the page's paper, ink and tokens. */
+  prose: boolean;
   /** The page's own stylesheets as one text: what the dev styles endpoint answers for its route. */
   styles: SiteStyles;
   /** The page's content and code-block wrappers, by the dev wrapper endpoint's rule. */
@@ -186,7 +188,13 @@ export interface HostProbe {
   column: HostColumn | null;
 }
 
-const EMPTY_PROBE: HostProbe = { css: '', styles: [], wrappers: { content: null, codeBlock: null }, column: null };
+const EMPTY_PROBE: HostProbe = {
+  css: '',
+  prose: false,
+  styles: [],
+  wrappers: { content: null, codeBlock: null },
+  column: null,
+};
 
 interface ProbeResult {
   probe: HostProbe;
@@ -202,15 +210,20 @@ interface ProbeResult {
  */
 export function readProbedPage(doc: Document, wrapperClass: string | null, discover: boolean): HostProbe {
   const column = readColumn(doc);
-  if (!discover) return { ...EMPTY_PROBE, css: buildProbeStylesheet(doc, wrapperClass), column };
+  if (!discover) return { ...EMPTY_PROBE, ...measure(doc, wrapperClass), column };
   // Read before measuring: the samples are added under the wrapper.
   const wrappers = findContentWrapper(doc.documentElement.outerHTML);
   return {
-    css: buildProbeStylesheet(doc, wrapperClass ?? wrappers.content?.className ?? null),
+    ...measure(doc, wrapperClass ?? wrappers.content?.className ?? null),
     styles: pageStyles(doc),
     wrappers,
     column,
   };
+}
+
+function measure(doc: Document, wrapperClass: string | null): Pick<HostProbe, 'css' | 'prose'> {
+  const content = findWrapperByClass(doc, wrapperClass);
+  return { css: buildProbeStylesheet(doc, content), prose: content !== null };
 }
 
 /**
@@ -271,6 +284,7 @@ export function keepUnchanged(prev: HostProbe, next: HostProbe): HostProbe {
     prev.styles.length === next.styles.length && prev.styles.every((text, index) => text === next.styles[index]);
   return {
     css: next.css,
+    prose: next.prose,
     styles: sameStyles ? prev.styles : next.styles,
     wrappers: JSON.stringify(prev.wrappers) === JSON.stringify(next.wrappers) ? prev.wrappers : next.wrappers,
     column: JSON.stringify(prev.column) === JSON.stringify(next.column) ? prev.column : next.column,
@@ -299,11 +313,22 @@ function pageStyles(doc: Document): SiteStyles {
  * iframe's document. Returns one CSS rule string per tag, scoped to
  * `.conloca-prose--editor <tag>` so it targets the editor's typed
  * elements without leaking into the rest of the admin chrome.
+ *
+ * Without a `content` element there is nowhere to measure the tags, but the
+ * page's own CSS still colours the editor's text: the page's paper, ink,
+ * scheme and tokens are read all the same.
  */
-function buildProbeStylesheet(doc: Document, wrapperClass: string | null): string {
-  const wrapper = findWrapperByClass(doc, wrapperClass);
+function buildProbeStylesheet(doc: Document, content: HTMLElement | null): string {
   const view = doc.defaultView;
-  if (!view || !wrapper) return '';
+  if (!view) return '';
+  const wrapper = content ?? pageShell(view);
+
+  // The page's paper, which the editor's content surround paints via
+  // `--conloca-host-body-bg` (main.css). Publishing it here is what lets the
+  // probe own the whole surface, ink and paper together, instead of a second
+  // derived producer having to guess it from the stylesheet.
+  const paper = pagePaper(view, wrapper);
+  if (!content && !paper) return '';
 
   const rules: string[] = [];
 
@@ -322,8 +347,18 @@ function buildProbeStylesheet(doc: Document, wrapperClass: string | null): strin
   // then to the contenteditable. Probing the wrapper and emitting a
   // direct `:where(.conloca-prose--editor) { font: ...; color: ... }`
   // rule beats inheritance and restores the host's typography.
-  const wrapperRule = probeWrapper(view, wrapper);
-  if (wrapperRule) rules.push(wrapperRule);
+  if (content) {
+    const wrapperRule = probeWrapper(view, content);
+    if (wrapperRule) rules.push(wrapperRule);
+    if (paper) rules.push(`:root { --conloca-host-body-bg: ${paper}; }`);
+  } else {
+    // The stylesheet bridge (site-styles.ts) still gives such a page its fonts, and writes its own guess at the
+    // colours inline: `!important` keeps paper and ink the pair read here.
+    const { color } = view.getComputedStyle(wrapper);
+    rules.push(
+      `:root { --conloca-host-body-bg: ${paper} !important; --conloca-host-prose-bg: ${paper} !important; --conloca-host-color: ${color} !important; }`,
+    );
+  }
   // The page's own colour scheme (`normal`, ie light, for a site that declares none), so the browser draws the
   // content's links, controls and scrollbars as the published page does rather than in the editor chrome's scheme.
   // Resolved: `light dark` in the editor would follow the OS preference again, not the scheme probed here.
@@ -332,21 +367,6 @@ function buildProbeStylesheet(doc: Document, wrapperClass: string | null): strin
   // `light-dark()` paper would then follow the OS too; only then does the surround take the resolved scheme.
   if (/\bdark\b/.test(view.getComputedStyle(doc.body).colorScheme)) {
     rules.push(`${HOST_TOKEN_SCOPE} { color-scheme: ${usedScheme(view, doc.body)}; }`);
-  }
-
-  // Page background, read off BODY rather than the wrapper. The wrapper is
-  // transparent on most hosts (Starlight's is), so the page's surface colour
-  // lives on `body` — and it is the value the editor's content surround paints
-  // via `--conloca-host-body-bg` (main.css). Publishing it here is what lets
-  // the probe own the whole surface, ink and paper together, instead of a
-  // second derived producer having to guess it from the stylesheet.
-  //
-  // `background-color` is not inherited, so a transparent result is a real
-  // "the host painted nothing" signal and is left unpublished — the surround
-  // then keeps its own chrome colour.
-  const pageBackground = view.getComputedStyle(doc.body).backgroundColor;
-  if (pageBackground && pageBackground !== 'rgba(0, 0, 0, 0)' && pageBackground !== 'transparent') {
-    rules.push(`:root { --conloca-host-body-bg: ${pageBackground}; }`);
   }
 
   // The host's design tokens, RESOLVED.
@@ -382,6 +402,7 @@ function buildProbeStylesheet(doc: Document, wrapperClass: string | null): strin
     if (value) tokens.push(`${property}: ${value};`);
   }
   if (tokens.length > 0) rules.push(`${HOST_TOKEN_SCOPE} {\n  ${tokens.join('\n  ')}\n}`);
+  if (!content) return rules.join('\n');
 
   // Block-level: inject INSIDE a synthetic two-element sequence so
   // adjacent-sibling rules fire during the probe. Hosts like Starlight
@@ -571,6 +592,55 @@ function probeWrapper(view: Window, wrapper: HTMLElement): string {
   }
   if (decls.length === 0) return '';
   return `:root { ${decls.join('; ')}; }`;
+}
+
+/** Whether a computed `background-color` shows: an element that sets none reports a transparent one. */
+function paints(color: string): boolean {
+  return color !== '' && color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent';
+}
+
+/**
+ * Where the text of a page without a content element stands: a marked element without a class, else the painted element
+ * that alone fills the body, else the body.
+ */
+function pageShell(view: Window): HTMLElement {
+  const { body } = view.document;
+  const marked = body.querySelector<HTMLElement>('[data-conloca-content-root]');
+  if (marked) return marked;
+  let el: HTMLElement | undefined = body;
+  while (el) {
+    const { backgroundColor, backgroundImage } = view.getComputedStyle(el);
+    if (paints(backgroundColor) || (backgroundImage && backgroundImage !== 'none')) return el;
+    const shown: HTMLElement[] = [...el.querySelectorAll<HTMLElement>(':scope > *')].filter(
+      (child) => child.getBoundingClientRect().height > 0,
+    );
+    el = shown.length === 1 ? shown[0] : undefined;
+  }
+  return body;
+}
+
+/**
+ * The colour the page's text stands on: the body's, else that of the nearest painted element from the wrapper up, else
+ * the browser's own page colour in the text's scheme. Null when that element paints only an image: no one colour
+ * stands for it, and the browser's white under a light text would hide it.
+ */
+function pagePaper(view: Window, wrapper: HTMLElement): string | null {
+  const { body } = wrapper.ownerDocument;
+  const bodyColor = view.getComputedStyle(body).backgroundColor;
+  if (paints(bodyColor)) return bodyColor;
+  for (let el: HTMLElement | null = wrapper; el; el = el.parentElement) {
+    const { backgroundColor, backgroundImage } = view.getComputedStyle(el);
+    if (paints(backgroundColor)) return backgroundColor;
+    if (backgroundImage && backgroundImage !== 'none') return null;
+  }
+  const sample = wrapper.ownerDocument.createElement('span');
+  sample.style.backgroundColor = 'Canvas';
+  wrapper.appendChild(sample);
+  try {
+    return view.getComputedStyle(sample).backgroundColor;
+  } finally {
+    sample.remove();
+  }
 }
 
 /** The scheme `el` is drawn in: its `color-scheme`, with `light dark` resolved to the one the browser picked for it. */

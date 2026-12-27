@@ -10,7 +10,7 @@ import { setSiteRender } from '../../site-render.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
-import { contrast } from './wcag-contrast.js';
+import { contrast, over } from './wcag-contrast.js';
 
 /**
  * The fragment editor shows a fragment in the site's own colours, whatever theme the editor's chrome is in: a site
@@ -58,14 +58,21 @@ Paragraph text in a group.
 </Group>
 
 <TextTable items={[{"title": "Row title", "text": "Row text."}]} />
+
+> Quoted text.
+
+Text with \`code\` and {expression}.
 `;
 
 /** The published page's markup for `FRAGMENT`, inside the site's prose wrapper. */
-const PUBLISHED_BODY = `<main><div class="site-prose">
-<div class="site-group"><p>Paragraph text in a group.</p></div>
+const PUBLISHED_BLOCKS = `<div class="site-group"><p>Paragraph text in a group.</p></div>
 <div class="site-group"><p class="site-eyebrow">01 — Eyebrow</p><h2>Heading</h2></div>
 <div class="site-group"><h2 class="site-quiet">Quiet title</h2></div>
 <dl class="site-table"><div><dt>Row title</dt><dd>Row text.</dd></div></dl>
+<blockquote><p>Quoted text.</p></blockquote>
+<p>Text with <code>code</code> and a value.</p>`;
+const PUBLISHED_BODY = `<main><div class="site-prose">
+${PUBLISHED_BLOCKS}
 </div></main>`;
 
 /**
@@ -109,10 +116,10 @@ h2 { font: 700 24px/1.2 sans-serif; letter-spacing: -1px; }
 .site-quiet { font-weight: 600; letter-spacing: -0.5px; }
 `;
 
-function pageUrl(css: string, theme?: 'light' | 'dark'): string {
+function pageUrl(css: string, body: string, theme?: 'light' | 'dark'): string {
   // A visitor in `theme`: the site's own switch, and the scheme a browser set to it uses.
   const attrs = theme ? ` data-theme="${theme}" style="color-scheme: ${theme}"` : '';
-  const html = `<!doctype html><html${attrs}><head><meta charset="utf-8"><style>${css}</style></head><body>${PUBLISHED_BODY}</body></html>`;
+  const html = `<!doctype html><html${attrs}><head><meta charset="utf-8"><style>${css}</style></head><body>${body}</body></html>`;
   return URL.createObjectURL(new Blob([html], { type: 'text/html' }));
 }
 
@@ -122,21 +129,21 @@ const queryClient = new QueryClient();
  * The fragment editor inside the workspace frame, where the probe's load of the published page styles it, with its
  * content surround themed the way `FragmentEditor` themes it. `published` is the page as a visitor sees it.
  */
-function FramedFragmentEditor({ css, siteFollowsTheme }: { css: string; siteFollowsTheme: boolean }) {
+function FramedFragmentEditor({ css, siteFollowsTheme, body = PUBLISHED_BODY }: Args) {
   const { resolvedTheme } = useTheme();
   const [urls, setUrls] = useState<{ probe: string; published: string }>();
   useEffect(() => {
     const previous = getUIConfig();
     configureUI({ ...previous, memoryRouter: { initialPath: '/', onNavigate() {}, subscribe: () => () => {} } });
-    const probe = pageUrl(css);
-    const published = siteFollowsTheme ? pageUrl(css, resolvedTheme) : probe;
+    const probe = pageUrl(css, body);
+    const published = siteFollowsTheme ? pageUrl(css, body, resolvedTheme) : probe;
     setUrls({ probe, published });
     return () => {
       configureUI(previous);
       URL.revokeObjectURL(probe);
       URL.revokeObjectURL(published);
     };
-  }, [css, siteFollowsTheme, resolvedTheme]);
+  }, [css, body, siteFollowsTheme, resolvedTheme]);
   if (!urls) return null;
   return (
     <QueryClientProvider client={queryClient}>
@@ -158,7 +165,7 @@ function FramedFragmentEditor({ css, siteFollowsTheme }: { css: string; siteFoll
   );
 }
 
-type Args = { css: string; siteFollowsTheme: boolean };
+type Args = { css: string; siteFollowsTheme: boolean; body?: string };
 
 const meta = {
   title: 'Editor/FragmentEditorSiteScheme',
@@ -196,17 +203,27 @@ const SAMPLES = [
   ['eyebrow', '.site-eyebrow'],
   ['heading', 'h2'],
   ['table', '.site-table dd'],
+  ['quote', 'blockquote'],
 ] as const;
+
+/** Text the editor draws on a tint of its own, over the page's paper. */
+const TINTED = ['code span', '[class*="_mdxExpression_"]'];
 
 type Look = { color: string; background: string; colorScheme: string };
 
-/** The first painted background at or above `el`: what the text actually sits on. */
+/** The first painted background at or above `el`, or the browser's own page colour: what the text actually sits on. */
 function paintedBackground(el: Element): string {
   for (let node: Element | null = el; node; node = node.parentElement) {
     const background = getComputedStyle(node).backgroundColor;
     if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') return background;
   }
-  return 'rgba(0, 0, 0, 0)';
+  const root = el.ownerDocument.documentElement;
+  const sample = el.ownerDocument.createElement('span');
+  sample.style.backgroundColor = 'Canvas';
+  root.append(sample);
+  const { backgroundColor } = getComputedStyle(sample);
+  sample.remove();
+  return backgroundColor;
 }
 
 /**
@@ -227,6 +244,14 @@ function look(root: ParentNode, selector: string): Look {
   const el = textElement(root, selector);
   const style = getComputedStyle(el);
   return { color: style.color, background: paintedBackground(el), colorScheme: style.colorScheme };
+}
+
+/** The contrast of a `TINTED` element's text with its tint laid over `paper`. */
+function tintedContrast(root: ParentNode, selector: string, paper: string): number {
+  const el = root.querySelector(selector);
+  if (!el) throw new Error(`no ${selector}`);
+  const { color, backgroundColor } = getComputedStyle(el);
+  return contrast(color, over(backgroundColor, paper));
 }
 
 function looks(root: ParentNode): Record<string, Look> {
@@ -291,7 +316,9 @@ async function matchesPublished(canvasElement: HTMLElement, expectedPaper: strin
       await expect(actual).toEqual(expected);
       await expect(
         Math.min(...Object.values(actual).map((sample) => contrast(sample.color, sample.background))),
-      ).toBeGreaterThan(3);
+      ).toBeGreaterThanOrEqual(4.5);
+      const tinted = TINTED.map((selector) => [selector, tintedContrast(editable, selector, expectedPaper)] as const);
+      await expect(tinted.filter(([, ratio]) => ratio < 4.5)).toEqual([]);
     },
     { timeout: 9000 },
   );
@@ -357,6 +384,138 @@ export const DarkOnlySiteInALightEditor: Story = {
   name: 'a dark-only site in a light editor looks like its published dark page',
   args: { css: LIGHT_DARK_CSS.replace('color-scheme: light dark', 'color-scheme: dark'), siteFollowsTheme: false },
   beforeEach: editorIn('light'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
+};
+
+/** A site that sets its text colours and paints no background, as the example site does: the browser's white shows. */
+const UNPAINTED_CSS = `
+:root { color: rgb(101, 109, 118); font-family: sans-serif; }
+.site-prose h2 { color: rgb(20, 40, 60); }
+`;
+
+export const UnpaintedSiteInADarkEditor: Story = {
+  name: 'a site that paints no background is readable in a dark editor, on the white of its published page',
+  args: { css: UNPAINTED_CSS, siteFollowsTheme: false },
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(255, 255, 255)'),
+};
+
+export const UnpaintedSiteInALightEditor: Story = {
+  name: 'a site that paints no background is readable in a light editor, on the white of its published page',
+  args: { css: UNPAINTED_CSS, siteFollowsTheme: false },
+  beforeEach: editorIn('light'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(255, 255, 255)'),
+};
+
+/** The same with a dark mode: the browser's own page colour follows the site's scheme. */
+const UNPAINTED_LIGHT_DARK_CSS = LIGHT_DARK_CSS.replace(/background: light-dark\(.*\);/, '');
+
+export const UnpaintedLightDarkSiteInADarkEditor: Story = {
+  name: "a light-dark() site that paints no background stands on the browser's dark page colour in a dark editor",
+  args: { css: UNPAINTED_LIGHT_DARK_CSS, siteFollowsTheme: true },
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(18, 18, 18)'),
+};
+
+export const UnpaintedLightDarkSiteInALightEditor: Story = {
+  name: "a light-dark() site that paints no background stands on the browser's white in a light editor",
+  args: { css: UNPAINTED_LIGHT_DARK_CSS, siteFollowsTheme: true },
+  beforeEach: editorIn('light'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(255, 255, 255)'),
+};
+
+/** Light text on a dark element around the fragment, under a body that paints nothing. */
+const PAINTED_SHELL_CSS = `
+main { background: rgb(2, 6, 23); color: rgb(248, 250, 252); font-family: sans-serif; }
+`;
+
+export const PaintedShellInADarkEditor: Story = {
+  name: 'a site that paints an element around the fragment keeps that background in a dark editor',
+  args: { css: PAINTED_SHELL_CSS, siteFollowsTheme: false },
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
+};
+
+export const PaintedShellInALightEditor: Story = {
+  name: 'a site that paints an element around the fragment keeps that background in a light editor',
+  args: { css: PAINTED_SHELL_CSS, siteFollowsTheme: false },
+  beforeEach: editorIn('light'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
+};
+
+/** Light text on a picture or gradient: no colour stands for it, and the browser's white would hide the text. */
+export const GradientSiteInADarkEditor: Story = {
+  name: 'a site that paints only a gradient gets no white paper under its light text',
+  args: {
+    css: PAINTED_SHELL_CSS.replace('rgb(2, 6, 23)', 'linear-gradient(rgb(2, 6, 23), rgb(15, 23, 42))'),
+    siteFollowsTheme: false,
+  },
+  beforeEach: editorIn('dark'),
+  play: async ({ canvasElement }) => {
+    await waitFor(
+      async () => {
+        const paragraph = canvasElement.querySelector('.site-prose .conloca-prose--editor .site-group p');
+        if (!paragraph) throw new Error('the fragment has not rendered');
+        const { color, background } = look(canvasElement, '.site-prose .conloca-prose--editor .site-group p');
+        await expect(color).toBe('rgb(248, 250, 252)');
+        await expect(contrast(color, background)).toBeGreaterThanOrEqual(4.5);
+      },
+      { timeout: 9000 },
+    );
+  },
+};
+
+/** Without `<main>`, a marked element or a fragment the page has no content element, as a new site's home page. */
+const NO_CONTENT_ELEMENT = {
+  css: `
+h2 { color: rgb(20, 40, 60); }
+p { color: rgb(101, 109, 118); }
+`,
+  body: PUBLISHED_BLOCKS,
+  siteFollowsTheme: false,
+};
+
+export const UnpaintedPageWithoutAContentElementInADarkEditor: Story = {
+  name: 'an unpainted page without a content element is readable in a dark editor, on its white',
+  args: NO_CONTENT_ELEMENT,
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(255, 255, 255)'),
+};
+
+export const UnpaintedPageWithoutAContentElementInALightEditor: Story = {
+  name: 'an unpainted page without a content element is readable in a light editor, on its white',
+  args: NO_CONTENT_ELEMENT,
+  beforeEach: editorIn('light'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(255, 255, 255)'),
+};
+
+export const UnpaintedLightDarkPageWithoutAContentElementInADarkEditor: Story = {
+  name: "a light-dark() page without a content element stands on the browser's dark page colour in a dark editor",
+  args: {
+    css: UNPAINTED_LIGHT_DARK_CSS.replaceAll('.site-prose ', ''),
+    body: PUBLISHED_BLOCKS,
+    siteFollowsTheme: true,
+  },
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(18, 18, 18)'),
+};
+
+export const PaintedDarkCapablePageWithoutAContentElementInADarkEditor: Story = {
+  name: 'a dark-capable page without a content element keeps its own dark background in a dark editor',
+  args: { css: DARK_CAPABLE_CSS.replaceAll('.site-prose ', ''), body: PUBLISHED_BLOCKS, siteFollowsTheme: true },
+  beforeEach: editorIn('dark'),
+  play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
+};
+
+/** Light text on a dark element that holds the whole page: the browser's white behind it is never seen. */
+export const PaintedShellWithoutAContentElementInADarkEditor: Story = {
+  name: 'a page whose only element is painted keeps that background, not the white behind it',
+  args: {
+    css: PAINTED_SHELL_CSS.replace('main', '.site-shell'),
+    body: `<div class="site-shell">${PUBLISHED_BLOCKS}</div>`,
+    siteFollowsTheme: false,
+  },
+  beforeEach: editorIn('dark'),
   play: ({ canvasElement }) => matchesPublished(canvasElement, 'rgb(2, 6, 23)'),
 };
 

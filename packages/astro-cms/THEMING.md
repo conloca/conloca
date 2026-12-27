@@ -37,7 +37,9 @@ When the editor opens a doc at route `/foo/`:
 
 3. **Body bg bridge.** The editor's chrome paints its own grey, but the content surround needs to feel like your site's
    page background. `useInjectHostStyles` reads `getComputedStyle(body).backgroundColor` after host CSS lands and
-   exposes it as `--conloca-host-body-bg` on `:root`, which the surround region reads.
+   exposes it as `--conloca-host-body-bg` on `:root`, which the surround region reads. When your page sets no
+   background, the editor uses what visitors see: the background of an element around the content, or else the browser's
+   own page colour (white, unless your site declares a dark `color-scheme`).
 
 On the editor page that `@conloca/cloud-astro` builds into your site, there is no dev server to ask. The editor loads
 the published page at `/foo/` in a hidden same-origin frame and reads both facts from it: the page's own stylesheets
