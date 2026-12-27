@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import {
@@ -173,7 +173,33 @@ async function refusalOf(
   return null;
 }
 
-/** Every manifest's Conloca entries set to the version this CLI pins (unpinned ones left alone), plus the migrations' packages in the project's dependencies. */
+/**
+ * The Conloca packages the site's own files import and no manifest lists, at the version this CLI pins. Only pnpm hides
+ * them from those files, so a site of another package manager gets none.
+ */
+async function unlistedPackages(
+  manifests: Manifest[],
+  projectDir: string,
+  pm: PackageManager,
+  cli: CliManifest,
+): Promise<[string, string][]> {
+  if (pm !== 'pnpm') return [];
+  const src = join(projectDir, 'src');
+  const names = await readdir(src, { recursive: true }).catch((): string[] => []);
+  const texts = await Promise.all(
+    names.filter((name) => /\.(?:astro|[cm]?[jt]sx?)$/.test(name)).map((name) => readFile(join(src, name), 'utf8')),
+  );
+  const listed = new Set(manifests.flatMap((manifest) => conlocaDependencies(manifest.value).map(({ name }) => name)));
+  const imported = texts.flatMap((text) =>
+    Array.from(text.matchAll(/\b(?:from|import)\s*\(?\s*['"](@conloca\/[a-z-]+)/g), ([, name = '']) => name),
+  );
+  return [...new Set(imported)].flatMap((name): [string, string][] => {
+    const range = listed.has(name) ? undefined : conlocaRange(cli, name);
+    return range === undefined ? [] : [[name, range]];
+  });
+}
+
+/** Every manifest's Conloca entries set to the version this CLI pins (unpinned ones left alone), plus the `added` packages in the project's dependencies. */
 function manifestEditsOf(
   manifests: Manifest[],
   ranges: (name: string) => string | undefined,
@@ -312,7 +338,8 @@ async function planUpgrade(
       },
     })),
   );
-  const added = planned.flatMap(({ step }) => step.result.packages);
+  const unlisted = await unlistedPackages(manifests, projectDir, install.packageManager, cli);
+  const added = [...planned.flatMap(({ step }) => step.result.packages), ...unlisted];
   const manifestEdits = manifestEditsOf(manifests, (name) => conlocaRange(cli, name), added);
   const packages: Step = {
     id: 'packages',
@@ -321,7 +348,10 @@ async function planUpgrade(
         ? { state: 'done', message: 'every @conloca package is at the version this CLI pins', edits: [] }
         : {
             state: 'changed',
-            message: 'raises each @conloca package to the version this CLI pins',
+            message: [
+              'raises each @conloca package to the version this CLI pins',
+              ...unlisted.map(([name]) => `adds ${name}, which files in src/ import`),
+            ].join('; '),
             edits: manifestEdits,
           },
   };

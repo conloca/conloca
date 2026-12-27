@@ -307,7 +307,7 @@ name it in `conlocaCMS({ fragmentComponentsPath: './src/fragment-components.tsx'
 
 ```tsx
 // src/fragment-components.tsx — loaded by the page render, so import no editor code here.
-import { defineFragmentComponents } from '@conloca/mdx/render';
+import { defineFragmentComponents } from '@conloca/astro-cms/fragment-components';
 import type { ReactNode } from 'react';
 
 function Callout({ children }: { children?: ReactNode }) {

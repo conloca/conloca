@@ -142,8 +142,9 @@ it:
    anything when one fails or needs you.
 3. **Writes:** saves `package.json` and the lockfile, raises every `@conloca/*` package in one package manager install
    (each stays in its own section, `devDependencies` included, also in a workspace root's `package.json`), applies the
-   migrations and refreshes the agent skills. A skill page you edited is never overwritten: the new text goes to
-   `SKILL.new.md` beside it.
+   migrations and refreshes the agent skills. On a pnpm site it also adds a `@conloca/*` package that files in `src/`
+   import and `package.json` does not list, because pnpm hides it from them. A skill page you edited is never
+   overwritten: the new text goes to `SKILL.new.md` beside it.
 4. **Checks:** every installed `@conloca/*` package is at the version upgrade wrote for it, then runs `doctor`.
 
 The package and migration changes are printed as a diff first; `--dry-run` stops there. The agent skill refresh is not

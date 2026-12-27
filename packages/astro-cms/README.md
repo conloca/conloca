@@ -387,7 +387,7 @@ in a render module and names it with `fragmentComponentsPath`:
 
 ```tsx
 // src/fragment-components.tsx
-import { defineFragmentComponents } from '@conloca/mdx/render';
+import { defineFragmentComponents } from '@conloca/astro-cms/fragment-components';
 import { Callout } from './components/Callout';
 import { SectionHeading } from './components/SectionHeading';
 
@@ -405,6 +405,10 @@ conlocaCMS({
   fragmentComponentsPath: './src/fragment-components.tsx',
 });
 ```
+
+The module needs no package beyond `@conloca/astro-cms`. Before 0.4.8, import from `@conloca/mdx/render` instead. That
+path keeps working, but pnpm finds it only when the site's `package.json` lists `@conloca/mdx`:
+`npx @conloca/cli@latest upgrade` adds it when the site's own files import it.
 
 Published pages, draft previews, the editor canvas and the fragment editor's live preview all render fragments from this
 module, with `evaluateMDXToComponent` from `@conloca/mdx/render`. That is why it is its own module and not part of
@@ -513,7 +517,7 @@ export const Disclosure = withHydration(DisclosureView, 'load');
 
 ```tsx
 // the render module
-import { defineFragmentComponents } from '@conloca/mdx/render';
+import { defineFragmentComponents } from '@conloca/astro-cms/fragment-components';
 import { Disclosure } from './fragments/Disclosure';
 
 export const fragmentComponents = defineFragmentComponents({ components: { Disclosure } });

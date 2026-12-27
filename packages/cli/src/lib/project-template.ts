@@ -114,7 +114,10 @@ export function packageNameOf(directory: string): string {
   return name === '' ? 'conloca-site' : name;
 }
 
-/** The Conloca packages a created project depends on directly. @conloca/mdx is deliberately absent: astro-cms brings it. */
+/**
+ * The Conloca packages a created project depends on directly. @conloca/mdx is deliberately absent: astro-cms brings it
+ * and offers what a site imports of it, since pnpm hides a package the site does not list from the site's own files.
+ */
 const SCAFFOLD_CONLOCA_PACKAGES = ['@conloca/astro-cms', '@conloca/content-api'] as const;
 
 /**

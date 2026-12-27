@@ -139,6 +139,28 @@ describe('conloca create', () => {
     }
   });
 
+  // pnpm hides every package the site's package.json does not list from the site's own files.
+  test('lists every package that its files and the code in its skill page import', async () => {
+    const parent = await tempParent('conloca-create-imports-');
+    try {
+      const dir = join(parent, 'site');
+      await $`${CLI} create --no-install --no-git --json ${dir}`.quiet();
+      const files = EXPECTED_FILES.filter((file) => /\.(?:astro|md|mjs|tsx?)$/.test(file));
+      const texts = await Promise.all(files.map((file) => readFile(join(dir, file), 'utf-8')));
+      const imported = texts.flatMap((text) =>
+        Array.from(
+          text.matchAll(/^import (?:[^;]*? from )?'((?:@[\w-]+\/)?[\w-]+)(?:\/[^']*)?';/gm),
+          ([, name]) => name,
+        ),
+      );
+      const { dependencies, devDependencies } = JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8'));
+      expect(imported).toContain('@conloca/astro-cms');
+      expect(imported.filter((name) => !(name in { ...dependencies, ...devDependencies }))).toEqual([]);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test.each([
     ['npm', 'npx'],
     ['bun', 'bunx'],

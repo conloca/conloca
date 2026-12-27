@@ -46,6 +46,12 @@ async function setConloca(manifestPath: string, specs: Record<string, string>): 
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
+/** What the site of this test lists for `@conloca/mdx` in each section. */
+async function mdxEntries(): Promise<{ mdx?: string; mdxDev?: string }> {
+  const { dependencies, devDependencies } = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+  return { mdx: dependencies['@conloca/mdx'], mdxDev: devDependencies['@conloca/mdx'] };
+}
+
 /** A git checkout with a GitHub origin, as makeRepo makes, that this test removes afterwards. */
 async function checkout(prefix: string): Promise<string> {
   const folder = await mkdtemp(join(tmpdir(), prefix));
@@ -442,6 +448,47 @@ describe('runUpgrade', () => {
       expect(await treeHashes(dir)).toEqual(before);
     },
   );
+
+  describe('with a component of its own that imports @conloca/mdx', () => {
+    const MDX = conlocaRange(CLI_MANIFEST, '@conloca/mdx');
+
+    beforeEach(async () => {
+      const render = "import { defineFragmentComponents } from '@conloca/mdx/render';\n";
+      await writeFile(join(dir, 'src', 'fragment-components.tsx'), render);
+    });
+
+    test('lists the package for pnpm, which hides it from that file, and only once', async () => {
+      await rm(join(dir, 'package-lock.json'));
+      await writeFile(join(dir, 'pnpm-lock.yaml'), 'old\n');
+      const { io, calls } = fakeIo('ok');
+      const report = await runUpgrade(dir, opts, io, CLI_MANIFEST);
+      expect(report.ok).toBe(true);
+      expect(stepOf(report, 'packages')?.message).toContain('adds @conloca/mdx');
+      expect(await mdxEntries()).toEqual({ mdx: MDX, mdxDev: undefined });
+      expect((await runUpgrade(dir, opts, io, CLI_MANIFEST)).ok).toBe(true);
+      expect(calls.map((call) => call.cmd)).toEqual(['pnpm install']);
+    });
+
+    test('raises the package where pnpm has it as a development dependency, without a second entry', async () => {
+      await rm(join(dir, 'package-lock.json'));
+      await writeFile(join(dir, 'pnpm-lock.yaml'), 'old\n');
+      const path = join(dir, 'package.json');
+      const manifest = JSON.parse(await readFile(path, 'utf8'));
+      manifest.devDependencies['@conloca/mdx'] = '^0.2.1';
+      await writeFile(path, JSON.stringify(manifest));
+      const report = await runUpgrade(dir, opts, fakeIo('ok').io, CLI_MANIFEST);
+      expect(report.ok).toBe(true);
+      expect(await mdxEntries()).toEqual({ mdx: undefined, mdxDev: MDX });
+    });
+
+    test.each(['package-lock.json', 'bun.lock', 'yarn.lock'])('adds nothing to a site with %s', async (lockfile) => {
+      await rm(join(dir, 'package-lock.json'));
+      await writeFile(join(dir, lockfile), '{}\n');
+      const report = await runUpgrade(dir, opts, fakeIo('ok').io, CLI_MANIFEST);
+      expect(report.ok).toBe(true);
+      expect(await mdxEntries()).toEqual({ mdx: undefined, mdxDev: undefined });
+    });
+  });
 
   describe('with a pnpm-workspace.yaml naming Conloca packages', () => {
     // What pnpm itself adds when it installs a release younger than its minimum age.

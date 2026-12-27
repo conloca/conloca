@@ -149,6 +149,9 @@ export const fragmentComponents = defineFragmentComponents({
 });
 ```
 
+A site with `@conloca/astro-cms` can import `defineFragmentComponents` from `@conloca/astro-cms/fragment-components`
+instead. Its `package.json` then need not list `@conloca/mdx`.
+
 Then renders a fragment with that vocabulary:
 
 ```typescript

@@ -93,6 +93,11 @@
       "types": "./dist/ts/src/hydration.d.ts",
       "import": "./dist/ts/src/hydration.js",
       "default": "./dist/ts/src/hydration.js"
+    },
+    "./fragment-components": {
+      "types": "./dist/ts/src/fragment-components.d.ts",
+      "import": "./dist/ts/src/fragment-components.js",
+      "default": "./dist/ts/src/fragment-components.js"
     }
   },
   "scripts": {

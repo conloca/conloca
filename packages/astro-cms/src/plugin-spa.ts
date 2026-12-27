@@ -217,7 +217,7 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
 
   /**
    * Path to a module exporting `fragmentComponents = defineFragmentComponents(...)`
-   * from `@conloca/mdx/render`: the components and element overrides content
+   * from `@conloca/astro-cms/fragment-components`: the components and element overrides content
    * fragments may use on published pages and draft previews. It must load in a
    * server runtime and import no editor code. In dev, a render module that is
    * also in the client module graph may keep a cached load failure until the
