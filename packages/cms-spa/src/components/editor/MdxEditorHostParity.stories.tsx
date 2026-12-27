@@ -1,3 +1,4 @@
+import { draftMediaRef } from '@conloca/content-api-client';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -5,11 +6,13 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { holdHostWrappers } from '../../../.storybook/held-wrappers.js';
 import { ThemeProvider, useTheme } from '../../hooks/useTheme.js';
+import { findFragment, readProbedPage } from '../../host-style-probe.js';
 import { filterProseSurfaceCss } from '../../prose-surface-css.js';
 import { setEditorStyles, setSiteStyles, useInjectHostStyles } from '../../site-styles.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
+import { contrast, over } from './wcag-contrast.js';
 
 /**
  * Host parity for the MDX typing surface when the editor shares the site's
@@ -1165,6 +1168,8 @@ export const EditingSurvivesRemountAndThemeChanges: Story = {
 interface ColumnPage {
   css: string;
   body: string;
+  /** The fragment's text in the editor; `COLUMN_MARKDOWN` unless given. */
+  markdown?: string;
 }
 
 const COLUMN_TEXT =
@@ -1211,7 +1216,14 @@ const COLUMN_PAGES = {
   },
 } satisfies Record<string, ColumnPage>;
 
-const COLUMN_SURFACES = ['framed fragment', 'local fragment', 'fragment without a preview page', 'MDX page'] as const;
+const COLUMN_SURFACES = [
+  'framed fragment',
+  'local fragment',
+  'fragment without a preview page',
+  'framed fragment from a page',
+  'local fragment from a page',
+  'MDX page',
+] as const;
 type ColumnSurface = (typeof COLUMN_SURFACES)[number];
 
 function columnPageHtml({ css, body }: ColumnPage): string {
@@ -1222,15 +1234,19 @@ function columnPageHtml({ css, body }: ColumnPage): string {
 function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurface }) {
   const { resolvedTheme } = useTheme();
   const [pageUrl, setPageUrl] = useState<string>();
+  const fromPage = surface.endsWith('from a page');
   useEffect(() => {
     const previous = getUIConfig();
     const bindings = { siteName: 'default', locale: 'en', routes: {} };
     configureUI({
       ...previous,
-      memoryRouter:
-        surface === 'local fragment' ? undefined : { initialPath: '/', onNavigate() {}, subscribe: () => () => {} },
+      memoryRouter: surface.startsWith('local')
+        ? undefined
+        : { initialPath: '/', onNavigate() {}, subscribe: () => () => {} },
       dataBindings:
-        surface === 'fragment without a preview page' ? bindings : { ...bindings, fragmentPreviewRoute: '/blog/x' },
+        fromPage || surface === 'fragment without a preview page'
+          ? bindings
+          : { ...bindings, fragmentPreviewRoute: '/blog/x' },
     });
     setEditorStyles([page.css]);
     const html = columnPageHtml(page);
@@ -1244,15 +1260,17 @@ function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurf
       setEditorStyles([]);
       URL.revokeObjectURL(url);
     };
-  }, [page, surface]);
+  }, [page, surface, fromPage]);
   return (
     <div className={`conloca-mdx-editor-surround ${resolvedTheme}`} data-theme={resolvedTheme} data-surface={surface}>
       {pageUrl && (
         <CMSMDXEditor
-          value={COLUMN_MARKDOWN}
+          value={page.markdown ?? COLUMN_MARKDOWN}
           onChange={() => {}}
           previewRouteUrl={pageUrl}
           fragment={surface !== 'MDX page'}
+          fragmentId={fromPage ? 'vx-post' : undefined}
+          className={resolvedTheme === 'dark' ? 'dark-theme' : undefined}
         />
       )}
     </div>
@@ -1412,6 +1430,50 @@ export const FragmentColumnBesideTheChildrensMargins: Story = columnStory(COLUMN
   expectThePagesColumn(canvas, 48),
 );
 
+/** The names MDXEditor's root gives fonts of its own; the band around the fragment sets one of them anew. */
+const FONT_TOKENS_PAGE: ColumnPage = {
+  css: `:root { --font-body: Georgia, serif; --font-mono: "Courier New", monospace; }
+h2 { font-family: var(--font-body); } ul { font-family: var(--font-mono); } .band { --font-mono: Impact, fantasy; }`,
+  body: `<main class="band"><div class="post" data-conloca-content-root data-conloca-fragment="vx-post">
+${COLUMN_TEXT}</div></main>`,
+};
+
+/** A site's headings and lists keep the fonts its own tokens name, as they are where the fragment stands. */
+export const SiteFontTokensReachTheText: Story = columnStory(FONT_TOKENS_PAGE, async (canvas) => {
+  const paragraph = await openColumnSurface(canvas, 'local fragment from a page');
+  const fontOf = (tag: string) => {
+    const block = paragraph.parentElement?.querySelector(tag);
+    return block ? getComputedStyle(block).fontFamily : `no ${tag}`;
+  };
+  await waitFor(() => expect([fontOf('h2'), fontOf('ul')]).toEqual(['Georgia, serif', 'Impact, fantasy']), {
+    timeout: 5000,
+  });
+});
+
+/** Two fragments: the first in a column of 640px, the second light on a dark band in one of 560px. */
+const TWO_FRAGMENTS_PAGE: ColumnPage = {
+  css: `.shell { max-width: 640px; margin: 0 auto; }
+.band { background: rgb(20, 24, 40); color: rgb(240, 240, 250); } .band > * { max-width: 560px; margin: 0 auto; }`,
+  body: `<main class="shell" data-conloca-content-root data-conloca-fragment="vx-neighbour"><p>Neighbour</p></main>
+<section class="band"><div><div class="post" data-conloca-content-root data-conloca-fragment="vx-post">
+${COLUMN_TEXT}</div></div></section>`,
+};
+
+async function expectTheBandsLook(canvasElement: HTMLElement, surface: ColumnSurface): Promise<void> {
+  const paragraph = await openColumnSurface(canvasElement, surface);
+  await waitFor(() => expect(widthOf(paragraph)).toBe(560), { timeout: 5000 });
+  await expect(getComputedStyle(paragraph).color).toBe('rgb(240, 240, 250)');
+  const surround = paragraph.closest('.conloca-mdx-editor-surround');
+  if (!surround) throw new Error('no surround');
+  await expect(getComputedStyle(surround).backgroundColor).toBe('rgb(20, 24, 40)');
+}
+
+/** Opened from a page, a fragment has its own column and colours there, on a site that chose no preview page. */
+export const FragmentLookOfThePageItWasOpenedFrom: Story = columnStory(TWO_FRAGMENTS_PAGE, async (canvas) => {
+  await expectTheBandsLook(canvas, 'framed fragment from a page');
+  await expectTheBandsLook(canvas, 'local fragment from a page');
+});
+
 /** Leaves a fragment in the page's column for `surface`, which has the editor's own. */
 async function expectOwnColumnAfterAFragment(canvasElement: HTMLElement, surface: ColumnSurface): Promise<void> {
   const fragment = await openColumnSurface(canvasElement, 'framed fragment');
@@ -1468,3 +1530,355 @@ export const AThemeSwitchKeepsTheFragmentColumn: Story = columnStory(THEMED_COLU
   await expect(document.activeElement).toBe(focused);
   await expect(paragraph.textContent).toContain('Typed. ');
 });
+
+/** Every kind of text the editor draws in colours of its own. The picture is one that was never uploaded. */
+const PAINTED_MARKDOWN = `Text with \`code\`, [\`code\`](/x) and {frontmatter.title}.
+
+## Heading with \`code\`
+
+> Quote
+
+| Head |
+| --- |
+| Cell |
+
+\`\`\`ts
+const answer: number = call(1, "two"); // note
+\`\`\`
+
+<Unknown>
+Unknown body
+</Unknown>
+
+![A picture](${draftMediaRef('pasted-picture-1.png')})
+`;
+const PAINTED_SELECTORS = [
+  '[class*="_mdxExpression_"]',
+  'blockquote',
+  'th',
+  '.cm-line span',
+  '[class*="_blockEditor_"] p',
+  'img[src$="-picture"]',
+];
+
+/** A site with a page background of its own, and the fragment in a section `css` may colour. */
+function paintedPage(css: string): ColumnPage {
+  return {
+    css: `body { background: rgb(255, 255, 255); color: rgb(34, 34, 34); font: 17px/27px sans-serif; } a { color: rgb(150, 50, 20); } ${css}`,
+    body: `<main class="section"><div class="post" data-conloca-content-root data-conloca-fragment="vx-post">
+<p>Text with <code>code</code>, <a href="/x"><code>code</code></a>.</p><h2>Heading with <code>code</code></h2></div></main>`,
+    markdown: PAINTED_MARKDOWN,
+  };
+}
+const DARK_SECTION =
+  '.section { background: rgb(20, 40, 60); color: rgb(240, 240, 235); } .section a { color: rgb(255, 210, 120); }';
+const CODE_STYLE = 'font: 14px/20px Georgia, serif; padding: 3px 7px; border-radius: 5px;';
+const NO_CHIP = 'rgba(0, 0, 0, 0) 0px';
+
+/** Inline code as a reader sees it, and the chip the editor draws on the text inside the site's `code`. */
+function codeLook(root: ParentNode, selector: string) {
+  const code = root.querySelector(selector);
+  if (!code) throw new Error(`no ${selector}`);
+  let text = code;
+  while (text.firstElementChild) text = text.firstElementChild;
+  const { backgroundColor, padding, borderRadius } = getComputedStyle(code);
+  const { color, fontFamily, fontSize, ...own } = getComputedStyle(text);
+  const chip = text === code ? NO_CHIP : `${own.backgroundColor} ${own.padding}`;
+  return { backgroundColor, padding, borderRadius, color, fontFamily, fontSize, chip };
+}
+
+const codeLooks = (root: ParentNode) => ['p code', 'a code', 'h2 code'].map((selector) => codeLook(root, selector));
+
+async function openIn(canvasElement: HTMLElement, theme: 'light' | 'dark', surface: ColumnSurface) {
+  await userEvent.click(within(canvasElement).getByRole('button', { name: `Use ${theme} theme` }));
+  const paragraph = await openColumnSurface(canvasElement, surface);
+  const text = paragraph.closest<HTMLElement>('.conloca-prose--editor');
+  if (!text) throw new Error('no text');
+  return text;
+}
+
+async function expectThePagesCode(canvasElement: HTMLElement): Promise<void> {
+  const frame = await waitForElement<HTMLIFrameElement>(canvasElement, 'iframe[title="published"]', 'published page');
+  const onPage = await waitFor(() => {
+    if (!frame.contentDocument?.querySelector('h2 code')) throw new Error('published page not loaded');
+    return codeLooks(frame.contentDocument);
+  });
+  const expectItIn = async (theme: 'light' | 'dark') => {
+    const text = await openIn(canvasElement, theme, 'local fragment from a page');
+    await waitFor(() => expect(codeLooks(text)).toEqual(onPage), { timeout: 5000 });
+    // So far the page's look came last. The sheets that draw the chip may too: they load with the editor's own code.
+    const late: HTMLStyleElement[] = [];
+    for (const sheet of document.querySelectorAll('style:not([data-conloca-host-styles-conloca-host-defaults])')) {
+      if (!sheet.textContent.includes('_code_')) continue;
+      const copy = document.createElement('style');
+      copy.textContent = sheet.textContent;
+      late.push(copy);
+    }
+    await expect(late).not.toHaveLength(0);
+    document.head.append(...late);
+    const looks = codeLooks(text);
+    for (const sheet of late) sheet.remove();
+    await expect(looks).toEqual(onPage);
+  };
+  await expectItIn('light');
+  await expectItIn('dark');
+}
+
+/**
+ * With a page's look, inline code is the page's in either editor theme and whichever sheet loads last, with no chip
+ * where the page has none.
+ */
+export const InlineCodeOfALightPage: Story = columnStory(paintedPage(''), expectThePagesCode);
+export const InlineCodeOfADarkSection: Story = columnStory(paintedPage(DARK_SECTION), expectThePagesCode);
+export const InlineCodeOfAPageWithItsOwnCodeStyle: Story = columnStory(
+  paintedPage(`code { background: rgb(230, 240, 255); color: rgb(20, 40, 120); ${CODE_STYLE} }`),
+  expectThePagesCode,
+);
+export const InlineCodeOfADarkSectionWithItsOwnCodeStyle: Story = columnStory(
+  paintedPage(
+    `${DARK_SECTION} .section code { background: rgb(70, 20, 60); color: rgb(255, 220, 120); ${CODE_STYLE} }`,
+  ),
+  expectThePagesCode,
+);
+
+/** Opened from the list there is no page whose code to show: the editor keeps its chip, a tint of the text's own ink. */
+export const InlineCodeKeepsTheChipWithoutAPage: Story = columnStory(paintedPage(''), async (canvas) => {
+  const ownChip = /^color\(srgb .+ \/ 0\.08\) 1px 4px$/;
+  for (const theme of ['light', 'dark'] as const) {
+    // oxlint-disable-next-line no-await-in-loop -- one editor, in one theme after the other.
+    const text = await openIn(canvas, theme, 'local fragment');
+    // oxlint-disable-next-line no-await-in-loop -- one editor, in one theme after the other.
+    await waitFor(() => expect(codeLooks(text).filter(({ chip }) => !ownChip.test(chip))).toEqual([]));
+  }
+});
+
+/**
+ * The colour behind the text of `el`: every background up to the editor's region, translucent ones laid over. `site`:
+ * the colour of the region where the site paints a gradient or picture there.
+ */
+function paperOf(el: Element, site?: string): string {
+  const fill = getComputedStyle(el).backgroundColor;
+  if (el.matches('.conloca-mdx-editor-surround')) return site ?? fill;
+  return over(fill, el.parentElement ? paperOf(el.parentElement, site) : 'rgb(255, 255, 255)');
+}
+
+/** What in `text` has less than 4.5:1 on its background, leaving out what `except` holds. */
+function unreadable(text: HTMLElement, except = '', site?: string): string[] {
+  const found: string[] = [];
+  const check = (what: string, el: Element, ink: string, paper = paperOf(el, site)) => {
+    const ratio = contrast(over(ink, paper), paper);
+    if (!(ratio >= 4.5)) found.push(`${what}: ${ratio.toFixed(1)}`);
+  };
+  const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || !node.textContent?.trim() || (except && el.closest(except))) continue;
+    check(node.textContent, el, getComputedStyle(el).color);
+  }
+  for (const input of text.querySelectorAll('input')) {
+    check(`input ${input.value}`, input, getComputedStyle(input).color);
+    check(`placeholder ${input.placeholder}`, input, getComputedStyle(input, '::placeholder').color);
+  }
+  for (const picture of text.querySelectorAll('[data-editor-block-type="image"]')) {
+    check('picture not uploaded', picture, getComputedStyle(picture, '::after').color);
+  }
+  const line = text.querySelector('.cm-line');
+  const selection = text.querySelector('.cm-selectionBackground');
+  if (!line || !selection) throw new Error('no code selected');
+  check(
+    'selected code',
+    line,
+    getComputedStyle(line).color,
+    over(getComputedStyle(selection).backgroundColor, paperOf(line, site)),
+  );
+  return found;
+}
+
+async function expectReadable(
+  canvas: HTMLElement,
+  theme: 'light' | 'dark',
+  except?: string,
+  site?: string,
+): Promise<void> {
+  const text = await openIn(canvas, theme, 'local fragment from a page');
+  await Promise.all(PAINTED_SELECTORS.map((selector) => waitForElement(text, selector, selector)));
+  const code = await waitForElement<HTMLElement>(text, '.cm-content', 'code');
+  code.focus();
+  await userEvent.keyboard('{Control>}a{/Control}');
+  await waitFor(() => expect(unreadable(text, except, site)).toEqual([]), { timeout: 5000 });
+}
+
+/** The page's light text stands on the section's paper, not on the site's; nothing the editor draws is lost there. */
+export const EverythingReadsOnADarkSection: Story = columnStory(paintedPage(DARK_SECTION), async (canvas) => {
+  await expectReadable(canvas, 'light');
+  await expectReadable(canvas, 'dark');
+});
+
+const DARK_PAGE = 'body { background: rgb(16, 18, 24); color: rgb(230, 230, 240); } a { color: rgb(255, 210, 120); }';
+
+/** A quote there inherits its colour: no rule of the page's names one for a paragraph. */
+export const EverythingReadsOnADarkPage: Story = columnStory(paintedPage(DARK_PAGE), (canvas) =>
+  expectReadable(canvas, 'light'),
+);
+
+/** Everything reads, on the section's see-through colour laid over the site's own. */
+async function expectReadableOn(canvas: HTMLElement, theme: 'light' | 'dark', paper: string, except?: string) {
+  await expectReadable(canvas, theme, except);
+  const surround = canvas.querySelector('.conloca-mdx-editor-surround');
+  await expect(surround && getComputedStyle(surround).backgroundColor).toBe(paper);
+}
+
+/** A light tint on a dark site is dark paper, in the light editor too. */
+export const EverythingReadsOnATintedSectionOfADarkPage: Story = columnStory(
+  paintedPage(`${DARK_PAGE} .section { background: rgba(255, 255, 255, 0.05); }`),
+  async (canvas) => {
+    await expectReadableOn(canvas, 'light', 'rgb(28, 30, 36)');
+    await expectReadableOn(canvas, 'dark', 'rgb(28, 30, 36)');
+  },
+);
+
+/** The reverse: a dark tint on a light site is light paper in the dark editor. */
+export const EverythingReadsOnATintedSectionOfALightPage: Story = columnStory(
+  paintedPage('.section { background: color-mix(in oklab, black 5%, transparent); }'),
+  (canvas) => expectReadableOn(canvas, 'dark', 'rgb(242, 242, 242)', '.cm-line'),
+);
+
+const GRADIENT = 'linear-gradient(rgb(15, 23, 42), rgb(30, 41, 59))';
+const LIGHT_GRADIENT = 'linear-gradient(rgb(255, 255, 255), rgb(248, 250, 252))';
+/** One pixel of rgb(30, 41, 59), which a background repeats. */
+const PICTURE = 'url("data:image/gif;base64,R0lGODlhAQABAIAAAB4pOx4pOywAAAAAAQABAAACAkQBADs=")';
+const LIGHT_TEXT = 'body { background: none; color: rgb(230, 230, 240); } a { color: rgb(255, 210, 120); }';
+const LIGHT_TINT = '.section { background: rgba(255, 255, 255, 0.05); }';
+
+/** Everything reads on `site`, the colour nearest to the text's in the site's `image`, which the region keeps. */
+async function expectReadableOnImage(
+  canvas: HTMLElement,
+  theme: 'light' | 'dark',
+  image: string,
+  site: string,
+  except?: string,
+) {
+  await expectReadable(canvas, theme, except, site);
+  const surround = canvas.querySelector('.conloca-mdx-editor-surround');
+  await expect(surround && getComputedStyle(surround).backgroundImage).toBe(image);
+}
+
+/** Light text on a site with the dark `image`, in either editor theme. */
+function siteImageStory(css: string, image: string): Story {
+  return columnStory(paintedPage(`${LIGHT_TEXT} ${css}`), async (canvas) => {
+    await expectReadableOnImage(canvas, 'light', image, 'rgb(30, 41, 59)');
+    await expectReadableOnImage(canvas, 'dark', image, 'rgb(30, 41, 59)');
+  });
+}
+
+/** A tint over a gradient or picture has no one colour: the site's own background stays. */
+export const ATintedSectionKeepsTheGradientOfBody: Story = siteImageStory(
+  `body { background: ${GRADIENT}; } ${LIGHT_TINT}`,
+  GRADIENT,
+);
+export const ATintedSectionKeepsTheGradientOfHtml: Story = siteImageStory(
+  `html { background: ${GRADIENT}; } ${LIGHT_TINT}`,
+  GRADIENT,
+);
+export const ATintedSectionKeepsThePictureOfBody: Story = siteImageStory(
+  `body { background: rgb(15, 23, 42) ${PICTURE}; } ${LIGHT_TINT}`,
+  PICTURE,
+);
+export const ATintedSectionKeepsALightGradientInADarkEditor: Story = columnStory(
+  paintedPage(`body { background: ${LIGHT_GRADIENT}; } .section { background: rgba(0, 0, 0, 0.05); }`),
+  (canvas) => expectReadableOnImage(canvas, 'dark', LIGHT_GRADIENT, 'rgb(248, 250, 252)', '.cm-line'),
+);
+
+/** Without a tint too, the text's own colour tells light from dark. */
+export const EverythingReadsOnAGradientOfBody: Story = siteImageStory(`body { background: ${GRADIENT}; }`, GRADIENT);
+export const EverythingReadsOnAGradientOfHtml: Story = siteImageStory(`html { background: ${GRADIENT}; }`, GRADIENT);
+export const EverythingReadsOnAPictureOfBody: Story = siteImageStory(
+  `body { background: rgb(15, 23, 42) ${PICTURE}; }`,
+  PICTURE,
+);
+export const EverythingReadsOnAPictureOfHtml: Story = siteImageStory(`html { background: ${PICTURE}; }`, PICTURE);
+
+/** A section's own gradient is not drawn in the editor: the site's solid colour stays. */
+export const ASectionWithItsOwnGradientKeepsTheSitesColour: Story = columnStory(
+  paintedPage(`${DARK_PAGE} .section { background: ${GRADIENT}; }`),
+  async (canvas) => {
+    await expectReadableOn(canvas, 'light', 'rgb(16, 18, 24)');
+    await expectReadableOn(canvas, 'dark', 'rgb(16, 18, 24)');
+  },
+);
+
+/** The paper of the live preview, for a fragment in a section on a page styled by `css`. */
+async function previewPaper(canvasElement: HTMLElement, css: string): Promise<string | undefined> {
+  const frame = document.createElement('iframe');
+  const { promise: loaded, resolve } = Promise.withResolvers<Event>();
+  frame.addEventListener('load', resolve, { once: true });
+  frame.srcdoc = `<!doctype html><style>${css}</style><main><section><div data-conloca-content-root data-conloca-fragment="vx-post"></div></section></main>`;
+  canvasElement.append(frame);
+  await loaded;
+  const doc = frame.contentDocument;
+  const fragment = doc && findFragment(doc, 'vx-post');
+  const paper = fragment ? readProbedPage(doc, null, true, fragment).shell?.paper : undefined;
+  frame.remove();
+  return paper;
+}
+
+/**
+ * See-through colours are laid over each other down to the first solid one, else the browser's canvas. Over a site's
+ * gradient or picture there is no one colour, and the site's own background stays.
+ */
+export const PreviewPaperUnderSeeThroughSections: Story = {
+  render: () => <div />,
+  play: async ({ canvasElement }) => {
+    const tint = 'section { background: rgba(255, 255, 255, 0.2); }';
+    const pages = {
+      solidSection: 'body { background: rgb(0, 0, 0); } section { background: rgb(20, 40, 60); }',
+      overTheBody: `body { background: rgb(0, 0, 0); } ${tint}`,
+      twoTints: `body { background: rgb(0, 0, 0); } main { background: rgb(255 0 0 / 40%); } ${tint}`,
+      overTheRoot: `html { background: rgb(0, 0, 100); } ${tint}`,
+      overTheLightCanvas: 'section { background: rgba(0, 0, 0, 0.2); }',
+      overAGradientOfTheBody: `body { background: ${GRADIENT}; color: #e6e6f0; } ${tint}`,
+      overAGradientOfTheRoot: `html { background: ${GRADIENT}; } ${tint}`,
+      overAPictureOfTheBody: `body { background: rgb(15, 23, 42) ${PICTURE}; } ${tint}`,
+      overAPictureOfTheRoot: `html { background: ${PICTURE}; } ${tint}`,
+      gradientOfTheBody: `body { background: ${GRADIENT}; }`,
+      gradientOfTheRoot: `html { background: ${GRADIENT}; }`,
+      pictureOfTheBody: `body { background: rgb(15, 23, 42) ${PICTURE}; }`,
+      pictureOfTheRoot: `html { background: ${PICTURE}; }`,
+      solidSectionOnAGradient: `body { background: ${GRADIENT}; } section { background: rgb(20, 40, 60); }`,
+      ownGradient: `body { background: rgb(0, 0, 0); } section { background: ${GRADIENT}; }`,
+      ownGradientOnAGradient: `body { background: ${GRADIENT}; } section { background: ${GRADIENT}; }`,
+      invisible: 'section { background: rgba(255, 255, 255, 0); }',
+      nothing: '',
+    };
+    const papers: Record<string, string | undefined> = {};
+    for (const [name, css] of Object.entries(pages)) {
+      // oxlint-disable-next-line no-await-in-loop -- one page after the other.
+      papers[name] = await previewPaper(canvasElement, css);
+    }
+    await expect(papers).toEqual({
+      solidSection: 'rgb(20, 40, 60)',
+      overTheBody: 'rgb(51, 51, 51)',
+      twoTints: 'rgb(133, 51, 51)',
+      overTheRoot: 'rgb(51, 51, 131)',
+      overTheLightCanvas: 'rgb(204, 204, 204)',
+      overAGradientOfTheBody: '',
+      overAGradientOfTheRoot: '',
+      overAPictureOfTheBody: '',
+      overAPictureOfTheRoot: '',
+      gradientOfTheBody: '',
+      gradientOfTheRoot: '',
+      pictureOfTheBody: '',
+      pictureOfTheRoot: '',
+      solidSectionOnAGradient: 'rgb(20, 40, 60)',
+      ownGradient: 'rgb(0, 0, 0)',
+      ownGradientOnAGradient: '',
+      invisible: '',
+      nothing: '',
+    });
+  },
+};
+
+/** The code block's own colours are too light for white paper in either editor theme, page's look or not. */
+export const TheEditorsTextReadsOnALightPageInADarkEditor: Story = columnStory(paintedPage(''), (canvas) =>
+  expectReadable(canvas, 'dark', '.cm-line'),
+);

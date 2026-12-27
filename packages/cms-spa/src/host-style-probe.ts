@@ -164,7 +164,7 @@ export function findWrapperByClass(doc: Document, className: string | null): HTM
   return (found as HTMLElement) ?? fallback();
 }
 
-/** The text column of the page's first fragment or marked element, as `readColumn` measures it. */
+/** The text column of one fragment or marked element of the page, as `readColumn` measures it. */
 export interface HostColumn {
   /** How wide the page lays out a block, in px. */
   width: number;
@@ -172,6 +172,54 @@ export interface HostColumn {
   margins: { start: number; end: number };
   /** Rules that give the editor's blocks only the side margins they have beyond those. */
   css: string;
+}
+
+const MARKED_ELEMENT = '[data-conloca-content-root]';
+
+/**
+ * The element that shows fragment `id` on a published page. A page built before fragments carried their id counts only
+ * when it marks a single element: with several, the fragment could be any of them. Null when the page shows no such
+ * element, so a neighbour's look is never taken for the fragment's. Exported for tests.
+ */
+export function findFragment(doc: Document, id: string): HTMLElement | null {
+  const named = Array.from(doc.querySelectorAll<HTMLElement>('[data-conloca-fragment]'));
+  if (named.length > 0) return named.find((element) => element.dataset.conlocaFragment === id) ?? null;
+  const marked = doc.querySelectorAll<HTMLElement>(MARKED_ELEMENT);
+  return marked.length === 1 ? marked[0] : null;
+}
+
+/** Whether `view` shows the page asked for, not an error page or one it was sent on to, such as a login. */
+function showsPage(view: Window, url: string): boolean {
+  const [navigation] = view.performance.getEntriesByType('navigation');
+  // 0, or absent in older browsers: not known, which counts as fine.
+  const status = navigation && 'responseStatus' in navigation ? Number(navigation.responseStatus) : 0;
+  const asked = new URL(url, document.baseURI);
+  const { origin, pathname } = view.location;
+  return status < 400 && origin === asked.origin && pathname.replace(/\/$/, '') === asked.pathname.replace(/\/$/, '');
+}
+
+/** The element whose copy the editor puts around the text: one the site marks around the fragment, else its own. */
+function outermostMarked(fragment: HTMLElement): HTMLElement {
+  let root = fragment;
+  for (;;) {
+    const around = root.parentElement?.closest<HTMLElement>(MARKED_ELEMENT);
+    if (!around) return root;
+    root = around;
+  }
+}
+
+/** The attributes of one of the page's elements, without its event handlers. */
+export type ElementAttributes = [name: string, value: string][];
+
+/** What a page has around one fragment, for a preview to draw the fragment in. */
+export interface PageShell {
+  /** Of the page's own `html`, in the theme the page was read in, and `body`. */
+  html: ElementAttributes;
+  body: ElementAttributes;
+  /** The fragment's element and those around it, outermost first, up to the page root the editor frame ends at. */
+  around: { tagName: string; attributes: ElementAttributes }[];
+  /** The one solid colour behind the fragment; empty when nothing up to the page's body paints one, or none is known. */
+  paper: string;
 }
 
 /** What one load of the real page yields. */
@@ -186,6 +234,8 @@ export interface HostProbe {
   wrappers: DiscoveredWrappers;
   /** Null when the page shows no fragment or marked element. */
   column: HostColumn | null;
+  /** Null unless the page was read for one fragment. */
+  shell: PageShell | null;
 }
 
 const EMPTY_PROBE: HostProbe = {
@@ -194,11 +244,20 @@ const EMPTY_PROBE: HostProbe = {
   styles: [],
   wrappers: { content: null, codeBlock: null },
   column: null,
+  shell: null,
 };
+
+/**
+ * Why a page gives a fragment no look: it could not be read, or it was read and nothing on it is known to be the
+ * fragment (taken off the page, or one of several on a page built before fragments carried their id).
+ */
+export type NoLook = 'unreadable' | 'not-shown';
 
 interface ProbeResult {
   probe: HostProbe;
   read: boolean;
+  /** Set only when the page was asked for one fragment's look. */
+  noLook?: NoLook | undefined;
 }
 
 /**
@@ -206,10 +265,25 @@ interface ProbeResult {
  * with `discover` this is where it gets the route CSS and wrappers they give a
  * local editor, and with no `wrapperClass` from the caller the samples go
  * inside the wrapper the page's own markup names. Without `discover` only the
- * measured rules are read. Exported for tests.
+ * measured rules are read. With `fragment`, an element of the page, the text
+ * and its column are measured there and the wrappers are the ones around it.
+ * Exported for tests.
  */
-export function readProbedPage(doc: Document, wrapperClass: string | null, discover: boolean): HostProbe {
-  const column = readColumn(doc);
+export function readProbedPage(
+  doc: Document,
+  wrapperClass: string | null,
+  discover: boolean,
+  fragment?: HTMLElement,
+): HostProbe {
+  const column = readColumn(fragment ?? doc.querySelector<HTMLElement>(MARKED_ELEMENT));
+  if (fragment) {
+    const root = outermostMarked(fragment);
+    // Read before measuring, and in a `main` of its own: nothing else on the page is this fragment's wrapper.
+    const wrappers = findContentWrapper(`<main>${root.outerHTML}</main>`);
+    const shell = readShell(fragment);
+    const css = buildProbeStylesheet(doc, fragment, root);
+    return { css, prose: true, styles: pageStyles(doc), wrappers, column, shell };
+  }
   if (!discover) return { ...EMPTY_PROBE, ...measure(doc, wrapperClass), column };
   // Read before measuring: the samples are added under the wrapper.
   const wrappers = findContentWrapper(doc.documentElement.outerHTML);
@@ -218,7 +292,30 @@ export function readProbedPage(doc: Document, wrapperClass: string | null, disco
     styles: pageStyles(doc),
     wrappers,
     column,
+    shell: null,
   };
+}
+
+function readShell(fragment: HTMLElement): PageShell {
+  const { body, documentElement, defaultView } = fragment.ownerDocument;
+  const around: PageShell['around'] = [];
+  const end = fragment.closest('[data-conloca-page-root]') ?? body;
+  for (let el: Element | null = fragment; el && el !== end; el = el.parentElement) {
+    around.unshift({ tagName: el.localName, attributes: readAttributes(el) });
+  }
+  return {
+    html: readAttributes(documentElement),
+    body: readAttributes(body),
+    around,
+    paper: (defaultView && paperBehind(defaultView, fragment.parentElement ?? body)) ?? '',
+  };
+}
+
+/** Leaves out event handlers, and names only the HTML parser accepts (`@click`), which `setAttribute` throws on. */
+function readAttributes(el: Element): ElementAttributes {
+  return Array.from(el.attributes, ({ name, value }): [string, string] => [name, value]).filter(([name]) =>
+    /^(?!on)[a-z_][\w.-]*$/i.test(name),
+  );
 }
 
 function measure(doc: Document, wrapperClass: string | null): Pick<HostProbe, 'css' | 'prose'> {
@@ -230,9 +327,9 @@ function measure(doc: Document, wrapperClass: string | null): Pick<HostProbe, 'c
  * Measured on a block added to the marked element, so the site's rules for its direct children (a grid track, `> *`)
  * count. No fallback to `main` or `body`: a 404 or login page says nothing about the column.
  */
-function readColumn(doc: Document): HostColumn | null {
-  const root = doc.querySelector<HTMLElement>('[data-conloca-content-root]');
+function readColumn(root: HTMLElement | null): HostColumn | null {
   if (!root) return null;
+  const doc = root.ownerDocument;
   const block = doc.createElement('div');
   root.append(block);
   const { width } = block.getBoundingClientRect();
@@ -275,7 +372,7 @@ function sideMargins(el: HTMLElement) {
 }
 
 /**
- * `next`, with `prev`'s styles, wrappers and column wherever their content is the same,
+ * `next`, with `prev`'s styles, wrappers, column and shell wherever their content is the same,
  * so a re-probe of an unchanged page (a theme toggle) changes no identity the
  * editor's injected sheet and plugins depend on. Exported for tests.
  */
@@ -288,6 +385,7 @@ export function keepUnchanged(prev: HostProbe, next: HostProbe): HostProbe {
     styles: sameStyles ? prev.styles : next.styles,
     wrappers: JSON.stringify(prev.wrappers) === JSON.stringify(next.wrappers) ? prev.wrappers : next.wrappers,
     column: JSON.stringify(prev.column) === JSON.stringify(next.column) ? prev.column : next.column,
+    shell: JSON.stringify(prev.shell) === JSON.stringify(next.shell) ? prev.shell : next.shell,
   };
 }
 
@@ -308,6 +406,46 @@ function pageStyles(doc: Document): SiteStyles {
   return css ? [css] : [];
 }
 
+/** The background colour `el` paints itself; empty when it paints none. */
+function ownBackground(view: Window, el: Element): string {
+  const { backgroundColor } = view.getComputedStyle(el);
+  return /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/.test(backgroundColor) ? '' : backgroundColor;
+}
+
+/**
+ * The one solid colour behind `el`: the see-through backgrounds around it laid over each other, down to the first solid
+ * one or else the browser's canvas. Empty when nothing up to the page's body paints one.
+ *
+ * Null when they lie on a gradient or picture of the page's own. When we cannot know the colour behind the text, we
+ * change nothing of the site's background.
+ */
+function paperBehind(view: Window, el: HTMLElement): string | null {
+  const { body, documentElement: root } = el.ownerDocument;
+  const tints: string[] = [];
+  let solid = '';
+  for (let at: Element | null = el; at && !solid; at = at.parentElement) {
+    const image = at === body || at === root ? view.getComputedStyle(at).getPropertyValue('background-image') : '';
+    // `url(…)` or `linear-gradient(…)`.
+    if (image.includes('(')) return null;
+    // A background only the root paints comes with the copy of the site's CSS.
+    if (at === root && tints.length === 0) return '';
+    const colour = ownBackground(view, at);
+    // How a computed colour that is not solid is written: `rgba(…)` or `oklab(… / 0.5)`.
+    if (/^rgba\(|\//.test(colour)) tints.push(colour);
+    else solid = colour;
+  }
+  if (tints.length === 0) return solid;
+  // The canvas is the root's, in the root's colour scheme.
+  const paper = tints.reduceRight(
+    (under, tint) => {
+      const [r, g, b, alpha = 1] = readChannels(view, root, tint, 'srgb');
+      return [r, g, b].map((channel, index) => channel * alpha + under[index] * (1 - alpha));
+    },
+    readChannels(view, root, solid || 'Canvas', 'srgb'),
+  );
+  return `rgb(${paper.map((channel) => Math.round(channel * 255)).join(', ')})`;
+}
+
 /**
  * Read computed styles for each PROBE_TAG inside a freshly loaded
  * iframe's document. Returns one CSS rule string per tag, scoped to
@@ -317,17 +455,27 @@ function pageStyles(doc: Document): SiteStyles {
  * Without a `content` element there is nowhere to measure the tags, but the
  * page's own CSS still colours the editor's text: the page's paper, ink,
  * scheme and tokens are read all the same.
+ *
+ * `fragmentRoot` is given when `content` is one fragment of the page:
+ * the element the editor copies around it.
  */
-function buildProbeStylesheet(doc: Document, content: HTMLElement | null): string {
+function buildProbeStylesheet(doc: Document, content: HTMLElement | null, fragmentRoot?: HTMLElement): string {
   const view = doc.defaultView;
   if (!view) return '';
   const wrapper = content ?? pageShell(view);
+  const copied = fragmentRoot ?? wrapper;
 
   // The page's paper, which the editor's content surround paints via
   // `--conloca-host-body-bg` (main.css). Publishing it here is what lets the
   // probe own the whole surface, ink and paper together, instead of a second
-  // derived producer having to guess it from the stylesheet.
-  const paper = pagePaper(view, wrapper);
+  // derived producer having to guess it from the stylesheet. A fragment takes
+  // the paper of the section it stands in: white ink from a dark band needs
+  // the band. Where nothing paints one, it stands on the page's like any text.
+  const section = wrapper.parentElement ?? doc.body;
+  const bodyBackground = ownBackground(view, doc.body);
+  const sectionPaper = fragmentRoot ? paperBehind(view, section) : '';
+  const paper =
+    sectionPaper === null ? bodyBackground : sectionPaper || pagePaper(view, fragmentRoot ? section : wrapper);
   if (!content && !paper) return '';
 
   const rules: string[] = [];
@@ -369,6 +517,23 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
     rules.push(`${HOST_TOKEN_SCOPE} { color-scheme: ${usedScheme(view, doc.body)}; }`);
   }
 
+  if (fragmentRoot) {
+    // The site's `body` background is rebased onto the region too, over the paper published above.
+    if (sectionPaper && sectionPaper !== bodyBackground) {
+      rules.push(`${HOST_TOKEN_SCOPE} { background: ${sectionPaper}; }`);
+    }
+    const ink = lightness(view, wrapper, view.getComputedStyle(wrapper).getPropertyValue('color'));
+    // With no paper to compare with, text lighter than the grey that reads alike on black and white is light.
+    const lightText = ink > (sectionPaper === null ? 0.56 : lightness(view, wrapper, sectionPaper || 'Canvas'));
+    const unknownPaper = lightText ? 'black' : 'white';
+    rules.push(
+      editorColourRules(
+        lightText,
+        sectionPaper === null ? unknownPaper : 'var(--conloca-host-body-bg, var(--basePageBg))',
+      ),
+    );
+  }
+
   // The host's design tokens, RESOLVED.
   //
   // The host's own stylesheet is injected scoped to the editor's content
@@ -394,15 +559,14 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
   // `--conloca-*` names are skipped: that contract is published deliberately
   // elsewhere in this file and by the bridge, and must not be shadowed by
   // whatever a host happens to have inherited from the admin chrome.
-  const rootStyle = view.getComputedStyle(doc.documentElement);
-  const tokens: string[] = [];
-  for (const property of rootStyle) {
-    if (!property.startsWith('--') || property.startsWith('--conloca-')) continue;
-    const value = rootStyle.getPropertyValue(property).trim();
-    if (value) tokens.push(`${property}: ${value};`);
-  }
-  if (tokens.length > 0) rules.push(`${HOST_TOKEN_SCOPE} {\n  ${tokens.join('\n  ')}\n}`);
+  const tokens = readTokens(view, doc.documentElement);
+  if (tokens) rules.push(`${HOST_TOKEN_SCOPE} {\n  ${tokens}\n}`);
   if (!content) return rules.join('\n');
+  // Between the region and the text MDXEditor's root sets names of its own (`--font-body`, `--font-mono`), which a
+  // site's `h2 { font-family: var(--font-body) }` would read. Read off the wrapper, as something around the text may
+  // set a token anew.
+  const textTokens = readTokens(view, wrapper);
+  if (textTokens) rules.push(`:where(.conloca-prose--editor) {\n  ${textTokens}\n}`);
 
   // Block-level: inject INSIDE a synthetic two-element sequence so
   // adjacent-sibling rules fire during the probe. Hosts like Starlight
@@ -419,7 +583,7 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
   // "heading after non-heading" rule, which also fires when the
   // previous sibling is a `<p>`.
   for (const tag of BLOCK_PROBE_TAGS) {
-    const rule = probeBlockTagInSiblingContext(view, wrapper, tag);
+    const rule = probeBlockTagInSiblingContext(view, wrapper, copied, tag);
     if (rule) rules.push(rule);
   }
 
@@ -432,12 +596,12 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
   const synthParent = doc.createElement('p');
   synthParent.setAttribute('data-conloca-probe-parent', 'true');
   wrapper.appendChild(synthParent);
-  const { clone, editable } = editorShape(view, wrapper);
+  const { clone, editable } = editorShape(view, wrapper, copied);
   const twinParent = makeProbeEl(doc, 'p');
   editable.appendChild(twinParent);
   try {
     for (const tag of INLINE_PROBE_TAGS) {
-      const rule = probeInlineTag(view, synthParent, twinParent, tag);
+      const rule = probeInlineTag(view, synthParent, twinParent, tag, fragmentRoot !== undefined && tag === 'code');
       if (rule) rules.push(rule);
     }
   } finally {
@@ -446,6 +610,69 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
   }
 
   return rules.join('\n');
+}
+
+/**
+ * MDXEditor and CodeMirror paint some of the text in colours of their own, made for the editor's theme. In the look of
+ * a page they give way to the page's: always on inline code, whose chip sits on a span inside the `code` the page's
+ * look lands on; elsewhere only where they cannot be read on the page's paper. `lightText`: the page writes light on
+ * dark where the fragment stands. `boxPaper`: what the text in a component's box stands on there.
+ */
+function editorColourRules(lightText: boolean, boxPaper: string): string {
+  const text = '.conloca-prose--editor';
+  const otherTheme = `${HOST_TOKEN_SCOPE}${lightText ? ':not(.dark)' : '.dark'} ${text}`;
+  const rules = [
+    `.mdxeditor ${text} code > [class*="_code_"] { padding: 0; background: none; font-family: inherit; font-size: inherit; }`,
+    `${otherTheme} blockquote[class*="_quote_"] { color: revert-layer; }`,
+    `${otherTheme} :is([class*="_mdxExpression_"], [class*="_tableColumnEditorTrigger_"], [class*="_tableRowEditorTrigger_"], [class*="_tableEditor_"] [class*="_iconButton_"]) { color: inherit; }`,
+    `${otherTheme} :is([class*="_blockEditor_"], [class*="_inlineEditor_"]) [class*="_nestedEditor_"] { background: ${boxPaper}; }`,
+    // This one has a background of the editor's own.
+    `${otherTheme} [class*="_codeMirrorToolbar_"] { color: var(--baseTextContrast); }`,
+    `${otherTheme} .conloca-code-block__filename::placeholder { color: color-mix(in srgb, currentColor 75%, transparent); }`,
+    // The picture box has one grey in both themes, which reads on white paper only.
+    `.mdxeditor ${text} [data-editor-block-type="image"]:has(img)::after { color: inherit; }`,
+  ];
+  if (lightText) {
+    // The code colours have no dark version in either theme.
+    const code = `${text} .conloca-code-block .cm-editor`;
+    rules.push(
+      `${code}, ${code} :is(.cm-gutters, .cm-line *) { color: inherit; }`,
+      `${code} .cm-cursor { border-left-color: currentColor; }`,
+      `${code} .cm-activeLineGutter { background: none; }`,
+      `${code} :is(.cm-selectionBackground, .cm-selectionMatch, .cm-searchMatch, .cm-matchingBracket, .cm-nonmatchingBracket) { background: color-mix(in srgb, currentColor 20%, transparent) !important; }`,
+    );
+  }
+  return rules.join('\n');
+}
+
+/** How light `color` is, from 0 to 1, in whatever notation the page gives it. */
+function lightness(view: Window, el: HTMLElement, color: string): number {
+  return readChannels(view, el, color, 'oklab')[0];
+}
+
+/** The channels of `color` in `space`, as it computes on `el`; a fourth one is its opacity, left out when solid. */
+function readChannels(view: Window, el: HTMLElement, color: string, space: 'oklab' | 'srgb'): number[] {
+  const sample = el.ownerDocument.createElement('span');
+  sample.style.color = `color-mix(in ${space}, ${color}, ${color})`;
+  el.appendChild(sample);
+  try {
+    const computed = view.getComputedStyle(sample).getPropertyValue('color');
+    return Array.from(computed.matchAll(/-?[\d.]+(?:e[-+]?\d+)?/g), Number);
+  } finally {
+    sample.remove();
+  }
+}
+
+/** The design tokens `el` sees, as declarations. */
+function readTokens(view: Window, el: HTMLElement): string {
+  const style = view.getComputedStyle(el);
+  const tokens: string[] = [];
+  for (const property of style) {
+    if (!property.startsWith('--') || property.startsWith('--conloca-')) continue;
+    const value = style.getPropertyValue(property).trim();
+    if (value) tokens.push(`${property}: ${value};`);
+  }
+  return tokens.join('\n  ');
 }
 
 /**
@@ -459,7 +686,7 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null): strin
  * inject them inside a parent (`<ul>`/`<ol>`/`<table>`), preceded by
  * a sibling of the same kind so list-item and cell adjacency rules fire.
  */
-function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, tag: string): string {
+function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, copied: HTMLElement, tag: string): string {
   const doc = wrapper.ownerDocument;
 
   // List items and table cells: inside their parent, after a sibling of the same kind.
@@ -500,7 +727,7 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, tag: 
   const target = makeProbeEl(doc, tag);
   const after = makeProbeEl(doc, 'p');
   wrapper.append(before, target, after);
-  const { clone, editable } = editorShape(view, wrapper);
+  const { clone, editable } = editorShape(view, wrapper, copied);
   const twin = makeProbeEl(doc, tag);
   editable.append(makeProbeEl(doc, 'p'), twin, makeProbeEl(doc, 'p'));
   try {
@@ -514,13 +741,13 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, tag: 
 }
 
 /**
- * The editor's shape of the page, appended to its body: the contenteditable carries the wrapper's classes under a
- * clone of the wrapper and nothing else of the page (host-wrapper-plugin.ts). The caller removes `clone`.
+ * The editor's shape of the page, appended to its body: the contenteditable carries the classes of `copied` under a
+ * clone of it and nothing else of the page (host-wrapper-plugin.ts). The caller removes `clone`.
  */
-function editorShape(view: Window, wrapper: HTMLElement) {
+function editorShape(view: Window, wrapper: HTMLElement, copied: HTMLElement) {
   const doc = wrapper.ownerDocument;
-  const clone = doc.createElement(wrapper.tagName);
-  clone.className = wrapper.className;
+  const clone = doc.createElement(copied.tagName);
+  clone.className = copied.className;
   clone.setAttribute('data-conloca-probe-host', 'true');
   // The editor publishes the wrapper's resolved font (probeWrapper), so `em` spacing resolves there at the
   // wrapper's size even where the page inherits it from an ancestor the clone lacks.
@@ -528,7 +755,7 @@ function editorShape(view: Window, wrapper: HTMLElement) {
   clone.style.fontSize = wrapperStyle.fontSize;
   clone.style.lineHeight = wrapperStyle.lineHeight;
   const editable = doc.createElement('div');
-  editable.className = `conloca-prose conloca-prose--editor ${wrapper.className}`.trim();
+  editable.className = `conloca-prose conloca-prose--editor ${copied.className}`.trim();
   clone.appendChild(editable);
   doc.body.appendChild(clone);
   return { clone, editable };
@@ -717,13 +944,15 @@ const LAYERABLE_PROPS = new Set<(typeof PROBE_PROPS)[number]>([
 
 /**
  * `inEditor` is the same sample laid out the way the editor lays it out (see
- * `probeBlockTagInSiblingContext`), or null where the probe has no such twin.
+ * `probeBlockTagInSiblingContext`), or null where the probe has no such twin. With `aroundInEditor`, the element around
+ * that twin, what the sample only inherits in both places is left to inherit, whatever it is there.
  */
 function generateRule(
   view: Window,
   sample: HTMLElement,
   tag: string,
   inEditor: CSSStyleDeclaration | null = null,
+  aroundInEditor: CSSStyleDeclaration | null = null,
 ): string {
   const cs = view.getComputedStyle(sample);
   // What the sample inherits where it sits: the wrapper's values, which the contenteditable already carries.
@@ -748,7 +977,10 @@ function generateRule(
       const reproduced = LAYERABLE_PROPS.has(prop) && inEditor?.getPropertyValue(prop) === value;
       // A reproduced value the tag only inherits from the wrapper is no default of the tag's own: pinned on every
       // `p`, the wrapper's 16px overrode the 20px a paragraph inherits inside a component that sizes its text.
-      const merelyInherited = reproduced && INHERITED_PROPS.has(prop) && around?.getPropertyValue(prop) === value;
+      const merelyInherited =
+        INHERITED_PROPS.has(prop) &&
+        around?.getPropertyValue(prop) === value &&
+        (reproduced || (aroundInEditor && aroundInEditor.getPropertyValue(prop) === inEditor?.getPropertyValue(prop)));
       if (!merelyInherited) (reproduced ? fallback : decls).push(`${prop}: ${value}`);
       if (isHeading && HEADING_SCALE_PROPS[prop]) {
         // The editor's own unlayered heading scale would beat the layer; hand the property back to the layers.
@@ -779,9 +1011,16 @@ function generateRule(
  * Probe an inline tag inside the given parent (a synthetic `<p>` from
  * the caller). Inline tags need a paragraph context so font-size etc.
  * inherit from the right place — otherwise an `<a>` found inside an
- * `<h2>` would capture heading-sized text. `twinParent` is the same paragraph in the editor's shape.
+ * `<h2>` would capture heading-sized text. `twinParent` is the same paragraph in the editor's shape. With `inherits`,
+ * what the tag has from the paragraph stays inherited: code in a link has the link's colour.
  */
-function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLElement, tag: string): string {
+function probeInlineTag(
+  view: Window,
+  parent: HTMLElement,
+  twinParent: HTMLElement,
+  tag: string,
+  inherits: boolean,
+): string {
   const doc = parent.ownerDocument;
   const sample = makeProbeEl(doc, tag);
   const twin = makeProbeEl(doc, tag);
@@ -790,7 +1029,13 @@ function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLEleme
   parent.appendChild(sample);
   twinParent.appendChild(twin);
   try {
-    return generateRule(view, sample, tag, view.getComputedStyle(twin));
+    return generateRule(
+      view,
+      sample,
+      tag,
+      view.getComputedStyle(twin),
+      inherits ? view.getComputedStyle(twinParent) : null,
+    );
   } finally {
     sample.remove();
     twin.remove();
@@ -803,6 +1048,10 @@ function probeInlineTag(view: Window, parent: HTMLElement, twinParent: HTMLEleme
  * what the page yields (see `readProbedPage`). A failure or cancellation
  * settles empty with `read: false`; a page we read can also yield empty styles.
  *
+ * With `fragmentId` only that fragment's own look counts: an error page, a page
+ * the frame was sent on to or one without the fragment settles unread too, and
+ * `noLook` tells which.
+ *
  * `signal` lets the caller cancel a probe (eg the user navigated to
  * a different page mid-fetch). Cleanup is best-effort.
  */
@@ -812,6 +1061,7 @@ export function probeHostStyles(
   theme: 'light' | 'dark' | null,
   discover: boolean,
   signal?: AbortSignal,
+  fragmentId?: string,
 ): Promise<ProbeResult> {
   return new Promise((resolve) => {
     if (typeof document === 'undefined' || signal?.aborted) {
@@ -833,7 +1083,7 @@ export function probeHostStyles(
 
     let settled = false;
     let timeout: number | undefined;
-    const settle = (probe?: HostProbe) => {
+    const settle = (probe?: HostProbe, noLook: NoLook = 'unreadable') => {
       if (settled) return;
       settled = true;
       // Cancel the deadline as well. A superseded probe (re-render, theme or
@@ -843,7 +1093,8 @@ export function probeHostStyles(
       if (timeout !== undefined) window.clearTimeout(timeout);
       signal?.removeEventListener('abort', abortHandler);
       iframe.remove();
-      resolve({ probe: probe ?? EMPTY_PROBE, read: probe !== undefined });
+      if (probe) resolve({ probe, read: true });
+      else resolve({ probe: EMPTY_PROBE, read: false, noLook: fragmentId === undefined ? undefined : noLook });
     };
 
     const abortHandler = () => settle();
@@ -906,7 +1157,16 @@ export function probeHostStyles(
               settle();
               return;
             }
-            settle(readProbedPage(doc, wrapperClass, discover));
+            if (fragmentId === undefined) {
+              settle(readProbedPage(doc, wrapperClass, discover));
+              return;
+            }
+            if (!doc.defaultView || !showsPage(doc.defaultView, url)) {
+              settle();
+              return;
+            }
+            const shown = findFragment(doc, fragmentId);
+            settle(shown ? readProbedPage(doc, wrapperClass, discover, shown) : undefined, 'not-shown');
           } catch (err) {
             console.warn('[Conloca] Host style probe failed:', err);
             settle();
@@ -928,14 +1188,14 @@ export function probeHostStyles(
 }
 
 const measured = new Map<string, HostProbe>();
-type ProbeListener = (probe: HostProbe) => void;
+type ProbeListener = (result: ProbeResult) => void;
 const running = new Map<string, { controller: AbortController; listeners: Set<ProbeListener> }>();
 
 function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<ProbeResult>, listener: ProbeListener) {
   // Another editor may have finished between render and effect setup.
   const cached = measured.get(key);
   if (cached) {
-    listener(cached);
+    listener({ probe: cached, read: true });
     return undefined;
   }
   let entry = running.get(key);
@@ -944,11 +1204,11 @@ function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<Pro
     const listeners = new Set<ProbeListener>();
     entry = { controller, listeners };
     running.set(key, entry);
-    void start(controller.signal).then(({ probe, read }) => {
+    void start(controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       running.delete(key);
-      if (read) measured.set(key, probe);
-      for (const notify of listeners) notify(probe);
+      if (result.read) measured.set(key, result.probe);
+      for (const notify of listeners) notify(result);
     });
   }
   entry.listeners.add(listener);
@@ -960,6 +1220,14 @@ function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<Pro
       entry.controller.abort();
     }
   };
+}
+
+interface ProbeSnapshot {
+  key: string;
+  probe: HostProbe;
+  /** The answer for `key`; none while it is awaited. */
+  source: HostProbe | undefined;
+  noLook?: NoLook | undefined;
 }
 
 /**
@@ -977,24 +1245,33 @@ function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<Pro
  * During a re-probe (theme toggle, route change) the prior result stays visible
  * and `settled` stays true until the new result arrives, so fallback tiers
  * do not flash back in.
+ *
+ * A `null` route is one still being looked up: nothing is read or settled yet.
+ * With `fragmentId`, a page that cannot give that fragment's look settles
+ * nothing either: `noLook` says why and asks the caller for another route.
  */
 export function useProbedHostStyles(
-  routeUrl: string | undefined,
+  routeUrl: string | null | undefined,
   wrapperClass: string | null,
-  options: { theme?: 'light' | 'dark' | null; discover?: boolean } = {},
-): HostProbe & { settled: boolean } {
+  options: { theme?: 'light' | 'dark' | null; discover?: boolean; fragmentId?: string | undefined } = {},
+): HostProbe & { settled: boolean; noLook: NoLook | undefined } {
   const theme = options.theme ?? null;
   // Only an editor without the dev endpoints needs the page's styles and wrappers.
   const discover = options.discover ?? false;
+  const { fragmentId } = options;
   // The route is a site path; the page lives under the site's base, which need not be this document's origin root.
   const pageUrl = routeUrl ? buildSiteUrl(routeUrl) : undefined;
 
   const key = useMemo(
-    () => JSON.stringify([pageUrl, wrapperClass, theme, discover]),
-    [pageUrl, wrapperClass, theme, discover],
+    () => JSON.stringify([pageUrl, wrapperClass, theme, discover, fragmentId]),
+    [pageUrl, wrapperClass, theme, discover, fragmentId],
   );
-  const cached = pageUrl ? measured.get(key) : EMPTY_PROBE;
-  const [snapshot, setSnapshot] = useState(() => ({ key, probe: cached ?? EMPTY_PROBE, source: cached }));
+  const cached = pageUrl ? measured.get(key) : routeUrl === null ? undefined : EMPTY_PROBE;
+  const [snapshot, setSnapshot] = useState<ProbeSnapshot>(() => ({
+    key,
+    probe: cached ?? EMPTY_PROBE,
+    source: cached,
+  }));
   let current = snapshot;
   if (snapshot.key !== key || (cached && snapshot.source !== cached)) {
     const probe = cached ? keepUnchanged(snapshot.probe, cached) : snapshot.probe;
@@ -1006,13 +1283,19 @@ export function useProbedHostStyles(
     if (!pageUrl || cached) return undefined;
     return subscribeProbe(
       key,
-      (signal) => probeHostStyles(pageUrl, wrapperClass, theme, discover, signal),
-      (probe) =>
-        setSnapshot((prev) =>
-          prev.key === key ? { key, probe: keepUnchanged(prev.probe, probe), source: probe } : prev,
-        ),
+      (signal) => probeHostStyles(pageUrl, wrapperClass, theme, discover, signal, fragmentId),
+      ({ probe, noLook }) =>
+        setSnapshot((prev) => {
+          if (prev.key !== key) return prev;
+          if (noLook) return { ...prev, noLook };
+          return { key, probe: keepUnchanged(prev.probe, probe), source: probe };
+        }),
     );
-  }, [key, pageUrl, wrapperClass, theme, discover, cached]);
+  }, [key, pageUrl, wrapperClass, theme, discover, fragmentId, cached]);
 
-  return { ...current.probe, settled: !!current.source || !!current.probe.css };
+  return {
+    ...current.probe,
+    settled: !!current.source || !!current.probe.css,
+    noLook: current.noLook,
+  };
 }

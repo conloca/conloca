@@ -34,6 +34,7 @@ import { useErrorModal } from '../../hooks/useErrorModal.js';
 import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
+import type { NoLook } from '../../host-style-probe.js';
 import { downloadText } from '../../lib/download-text.js';
 import { type FrameLiveDoc, useDocChannel } from '../../live/doc-channel.js';
 import { heldFragmentEdit, setHeldFragmentEdit, setNotAppliedFragmentEdit } from '../../live/held-fragment-edits.js';
@@ -78,7 +79,7 @@ import {
 } from './fragment-save-lifetime.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
-import { fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
+import { type FragmentPage, fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
 import type { Overwrite, StoredText } from './overwrite-clashes.js';
 import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
@@ -349,6 +350,8 @@ function LiveFragmentEditor({
           <FragmentEditorSurface
             EditorComponent={bound.mdxEditor.CMSMDXEditor}
             propsPanel={<bound.mdxEditor.JsxPropsPanel />}
+            id={id}
+            openedFrom={route.openedFrom}
             editorKey={live.docKey}
             content={bound.value}
             // Live writes every change as made: the Diff view compares with the text opened, as the page editor's does.
@@ -892,6 +895,8 @@ function SavedFragmentEditor({
       <FragmentEditorSurface
         EditorComponent={EditorComponent}
         propsPanel={<mdxEditor.JsxPropsPanel />}
+        id={id}
+        openedFrom={route.openedFrom}
         editorKey={`${id}-${currentLocale}`}
         textVersion={textVersion}
         content={content}
@@ -1231,6 +1236,8 @@ function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; l
 interface FragmentEditorSurfaceProps {
   EditorComponent: ElementType<CMSMDXEditorProps>;
   propsPanel: ReactNode;
+  id: string;
+  openedFrom: OpenedFrom;
   editorKey: string;
   content: string;
   savedContent: string;
@@ -1249,6 +1256,8 @@ interface FragmentEditorSurfaceProps {
 function FragmentEditorSurface({
   EditorComponent,
   propsPanel,
+  id,
+  openedFrom,
   editorKey,
   content,
   savedContent,
@@ -1268,60 +1277,69 @@ function FragmentEditorSurface({
     setSelectedBlock(null);
     return () => setSelectedBlock(null);
   }, [editorKey]);
+  // The address that gave no look, and why; the page's address in another language is tried on its own.
+  const [failed, setFailed] = useState<{ pathname: string; reason: NoLook } | null>(null);
+  const known = openedFrom !== null && typeof openedFrom === 'object' ? openedFrom : null;
+  const noLook = known && failed?.pathname === known.pathname ? failed.reason : null;
+  const page = noLook ? null : known;
+  const loading = openedFrom === 'loading';
   return (
-    <div
-      className={cn(
-        'flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0',
-        previewOpen && TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS,
+    <>
+      {(openedFrom === 'unreadable' || noLook === 'unreadable') && (
+        <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted">
+          The look of this page could not be loaded. Showing the usual look.
+        </p>
       )}
-    >
-      {/* `conloca-mdx-editor-surround` paints the area around the
+      <div
+        className={cn(
+          'flex-1 overflow-hidden flex flex-row max-md:flex-col min-h-0',
+          previewOpen && TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS,
+        )}
+      >
+        {/* `conloca-mdx-editor-surround` paints the area around the
             prose card with the host site's body bg (via the
             `--conloca-host-body-bg` bridge in site-styles). Same class
             MdxPageEditor uses — the two surfaces now share the
             surround treatment so a fragment visually matches the page
             it'll ultimately appear in. */}
-      <div
-        className={`flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround${resolvedTheme === 'dark' ? ' dark' : ''}`}
-        data-theme={resolvedTheme}
-      >
-        <EditorComponent
-          // Re-mount on locale switch so the editor re-initializes with
-          // the new locale's markdown — `value` is read once on first
-          // mount (the underlying BaseMDXEditor seeds its Lexical state
-          // from the initial prop and doesn't reactively swap it).
-          key={editorKey}
-          value={content}
-          textVersion={textVersion}
-          toolbarOpen={toolbarOpen}
-          fragment
-          // Fragment content has no canonical page route, so we
-          // synthesize one from the integration's
-          // `fragmentPreviewRoute` option (defaults to `/` — see
-          // `ConlocaCMSOptions` in `plugin-spa.ts`). The editor
-          // then fetches that route's CSS and content-root wrapper
-          // the same way it does for pages, so authoring a fragment
-          // visually matches the host site instead of falling back
-          // to the editor's bare chrome. Per-fragment overrides via
-          // frontmatter (`previewRoute`) are on the roadmap for the
-          // case where one fragment is tied to a specific layout.
-          diffMarkdown={savedContent}
-          previewRouteUrl={fragmentPreviewPathname()}
-          onChange={onChange}
-          onSave={onSave}
-          extraPlugins={extraPlugins}
-          className={editorClassName}
-          autoFocus
-          placeholder="Start writing your fragment…"
-        />
-      </div>
-      {propsPanel}
-      {previewOpen && (
-        <div className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-auto')}>
-          <MDXLivePreview markdown={preview} />
+        <div
+          className={`flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround${resolvedTheme === 'dark' ? ' dark' : ''}`}
+          data-theme={resolvedTheme}
+        >
+          <EditorComponent
+            // Re-mount on locale switch so the editor re-initializes with
+            // the new locale's markdown — `value` is read once on first
+            // mount (the underlying BaseMDXEditor seeds its Lexical state
+            // from the initial prop and doesn't reactively swap it).
+            key={editorKey}
+            value={content}
+            textVersion={textVersion}
+            toolbarOpen={toolbarOpen}
+            fragment
+            diffMarkdown={savedContent}
+            // Opened from a page, the fragment has the look it has there. Otherwise, and when that page
+            // cannot give one, it has the look of the integration's `fragmentPreviewRoute` page (`/` by
+            // default). A look only ever arrives as styles: in the key above it would remount the editor
+            // under the author's caret.
+            previewRouteUrl={loading ? null : (page?.pathname ?? fragmentPreviewPathname())}
+            fragmentId={page ? id : undefined}
+            onNoLook={(reason) => page && setFailed({ pathname: page.pathname, reason })}
+            onChange={onChange}
+            onSave={onSave}
+            extraPlugins={extraPlugins}
+            className={editorClassName}
+            autoFocus
+            placeholder="Start writing your fragment…"
+          />
         </div>
-      )}
-    </div>
+        {propsPanel}
+        {previewOpen && (
+          <div className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-auto')}>
+            <MDXLivePreview markdown={preview} page={loading ? 'loading' : page} fragmentId={id} />
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -1340,6 +1358,12 @@ interface FragmentOpening {
   search: URLSearchParams;
 }
 
+/**
+ * The page a fragment was opened from. `'loading'` while it is read; `'unreadable'` when it cannot be, or has no
+ * address in the fragment's language or the site's default one. Null without a page, or with one the site does not know.
+ */
+type OpenedFrom = FragmentPage | 'loading' | 'unreadable' | null;
+
 interface FragmentRoute {
   id: string;
   currentLocale: string;
@@ -1349,6 +1373,7 @@ interface FragmentRoute {
   retryLookup: () => void;
   failure: ReactNode;
   fromPage: boolean;
+  openedFrom: OpenedFrom;
   backTarget: string;
   backLabel: string;
 }
@@ -1411,15 +1436,28 @@ function useFragmentRoute({ id, requested, search }: FragmentOpening): FragmentR
       else failure = <FragmentLoadFailure message={null} />;
     }
   }
+  const currentLocale = chosenLocale ?? initialLocale;
+  const pageRead = useContentManifest(page || '');
+  const pageDeadline = useEntryDeadline(page || '', pageRead.isLoading);
+  let openedFrom: OpenedFrom = null;
+  if (page && pageRead.data === undefined) {
+    openedFrom = pageRead.isLoading && !pageDeadline.expired ? 'loading' : 'unreadable';
+  } else if (pageRead.data?.kind === 'page') {
+    const { collection, locales: versions } = pageRead.data;
+    const pathname = versions[currentLocale]?.pathname ?? versions[preferred]?.pathname;
+    if (pathname) openedFrom = { pathname, collection };
+    else openedFrom = !preferred && sites.isLoading ? 'loading' : 'unreadable';
+  }
   return {
     id,
-    currentLocale: chosenLocale ?? initialLocale,
+    currentLocale,
     chosenLocale,
     setChosenLocale,
     availableLocales,
     retryLookup,
     failure,
     fromPage,
+    openedFrom,
     backTarget,
     backLabel,
   };

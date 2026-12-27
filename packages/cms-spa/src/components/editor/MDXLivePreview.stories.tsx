@@ -1,12 +1,13 @@
 import { defineFragmentComponents, evaluateMDXToComponent } from '@conloca/mdx/render';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
+import { ThemeProvider, useTheme } from '../../hooks/useTheme.js';
 import { PAGE_PREVIEW_L0_CSS } from '../../sandbox-preview-styles.js';
 import { type SiteRender, setSiteRender } from '../../site-render.js';
 import { setSiteStyles } from '../../site-styles.js';
-import { applyTheme } from '../../theme.js';
+import { applyTheme, THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { MDXLivePreview } from './MDXLivePreview.js';
 import { contrast } from './wcag-contrast.js';
@@ -262,6 +263,94 @@ export const LayeredResetWithAFrameThatThrows: Story = ownLookStory(
 export const FramedSiteWithoutCss: Story = ownLookStory({ page: SiteShell }, '', 'ui-sans-serif');
 
 export const SiteColumnOnBody: Story = publishedPageStory(`body { ${SITE_TEXT} max-width: 480px; } ${SITE_BLOCKS}`);
+
+/** In the 420px track of a grid, light on a dark band of its own; the type comes from `html`, `body` and the window. */
+const BAND_CSS = `body { margin: 0; } .site { font-size: 18px; } .ink { ${SITE_TEXT} } ${SITE_BLOCKS}
+.shell { display: grid; grid-template-columns: 1fr 420px 1fr; min-height: 100vh; padding: 0 40px; }
+.band { grid-column: 2; background: rgb(20, 24, 40); color: rgb(240, 240, 250); }
+[data-theme="dark"] .band { background: rgb(60, 10, 30); color: rgb(255, 230, 200); }
+.band > details > div > * { margin: 7px 0; }
+@media (min-width: 600px) { .shell .band h2 { font-size: 40px; } }`;
+const BAND_PAGE = `<!doctype html><html class="site"><head><style>${BAND_CSS}</style></head><body class="ink">
+<main class="shell"><section class="band" onclick="void 0"><details><summary>More</summary>
+<div class="mdx-content conloca-prose" data-conloca-content-root data-conloca-fragment="vx-post">
+<h2>Title</h2><p>Text with a <a href="/x">link</a> and <code>code</code></p><ul><li>Item</li></ul>
+<h3>Smaller title</h3></div></details></section></main></body></html>`;
+
+function OpenedFromAPage() {
+  const [pathname, setPathname] = useState<string>();
+  const { setTheme } = useTheme();
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([BAND_PAGE], { type: 'text/html' }));
+    setPathname(url);
+    return () => URL.revokeObjectURL(url);
+  }, []);
+  return (
+    <div style={{ overflow: 'hidden' }}>
+      <button type="button" onClick={() => setTheme('dark')}>
+        Use dark theme
+      </button>
+      <div data-testid="pane" style={{ width: 500 }}>
+        {pathname && (
+          <MDXLivePreview
+            markdown={SAMPLE}
+            debounceMs={0}
+            page={{ pathname, collection: 'pages' }}
+            fragmentId="vx-post"
+          />
+        )}
+      </div>
+      <iframe
+        title="Published page"
+        srcDoc={BAND_PAGE.replace('<details>', '<details open>')}
+        style={{ width: '100vw', height: 400 }}
+      />
+    </div>
+  );
+}
+
+/** As the page shows it, in a pane narrower than the page's breakpoint, and in the editor's theme. */
+export const LookOfThePageItWasOpenedFrom: Story = {
+  beforeEach: () => {
+    localStorage.setItem(THEME_STORAGE_KEY, 'light');
+    return () => {
+      localStorage.removeItem(THEME_STORAGE_KEY);
+      applyTheme('light');
+    };
+  },
+  render: () => (
+    <ThemeProvider>
+      <OpenedFromAPage />
+    </ThemeProvider>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const page = canvasElement.querySelector<HTMLIFrameElement>('iframe[title="Published page"]');
+    const expectThePage = async (theme: 'light' | 'dark', paper: string) => {
+      await waitFor(() => page?.contentDocument?.documentElement.setAttribute('data-theme', theme));
+      await waitFor(() => expect(readText(previewDocument(canvasElement))).toEqual(readText(page?.contentDocument)), {
+        timeout: 5000,
+      });
+      await waitFor(() => expect(readPaper(previewDocument(canvasElement))).toBe(paper));
+    };
+    await expectThePage('light', 'rgb(20, 24, 40)');
+
+    // A narrower pane narrows the text, not the window its breakpoints are for.
+    canvas.getByTestId('pane').style.width = '300px';
+    const read = (tag: string) => {
+      const doc = previewDocument(canvasElement);
+      const element = doc?.querySelector(`#__sandbox_root ${tag}`);
+      if (!element) throw new Error(`no ${tag}`);
+      return getComputedStyle(element);
+    };
+    await waitFor(() => expect(read('p').width).toBe('252px'));
+    await expect(read('h2').fontSize).toBe('40px');
+    canvas.getByTestId('pane').style.width = '500px';
+
+    await userEvent.click(canvas.getByText('Use dark theme'));
+    await expectThePage('dark', 'rgb(60, 10, 30)');
+  },
+};
 
 const ArticleFrame = ({ pathname, children }: { pathname: string; children: ReactNode }) => (
   <div className={pathname.startsWith('/blog/') ? 'page-shell' : 'page'}>{children}</div>

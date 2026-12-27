@@ -308,10 +308,11 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
   editorStyles?: string | string[];
 
   /**
-   * Route URL whose styles + content-wrapper shape get applied when
-   * editing a standalone FRAGMENT (not a page). Fragments aren't tied to a
-   * specific route, but they're consumed inside pages — so the
-   * authoring experience should look like the user's actual site. The
+   * Route URL whose look a FRAGMENT gets in the fragment editor when no
+   * page gives it one. A fragment opened from a page is shown in the look
+   * it has on that page: its fonts, sizes, colours and text width. This
+   * route is used for a fragment opened from the Fragments list or by a
+   * plain link, and when the page it was opened from cannot be read. The
    * editor fetches this route's CSS (via `/api/styles?url=…`) and its
    * content-root wrapper (via `/api/content-wrapper?url=…`) the same
    * way it does for pages, then renders the fragment inside that frame.
@@ -327,9 +328,6 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
    * and wider keep the editor's own width, as does leaving this unset.
    * The column is used only when `routing` is enabled; without it, the
    * editor keeps its own width.
-   *
-   * Per-fragment overrides via fragment frontmatter remain on the roadmap
-   * for cases where one fragment ships only inside a specific layout.
    *
    * @example '/getting-started/'
    */

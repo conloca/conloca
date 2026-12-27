@@ -1,9 +1,41 @@
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+import cn from 'clsx';
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { ElementAttributes, HostColumn, PageShell } from '../../host-style-probe.js';
 import { PAGE_PREVIEW_L0_CSS, useSandboxPreviewStyles } from '../../sandbox-preview-styles.js';
+import type { SiteStyles } from '../../site-styles.js';
 
 // flow-root keeps child margins inside the body, so its box is the content height and can shrink.
 const EMPTY_DOCUMENT = '<!doctype html><html><head></head><body style="margin:0;display:flow-root"></body></html>';
+
+/** The page a preview is drawn as. */
+export interface PageLook {
+  styles: SiteStyles;
+  column: HostColumn | null;
+  shell: PageShell;
+}
+
+/**
+ * The page's own CSS, with none of our text look: where the site is silent, the page has the browser's defaults. After
+ * it, what the frame needs: a height that follows the text, the paper measured behind the fragment (its section may be
+ * the one that paints it) and the page's text column.
+ */
+function pageLookStyles({ styles, column, shell }: PageLook): string {
+  const paper = shell.paper && `background: ${shell.paper} !important;`;
+  const width = column && column.width + column.margins.start + column.margins.end;
+  return `${styles.join('\n')}
+html, body {
+  width: auto !important; height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important;
+  overflow: hidden !important; transition: none !important; ${paper}
+}
+body { display: flow-root !important; margin-right: auto !important; }
+${width ? `#__sandbox_root { box-sizing: content-box; width: auto; max-width: ${width}px; margin-inline: auto; }` : ''}`;
+}
+
+function setAttributes(element: Element, attributes: ElementAttributes): void {
+  for (const name of element.getAttributeNames()) element.removeAttribute(name);
+  for (const [name, value] of attributes) element.setAttribute(name, value);
+}
 
 // Duck-typed, not `instanceof Element`: the target usually belongs to another frame's realm.
 const isElement = (target: EventTarget | null): target is Element =>
@@ -29,12 +61,10 @@ export function preventLinkNavigation(event: Pick<Event, 'type' | 'target' | 'pr
 
 /**
  * The page's paper as the browser paints it behind the whole document: the background of `html`, else of `body`, else
- * the canvas of the page's colour scheme. A site with both schemes is pinned to its light one, as its dark media
- * sections are removed from the preview.
+ * the canvas of the page's colour scheme. A site with both schemes is pinned to its light one.
  */
 function readPaper(body: HTMLElement, view: Window): CSSProperties {
   const html = body.ownerDocument.documentElement;
-  html.style.colorScheme = '';
   const declared = view.getComputedStyle(html).colorScheme.split(/\s+/);
   const colorScheme = declared.includes('dark') && !declared.includes('light') ? 'dark' : 'light';
   html.style.colorScheme = colorScheme;
@@ -48,9 +78,15 @@ function readPaper(body: HTMLElement, view: Window): CSSProperties {
  * A same-origin frame the children render into, so the site's styles (and the
  * prose floor) apply to them without reaching the editor's own UI. Its height
  * follows its body.
+ *
+ * With `look` it is that page instead: as wide as the window, so the site's
+ * breakpoints are the page's, and cut at the pane, which its body is as wide as.
  */
-export function InlinePreviewFrame({ children, title }: { children: ReactNode; title: string }) {
-  const styles = useSandboxPreviewStyles(PAGE_PREVIEW_L0_CSS);
+export function InlinePreviewFrame({ children, title, look }: { children: ReactNode; title: string; look?: PageLook }) {
+  const siteStyles = useSandboxPreviewStyles(PAGE_PREVIEW_L0_CSS);
+  const styles = useMemo(() => (look ? pageLookStyles(look) : siteStyles), [look, siteStyles]);
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  const [paneWidth, setPaneWidth] = useState<number>();
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [body, setBody] = useState<HTMLElement | null>(null);
   const [height, setHeight] = useState(0);
@@ -81,22 +117,41 @@ export function InlinePreviewFrame({ children, title }: { children: ReactNode; t
   }, [body]);
 
   useEffect(() => {
+    if (!pane) return undefined;
+    const observer = new ResizeObserver(([entry]) => setPaneWidth(entry.contentRect.width));
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [pane]);
+
+  useEffect(() => {
     const view = body?.ownerDocument.defaultView;
-    if (body && view && styles) setPaper(readPaper(body, view));
-  }, [body, styles]);
+    if (!body || !view || !styles) return;
+    const html = body.ownerDocument.documentElement;
+    if (look) {
+      setAttributes(html, look.shell.html);
+      setAttributes(body, look.shell.body);
+    } else {
+      html.style.colorScheme = '';
+    }
+    setPaper(readPaper(body, view));
+  }, [body, styles, look]);
 
   return (
     // The padding is around the frame: inside it would narrow the site's column, and a site's `min-height: 100vh` plus
     // the padding would grow the frame without end. It continues the page's own paper.
-    <div className="p-6" style={paper}>
+    <div ref={look && setPane} className={cn('p-6', look && 'overflow-hidden')} style={paper}>
       <iframe
         ref={setFrame}
         title={title}
         srcDoc={EMPTY_DOCUMENT}
-        className="block w-full border-0"
-        style={{ height }}
+        className="block w-full max-w-none border-0"
+        style={look ? { height, width: '100vw' } : { height }}
       />
       {body && createPortal(<style data-conloca-preview-styles="">{styles}</style>, body.ownerDocument.head)}
+      {body &&
+        look &&
+        paneWidth !== undefined &&
+        createPortal(<style>{`body { max-width: ${paneWidth}px !important; }`}</style>, body.ownerDocument.head)}
       {body && createPortal(children, body)}
     </div>
   );

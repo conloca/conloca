@@ -255,7 +255,7 @@ Passed to `conlocaCMS({ ... })`. Only two are required.
 | `siteStyles`             | no       | CSS injected into the Puck preview iframe so components render with site styling.                                                                                                                                      |
 | `editorStyles`           | no       | CSS injected into the MDX editor's admin document. Host-component selectors only — see the file's own notes on what does not belong.                                                                                   |
 | `editorCSS`              | no       | Raw CSS applied after auto-discovered host styles in the editor's host-preview layer.                                                                                                                                  |
-| `fragmentPreviewRoute`   | no       | Route whose styles and content wrapper frame the standalone fragment editor, and the `pathname` the fragment live preview's editor frame receives, in dev and in the built editor. Defaults to `/`.                    |
+| `fragmentPreviewRoute`   | no       | Route whose look a fragment gets in the fragment editor when it is not opened from a page, and the `pathname` its live preview's editor frame then receives, in dev and in the built editor. Defaults to `/`.          |
 | `fragmentComponentsPath` | no       | Module exporting `fragmentComponents = defineFragmentComponents(...)`: the components and element overrides fragments may use. See [Fragment components](#fragment-components).                                        |
 | `locales`                | no       | The site's locales and default locale. Without it: the site's `locales` and `defaultLocale` in `sites.json`, else `globalLocales`.                                                                                     |
 
@@ -465,13 +465,26 @@ In the fragment editor:
   `Not saved:` with the message, and asks before leaving; it syncs once fixed or undone. A body that already failed the
   check when it arrived is not held, so it can still be fixed. A component prop value that is not valid JSON is never
   published.
-- **The live preview** renders the fragment in the editor frame of the first routing entry, in declaration order, that
-  declares an `editorFrame`, with `fragmentPreviewRoute` as its `pathname`. With no framed route there is no frame. To
-  use another frame, reorder the routes or point `fragmentPreviewRoute` at a path the frame recognizes.
-- **The text column** in the fragment editor is as wide as a fragment is on the `fragmentPreviewRoute` page, so pick a
-  page that shows one. The first fragment or `[data-conloca-content-root]` element on it counts. A column of 1080px or
-  wider, or no `fragmentPreviewRoute`, keeps the editor's own width. The column is used only when `routing` is enabled;
-  without it, the editor keeps its own width.
+- **The look.** A fragment opened from a page (Open fragment editor) is shown in the look it has on that page: its
+  fonts, sizes, colours and text width, with no setting. The editor reads the published page and finds the fragment by
+  the `data-conloca-fragment` attribute on its wrapper, so build the site once with this version. The
+  `fragmentPreviewRoute` page gives the look instead when the page was built before that and has several fragments, when
+  it no longer shows the fragment, and when it cannot be read (never published, behind a login or moved); only in the
+  last case does the editor say so. That page also gives the look of a fragment opened from the Fragments list or by a
+  plain link. Nothing about the look is saved.
+- **The live preview** of a fragment opened from a page looks as that page shows it: the page's own CSS at the window's
+  width, inside the page's elements around the fragment, on the background behind it and in its column. The theme is the
+  editor's, when the site has both. The part of the layout outside the page content comes from the `editorFrame` of the
+  first routing entry that serves the page's collection, with the page's `pathname`. What your own block draws or
+  changes in the text (a heading's label or number style) is not in the preview, and a block wider than the pane is cut
+  at its edge. Otherwise the preview has the site's `siteStyles` and renders in the editor frame of the first routing
+  entry, in declaration order, that declares one, with `fragmentPreviewRoute` as its `pathname`; with no framed route
+  there is no frame. To use another frame there, reorder the routes or point `fragmentPreviewRoute` at a path the frame
+  recognizes.
+- **The text column** is as wide as the fragment is on the page it was opened from. Otherwise it is as wide as a
+  fragment is on the `fragmentPreviewRoute` page, so pick a page that shows one: the first fragment or
+  `[data-conloca-content-root]` element on it counts, and the column is used only when `routing` is enabled. A column of
+  1080px or wider keeps the editor's own width, and so does having neither page.
 - **Outline.** The page outline comes from the fragment's Markdown headings, including those written between a
   component's tags; a heading the component itself renders is not in the outline.
 - **Component outline.** Components the render module declares as contents entries, with

@@ -1,9 +1,11 @@
 import { InlineCode, Skeleton, SkeletonGroup } from '@conloca/ui';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useTheme } from '../../hooks/useTheme.js';
+import { type PageShell, useProbedHostStyles } from '../../host-style-probe.js';
 import { useSiteRender } from '../../site-render.js';
 import { getUIConfig } from '../../ui-config.js';
 import { useFragmentRender } from '../puck/use-fragment-render.js';
-import { FramedContent } from './EditorFrame.js';
+import { CanvasPageContext, EditorFrameBoundary, FramedContent } from './EditorFrame.js';
 import { InlinePreviewFrame } from './InlinePreviewFrame.js';
 
 /** The site path a fragment previews at: the bindings' route, else the build's define, else `/`. */
@@ -11,9 +13,18 @@ export function fragmentPreviewPathname(): string {
   return getUIConfig().dataBindings?.fragmentPreviewRoute ?? import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE ?? '/';
 }
 
+/** The page a fragment was opened from, whose look it is shown in. */
+export interface FragmentPage {
+  pathname: string;
+  collection: string;
+}
+
 interface MDXLivePreviewProps {
   /** The raw MDX source the editor is currently holding. */
   markdown: string;
+  /** Preview as `fragmentId` is on this page; `'loading'` while the page is looked up. Else in the site's usual look. */
+  page?: FragmentPage | 'loading' | null;
+  fragmentId?: string | undefined;
   /**
    * Debounce window in ms before re-compiling the editor content into a
    * preview component. ~300ms is the sweet spot — fast enough that the
@@ -31,8 +42,9 @@ interface MDXLivePreviewProps {
  *
  * 1. Source is the editor's live `markdown` value rather than a saved
  *    `LocalizedEntry`, so we debounce updates while the user is typing.
- * 2. It renders inside `InlinePreviewFrame`, which carries the site styles
- *    and the prose floor without leaking them into the editor's own UI.
+ * 2. It renders inside `InlinePreviewFrame`, which carries the page's own CSS,
+ *    or the site styles and the prose floor, without leaking them into the
+ *    editor's own UI.
  * 3. Parse/eval errors render inline as a small banner (instead of the
  *    full-block error card MDXContent.tsx uses) so the preview pane stays
  *    readable while the author fixes their syntax.
@@ -100,13 +112,45 @@ function hasTopLevelImportsOrExports(source: string): boolean {
   return /^[ \t]*(?:import|export)\s/m.test(source);
 }
 
-function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debounceMs: number }) {
+/**
+ * The page's elements around the fragment, so the site's CSS finds the text where the page has it. Only the fragment's
+ * own has a box: the paddings and grids of the others are made for the page's width, not the pane's.
+ */
+function PageElements({ around, children }: { around: PageShell['around']; children: React.ReactNode }) {
+  return around.reduceRight<React.ReactNode>((inner, { tagName, attributes }, index) => {
+    const own = index === around.length - 1;
+    const ref = (element: HTMLElement | null) => {
+      if (!element) return;
+      for (const [name, value] of attributes) element.setAttribute(name, value);
+      if (own) return;
+      element.style.setProperty('display', 'contents', 'important');
+      // A closed one hides its content whatever its display.
+      if (tagName === 'details') element.setAttribute('open', '');
+    };
+    return React.createElement(tagName, { ref, id: own ? '__sandbox_root' : undefined }, inner);
+  }, children);
+}
+
+function MDXLivePreviewInner({
+  markdown,
+  debounceMs,
+  page,
+  fragmentId,
+}: Pick<MDXLivePreviewProps, 'markdown' | 'page' | 'fragmentId'> & { debounceMs: number }) {
   const debouncedMarkdown = useDebouncedValue(markdown, debounceMs);
   const mdxContent = debouncedMarkdown.length > 0 ? debouncedMarkdown : null;
   const hasImports = mdxContent ? hasTopLevelImportsOrExports(mdxContent) : false;
   // Imports are rejected anyway; the friendly message below says why.
   const rendered = useFragmentRender(hasImports || !mdxContent ? '' : mdxContent);
   const { frames } = useSiteRender();
+  const { resolvedTheme } = useTheme();
+  // The editor's own reading of the page: with the same arguments the page is loaded once for both.
+  const { styles, column, shell } = useProbedHostStyles(page && page !== 'loading' ? page.pathname : undefined, null, {
+    theme: resolvedTheme,
+    discover: true,
+    fragmentId,
+  });
+  const look = useMemo(() => shell && { styles, column, shell }, [styles, column, shell]);
 
   if (!mdxContent) {
     return (
@@ -137,7 +181,7 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
     );
   }
 
-  if (rendered.status === 'pending' || !rendered.Component) {
+  if (rendered.status === 'pending' || !rendered.Component || page === 'loading' || (page && !look)) {
     return (
       <SkeletonGroup label="Loading content" className="p-6">
         <Skeleton shape="block" />
@@ -146,6 +190,20 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
   }
 
   const { Component } = rendered;
+  if (page && look) {
+    return (
+      <InlinePreviewFrame key="page" title="Fragment preview" look={look}>
+        <CanvasPageContext.Provider value={page}>
+          <EditorFrameBoundary>
+            {/* Another page or theme starts from new elements, without the attributes the last one had. */}
+            <PageElements key={JSON.stringify(look.shell.around)} around={look.shell.around}>
+              <Component />
+            </PageElements>
+          </EditorFrameBoundary>
+        </CanvasPageContext.Provider>
+      </InlinePreviewFrame>
+    );
+  }
   const content = (
     // The prose floor is scoped to this id; editor utility classes do not reach into the frame.
     <div id="__sandbox_root" className="mdx-content conloca-prose">
@@ -168,10 +226,10 @@ function MDXLivePreviewInner({ markdown, debounceMs }: { markdown: string; debou
   );
 }
 
-export function MDXLivePreview({ markdown, debounceMs = 300 }: MDXLivePreviewProps) {
+export function MDXLivePreview({ markdown, debounceMs = 300, page = null, fragmentId }: MDXLivePreviewProps) {
   return (
     <PreviewErrorBoundary>
-      <MDXLivePreviewInner markdown={markdown} debounceMs={debounceMs} />
+      <MDXLivePreviewInner markdown={markdown} debounceMs={debounceMs} page={page} fragmentId={fragmentId} />
     </PreviewErrorBoundary>
   );
 }

@@ -61,10 +61,22 @@ function resolveRenderableFragments(fragments: (MDXFragmentEvaluationResult | MD
 }
 
 /**
+ * A published fragment in its wrapper. The content-root marker makes the style
+ * scanner's detection exact instead of heuristic; the id tells the editor which
+ * of a page's fragments is the one being edited. An element, not a component: a
+ * site's block may clone the one it is handed to add its own attributes.
+ */
+function publishedFragment({ id, Component }: MDXComponent) {
+  return (
+    <div className="mdx-content conloca-prose" data-conloca-content-root="" data-conloca-fragment={id}>
+      <Component />
+    </div>
+  );
+}
+
+/**
  * Wrap a host block's own render so it receives the resolved fragment as a
- * prop. The platform owns resolution, the site owns the markup around it: the
- * marker attribute makes the style scanner's content-root detection exact
- * instead of heuristic.
+ * prop. The platform owns resolution, the site owns the markup around it.
  */
 function withResolvedFragment(
   hostRender: PuckComponent<ContentFragmentSectionProps>,
@@ -76,7 +88,6 @@ function withResolvedFragment(
 
   return (props) => {
     const selected = fragmentComponentMap.get(props.fragmentId);
-    const SelectedFragmentComponent = selected?.Component;
 
     return (
       <HostBlock
@@ -84,13 +95,7 @@ function withResolvedFragment(
         fragmentOutline={selected?.outline ?? []}
         fragmentComponentOutline={selected?.componentOutline ?? []}
         fragmentOrderedOutline={selected?.orderedOutline ?? []}
-        fragment={
-          SelectedFragmentComponent ? (
-            <div className="mdx-content conloca-prose" data-conloca-content-root="">
-              <SelectedFragmentComponent />
-            </div>
-          ) : undefined
-        }
+        fragment={selected && publishedFragment(selected)}
       />
     );
   };
@@ -123,18 +128,12 @@ function RenderWithFragments({ config, data, mdxComponents, metadata }: RenderWi
   mdxComponents.forEach((fragment) => {
     const componentKey = `Fragment_${fragment.id}`;
 
-    // Capture component in closure - Puck doesn't persist defaultProps reliably
-    const FragmentComponent = fragment.Component;
-
     fragmentComponents[componentKey] = {
       label: fragment.title,
       fields: {},
       defaultProps: {},
-      render: () => (
-        <div className="mdx-content conloca-prose" data-conloca-content-root="">
-          <FragmentComponent />
-        </div>
-      ),
+      // Captured in the closure: Puck doesn't persist defaultProps reliably
+      render: () => publishedFragment(fragment),
     };
     fragmentCategoryList.push(componentKey);
   });

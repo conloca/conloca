@@ -17,7 +17,7 @@ import { defineFragmentComponents } from '@conloca/mdx/render';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { $getRoot, getNearestEditorFromDOMNode, type LexicalNode } from 'lexical';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import type { CMSMDXEditorProps } from '../src/components/editor/CMSMDXEditor.js';
 import { CreateFragmentDialog } from '../src/components/editor/CreateFragmentDialog.js';
@@ -34,7 +34,7 @@ import { flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { dropHeldFragmentEdits } from '../src/live/held-fragment-edits.js';
 import { setSiteRender } from '../src/site-render.js';
-import { configureUI } from '../src/ui-config.js';
+import { configureUI, setSiteBaseUrl } from '../src/ui-config.js';
 import { createFakeDocChannel, type FakeDocChannel } from './fake-doc-channel.js';
 import { appendWord } from './fragment-editor-harness.js';
 import {
@@ -91,7 +91,7 @@ function LightweightFragmentEditor({ value, onChange }: CMSMDXEditorProps) {
 function renderFragmentEditor(
   initialEntry: string,
   pageField?: ReactNode,
-  editor = <FragmentEditor EditorComponent={LightweightFragmentEditor} />,
+  editor: ReactNode = <FragmentEditor EditorComponent={LightweightFragmentEditor} />,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -527,6 +527,44 @@ describe('Page fragment fields', () => {
   });
 });
 
+const localeVersion = (locale: string) => ({ locale, etag: 'e', created: '', modified: '', meta: { title: 'T' } });
+
+/** A fragment as a published page shows it; without `id`, on a page built before fragments carried theirs. */
+const fragmentHtml = (id?: string) =>
+  `<div data-conloca-content-root${id ? ` data-conloca-fragment="${id}"` : ''}><p>Text</p></div>`;
+
+/** Opens fragment `vx-f`, as from page `vx-post` when `search` names it. Returns the site's address. */
+function openFragment(search: string, pageFails = false, editor?: ReactNode) {
+  const locales = ['en', 'fr', 'nl'];
+  setupTestAPI('/__cms/api', { sites: { default: { locales, defaultLocale: 'en' } }, globalLocales: locales });
+  // The look of a page is kept once read, so each test has a site of its own.
+  const site = `https://site.example/${crypto.randomUUID()}`;
+  setSiteBaseUrl(site);
+  if (pageFails) mockAPIError('/content/vx-post', 500, ErrorCodes.FETCH_ERROR, 'down');
+  testApi.setContent({
+    id: 'vx-f',
+    kind: 'fragment',
+    type: 'mdx',
+    collection: 'general',
+    locales: Object.fromEntries(
+      locales.map((locale) => [locale, { ...localeVersion(locale), name: 'f', content: { mdx: 'Text' } }]),
+    ),
+  });
+  testApi.setContent({
+    id: 'vx-post',
+    kind: 'page',
+    type: 'puck',
+    site: 'default',
+    collection: 'blog',
+    locales: {
+      en: { ...localeVersion('en'), pathname: '/blog/post', content: { puckData: {} } },
+      fr: { ...localeVersion('fr'), pathname: '/fr/blog/article', content: { puckData: {} } },
+    },
+  });
+  renderFragmentEditor(`/fragments/vx-f${search}`, undefined, editor);
+  return site;
+}
+
 describe('FragmentEditor — from-page mode', () => {
   beforeAll(async () => {
     // These assertions cover the loaded editor, not the time it takes Bun to import it.
@@ -623,6 +661,107 @@ describe('FragmentEditor — from-page mode', () => {
     fireEvent.click(backArrow);
 
     await screen.findByTestId('dest-page');
+  });
+
+  describe('the page whose look the fragment gets', () => {
+    const NOTICE = 'The look of this page could not be loaded. Showing the usual look.';
+    /** Each look the editor was asked to show, and how often it was mounted. */
+    let looks: (string | null | undefined)[];
+    let mounts: number;
+    let reportNoLook: CMSMDXEditorProps['onNoLook'];
+
+    function LookRecorder({ previewRouteUrl, fragmentId, onNoLook }: CMSMDXEditorProps) {
+      const look = fragmentId ? `${previewRouteUrl} ${fragmentId}` : previewRouteUrl;
+      if (looks.at(-1) !== look) looks.push(look);
+      reportNoLook = onNoLook;
+      useEffect(() => {
+        mounts++;
+      }, []);
+      return null;
+    }
+
+    async function openWithPage(search: string, pageFails = false) {
+      looks = [];
+      mounts = 0;
+      openFragment(search, pageFails, <FragmentEditor EditorComponent={LookRecorder} />);
+      await waitFor(() => expect(looks.at(-1)).toBeString());
+    }
+
+    test.each([
+      ['a French page', '?from=page&pageId=vx-post&locale=fr', '/fr/blog/article vx-f'],
+      ['a page without the language: its default one', '?from=page&pageId=vx-post&locale=nl', '/blog/post vx-f'],
+      ['a page the site does not know', '?from=page&pageId=vx-gone&locale=en', '/'],
+      ['no page', '?locale=en', '/'],
+    ])('%s', async (_, search, look) => {
+      await openWithPage(search);
+      // Not one look first and another after it: nothing, then this one.
+      expect(looks.filter((shown) => shown !== null)).toEqual([look]);
+      expect(screen.queryByText(NOTICE)).toBeNull();
+    });
+
+    test('a page that cannot be read gives the usual look and says so, in the same editor', async () => {
+      await openWithPage('?from=page&pageId=vx-post&locale=en');
+      act(() => reportNoLook?.('unreadable'));
+      expect(looks.at(-1)).toBe('/');
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      expect(mounts).toBe(1);
+    });
+
+    test('a page whose address cannot be asked for gives the usual look and says so', async () => {
+      await openWithPage('?from=page&pageId=vx-post&locale=en', true);
+      expect(looks.at(-1)).toBe('/');
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    });
+
+    const FROM_PAGE = '?from=page&pageId=vx-post&locale=en';
+    test.each([
+      ['a blocked page', FROM_PAGE, null, 200, 'usual', true],
+      ['a 404', FROM_PAGE, fragmentHtml('vx-f'), 404, 'usual', true],
+      ['a page without ids and with two fragments', FROM_PAGE, fragmentHtml() + fragmentHtml(), 200, 'usual', false],
+      ['a page without ids and with one fragment', FROM_PAGE, fragmentHtml(), 200, 'page', false],
+      ['a page with ids, without this one', FROM_PAGE, fragmentHtml('vx-a'), 200, 'usual', false],
+      ['a page with ids, with this one', FROM_PAGE, fragmentHtml('vx-a') + fragmentHtml('vx-f'), 200, 'page', false],
+      ['no page, from the list', '?locale=en', fragmentHtml(), 200, 'usual', false],
+    ])('%s: the editor and the preview agree', async (_, search, html, responseStatus, look, notice) => {
+      // Held off-document, so no page is asked for over the network.
+      const pages: HTMLIFrameElement[] = [];
+      const append = document.body.appendChild.bind(document.body);
+      const held = spyOn(document.body, 'appendChild').mockImplementation((node) => {
+        if (!(node instanceof HTMLIFrameElement)) return append(node);
+        pages.push(node);
+        return document.createElement('div').appendChild(node);
+      });
+      onTestFinished(() => held.mockRestore());
+      const site = openFragment(search, false, <FragmentEditor />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Show live preview' }));
+      await waitFor(() => expect(pages).toHaveLength(1));
+
+      const answer = html === null ? null : document.implementation.createHTMLDocument('page');
+      if (answer) {
+        answer.body.innerHTML = html ?? '';
+        // Happy DOM cannot list the properties of a computed style; nothing here is about their values.
+        const style = Object.assign([], { getPropertyValue: () => '' });
+        Object.defineProperty(answer, 'defaultView', {
+          value: {
+            location: new URL(pages[0].src),
+            performance: { getEntriesByType: () => [{ responseStatus }] },
+            getComputedStyle: () => style,
+          },
+        });
+      }
+      Object.defineProperty(pages[0], 'contentDocument', { value: answer });
+      act(() => {
+        pages[0].dispatchEvent(new Event('load'));
+      });
+
+      // Only a preview drawn as the page is as wide as the window.
+      const preview = await screen.findByTitle('Fragment preview');
+      expect(preview.style.width).toBe(look === 'page' ? '100vw' : '');
+      const asked = pages.map((page) => page.src.slice(site.length));
+      const from = search === FROM_PAGE ? ['/blog/post'] : [];
+      expect(asked).toEqual(look === 'page' ? from : [...from, '/']);
+      expect(screen.queryAllByText(NOTICE)).toHaveLength(notice ? 1 : 0);
+    });
   });
 });
 

@@ -18,8 +18,10 @@ how to override anything that auto-discovery picks wrong.
   lists, tables) is editable text styled by your CSS through the discovery described below, so element overrides do not
   show while typing.
 - **The live preview** beside the fragment editor renders the fragment with the published renderer, element overrides
-  included, inside the `editorFrame` of the first routing entry that declares one, with `fragmentPreviewRoute` as its
-  `pathname`.
+  included, inside an `editorFrame`: for a fragment opened from a page, the one of the first routing entry that serves
+  the page's collection, with the page's `pathname`; otherwise the one of the first routing entry that declares one,
+  with `fragmentPreviewRoute` as its `pathname`. Opened from a page, it has that page's CSS and the page's elements
+  around the fragment; otherwise it has the `siteStyles`.
 
 ## How discovery works
 
@@ -44,6 +46,19 @@ When the editor opens a doc at route `/foo/`:
 On the editor page that `@conloca/cloud-astro` builds into your site, there is no dev server to ask. The editor loads
 the published page at `/foo/` in a hidden same-origin frame and reads both facts from it: the page's own stylesheets
 take the place of step 1, and the same wrapper rule runs on its HTML for step 2.
+
+### A fragment opened from a page
+
+Open fragment editor on a page shows the fragment in the look it has there, on every site and with no setting. In dev
+and in the built editor alike, the editor loads the published page in the hidden frame and measures the fragment itself:
+its fonts, sizes, colours, the background behind it and the width of its column. The live preview uses the same reading:
+it draws the fragment with the page's own CSS, at the window's width, inside the elements the page has around it. The
+look is never saved.
+
+The editor uses the [`fragmentPreviewRoute`](#fragmentpreviewroute) page instead, and says so above the text, when the
+page cannot be read: it was never published, needs a login, moved, or takes longer than 10 seconds. It uses that page
+too, without a word, when the page was read but no longer shows the fragment, or does not tell which of several it is
+(see [below](#fragments-carry-the-marker-too)).
 
 ## Opt-ins
 
@@ -77,13 +92,17 @@ You only need the explicit marker when:
 #### Fragments carry the marker too
 
 Every fragment Conloca renders — inside your own `ContentFragmentSection` block, or as a standalone fragment block —
-comes wrapped in `<div class="mdx-content conloca-prose" data-conloca-content-root>`. That wrapper is a marked element
-like any other, and the first marker in the document wins, so on a page that shows a fragment the editor mirrors the
-fragment's wrapper instead of falling back to `<main>` or to the classed-wrapper heuristic. That is usually what you
-want: the fragment is the prose on that page.
+comes wrapped in `<div class="mdx-content conloca-prose" data-conloca-content-root data-conloca-fragment="<id>">`. That
+wrapper is a marked element like any other, and the first marker in the document wins, so on a page that shows a
+fragment the editor mirrors the fragment's wrapper instead of falling back to `<main>` or to the classed-wrapper
+heuristic. That is usually what you want: the fragment is the prose on that page.
 
 When it isn't, mark the element you'd rather have mirrored. A layout wrapper around the whole page body opens before any
 fragment inside it, so it stays the first marker and keeps winning.
+
+`data-conloca-fragment` names the fragment, so the editor can tell a page's fragments apart when you open one from the
+page. A page built before fragments carried it can still give its look when it has exactly one marked element; build the
+site once with this version for pages with several.
 
 ### CSS variables the editor reads
 
@@ -149,10 +168,11 @@ export default defineConfig({
 
 ### `fragmentPreviewRoute`
 
-Fragments aren't tied to a single route, so the fragment editor needs a route to synthesize its preview from. Pick a
-representative content page on your site — typically one that uses the same layout style your fragments will end up in.
-It is also the `pathname` the live preview hands to the editor frame, so a frame that varies by path (for example one
-that adds an article wrapper under `/blog/`) shows the wrappers of that page.
+A fragment opened from a page has [the look of that page](#a-fragment-opened-from-a-page). This option is for the rest:
+a fragment opened from the Fragments list or by a plain link, and a page that cannot give one. Pick a representative
+content page on your site — typically one that uses the same layout style your fragments will end up in. It is then also
+the `pathname` the live preview hands to the editor frame, so a frame that varies by path (for example one that adds an
+article wrapper under `/blog/`) shows the wrappers of that page.
 
 Pick a page that shows a fragment: its column also sets the width of the text in the fragment editor, so lines wrap
 where they wrap on the page. The first fragment or `[data-conloca-content-root]` element on the page counts. A column of

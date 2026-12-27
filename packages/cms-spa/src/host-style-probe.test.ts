@@ -3,9 +3,11 @@ import { afterEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { createElement, useEffect } from 'react';
 import {
+  findFragment,
   findWrapperByClass,
   type HostProbe,
   keepUnchanged,
+  type PageShell,
   probeHostStyles,
   readProbedPage,
   useProbedHostStyles,
@@ -112,31 +114,113 @@ describe('the text column of the page', () => {
   });
 });
 
+const named = (id: string, text = '') =>
+  `<div class="mdx-content" data-conloca-content-root data-conloca-fragment="${id}">${text}</div>`;
+
+describe("a fragment's own element on the page", () => {
+  const unnamed = '<div data-conloca-content-root></div>';
+
+  test.each([
+    ['the second of two', named('vx-a') + named('vx-b'), 'vx-b'],
+    ['not a neighbour, when the page no longer shows it', named('vx-a'), null],
+    [
+      'not the one other marked element beside a neighbour',
+      `<main data-conloca-content-root>${named('vx-a')}</main>`,
+      null,
+    ],
+    ['the only marked element of an older build', unnamed, ''],
+    ['none of several in an older build', unnamed + unnamed, null],
+    ['none on a login page', '<main><p>Sign in</p></main>', null],
+  ])('%s', (_, html, found) => {
+    const element = findFragment(doc(html), 'vx-b');
+    expect(element && (element.dataset.conlocaFragment ?? '')).toBe(found);
+  });
+
+  test("the editor copies the element the site marks around it, never a neighbour's", () => {
+    const d = doc(
+      `<div class="other" data-conloca-content-root><pre>x</pre></div>
+       <article class="post" data-conloca-content-root>${named('vx-b', '<p>b</p>')}</article>${named('vx-c')}`,
+    );
+    const wrappers = (id: string) => readProbedPage(d, null, true, findFragment(d, id) ?? undefined).wrappers;
+    expect(wrappers('vx-b')).toEqual({ content: { tagName: 'article', className: 'post' }, codeBlock: null });
+    expect(wrappers('vx-c')).toEqual({ content: { tagName: 'div', className: 'mdx-content' }, codeBlock: null });
+  });
+});
+
+function around(html: string) {
+  const d = doc(html);
+  const fragment = findFragment(d, 'vx-b');
+  if (!fragment) throw new Error('the page shows no fragment');
+  return readProbedPage(d, null, true, fragment).shell?.around;
+}
+
+describe('what the page has around the fragment', () => {
+  type AroundElement = PageShell['around'][number];
+  const own: AroundElement = {
+    tagName: 'div',
+    attributes: [
+      ['class', 'mdx-content'],
+      ['data-conloca-content-root', ''],
+      ['data-conloca-fragment', 'vx-b'],
+    ],
+  };
+
+  test('goes up to the page root, else to the body, neither included', () => {
+    const band = `<section class="band"><h1>Title</h1>${named('vx-a')}${named('vx-b')}</section>`;
+    const section: AroundElement = { tagName: 'section', attributes: [['class', 'band']] };
+    const main: AroundElement = { tagName: 'main', attributes: [['id', 'top']] };
+    expect(around(`<main id="top"><div data-conloca-page-root>${band}</div></main>`)).toEqual([section, own]);
+    expect(around(`<main id="top">${band}</main>`)).toEqual([main, section, own]);
+    expect(around(named('vx-b'))).toEqual([own]);
+  });
+
+  test("leaves out event handlers and names an element's attribute cannot be given", () => {
+    const section =
+      '<section onclick="go()" onMouseOver="go()" @click="go()" x-on:click="go()" data-on="1" style="color: red">';
+    expect(around(`${section}${named('vx-b')}</section>`)?.[0].attributes).toEqual([
+      ['data-on', '1'],
+      ['style', 'color: red'],
+    ]);
+  });
+
+  test("keeps the page's own html and body apart", () => {
+    const d = doc(named('vx-b'));
+    d.documentElement.setAttribute('data-theme', 'dark');
+    d.body.className = 'ink';
+    const shell = readProbedPage(d, null, true, findFragment(d, 'vx-b') ?? undefined).shell;
+    expect([shell?.html, shell?.body]).toEqual([[['data-theme', 'dark']], [['class', 'ink']]]);
+  });
+});
+
 // A theme toggle re-probes the same page: unchanged styles and wrappers must
 // keep their identity, or the editor reinjects the route sheet and rebuilds
 // its plugins for nothing.
 describe('keepUnchanged', () => {
   const wrappers = { content: { tagName: 'div', className: 'w' }, codeBlock: null };
   const column = { width: 640, margins: { start: 24, end: 24 }, css: 'c' };
-  const prev = { css: 'a', prose: true, styles: ['S'], wrappers, column };
+  const shell: HostProbe['shell'] = { html: [['lang', 'en']], body: [], around: [], paper: 'red' };
+  const prev = { css: 'a', prose: true, styles: ['S'], wrappers, column, shell };
 
-  test('keeps the previous styles, wrappers and column when their content is the same', () => {
-    const probed = { ...prev, css: 'b', styles: ['S'], wrappers: structuredClone(wrappers), column: { ...column } };
+  test('keeps the previous styles, wrappers, column and shell when their content is the same', () => {
+    const probed = structuredClone({ ...prev, css: 'b' });
     const next = keepUnchanged(prev, probed);
     expect(next.css).toBe('b');
     expect(next.styles).toBe(prev.styles);
     expect(next.wrappers).toBe(prev.wrappers);
     expect(next.column).toBe(prev.column);
+    expect(next.shell).toBe(prev.shell);
   });
 
   test('takes the new ones when their content differs', () => {
     const nextWrappers = { content: { tagName: 'div', className: 'v' }, codeBlock: null };
     const nextColumn = { ...column, width: 832 };
-    const probed = { ...prev, styles: ['T'], wrappers: nextWrappers, column: nextColumn };
+    const nextShell = { ...shell, paper: 'blue' };
+    const probed = { ...prev, styles: ['T'], wrappers: nextWrappers, column: nextColumn, shell: nextShell };
     const next = keepUnchanged(prev, probed);
     expect(next.styles).toEqual(['T']);
     expect(next.wrappers).toBe(nextWrappers);
     expect(next.column).toBe(nextColumn);
+    expect(next.shell).toBe(nextShell);
   });
 });
 
@@ -248,10 +332,11 @@ function editor(url: string, wrapper: string | null = null, options: Parameters<
   return renderHook(() => useProbedHostStyles(url, wrapper, options));
 }
 
-async function load(frame: HTMLIFrameElement) {
-  Object.defineProperty(frame, 'contentDocument', {
-    value: doc('<style>.page { color: red; }</style><main><p>Page</p></main>'),
-  });
+async function load(
+  frame: HTMLIFrameElement,
+  page = doc('<style>.page { color: red; }</style><main><p>Page</p></main>'),
+) {
+  Object.defineProperty(frame, 'contentDocument', { value: page });
   // The probe reads the page two paints after its load. The frame is gone before React shows the answer, so waiting
   // for the frame alone can read an editor too early; `act` ends only once every waiting editor has shown it.
   const painted = Promise.withResolvers<number>();
@@ -410,6 +495,76 @@ describe('probe cache', () => {
     first.unmount();
     editor('/unreadable');
     expect(frames).toHaveLength(2);
+  });
+
+  describe("for one fragment's look", () => {
+    const SITE = 'https://site.example';
+    const FRAGMENT = '<div data-conloca-content-root data-conloca-fragment="vx-b"></div>';
+    /** A page as its frame has it: where it ended, and what the server answered. */
+    const answer = (html: string, path: string, responseStatus?: number) => {
+      const page = doc(html);
+      // Happy DOM cannot list the properties of a computed style; nothing here is about their values.
+      const style = Object.assign([], { getPropertyValue: () => '' });
+      Object.defineProperty(page, 'defaultView', {
+        value: {
+          location: new URL(path, SITE),
+          performance: { getEntriesByType: () => [responseStatus === undefined ? {} : { responseStatus }] },
+          getComputedStyle: () => style,
+        },
+      });
+      return page;
+    };
+
+    const UNNAMED = '<div data-conloca-content-root></div>';
+
+    test.each([
+      ['answers with an error', '/look', FRAGMENT, 404, 'unreadable'],
+      ['sent the frame on to a login', '/login', FRAGMENT, 200, 'unreadable'],
+      ['ended at another origin', 'https://other.example/look', FRAGMENT, 200, 'unreadable'],
+      ['shows no fragment', '/look', '<main></main>', 200, 'not-shown'],
+      ['shows other fragments', '/look', FRAGMENT.replace('vx-b', 'vx-a'), 200, 'not-shown'],
+      ['shows several without their ids', '/look', UNNAMED + UNNAMED, 200, 'not-shown'],
+    ])('a page that %s settles nothing, says why and is not kept', async (name, path, html, status, noLook) => {
+      const frames = captureFrames();
+      const url = `${SITE}/look?${encodeURIComponent(name)}`;
+      const first = editor(url, null, { discover: true, fragmentId: 'vx-b' });
+      await load(frames[0], answer(html, path, status));
+      expect(first.result.current).toMatchObject({ noLook, settled: false });
+      first.unmount();
+      expect(editor(url, null, { discover: true, fragmentId: 'vx-b' }).result.current.noLook).toBeUndefined();
+      expect(frames).toHaveLength(2);
+    });
+
+    test.each([
+      ['with a trailing slash', '/fine/', 200],
+      ['whose status the browser does not tell', '/fine', undefined],
+    ])('a page %s is read, and kept for this fragment only', async (name, path, status) => {
+      const frames = captureFrames();
+      const url = `${SITE}/fine?${encodeURIComponent(name)}`;
+      const first = editor(url, null, { discover: true, fragmentId: 'vx-b' });
+      await load(frames[0], answer(FRAGMENT, path, status));
+      expect(first.result.current).toMatchObject({ noLook: undefined, settled: true });
+      expect(editor(url, null, { discover: true, fragmentId: 'vx-b' }).result.current.settled).toBe(true);
+      expect(frames).toHaveLength(1);
+      editor(url, null, { discover: true, fragmentId: 'vx-c' });
+      editor(url, null, { discover: true });
+      expect(frames).toHaveLength(3);
+    });
+
+    test('a page that never answers is unreadable after 10 s', async () => {
+      jest.useFakeTimers();
+      captureFrames();
+      const { result } = editor('/silent', null, { discover: true, fragmentId: 'vx-b' });
+      await act(async () => jest.advanceTimersByTime(10_000));
+      expect(result.current).toMatchObject({ noLook: 'unreadable', settled: false });
+    });
+
+    test('nothing is read or settled while the page is still being looked up', () => {
+      const frames = captureFrames();
+      const { result } = renderHook(() => useProbedHostStyles(null, null));
+      expect(result.current.settled).toBe(false);
+      expect(frames).toHaveLength(0);
+    });
   });
 
   test('an already aborted request does not open a probe iframe', async () => {

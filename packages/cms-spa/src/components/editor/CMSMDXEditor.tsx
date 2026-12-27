@@ -12,7 +12,7 @@ import { flushSync } from 'react-dom';
 import { uploadingPictures } from '../../editor-flush.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
-import { type HostColumn, useProbedHostStyles } from '../../host-style-probe.js';
+import { type HostColumn, type NoLook, useProbedHostStyles } from '../../host-style-probe.js';
 import { holdsUnfinishedPicture } from '../../live/pasted-pictures.js';
 import { isJsxDescriptor, toJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
 import { prepareImageUpload } from '../../media/prepare-image-upload.js';
@@ -99,13 +99,18 @@ export interface CMSMDXEditorProps
    * When set, the editor fetches the host's real CSS for that route from
    * the CMS integration's `/api/styles` endpoint and injects it. Falls back
    * to the static `editorStyles` registry if unset or the fetch fails.
+   * `null` while the route is still being looked up: no look is loaded until it is known.
    */
-  previewRouteUrl?: string;
+  previewRouteUrl?: string | null;
   /**
    * Edit a fragment: offer only the site's fragment vocabulary, render each component with the site's own component
    * while typing (no `/api/render`), and insert components without imports.
    */
   fragment?: boolean;
+  /** Take the look this fragment has on the `previewRouteUrl` page, instead of the look of that page's first one. */
+  fragmentId?: string | undefined;
+  /** The page cannot give `fragmentId` its look, and why. */
+  onNoLook?: (reason: NoLook) => void;
   /** Native pages share the fragment vocabulary, never the documentation renderer's imports. */
   nativeDocument?: boolean;
   /**
@@ -116,7 +121,10 @@ export interface CMSMDXEditorProps
 }
 
 export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
-  ({ previewRouteUrl, fragment = false, nativeDocument = false, textVersion = 0, ...props }, ref) => {
+  (
+    { previewRouteUrl, fragment = false, fragmentId, onNoLook, nativeDocument = false, textVersion = 0, ...props },
+    ref,
+  ) => {
     const siteComponents = fragment || nativeDocument;
     const uploadAsset = useUploadAsset();
     const { vocabulary } = useSiteRender();
@@ -140,8 +148,10 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     //
     // Inside a parent frame the dev-server endpoints do not exist, so the
     // probe's load of the real page stands in for them (see `routeStyles`).
-    const inFrame = inEditorFrame();
-    const devServerRouteUrl = inFrame ? undefined : previewRouteUrl;
+    // It does for one fragment's look too: the endpoints answer for the whole
+    // page, whether or not it shows the fragment.
+    const fromProbe = inEditorFrame() || fragmentId !== undefined;
+    const devServerRouteUrl = fromProbe ? undefined : (previewRouteUrl ?? undefined);
     const fetchedStyles = useFetchedSiteStyles(devServerRouteUrl);
     const staticEditorStyles = useEditorStyles();
     // Probe the host's computed styles for each prose tag from the
@@ -173,9 +183,13 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     const { resolvedTheme } = useTheme();
     const probe = useProbedHostStyles(previewRouteUrl, fetchedWrappers.content?.className ?? null, {
       theme: resolvedTheme,
-      discover: inFrame,
+      discover: fromProbe,
+      fragmentId,
     });
-    const { css: probedStyles, prose: probedProse, settled: probeSettled } = probe;
+    const { css: probedStyles, prose: probedProse, settled: probeSettled, noLook } = probe;
+    useEffect(() => {
+      if (noLook) onNoLook?.(noLook);
+    }, [noLook, onNoLook]);
     // Timing marks for scripted page-open runs: mounted with the loaded text, then first styled.
     useEffect(() => {
       performance.mark('cms:page-content-shown');
@@ -187,9 +201,9 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       performance.mark('cms:mdx-page-styled');
     }, [probeSettled]);
     // The route's own CSS and wrappers: from the dev endpoints locally, from the
-    // page the probe loaded in a frame.
-    const routeStyles = inFrame ? probe.styles : fetchedStyles;
-    const hostWrappers = inFrame ? probe.wrappers : fetchedWrappers;
+    // page the probe loaded otherwise.
+    const routeStyles = fromProbe ? probe.styles : fetchedStyles;
+    const hostWrappers = fromProbe ? probe.wrappers : fetchedWrappers;
     // First tier with content wins: live discovery, then the manually-configured
     // path.
     const activeStyles = routeStyles.length > 0 ? routeStyles : staticEditorStyles;
@@ -208,8 +222,10 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
       () => (editorCss ? [...activeStyles, editorCss] : activeStyles),
       [activeStyles, editorCss],
     );
-    // Only a preview page the site chose has a say in the column; the build's `/` default does not.
-    const column = fragment && getUIConfig().dataBindings?.fragmentPreviewRoute ? probe.column : null;
+    // Only the page the fragment was opened from, or a preview page the site chose, has a say in the column; the
+    // build's `/` default does not.
+    const column =
+      fragment && (fragmentId !== undefined || getUIConfig().dataBindings?.fragmentPreviewRoute) ? probe.column : null;
     const probedStack = useMemo<SiteStyles>(() => {
       const stack = probedStyles ? [probedStyles] : [];
       if (probeSettled && !probedProse) stack.push(BROWSER_LISTS_AND_LINKS_CSS);

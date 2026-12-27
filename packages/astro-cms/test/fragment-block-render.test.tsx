@@ -12,7 +12,7 @@ const inlineFragmentFixture = 'vx-fr4gedit';
 
 const HOST_MARKUP_WITH_FRAGMENT =
   '<article class="article-content">' +
-  '<div class="mdx-content conloca-prose" data-conloca-content-root="">' +
+  '<div class="mdx-content conloca-prose" data-conloca-content-root="" data-conloca-fragment="vx-fr4gedit">' +
   '<h2>Heading</h2><p>Body</p>' +
   '</div></article>';
 
@@ -155,6 +155,17 @@ describe('ContentFragmentSection renders through the host block', () => {
     expect(html).toBe(HOST_MARKUP_WITH_FRAGMENT);
   });
 
+  test('a fragment placed as a block of its own has the same wrapper', () => {
+    const data: Data = {
+      root: {},
+      content: [{ type: `Fragment_${inlineFragmentFixture}`, props: { id: 'block-1' } }],
+    };
+
+    expect(`<article class="article-content">${renderPage(configOf(hostSection([])), data)}</article>`).toBe(
+      HOST_MARKUP_WITH_FRAGMENT,
+    );
+  });
+
   test('renders the host placeholder when nothing resolves', () => {
     const html = renderPage(configOf(hostSection([])), pageData('vx-n0suchid'));
 
@@ -187,7 +198,7 @@ describe('ContentFragmentSection renders through the host block', () => {
     );
 
     expect(renderToStaticMarkup(<PageRenderer />)).toContain(
-      '<div class="mdx-content conloca-prose" data-conloca-content-root=""><aside class="callout">',
+      '<div class="mdx-content conloca-prose" data-conloca-content-root="" data-conloca-fragment="vx-fr4gedit"><aside class="callout">',
     );
   });
 });

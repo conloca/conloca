@@ -1,12 +1,12 @@
 /// <reference lib="dom" />
-import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, onTestFinished, spyOn, test } from 'bun:test';
 import { defineFragmentComponents, evaluateMDXToComponent } from '@conloca/mdx/render';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import * as inlinePreviewFrame from '../src/components/editor/InlinePreviewFrame.js';
-import { MDXLivePreview } from '../src/components/editor/MDXLivePreview.js';
+import { type FragmentPage, MDXLivePreview } from '../src/components/editor/MDXLivePreview.js';
 import { setSiteRender } from '../src/site-render.js';
-import { setDataBindings } from '../src/ui-config.js';
+import { setDataBindings, setSiteBaseUrl } from '../src/ui-config.js';
 
 const originalInlinePreviewFrame = { ...inlinePreviewFrame };
 
@@ -28,8 +28,11 @@ const ENTRIES = [
 ];
 
 const BlogFrame = ({ pathname, children }: { pathname: string; children: ReactNode }) => (
-  <div className={pathname.startsWith('/blog/') ? 'page-shell' : 'page'}>{children}</div>
+  <div className={pathname.startsWith('/blog/') ? 'page-shell' : 'page'} data-pathname={pathname}>
+    {children}
+  </div>
 );
+const DocsFrame = ({ children }: { children: ReactNode }) => <div className="docs">{children}</div>;
 
 const Eyebrow = (props: ComponentProps<'h2'>) => <h2 data-eyebrow="" {...props} />;
 
@@ -41,6 +44,51 @@ async function renderPreview(markdown: string) {
   const { findByTestId } = render(<MDXLivePreview markdown={markdown} debounceMs={0} />);
   const preview = await findByTestId('preview');
   await waitFor(() => expect(preview.querySelector('#__sandbox_root h2')).toBeTruthy());
+  return preview;
+}
+
+const SITE = 'https://site.example';
+const FRAGMENT = '<div class="post" data-conloca-content-root data-conloca-fragment="vx-post"></div>';
+
+/** The preview of `vx-post` opened from `page`, whose published page answers with `body`. */
+async function renderFromPage(page: FragmentPage, body: string) {
+  setSiteBaseUrl(SITE);
+  // Held off-document, so the page is not asked for over the network.
+  const frames: HTMLIFrameElement[] = [];
+  const append = document.body.appendChild.bind(document.body);
+  const held = spyOn(document.body, 'appendChild').mockImplementation((node) => {
+    if (!(node instanceof HTMLIFrameElement)) return append(node);
+    frames.push(node);
+    return document.createElement('div').appendChild(node);
+  });
+  onTestFinished(() => {
+    held.mockRestore();
+    setSiteBaseUrl('');
+  });
+  const { findByTestId, queryByTestId, getByText } = render(
+    <MDXLivePreview markdown="## Hello" debounceMs={0} page={page} fragmentId="vx-post" />,
+  );
+  await waitFor(() => expect(frames).toHaveLength(1));
+  // Until the page answers there is no look to show, not another one first.
+  expect(queryByTestId('preview')).toBeNull();
+  expect(getByText('Loading content')).toBeInTheDocument();
+  const answer = document.implementation.createHTMLDocument('page');
+  answer.body.innerHTML = body;
+  // Happy DOM cannot list the properties of a computed style; nothing here is about their values.
+  const style = Object.assign([], { getPropertyValue: () => '' });
+  Object.defineProperty(answer, 'defaultView', {
+    value: {
+      location: new URL(page.pathname, SITE),
+      performance: { getEntriesByType: () => [] },
+      getComputedStyle: () => style,
+    },
+  });
+  Object.defineProperty(frames[0], 'contentDocument', { value: answer });
+  act(() => {
+    frames[0].dispatchEvent(new Event('load'));
+  });
+  const preview = await findByTestId('preview');
+  expect(preview.querySelector('#__sandbox_root > h2')?.textContent).toBe('Hello');
   return preview;
 }
 
@@ -66,6 +114,27 @@ describe('the fragment live preview in the editor frame', () => {
     const doc = await renderPreview('## Hello');
     const root = doc.querySelector('.page-shell > [data-conloca-page-root] > #__sandbox_root');
     expect(root?.querySelector('h2')?.textContent).toBe('Hello');
+  });
+
+  test("opened from a page, uses the frame of the page's collection at the page's address", async () => {
+    const entries = [{ name: 'docs', collection: 'docs', frame: 'docs' }, ...ENTRIES];
+    setDataBindings({ siteName: 'default', locale: 'en', routes: {}, entries, fragmentPreviewRoute: '/blog/x' });
+    setSiteRender({ evaluate: evaluateMDXToComponent, frames: { docs: DocsFrame, blog: BlogFrame } });
+    // The frame gives what the layout has around the page root, the page what it has inside.
+    const body = `<div class="layout"><div data-conloca-page-root><article class="body">${FRAGMENT}</article></div></div>`;
+    const doc = await renderFromPage({ pathname: '/blog/fr/post', collection: 'blog' }, body);
+    expect(doc.querySelector('.docs, .layout')).toBeNull();
+    const frame = doc.querySelector('.page-shell');
+    expect(frame?.getAttribute('data-pathname')).toBe('/blog/fr/post');
+    expect(frame?.querySelector('[data-conloca-page-root] > article.body > .post > h2')).toBeTruthy();
+  });
+
+  test("opened from a page whose route has no frame, borrows no other route's", async () => {
+    const body = `<main class="site"><details>${FRAGMENT}</details></main>`;
+    const doc = await renderFromPage({ pathname: '/about', collection: 'pages' }, body);
+    expect(doc.querySelector('[data-conloca-page-root]')).toBeNull();
+    // Closed on the page, it would hide the text here too.
+    expect(doc.querySelector('main.site > details[open] > .post > h2')).toBeTruthy();
   });
 
   test('shows element overrides from the vocabulary', async () => {
