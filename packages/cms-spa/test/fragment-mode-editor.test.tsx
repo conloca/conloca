@@ -276,6 +276,9 @@ function caretMoved(): void {
   document.dispatchEvent(new Event('selectionchange'));
 }
 
+/** Keeps an event from every listener. */
+const holdBack = (event: Event) => event.stopImmediatePropagation();
+
 /** Moves the caret to the end of one editor, then reports the move as the browser does. */
 function moveCaret(editor: LexicalEditor): void {
   act(() => {
@@ -748,6 +751,32 @@ describe('fragment mode', () => {
     expect(caretOf(main)).toBeNull();
     // The toolbar and the Insert menu act on the cell all the same.
     expect(realm?.getValue(activeEditor$)).toBe(cell);
+  });
+
+  test('a key typed in a nested editor before the browser tells of the caret there brings none back around it', async () => {
+    setSiteRender({ vocabulary: siteVocabulary });
+    setMdxComponents(siteDescriptors);
+    const { container, ref } = renderEditor(
+      'Lead\n\n<Section id="s" label="S">\n\nText\n\n</Section>\n\n| a | b |\n| - | - |\n| c | d |',
+    );
+    const main = await editorIn(container);
+    for (const nested of [await editorIn(container, 'section.site-section'), await editorIn(container, 'td')]) {
+      act(() => main.getRootElement()?.focus());
+      moveCaret(main);
+      expect(caretOf(main)).not.toBeNull();
+      // A browser tells of the caret with the next frame; here it would be at once.
+      window.addEventListener('selectionchange', holdBack, true);
+      act(() => {
+        nested.getRootElement()?.focus();
+        nested.update(() => $getRoot().selectEnd().insertText('+'), { discrete: true });
+      });
+      window.removeEventListener('selectionchange', holdBack, true);
+      expect(caretOf(main)).toBeNull();
+      expect(nested.getRootElement()?.contains(document.activeElement)).toBe(true);
+    }
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('Text+'));
+    expect(ref.current?.getMarkdown()).toContain('| c+ |');
+    expect(ref.current?.getMarkdown()).toStartWith('Lead\n');
   });
 
   test('a rendered link does not navigate, including target=_top', async () => {

@@ -42,7 +42,12 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
     for (const outer of enclosingEditors(nested)) dropCaret(outer);
   };
   const onFocusIn = ({ target }: FocusEvent) => {
-    if (!(target instanceof HTMLElement) || !target.matches(PANEL_FIELD)) return;
+    if (!(target instanceof HTMLElement)) return;
+    // The browser tells of the caret only with the next frame it draws, and a key can come first: written to the editor
+    // around, it would bring that editor's own caret back, and the next keys would go there.
+    const nested = rootElement.contains(target) ? getNearestEditorFromDOMNode(target) : null;
+    if (nested?.getRootElement() === target) for (const outer of enclosingEditors(nested)) dropCaret(outer);
+    if (!target.matches(PANEL_FIELD)) return;
     for (const editor of new Set([rootEditor, realm.getValue(activeEditor$)])) if (editor) dropCaret(editor);
   };
   doc.addEventListener('selectionchange', onSelectionChange);
@@ -58,8 +63,9 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
  * no caret and the toolbar acts on the nested one. Lexical clears the editor it last saw active as the caret moves in,
  * but skips that when it takes the move for one it made itself. A caret left in an outer editor came back with that
  * editor's next write (a typed key copied back, leaving a body or a cell), and focus and the next keys went with it.
- * This follows the page's own selection changes, not Lexical's selection-change command: a click into a table cell
- * sends no command at all, so the toolbar, which follows the command, kept acting on the editor around the cell.
+ * This follows the focus and the page's own selection changes, not Lexical's selection-change command: a click into a
+ * table cell sends no command at all, so the toolbar, which follows the command, kept acting on the editor around the
+ * cell.
  * Only Lexical's caret is cleared; the page's caret is the nested editor's. Nor do the editors hold one while the user
  * types in the side panel.
  */

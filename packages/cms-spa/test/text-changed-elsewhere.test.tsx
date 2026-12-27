@@ -4,7 +4,7 @@
  * the caret in one of its fields. The whole app runs here over the real client, router and files, so what a test
  * expects of a save is read from the file.
  */
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,15 +17,20 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $getSelection,
   $isElementNode,
+  $isRangeSelection,
   getNearestEditorFromDOMNode,
   UNDO_COMMAND,
 } from 'lexical';
+import type { ReactNode } from 'react';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
+import * as mdxEditor from '../src/components/editor/mdx-editor-bundle.js';
 import { isOpenEditorDirty } from '../src/editor-flush.js';
 import { setMdxComponents } from '../src/mdx-components.js';
 import { setSiteRender } from '../src/site-render.js';
 import { configureUI } from '../src/ui-config.js';
+import { pressOption } from './test-utils.js';
 
 const TEXT = { theirs: 'Their paragraph', mine: 'My paragraph' };
 
@@ -36,18 +41,31 @@ let file: string;
 let writes: number[];
 /** While set, the read after a write waits for it. */
 let readGate: Promise<void> | undefined;
+/** While set, a write waits for it before it reaches the server. */
+let writeGate: Promise<void> | undefined;
+/** While set, an answer the server gave to a read waits for it on its way to the editor. */
+let answerGate: Promise<void> | undefined;
+/** How many answers waited. */
+let heldAnswers: number;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'text-changed-elsewhere-'));
   await mkdir(join(dir, 'locks'));
   await mkdir(join(dir, 'content'));
+  await mkdir(join(dir, 'docs'));
   await writeFile(
     join(dir, 'content', 'sites.json'),
-    JSON.stringify({ sites: { default: { locales: ['en'], defaultLocale: 'en' } }, globalLocales: ['en'] }),
+    JSON.stringify({
+      sites: { default: { locales: ['en', 'ka'], defaultLocale: 'en', mdxPages: join(dir, 'docs') } },
+      globalLocales: ['en', 'ka'],
+    }),
   );
   files = await store();
   writes = [];
   readGate = undefined;
+  writeGate = undefined;
+  answerGate = undefined;
+  heldAnswers = 0;
 });
 
 afterEach(async () => {
@@ -62,45 +80,57 @@ afterEach(async () => {
 
 const source = ({ theirs, mine }: typeof TEXT, middle: string) => `${theirs}\n\n${middle}\n\n${mine}\n`;
 
-const store = (options: { mdxPagesRoot?: string } = {}) =>
+const store = () =>
   FileSystemContentAPI.create({
     contentRoot: join(dir, 'content'),
     lockDir: join(dir, 'locks'),
     validateDocumentMdx: async () => undefined,
-    ...options,
   });
 
-type Kind = 'page' | 'fragment';
+/** `docs` is a documentation page: its components mount their text otherwise than a page's own. */
+type Kind = 'page' | 'fragment' | 'docs';
+const FILES = {
+  page: 'content/default/pages/guide.en.mdx',
+  fragment: 'content/fragments/fragments/footer.en.mdx',
+  docs: 'docs/guide.mdx',
+};
 
-/**
- * Opens a stored text of `kind` in the app: `middle` between its two paragraphs, or the text `mdx`. A page of the
- * site's own `documentation` folder shows components as the site renders them.
- */
-async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle), documentation = false) {
-  if (documentation) files = await store({ mdxPagesRoot: join(dir, 'docs') });
+/** Opens a stored text of `kind` in the app: `middle` between its two paragraphs, or the text `mdx`. */
+async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle)) {
+  const path = kind === 'fragment' ? 'fragments' : 'pages';
   const entry =
-    kind === 'page'
-      ? ({ kind, site: 'default', collection: 'pages', type: 'mdx' } as const)
-      : ({ kind, collection: 'fragments', type: 'mdx', name: 'footer' } as const);
+    kind === 'fragment'
+      ? ({ kind, collection: path, type: 'mdx', name: 'footer' } as const)
+      : ({
+          kind: 'page',
+          site: 'default',
+          collection: path,
+          type: 'mdx',
+          mdxPageSource: kind === 'docs' ? 'external' : 'native',
+        } as const);
   const { id } = await files.createContent({
     ...entry,
     locales: {
       en: {
-        ...(kind === 'page' && { pathname: '/guide' }),
+        ...(kind !== 'fragment' && { pathname: '/guide' }),
         meta: { title: 'Before' },
         content: { mdx },
       },
     },
   });
   if (!id) throw new Error('the entry was not created');
-  file = join(dir, 'content', kind === 'page' ? 'default/pages/guide.en.mdx' : 'fragments/fragments/footer.en.mdx');
-  if (documentation) file = join(dir, 'docs', 'guide.mdx');
+  file = join(dir, FILES[kind]);
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
     const write = init?.method === 'PUT';
     if (!write && pathname.startsWith('/__cms/api/content/')) await readGate;
+    if (write) await writeGate;
     const response = await routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init);
+    if (!write && answerGate) {
+      heldAnswers++;
+      await answerGate;
+    }
     if (write) writes.push(response.status);
     return response;
   };
@@ -111,7 +141,7 @@ async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle), d
     }),
     apiBaseUrl: '/__cms/api',
     locales: { list: ['en'], defaultLocale: 'en' },
-    memoryRouter: { initialPath: `/${kind}s/${id}`, onNavigate: () => {}, subscribe: () => () => {} },
+    memoryRouter: { initialPath: `/${path}/${id}`, onNavigate: () => {}, subscribe: () => () => {} },
   });
   render(<CmsSpaApp />);
   await waitFor(() => {
@@ -122,6 +152,7 @@ async function open(kind: Kind, middle = 'Middle', mdx = source(TEXT, middle), d
 
 const editable = () => document.querySelector<HTMLElement>('[contenteditable="true"]');
 const paragraphs = () => [...(editable()?.querySelectorAll('p') ?? [])].map((paragraph) => paragraph.textContent);
+const items = () => [...(editable()?.querySelectorAll('li') ?? [])];
 const shows = ({ theirs, mine }: typeof TEXT) => waitFor(() => expect(paragraphs()).toEqual([theirs, 'Middle', mine]));
 
 /** Makes `text` the last paragraph, as typing over it does. */
@@ -323,7 +354,11 @@ async function changedElsewhere(change: () => Promise<void>) {
   return tellEditor();
 }
 
-const write = async (from: string, to: string) => writeFile(file, (await readFile(file, 'utf8')).replace(from, to));
+const write = async (from: string, to: string) => {
+  const text = await readFile(file, 'utf8');
+  expect(text).toContain(from);
+  await writeFile(file, text.replace(from, to));
+};
 const written = (from: string, to: string) => changedElsewhere(() => write(from, to));
 
 const notice = (kind: Kind) => screen.queryByText(new RegExp(`^This ${kind} changed elsewhere`));
@@ -852,6 +887,16 @@ describe.each(['page', 'fragment'] as const)('a side-panel field of a text %s, t
     expect(await readFile(file, 'utf8')).toMatch(/Elsewhere[\s\S]*title="Typed"/);
   });
 
+  test('shows what another program made of its component, after a save of other text', async () => {
+    await open(kind, '<Note title="Old" />');
+    await typeInPanel('Old');
+    type('Mine');
+    expect(await written('title="Old"', 'title="Theirs"')).toBe(false);
+    save();
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Title' }).value).toBe('Theirs'));
+    expect(await readFile(file, 'utf8')).toMatch(/title="Theirs"[\s\S]*Mine/);
+  });
+
   test('keeps what is typed in it while a save stores both changes', async () => {
     await open(kind, '<Note title="Old" />');
     type('Mine');
@@ -1067,7 +1112,7 @@ async function openWithComponents(kind: Kind, middle: string, documentation: boo
     return new Response(`<article><h3>${tree.props.title ?? ''}</h3>${list}</article>`);
   };
   spyOn(globalThis, 'fetch').mockImplementation(Object.assign(answer, { preconnect() {} }));
-  await open(kind, middle, undefined, documentation);
+  await open(documentation ? 'docs' : kind, middle);
 }
 
 /** Types `text` over what `field` holds. */
@@ -1328,4 +1373,1196 @@ describe.each(['page', 'fragment'] as const)('a table of a text %s changed by an
     await waitFor(() => expect(writes).toEqual([412, 200]));
     expect(await bodyOnDisk()).toBe(aboveList('Mine', `Two[${LINK}](${LINK})`));
   });
+});
+
+const codeOf = (field: Element) =>
+  field instanceof HTMLElement && field.matches('.cm-content') ? EditorView.findFromDOM(field) : null;
+
+/** Selects `text`, or puts the caret after its first `at` characters, where the text or a field in it shows it. */
+async function select(text: string, at?: number) {
+  const field = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>('[contenteditable="true"]')].findLast((element) =>
+      element.textContent.includes(text),
+    );
+    if (!found) throw new Error(`nothing to type in shows ${text}`);
+    return found;
+  });
+  const code = codeOf(field);
+  act(() => {
+    field.focus();
+    if (code) {
+      const from = code.state.doc.toString().indexOf(text);
+      code.dispatch({ selection: { anchor: from + (at ?? 0), head: from + (at ?? text.length) } });
+      return;
+    }
+    getNearestEditorFromDOMNode(field)?.update(
+      () => {
+        const node = $getRoot()
+          .getAllTextNodes()
+          .find((candidate) => candidate.getTextContent().includes(text));
+        const from = node?.getTextContent().indexOf(text) ?? 0;
+        node?.select(from + (at ?? 0), from + (at ?? text.length));
+      },
+      { discrete: true },
+    );
+  });
+}
+
+/**
+ * What the browser's next keys do: they go to the caret of whatever holds the focus, and nowhere without one. Answers
+ * whether they went into a text.
+ */
+function press(text: string): boolean {
+  const field = document.activeElement;
+  const code = field && codeOf(field);
+  if (code) {
+    code.dispatch(code.state.replaceSelection(text));
+    return true;
+  }
+  let typed = false;
+  getNearestEditorFromDOMNode(field)?.update(
+    () => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection)) return;
+      selection.insertText(text);
+      typed = true;
+    },
+    { discrete: true },
+  );
+  return typed;
+}
+
+/** {@link press}, and what follows from it: a code block writes to the text a microtask later. */
+const typeOn = (text: string) => act(async () => void press(text));
+
+/** Presses the save shortcut, and waits as long as an author does before typing on. */
+async function saveByShortcut() {
+  const before = writes.length;
+  // Pressed where the caret is: the editor hears it there too, also in a code block, which keeps its other keys.
+  pressSave();
+  await waitFor(() => expect(writes).toHaveLength(before + 1));
+  await saveEnded();
+  await act(() => Bun.sleep(30));
+}
+
+/**
+ * Saves by the shortcut, and presses `text` once the page counts the newer version as loaded, at the first moment that a
+ * browser lets a key in: after the microtasks, and before the next task of React, which `act` would run first. Answers
+ * whether the key went into a text.
+ */
+async function saveAndPressMeanwhile(text: string): Promise<boolean> {
+  const { storedAfterReload } = mdxEditor;
+  let typed: boolean | undefined;
+  const loaded = spyOn(mdxEditor, 'storedAfterReload').mockImplementationOnce((...version) => {
+    setImmediate(() => {
+      typed = press(text);
+    });
+    return storedAfterReload(...version);
+  });
+  try {
+    fireEvent.keyDown(document, { key: 's', metaKey: true });
+    // Not in `act`: React runs its tasks as in a browser.
+    await waitFor(() => expect(typed).toBeDefined());
+  } finally {
+    loaded.mockRestore();
+  }
+  await saveEnded();
+  await act(() => Bun.sleep(30));
+  return typed === true;
+}
+
+/** Presses Enter where the caret is. */
+const enter = () =>
+  act(async () =>
+    getNearestEditorFromDOMNode(document.activeElement)?.update(
+      () => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) selection.insertParagraph();
+      },
+      { discrete: true },
+    ),
+  );
+
+/** Opens the Source or Diff view. */
+async function openView(view: string) {
+  fireEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${view} mode`) }));
+  await waitFor(() => expect(codeView()).not.toBeNull());
+}
+
+/** What the open Source or Diff view types into: the last code field, as Diff shows the saved text before it. */
+const codeView = () => [...document.querySelectorAll('.cm-content')].map(codeOf).at(-1) ?? null;
+
+const body = async () => (await readFile(file, 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+
+const NOTE = '<Note>\n\nInside words\n\n</Note>';
+/** Where the caret is: what stands between the two paragraphs, and the words there it is put in. */
+const PLACES = {
+  'a paragraph': { middle: 'Middle words', words: 'Middle words' },
+  'a table cell': { middle: '| Head | Other     |\n| ---- | --------- |\n| Cell | Old words |', words: 'Old words' },
+  "a component's text": { middle: NOTE, words: 'Inside words' },
+  'a code block': { middle: '```ts\nconst words = 1;\n```', words: 'const words = 1;' },
+};
+/** What another program makes of the first paragraph. */
+const ELSEWHERE = {
+  longer: `Elsewhere, ${'and a good deal more, '.repeat(20)}\n\n## With a heading\n\nand a paragraph`,
+  shorter: 'It',
+};
+
+const Note = ({ children }: { children?: ReactNode }) => <aside>{children}</aside>;
+
+/** Undoes where the caret is, as the shortcut does. */
+const undoAtCaret = () =>
+  act(async () => {
+    getNearestEditorFromDOMNode(document.activeElement)?.dispatchCommand(UNDO_COMMAND, undefined);
+    await Bun.sleep(10);
+  });
+
+const noteInTheSite = () => {
+  setSiteRender({ vocabulary: defineFragmentComponents({ components: { Note } }) });
+  setMdxComponents([{ name: 'Note', kind: 'flow', hasChildren: true }]);
+};
+
+const COMPONENT = (...lines: string[]) => `<Note>\n\n${lines.join('\n\n')}\n\n</Note>`;
+const QUOTE = (...lines: string[]) => `> ${lines.join('\n>\n> ')}`;
+
+/** Waits until the newer text is shown and the caret is back, or lost for good. Answers whether it is back. */
+async function caretBack(): Promise<boolean> {
+  await act(() => Bun.sleep(20));
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body), { timeout: 400 }).catch(() => {});
+  return document.activeElement !== document.body;
+}
+
+/** Makes a new, empty paragraph above the one with the caret, and puts the caret in it. */
+const enterAbove = () =>
+  act(async () =>
+    getNearestEditorFromDOMNode(document.activeElement)?.update(
+      () => {
+        const selection = $getSelection();
+        if (!$isRangeSelection(selection)) return;
+        const paragraph = $createParagraphNode();
+        selection.anchor.getNode().getParentOrThrow().insertBefore(paragraph);
+        paragraph.select();
+      },
+      { discrete: true },
+    ),
+  );
+
+describe.each(['page', 'fragment', 'docs'] as const)(
+  'what is saved from a text (%s) once the caret is back',
+  (kind) => {
+    beforeEach(noteInTheSite);
+
+    test.each(['typed on', 'left without typing'])(
+      'holds what another program put in the empty cell with the caret, %s',
+      async (how) => {
+        await open(kind, '| Head | Other |\n| ---- | ----- |\n| Cell |       |');
+        await select(TEXT.theirs, 5);
+        await typeOn('A');
+        await enterCell('');
+        expect(await written('| Cell |       |', '| Cell | Done  |')).toBe(false);
+        await saveByShortcut();
+        expect(await caretBack()).toBe(true);
+        expect(document.activeElement?.textContent).toBe('Done');
+        if (how === 'typed on') await typeOn('X');
+        await select(TEXT.mine, 2);
+        await typeOn('Y');
+        await saveByShortcut();
+        const stored = (await body()).replace(/ +/g, ' ').replace(/-+/g, '-');
+        const cell = how === 'typed on' ? 'DoneX' : 'Done';
+        expect(stored).toBe(`TheirA paragraph\n\n| Head | Other |\n| - | - |\n| Cell | ${cell} |\n\nMyY paragraph`);
+      },
+    );
+
+    test.each([
+      ['below', 'a component', COMPONENT],
+      ['above', 'a component', COMPONENT],
+      ['below', 'a quote', QUOTE],
+      ['above', 'a quote', QUOTE],
+    ] as const)(
+      'holds a new paragraph %s the other text of %s that another program changed',
+      async (place, _, inside) => {
+        await open(kind, inside('Inside words', 'Last words'));
+        await select('Inside words', place === 'below' ? 12 : 0);
+        await typeOn('A');
+        await (place === 'below' ? enter() : enterAbove());
+        await saveByShortcut();
+        expect(await written('Last words', 'Last words, elsewhere')).toBe(false);
+        expect(await caretBack()).toBe(true);
+        await typeOn('New one');
+        await saveByShortcut();
+        const lines = place === 'below' ? ['Inside wordsA', 'New one'] : ['New one', 'AInside words'];
+        expect((await body()).replace(/\n{3,}/g, '\n\n')).toBe(
+          `${TEXT.theirs}\n\n${inside(...lines, 'Last words, elsewhere')}\n\n${TEXT.mine}`,
+        );
+      },
+    );
+
+    // The author's own save wrote the empty paragraph as blank lines, which a save of other text leaves as they are.
+    test.each([
+      ['a component', COMPONENT, '\n\n\n\n'],
+      ['a quote', QUOTE, '\n>\n>\n>\n> '],
+    ] as const)('stays as it was when a new paragraph in %s is left without typing', async (_, inside, between) => {
+      await open(kind, inside('Inside words', 'Last words'));
+      await select('Inside words', 12);
+      await typeOn('A');
+      await enter();
+      await saveByShortcut();
+      expect(await written('Last words', 'Last words, elsewhere')).toBe(false);
+      expect(await caretBack()).toBe(true);
+      await select(TEXT.mine, 2);
+      expect(isOpenEditorDirty()).toBe(false);
+      await typeOn('Y');
+      await saveByShortcut();
+      const stored = inside('Inside wordsA', 'Last words, elsewhere').replace(/(?<=wordsA)[\s>]+/, between);
+      expect(await body()).toBe(`${TEXT.theirs}\n\n${stored}\n\nMyY paragraph`);
+    });
+
+    test('holds a new item in the list that another program changed, and joins no other once its own is gone', async () => {
+      await open(kind, '- one\n- three');
+      await select('one', 3);
+      await typeOn('A');
+      await enter();
+      await saveByShortcut();
+      expect(await written('three', 'three, elsewhere')).toBe(false);
+      expect(await caretBack()).toBe(true);
+      await typeOn('two');
+      await saveByShortcut();
+      expect(await body()).toBe(`${TEXT.theirs}\n\n- oneA\n- two\n- three, elsewhere\n\n${TEXT.mine}`);
+
+      await enter();
+      await saveByShortcut();
+      expect(await written('- two\n-\n', '- two\n')).toBe(false);
+      if (await caretBack()) await typeOn('X');
+      await saveByShortcut();
+      expect(await body()).toContain('\n\n- oneA\n- two\n- three, elsewhere\n\n');
+    });
+  },
+);
+
+const REFERENCE = /(?<!\\)\[([^\][]+)\](?:\[([^\]]*)\])?(?![:(])/g;
+
+/** The address and title of each link definition in `text`, by its label: of two with one label the first counts. */
+function definitionsIn(text: string): Map<string, string> {
+  const found = [...text.matchAll(/^(?:> )?\[([^\]]+)\]: (\S+(?: "[^"]*")?)$/gm)];
+  return new Map(found.toReversed().map(([, label = '', target = '']) => [label, target]));
+}
+
+/** `text` with its references written as links, as a cell or a component's text writes them. */
+const inlined = (text: string, definitions = definitionsIn(text)) =>
+  text.replace(REFERENCE, (all, shown: string, label?: string) => {
+    const target = definitions.get(label || shown);
+    return target === undefined ? all : `[${shown}](${target})`;
+  });
+
+/** What `text` says and where its links lead, however they are written. */
+const meaning = (text: string) => plainText(inlined(text).replaceAll('\\', ''));
+
+/** A table cell with `reference` to Shop, and a component whose text has one to Store. */
+const using = (reference: (name: string) => string) =>
+  `| Head | Other |\n| ---- | ----- |\n| Cell | ${reference('Shop')} |\n\n${COMPONENT(reference('Store'))}`;
+const link = (name: string) => `[${name}][shop]`;
+
+/** Whether the editor says that it cannot show the text, as it does for a picture by reference. */
+const cannotShow = () => screen.queryByText(/You can fix the errors in source mode/) !== null;
+
+describe.each(['page', 'fragment', 'docs'] as const)(
+  'a table cell and a component that use something from elsewhere in a text (%s)',
+  (kind) => {
+    beforeEach(noteInTheSite);
+
+    describe.each([
+      ['the address of a definition', link, ['[shop]: https://old.example', '[shop]: https://new.example']],
+      ['only its title', link, ['[shop]: https://a.example "Old"', '[shop]: https://a.example "New"']],
+      ['that it is gone', link, ['[shop]: https://old.example', 'No more']],
+      ['that it is there again', link, ['[shop]: https://old.example', 'No more', '[shop]: https://new.example']],
+      [
+        'another definition before it',
+        link,
+        ['[shop]: https://old.example', '[shop]: https://new.example\n[shop]: https://old.example'],
+      ],
+      ['a definition in a quote', link, ['> [shop]: https://old.example', '> [shop]: https://new.example']],
+      [
+        'a definition in a component',
+        link,
+        ['<Note>\n\n[shop]: https://old.example\n\n</Note>', '<Note>\n\n[shop]: https://new.example\n\n</Note>'],
+      ],
+      ['a footnote', (name: string) => `${name}[^1]`, ['[^1]: Old note', '[^1]: New note']],
+      ['a footnote of one word, read as a definition', (name: string) => `${name}[^1]`, ['[^1]: old', '[^1]: new']],
+      [
+        'a definition that nothing uses',
+        link,
+        [
+          '[shop]: https://a.example\n[other]: https://old.example',
+          '[shop]: https://a.example\n[other]: https://b.example',
+        ],
+      ],
+    ] as const)('when another program changes %s', (_, reference, [first, ...later]) => {
+      test.each([
+        ['Shop', 'Store'],
+        ['Store', 'Shop'],
+      ])('keep it with %s typed in and %s left without typing', async (typed, left) => {
+        await open(kind, `${using(reference)}\n\n${first}`);
+        await select(TEXT.theirs, 5);
+        await typeOn('A');
+        await saveByShortcut();
+        await select(typed, 2);
+        let now: string = first;
+        for (const next of later) {
+          // oxlint-disable-next-line no-await-in-loop -- One change after another.
+          expect(await written(now, next)).toBe(false);
+          // oxlint-disable-next-line no-await-in-loop -- As above.
+          await caretBack();
+          now = next;
+        }
+        expect(isOpenEditorDirty()).toBe(false);
+        await select(left, 2);
+        await select(typed, 2);
+        await typeOn('X');
+        await select(TEXT.mine, 2);
+        await typeOn('Y');
+        await saveByShortcut();
+        const middle = `${using(reference)}\n\n${now}`.replace(typed, typed.replace(/^../, '$&X'));
+        expect(meaning(await body())).toBe(
+          meaning(source({ theirs: 'TheirA paragraph', mine: 'MyY paragraph' }, middle)),
+        );
+      });
+    });
+
+    test.each(['Shop', 'Store'])(
+      'keep the caret in %s when another program changes only words elsewhere',
+      async (name) => {
+        await open(kind, `${using(link)}\n\n[shop]: https://a.example "Title"`);
+        await select(TEXT.mine, 2);
+        await typeOn('Y');
+        await saveByShortcut();
+        await select(name, 2);
+        const field = document.activeElement;
+        expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+        await waitFor(() => expect(paragraphs()[0]).toBe('Elsewhere'));
+        expect(document.activeElement === field).toBe(true);
+        await typeOn('X');
+        await saveByShortcut();
+        expect(await body()).toContain(`[${name.slice(0, 2)}X${name.slice(2)}](https://a.example "Title")`);
+      },
+    );
+
+    test('lose nothing when a picture by reference, which the editor cannot show, comes and goes beside them', async () => {
+      await open(kind, `${using((name) => name)}\n\nPlain\n\n[pic]: https://old.example/a.png`);
+      await select('Shop', 2);
+      await typeOn('X');
+      await saveByShortcut();
+      const shown = await body();
+      expect(await written('Plain', 'Plain ![Pic][pic]')).toBe(false);
+      await waitFor(() => expect(cannotShow()).toBe(true));
+      expect(await written('old.example', 'new.example')).toBe(false);
+      await act(() => Bun.sleep(20));
+      expect(cannotShow()).toBe(true);
+      expect(isOpenEditorDirty()).toBe(false);
+      expect(await written(' ![Pic][pic]', '')).toBe(false);
+      await waitFor(() => expect(cannotShow()).toBe(false));
+      await select('Store', 2);
+      await typeOn('Z');
+      await saveByShortcut();
+      expect(await body()).toBe(shown.replace('old.example', 'new.example').replace('Store', 'StZore'));
+    });
+
+    // On a documentation page, and in a cell, a picture by reference has always broken the editor.
+    test.if(kind !== 'docs')(
+      'keep a picture by reference in the component when its definition is changed',
+      async () => {
+        const middle = `${COMPONENT('Store ![Pic][pic]')}\n\n[pic]: https://old.example/a.png`;
+        await open(kind, middle);
+        await select(TEXT.theirs, 5);
+        await typeOn('A');
+        await saveByShortcut();
+        expect(await written('old.example', 'new.example')).toBe(false);
+        await caretBack();
+        await select(TEXT.mine, 2);
+        await typeOn('Y');
+        await saveByShortcut();
+        const both = source({ theirs: 'TheirA paragraph', mine: 'MyY paragraph' }, middle);
+        expect(await body()).toBe(both.replace('old.example', 'new.example').trim());
+      },
+    );
+  },
+);
+
+describe.each(['page', 'fragment'] as const)('the caret in a text %s', (kind) => {
+  beforeEach(noteInTheSite);
+
+  describe.each(Object.entries(PLACES))('in %s', (_, { middle, words }) => {
+    test.each(Object.entries(ELSEWHERE))(
+      'is where it was after a save that stored a %s text before it',
+      async (_length, theirs) => {
+        await open(kind, middle);
+        await select(words, 5);
+        const field = document.activeElement;
+        await typeOn('A');
+        expect(await written(TEXT.theirs, theirs)).toBe(false);
+        await saveByShortcut();
+        expect(paragraphs()[0]).toBe(theirs.split('\n')[0]?.trim());
+        // Nobody else changed the block, so it was not built again.
+        expect(document.activeElement === field).toBe(true);
+        await typeOn('B');
+        await saveByShortcut();
+        const typed = middle.replace(words, `${words.slice(0, 5)}AB${words.slice(5)}`);
+        const stored = (await body()).replace(/ +\|/g, ' |').replace(/-+ \|/g, '- |');
+        expect(stored).toContain(theirs.split('\n')[0]?.trim() ?? theirs);
+        expect(stored).toContain(typed.replace(/ +\|/g, ' |').replace(/-+ \|/g, '- |'));
+      },
+    );
+
+    test('keeps the words selected, and typing replaces them', async () => {
+      await open(kind, middle);
+      type('Mine');
+      await select(words);
+      expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+      await saveByShortcut();
+      await typeOn('Typed over');
+      await saveByShortcut();
+      const stored = await body();
+      expect(stored).toStartWith('Elsewhere\n');
+      expect(stored).toContain('Typed over');
+      expect(stored).not.toContain(words);
+    });
+  });
+
+  test('stands where it was in a paragraph that another program changed', async () => {
+    await open(kind, 'One two three four');
+    type('Mine');
+    await select('three', 2);
+    expect(await written('One two three four', 'New: one two, three and four')).toBe(false);
+    await saveByShortcut();
+    await typeOn('X');
+    await saveByShortcut();
+    expect(await body()).toBe(`${TEXT.theirs}\n\nNew: one two, thXree and four\n\nMine`);
+  });
+
+  test.each([
+    ['a table', PLACES['a table cell'], ['Cell', 'Them']],
+    ['a component', PLACES["a component's text"], ['</Note>', 'More\n\n</Note>']],
+    ['a code block', PLACES['a code block'], ['```ts\n', '```ts\nimport "x";\n']],
+  ] as const)('stands where it was in %s that another program changed', async (_, { middle, words }, [from, to]) => {
+    await open(kind, middle);
+    type('Mine');
+    await select(words, 5);
+    expect(await written(from, to)).toBe(false);
+    await saveByShortcut();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    await typeOn('X');
+    await saveByShortcut();
+    const stored = await body();
+    expect(stored).toContain(to.trim());
+    expect(stored).toContain(`${words.slice(0, 5)}X${words.slice(5)}`);
+  });
+
+  test.each([
+    ['a paragraph', 'Doomed', 'Doomed'],
+    ['a component', NOTE, 'Inside words'],
+    ['a code block', PLACES['a code block'].middle, 'const words = 1;'],
+  ])('goes beside the place of %s that another program removed', async (_, block, words) => {
+    await open(kind, `Before it\n\n${block}\n\nAfter it\n\nFar away`);
+    type('Mine');
+    await select(words, 2);
+    expect(await written(`${block}\n\n`, '')).toBe(false);
+    await saveByShortcut();
+    await typeOn('X');
+    await saveByShortcut();
+    expect(await body()).toBe(`${TEXT.theirs}\n\nBefore it\n\nXAfter it\n\nFar away\n\nMine`);
+  });
+
+  test('stays in a new, still empty paragraph', async () => {
+    await open(kind, 'Middle');
+    await select('Middle', 6);
+    await typeOn(' typed');
+    await enter();
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    await saveByShortcut();
+    await typeOn('New one');
+    await saveByShortcut();
+    expect(await body()).toBe(`Elsewhere\n\nMiddle typed\n\nNew one\n\n${TEXT.mine}`);
+  });
+
+  test('stays in a new, still empty list item', async () => {
+    await open(kind, 'Middle');
+    await select('Middle', 6);
+    await enter();
+    // A list made in the editor, as an author types one.
+    await typeOn('-');
+    await typeOn(' ');
+    await typeOn('one');
+    await enter();
+    expect(items().map((item) => item.textContent)).toEqual(['one', '']);
+    const [first] = items();
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    await saveByShortcut();
+    expect(items()[0] === first).toBe(true);
+    await typeOn('two');
+    await saveByShortcut();
+    expect(await body()).toBe(`Elsewhere\n\nMiddle\n\n- one\n- two\n\n${TEXT.mine}`);
+  });
+
+  test.each([
+    ['is not changed', TEXT.theirs, 'Elsewhere'],
+    ['is changed by another program', 'one', 'one, elsewhere'],
+  ])(
+    'stays at the start of the second item of a list that %s, and so does a selection from there',
+    async (_, from, to) => {
+      await open(kind, '- one\n- two words\n- three');
+      type('Mine');
+      await select('two', 0);
+      expect(await written(from, to)).toBe(false);
+      await saveByShortcut();
+      await typeOn('A');
+      const list = `- ${from === 'one' ? to : 'one'}`;
+      await saveByShortcut();
+      expect(await body()).toEndWith(`${list}\n- Atwo words\n- three\n\nMine`);
+
+      await select('Atwo', 0);
+      await select('Atwo');
+      expect(await written(to, `${to} again`)).toBe(false);
+      await act(() => Bun.sleep(30));
+      await typeOn('Second');
+      await saveByShortcut();
+      const again = from === 'one' ? `${list} again` : list;
+      expect(await body()).toEndWith(`${again}\n- Second words\n- three\n\nMine`);
+    },
+  );
+
+  test.each([
+    ['is not changed', TEXT.theirs, 'Elsewhere'],
+    ['is not changed, but the end of the file is', TEXT.mine, `${TEXT.mine}\n\n`],
+    ['is changed by another program', '</Note>', 'More of theirs\n\n</Note>'],
+  ])("stays in a new, still empty paragraph of a component's text that %s", async (_, from, to) => {
+    await open(kind, '<Note>\n\nInside words\n\nLast words\n\n</Note>');
+    await select('Inside words', 12);
+    await typeOn(' typed');
+    await enter();
+    const field = document.activeElement;
+    await saveByShortcut();
+    expect(await written(from, to)).toBe(false);
+    await waitFor(() => expect(editable()?.textContent).toContain(to.split('\n')[0]));
+    if (from !== '</Note>') expect(document.activeElement === field).toBe(true);
+    else await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(isOpenEditorDirty()).toBe(false);
+    await typeOn('New one');
+    await saveByShortcut();
+    const stored = await body();
+    expect(stored).toContain('Inside words typed\n\nNew one\n\nLast words');
+    expect(stored).toContain(to.trim());
+  });
+
+  test('stays after a space typed at the end of a paragraph', async () => {
+    await open(kind, 'Middle');
+    await select('Middle', 6);
+    await typeOn(' typed ');
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    await saveByShortcut();
+    await typeOn('on');
+    await saveByShortcut();
+    expect(await body()).toBe(`Elsewhere\n\nMiddle typed on\n\n${TEXT.mine}`);
+  });
+
+  test.each([
+    ['a paragraph', 'Middle', 'Middle'],
+    ["a component's text", NOTE, 'Inside words'],
+  ])(
+    'keeps undo in %s to what was typed since the save, never what the other program wrote',
+    async (_, middle, words) => {
+      await open(kind, middle);
+      await select(words, words.length);
+      await typeOn(' first');
+      expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+      await saveByShortcut();
+      const saved = [...paragraphs()];
+      expect(saved).toEqual(['Elsewhere', `${words} first`, TEXT.mine]);
+      await typeOn(' second');
+      await undoAtCaret();
+      expect(paragraphs()).toEqual(saved);
+      await undoAtCaret();
+      expect(paragraphs()).toEqual(saved);
+      expect(isOpenEditorDirty()).toBe(false);
+    },
+  );
+
+  test('stays when the change is told of again after the save, and when the saved text changes elsewhere again', async () => {
+    await open(kind);
+    await select(TEXT.mine, 2);
+    await typeOn('A');
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    await saveByShortcut();
+    expect(await changedElsewhere(async () => {})).toBe(false);
+    expect(await written('Elsewhere', 'Elsewhere again')).toBe(false);
+    await shows({ theirs: 'Elsewhere again', mine: 'MyA paragraph' });
+    expect(isOpenEditorDirty()).toBe(false);
+    await typeOn('B');
+    await saveByShortcut();
+    expect(await onDisk()).toEqual({ theirs: 'Elsewhere again', mine: 'MyAB paragraph' });
+  });
+
+  test('stays where it is when another program changes only how the file is written', async () => {
+    await open(kind, '<Note title="Old">\n\nInside words\n\n</Note>');
+    await select('Inside words', 6);
+    await typeOn('A');
+    await saveByShortcut();
+    expect(await written('<Note title="Old">', '<Note\n  title="Old"\n>')).toBe(false);
+    await act(() => Bun.sleep(30));
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    await typeOn('B');
+    await saveByShortcut();
+    expect(await body()).toContain('<Note\n  title="Old"\n>\n\nInsideAB words\n\n</Note>');
+  });
+
+  describe.each(['Source', 'Diff'])('in the %s view', (view) => {
+    test('stands in the text of the file, once another program took back what was saved', async () => {
+      await open(kind);
+      const before = await readFile(file, 'utf8');
+      await openView(view);
+      await select(TEXT.mine, 2);
+      await typeOn('A');
+      await saveByShortcut();
+      expect(await onDisk()).toEqual({ ...TEXT, mine: 'MyA paragraph' });
+
+      expect(await changedElsewhere(() => writeFile(file, before))).toBe(false);
+      await waitFor(() => expect(codeView()?.state.doc.toString()).toBe(source(TEXT, 'Middle').trim()));
+      expect(isOpenEditorDirty()).toBe(false);
+      await select(TEXT.theirs, 5);
+      await typeOn('B');
+      await saveByShortcut();
+      expect(await body()).toBe(`TheirB paragraph\n\nMiddle\n\n${TEXT.mine}`);
+    });
+
+    test('stays, focused, when only the formatting of the file changes', async () => {
+      await open(kind);
+      await openView(view);
+      await select(TEXT.mine, 2);
+      await typeOn('A');
+      await saveByShortcut();
+      const field = document.activeElement;
+      expect(await written('Middle', '\n\nMiddle')).toBe(false);
+      await waitFor(() => expect(codeView()?.state.doc.toString()).toContain('\n\n\n\nMiddle'));
+      expect(document.activeElement === field).toBe(true);
+      await typeOn('B');
+      await saveByShortcut();
+      expect(await body()).toBe(`${TEXT.theirs}\n\n\n\nMiddle\n\nMyAB paragraph`);
+    });
+
+    test('gives way to the text shown anew when the view cannot show it as the file has it', async () => {
+      await open(kind);
+      await openView(view);
+      await select(TEXT.mine, 2);
+      await typeOn('A');
+      await saveByShortcut();
+      // The view holds no other line ending than its own.
+      expect(await written(`${TEXT.theirs}\n\nMiddle`, 'Elsewhere\r\n\r\nMiddle')).toBe(false);
+      await shows({ theirs: 'Elsewhere', mine: 'MyA paragraph' });
+      expect(codeView()).toBeNull();
+      expect(isOpenEditorDirty()).toBe(false);
+      type('Mine');
+      await saveByShortcut();
+      expect((await body()).replaceAll('\r', '')).toBe('Elsewhere\n\nMiddle\n\nMine');
+    });
+
+    // A page with an import opens as its source, in a field of its own.
+    test.if(kind === 'fragment')('gives way to the text shown anew when what the file imports changes', async () => {
+      await open(kind);
+      await openView(view);
+      await select(TEXT.mine, 2);
+      await typeOn('A');
+      await saveByShortcut();
+      expect(await written(TEXT.theirs, `import { x } from './x.js'\n\nElsewhere`)).toBe(false);
+      await shows({ theirs: 'Elsewhere', mine: 'MyA paragraph' });
+      expect(codeView()).toBeNull();
+      expect(isOpenEditorDirty()).toBe(false);
+    });
+  });
+
+  test.each(['Source', 'Diff'])('stays in the %s view', async (view) => {
+    await open(kind);
+    await openView(view);
+    await select(TEXT.mine, 2);
+    await typeOn('A');
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    await saveByShortcut();
+    // The text that Diff compares with, on the left, is the newer one too.
+    const [first] = [...document.querySelectorAll('.cm-content')].map(codeOf);
+    expect(first?.state.doc.toString()).toStartWith('Elsewhere');
+    await typeOn('B');
+    await saveByShortcut();
+    expect(await onDisk()).toEqual({ theirs: 'Elsewhere', mine: 'MyAB paragraph' });
+  });
+
+  // A fragment is not locked while its next language loads.
+  test.if(kind === 'page')(
+    'leaves the text of the file in the Source view after another language did not load',
+    async () => {
+      await open(kind);
+      await openView('Source');
+      await select(TEXT.mine, 2);
+      await typeOn('A');
+      await saveByShortcut();
+      expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+      await waitFor(() => expect(codeView()?.state.doc.toString()).toStartWith('Elsewhere'));
+
+      readGate = Promise.reject(new Error('offline'));
+      readGate.catch(() => {});
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Locale' }), { key: 'ArrowDown' });
+      pressOption(await screen.findByTestId('locale-option-ka'));
+      expect((await screen.findByRole('alert')).textContent).toStartWith('Could not load ka: ');
+      readGate = undefined;
+      await waitFor(() => expect(codeView()?.state.doc.toString()).toStartWith('Elsewhere'));
+      await select('Middle', 6);
+      await typeOn('B');
+      await saveByShortcut();
+      expect(await body()).toBe('Elsewhere\n\nMiddleB\n\nMyA paragraph');
+    },
+  );
+
+  test('leaves the focus on the Save button that was clicked', async () => {
+    await open(kind);
+    type('Mine');
+    expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+    const button = screen.getByRole('button', { name: /^Save( edits)?$/ });
+    act(() => button.focus());
+    save();
+    await shows({ theirs: 'Elsewhere', mine: 'Mine' });
+    await act(() => Bun.sleep(30));
+    expect(editable()?.contains(document.activeElement)).toBe(false);
+  });
+});
+
+describe.each(['page', 'fragment'] as const)('two saves of a text %s', (kind) => {
+  describe.each<[where: string, place: { middle: string; words: string }, view?: string]>([
+    ...Object.entries(PLACES),
+    ['the Source view', PLACES['a paragraph'], 'Source'],
+  ])('with the caret in %s', (_, { middle, words }, view) => {
+    const typed = (letters: string) => `${words.slice(0, 2)}${letters}${words.slice(2)}`;
+    /** Both sides in the file and nothing asked, after `count` writes. */
+    const storesBoth = async (letters: string, count: number) => {
+      await waitFor(() => expect(writes).toHaveLength(count));
+      await saveEnded();
+      await waitFor(() => expect(isOpenEditorDirty()).toBe(false));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(writes).toEqual(Array.from({ length: count }, () => 200));
+      expect(await body()).toStartWith('Elsewhere\n\n');
+      expect(await body()).toContain(typed(letters));
+    };
+    beforeEach(async () => {
+      noteInTheSite();
+      await open(kind, middle);
+      if (view) await openView(view);
+      await select(words, 2);
+      await typeOn('A');
+    });
+
+    test('store both letters when a read from before the first one arrives after it', async () => {
+      expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      answerGate = promise;
+      // The dev server tells of one change several times.
+      const { __QUERY_CLIENT__: client } = window;
+      void client?.invalidateQueries({ queryKey: ['content'] });
+      await waitFor(() => expect(heldAnswers).toBeGreaterThan(0));
+      answerGate = undefined;
+      await saveByShortcut();
+      resolve();
+      await act(() => Bun.sleep(30));
+      expect(document.activeElement?.textContent).toContain(typed('A'));
+
+      await typeOn('B');
+      pressSave();
+      await storesBoth('AB', 2);
+    });
+
+    test.each(['before', 'during'])(
+      'store both letters when the second starts while the first runs, the text changed elsewhere %s it',
+      async (when) => {
+        if (when === 'before') expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        writeGate = promise;
+        pressSave();
+        if (when === 'during') expect(await written(TEXT.theirs, 'Elsewhere')).toBe(false);
+        await typeOn('B');
+        pressSave();
+        // Pressed once more with nothing typed since: there is nothing to write.
+        pressSave();
+        writeGate = undefined;
+        resolve();
+        await storesBoth('AB', 2);
+        await act(() => Bun.sleep(30));
+        await typeOn('C');
+        pressSave();
+        await storesBoth('ABC', 3);
+      },
+    );
+  });
+});
+
+/** xorshift32: the same seed gives the same run. */
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 2 ** 32;
+  };
+}
+
+interface Line {
+  id: number;
+  text: string;
+  /** What is written around the text: a reference that it is the words of, or that follows it. */
+  before?: string;
+  after?: string;
+}
+
+/** A block of a random text. A table has two cells in a row; its first two are the head. */
+interface Block {
+  id: number;
+  shape: 'text' | 'list' | 'quote' | 'table' | 'note' | 'noted list' | 'definition';
+  lines: Line[];
+  /** Of a definition, whose line is the address. */
+  label?: string;
+  title?: string;
+}
+
+const AROUND: [before: string, after: string][] = [
+  ['[', '][d1]'],
+  ['[', '][d2]'],
+  ['', ' [see it][d1]'],
+  ['', ' [see it][d2]'],
+  ['', ' [d1][]'],
+  ['', ' [d2]'],
+  ['', ' [see it][^1]'],
+  ['', ' [^1]'],
+  ['', ' [^2]'],
+];
+/** Only outside cells and components: in some of those the editor fails on it, as it always has. */
+const PICTURE_AFTER: [before: string, after: string] = ['', ' ![pic][p1]'];
+/** What most texts define. None defines the picture at first; a footnote of more than a word (`^2`) is text to the editor. */
+const DEFINED = ['d1', 'd2', '^1'];
+
+const rowOf = (left: string, right: string) => `| ${left} | ${right} |`;
+
+function sourceOf({ id, shape, lines, label, title }: Block): string {
+  const texts = lines.map(({ text, before = '', after = '' }) => text && `${before}${text}${after}`);
+  if (shape === 'definition') return `[${label}]: ${texts[0]}${title ? ` "${title}"` : ''}`;
+  // Most lists next to each other stay two.
+  const list = texts.map((text) => `${'-*+'[id % 3]} ${text}`.trim()).join('\n');
+  if (shape === 'list') return list;
+  if (shape === 'quote') return texts.map((text) => `> ${text}`).join('\n>\n');
+  if (shape === 'note') return `<Note>\n\n${texts.join('\n\n')}\n\n</Note>`;
+  if (shape === 'noted list') return `<Note>\n\n${list}\n\n</Note>`;
+  if (shape === 'text') return texts.join('\n\n');
+  // As the editor writes it, so that saving another block leaves it as it is.
+  const wide = (column: number) => Math.max(...texts.filter((_, i) => i % 2 === column).map((text) => text.length));
+  const rows = texts.flatMap((text, i) =>
+    i % 2 ? [] : [rowOf(text.padEnd(wide(0)), (texts[i + 1] ?? '').padEnd(wide(1)))],
+  );
+  return rows.toSpliced(1, 0, rowOf('-'.repeat(wide(0)), '-'.repeat(wide(1)))).join('\n');
+}
+
+const imported = (name: string) => `import { x } from './${name}.js'\n\n`;
+
+/** As the editor writes it: with no blank line between definitions. */
+const rendered = (blocks: Block[]) =>
+  blocks.reduce((text, block, i) => {
+    const close = block.shape === 'definition' && blocks[i - 1]?.shape === 'definition';
+    return `${text}${i === 0 ? '' : close ? '\n' : '\n\n'}${sourceOf(block)}`;
+  }, '');
+
+/** Writes the references around `line` as the editor does: links in a line it `took`, text where nothing is defined. */
+function writeAround(line: Line, took: boolean, definitions: Map<string, string>): void {
+  const { before = '', after = '' } = line;
+  const links = took ? inlined(`${before}\0${after}`, definitions) : `${before}\0${after}`;
+  const text = links.replace(REFERENCE, (all, shown: string, label?: string) =>
+    definitions.has(label || shown) ? all : all.replaceAll('[', '\\['),
+  );
+  [line.before, line.after] = text.split('\0');
+}
+
+/**
+ * A text without what a new paragraph or a longer cell adds to it: white space, quote marks and wider columns. The editor
+ * writes a component's list with another mark when the list before it has the same.
+ */
+const plainText = (text: string) =>
+  text
+    .replace(/-{2,}/g, '-')
+    .replace(/^[*+](?= |$)/gm, '-')
+    .replace(/^>/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** Puts the caret in line `index` of `block`, which may be empty unless it is the first. */
+async function selectLine({ shape, lines }: Block, index: number, at: number): Promise<void> {
+  const first = lines[0]?.text ?? '';
+  const text = lines[index]?.text;
+  if (text) return select(text, at);
+  if (shape === 'table') {
+    // Never by way of another cell, which would write its references as links once left.
+    const table = [...document.querySelectorAll('table')].find((each) => each.textContent.includes(first));
+    act(() => table?.querySelectorAll<HTMLElement>('[contenteditable="true"]')[index]?.focus());
+    return;
+  }
+  await select(first, 0);
+  const field = document.activeElement;
+  act(() =>
+    getNearestEditorFromDOMNode(field)?.update(
+      () => {
+        const texts = $getRoot().getAllTextNodes();
+        // Two lists with the same mark next to each other are one, so the item is counted from this list's first.
+        const top = texts
+          .find((node) => node.getTextContent().includes(first))
+          ?.getParents()
+          .find((node) => node.getType() === 'listitem');
+        const item = top?.getParent()?.getChildAtIndex(top.getIndexWithinParent() + index);
+        if (!$isElementNode(item) || !item.isEmpty()) throw new Error('the empty item is not there');
+        item.select();
+      },
+      { discrete: true },
+    ),
+  );
+}
+
+describe.each<{ kind: Kind; what: string; mdx: string; changes: [from: string, to: string][] }>([
+  ...(['page', 'fragment', 'docs'] as const).flatMap((kind) => [
+    { kind, what: 'a paragraph', mdx: source(TEXT, 'Middle'), changes: [] },
+    {
+      kind,
+      what: 'an address',
+      mdx: source(TEXT, 'Middle [shop][]\n\n[shop]: https://old.example'),
+      changes: [['old.example', 'new.example']] satisfies [string, string][],
+    },
+  ]),
+  // Neither a page nor a fragment is saved with an import.
+  {
+    kind: 'docs',
+    what: 'an import',
+    mdx: imported('x') + source(TEXT, 'Middle'),
+    changes: [['./x.js', './z.js']],
+  },
+])('a key pressed while a text ($kind) takes in $what that another program changed', ({ kind, mdx, changes }) => {
+  test.each(['Rich text', 'Source', 'Diff'])('never brings the old text back (%s)', async (view) => {
+    await open(kind, undefined, mdx);
+    if (view !== 'Rich text') await openView(view);
+    await select(TEXT.mine, 2);
+    await typeOn('A');
+    let stored = mdx;
+    for (const [from, to] of [[TEXT.theirs, 'Elsewhere'] as const, ...changes]) {
+      // oxlint-disable-next-line no-await-in-loop -- One change after another.
+      expect(await written(from, to)).toBe(false);
+      stored = stored.replace(from, to);
+    }
+    // Only where the text opens again is there none for a moment to take the key.
+    const typed = await saveAndPressMeanwhile('K');
+    if (changes.length === 0) expect(typed).toBe(true);
+    const mine = typed ? 'MyAK paragraph' : 'MyA paragraph';
+    await select(mine, mine.length);
+    await typeOn('!');
+    await saveByShortcut();
+    expect(await body()).toBe(stored.replace(TEXT.mine, `${mine}!`).trim());
+    expect(isOpenEditorDirty()).toBe(false);
+  });
+});
+
+/** Set to run more of them. */
+const SEEDS = Number(process.env.CARET_SEEDS ?? 60);
+
+describe('a random text that another program changes anywhere', () => {
+  beforeEach(noteInTheSite);
+  // How many ended with the question which change to keep, and how many without a caret.
+  let asked = 0;
+  let lost = 0;
+  afterAll(() => {
+    expect(asked).toBeLessThan(SEEDS * 0.3);
+    expect(lost).toBeLessThan(SEEDS * 0.05);
+  });
+
+  test.each(Array.from({ length: SEEDS }, (_, i) => i + 1))(
+    'holds both sides and the next key once (%i)',
+    async (seed) => {
+      const next = random(seed * 7919);
+      const below = (count: number) => Math.floor(next() * count);
+      const pick = <T,>(from: readonly T[]): T => {
+        const picked = from[below(from.length)];
+        if (picked === undefined) throw new Error('nothing to pick from');
+        return picked;
+      };
+      let ids = 0;
+      const line = (shape: Block['shape'], text = `w${ids + 1} words`): Line => {
+        const outside = shape === 'text' || shape === 'list' || shape === 'quote';
+        const [before, after] = text && next() < 0.35 ? pick(outside ? [...AROUND, PICTURE_AFTER] : AROUND) : ['', ''];
+        return { id: ++ids, text, before, after };
+      };
+      const define = (label: string): Block => ({
+        id: ++ids,
+        shape: 'definition',
+        lines: [{ id: ids, text: `https://e.example/z${ids}` }],
+        label,
+        ...(next() < 0.4 && { title: `title ${ids}` }),
+      });
+      const make = (shape: Block['shape']): Block => {
+        const full = shape === 'table' ? 2 : shape === 'list' || shape === 'noted list' ? 1 : 3;
+        const count = shape === 'text' ? 1 : shape === 'table' ? 4 + 2 * below(2) : 1 + below(3);
+        const lines = Array.from({ length: count }, (_, i) => line(shape, i >= full && next() < 0.4 ? '' : undefined));
+        return { id: ++ids, shape, lines };
+      };
+      const kind = pick(['page', 'fragment', 'docs'] as const);
+      const middle = Array.from({ length: 2 + below(4) }, () =>
+        make(pick(['text', 'list', 'quote', 'table', 'note', 'noted list'] as const)),
+      );
+      for (const label of DEFINED) if (next() < 0.7) middle.splice(below(middle.length + 1), 0, define(label));
+      if (next() < 0.4) {
+        const note: Line = { id: ++ids, text: `w${ids} words`, before: '[^2]: ', after: ' of it' };
+        middle.splice(below(middle.length + 1), 0, { id: ids, shape: 'text', lines: [note] });
+      }
+      const plain = (text: string): Block => ({ id: ++ids, shape: 'text', lines: [{ id: ids, text }] });
+      const blocks: Block[] = [plain(TEXT.theirs), ...middle, plain(TEXT.mine)];
+      // Neither a page nor a fragment is saved with an import.
+      let head = kind === 'docs' && next() < 0.5 ? imported('x') : '';
+      await open(kind, undefined, head + source(TEXT, rendered(middle)));
+      const front = /^---\n[\s\S]*?\n---\n/.exec(await readFile(file, 'utf8'))?.[0] ?? '';
+      const opened = structuredClone(blocks);
+
+      // The author types a letter somewhere, and puts the caret anywhere, or in a new line of its own.
+      const own = () => blocks.filter(({ shape }) => shape !== 'definition');
+      // At the ends of a link a key goes beside it.
+      const offsetIn = ({ text, before }: Line) =>
+        before === '[' ? 1 + below(text.length - 1) : below(text.length + 1);
+      const typed = pick(own());
+      const letters = pick(typed.lines.filter(({ text }) => text));
+      const split = offsetIn(letters);
+      await selectLine(typed, typed.lines.indexOf(letters), split);
+      await typeOn('A');
+      letters.text = `${letters.text.slice(0, split)}A${letters.text.slice(split)}`;
+      // Half of the time where a cell or a component's text has a reference: what that leads to is written elsewhere.
+      const refers = own().filter(
+        ({ shape, lines }) =>
+          !['text', 'list', 'quote'].includes(shape) && lines.some((each) => each.before || each.after),
+      );
+      const at = pick(refers.length > 0 && next() < 0.5 ? refers : own());
+      const empty = at.lines.findIndex((candidate) => candidate.text === '');
+      const referring = at.lines.flatMap((each, i) => (each.before || each.after ? [i] : []));
+      const index =
+        empty >= 0 && next() < 0.5
+          ? empty
+          : referring.length > 0 && next() < 0.5
+            ? pick(referring)
+            : below(at.lines.length);
+      const startLine = at.lines[index] ?? line(at.shape, '');
+      const { text } = startLine;
+      const inList = at.shape === 'list' || at.shape === 'noted list';
+      const move =
+        text === '' || at.shape === 'table' || startLine.before || startLine.after
+          ? 'stay'
+          : pick(inList ? ['stay', 'below'] : ['stay', 'below', 'above']);
+      await selectLine(at, index, move === 'below' ? text.length : move === 'above' ? 0 : offsetIn(startLine));
+      if (move === 'below') await enter();
+      if (move === 'above') await enterAbove();
+      if (move === 'below' && inList) at.lines.splice(index + 1, 0, line(at.shape, ''));
+      const caret = at.lines[move === 'below' && inList ? index + 1 : index]?.id;
+
+      // Another program changes any part of what is saved, but not what the author has yet to save.
+      const unsaved = next() < 0.4;
+      if (!unsaved && isOpenEditorDirty()) await saveByShortcut();
+      const free = blocks.filter((block) => !unsaved || (block !== typed && (block !== at || move === 'stay')));
+      const theirs = unsaved ? opened : structuredClone(blocks);
+      const before = head + rendered(theirs);
+      if (unsaved) {
+        const definitions = definitionsIn(before);
+        for (const block of own()) {
+          const inBody = block.shape === 'note' || block.shape === 'noted list';
+          const tookBody = inBody && (block === typed || (block === at && move !== 'stay'));
+          for (const each of block.lines)
+            writeAround(each, tookBody || (block.shape === 'table' && each === letters), definitions);
+        }
+      }
+      const outside = () => head + theirs.filter(({ shape }) => shape === 'definition').map(sourceOf);
+      const outsideBefore = outside();
+      if (head && next() < 0.3) head = imported('z');
+      if (next() < 0.3) {
+        const label = pick([...DEFINED, 'p1']);
+        const added = define(label);
+        const place = below(theirs.length);
+        const above = theirs[place]?.id;
+        for (const all of [blocks, theirs]) {
+          const now = all.findIndex(({ id }) => id === above);
+          if (now >= 0) all.splice(now, 0, structuredClone(added));
+        }
+      }
+      // The definition of what the caret's line refers to.
+      const used = free.find(({ label }) => label && `${startLine.before}${startLine.after}`.includes(`[${label}]`));
+      for (let changes = 1 + below(3); changes > 0 && free.length > 0; changes--) {
+        // Where the caret is, a change is the hardest to show: half of them are in its block, and half of those in its line.
+        const near = free.includes(at) && next() < 0.5;
+        const { id, shape, lines } = near ? at : used && next() < 0.7 ? used : pick(free);
+        const target = near && next() < 0.5 ? caret : pick(lines).id;
+        const word = `z${++ids}`;
+        const row = [line(shape, word), line(shape, '')];
+        const deed = pick(['change', 'replace', 'insert', 'remove', 'new block', 'remove block']);
+        for (const all of [blocks, theirs]) {
+          const place = all.findIndex((block) => block.id === id);
+          const block = all[place];
+          if (!block) continue;
+          const spot = block.lines.findIndex((candidate) => candidate.id === target);
+          const found = block.lines[spot];
+          const inRow = shape === 'table' ? spot - (spot % 2) : spot;
+          if (deed === 'new block') all.splice(place, 0, { id: ids, shape: 'text', lines: [{ id: ids, text: word }] });
+          else if (deed === 'remove block') {
+            if (shape === 'definition' || all.filter((other) => other.shape !== 'definition').length > 2)
+              all.splice(place, 1);
+          } else if (!found) continue;
+          else if (shape === 'definition') {
+            if (deed === 'change') found.text = `${found.text}/${word}`;
+            else if (deed === 'replace') found.text = `https://e.example/${word}`;
+            else block.title = deed === 'insert' ? word : '';
+          } else if (deed === 'change') found.text = `${found.text} ${word}`.trim();
+          else if (deed === 'replace') found.text = word;
+          else if (deed === 'insert') {
+            if (shape === 'table') block.lines.splice(Math.max(2, inRow), 0, ...structuredClone(row));
+            else block.lines.splice(spot, 0, ...structuredClone(row.slice(0, 1)));
+          } else if (shape !== 'table') block.lines.splice(spot, block.lines.length > 1 ? 1 : 0);
+          else if (inRow >= 2 && block.lines.length > 4) block.lines.splice(inRow, 2);
+        }
+      }
+      const story = `${kind}, ${unsaved ? 'unsaved' : 'saved'}, the caret ${move} at "${text}" of\n${before}\n\n=>\n${head}${rendered(theirs)}`;
+      const all = head + rendered(blocks);
+      expect(await changedElsewhere(() => writeFile(file, `${front}${head}${rendered(theirs)}\n`))).toBe(false);
+      if (unsaved) {
+        await saveByShortcut();
+        // Both changed one place: the author is asked, and nothing is written before the answer.
+        if (writes.at(-1) === 412) {
+          asked++;
+          return;
+        }
+      }
+      const back = await caretBack();
+      if (cannotShow()) {
+        expect(`${story}\n\n${inlined(all)}`).toContain('![pic](');
+        expect(`${story}\n\n${meaning(await body())}`).toBe(`${story}\n\n${meaning(all)}`);
+        return;
+      }
+      // The caret may be lost where something that other blocks can use has changed, and only there.
+      if (!back && outside() === outsideBefore) lost++;
+      const leaves = !back || next() < 0.2;
+      if (leaves) {
+        const other = pick(own().flatMap(({ lines }) => lines.filter((candidate) => candidate.text)));
+        await select(other.text, offsetIn(other));
+        // A cell or a component's text writes its references as links once it is left.
+        const rewrites =
+          !['text', 'list', 'quote'].includes(at.shape) && at.lines.some((each) => each.before || each.after);
+        if (!back || !rewrites) expect(`${story}\n\nunsaved: ${isOpenEditorDirty()}`).toEndWith('unsaved: false');
+      }
+      await typeOn('K');
+      expect(`${story}\n\nunsaved: ${isOpenEditorDirty()}`).toEndWith('unsaved: true');
+      await saveByShortcut();
+      const stored = await body();
+      expect(`${story}\n\n${stored}\n\n${stored.split('K').length - 1} K`).toEndWith('\n\n1 K');
+      expect(`${story}\n\n${meaning(stored.replace('K', ''))}`).toBe(`${story}\n\n${meaning(all)}`);
+      // From a line that was empty it joins no other item of a list.
+      if (!leaves && (text === '' || move !== 'stay'))
+        expect(`${story}\n\n${stored}`).not.toMatch(/^[-*+] (?=.*K).{2,}$/m);
+    },
+  );
 });

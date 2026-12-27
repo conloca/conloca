@@ -130,7 +130,7 @@ function typedText(keys: string[]) {
 const HELD_PANEL = 'held';
 
 /** Whether a top-level block writes a block of the text: an empty paragraph (the one after a last component) does not. */
-function writesBlock(node: LexicalNode): boolean {
+export function writesBlock(node: LexicalNode): boolean {
   return !($isParagraphNode(node) && node.isEmpty());
 }
 
@@ -247,7 +247,7 @@ function $serialize(node: LexicalNode): object {
 }
 
 /** The longest run of equal blocks, in order: for each kept block, its index in `after` → its index in `before`. */
-function keptBlocks(before: string[], after: string[]): Map<number, number> {
+export function keptBlocks(before: string[], after: string[]): Map<number, number> {
   // rest[i][j]: how many blocks the run keeps from before[i..] and after[j..].
   const rest = Array.from({ length: before.length + 1 }, () => Array.from({ length: after.length + 1 }, () => 0));
   const at = (i: number, j: number) => rest[i]?.[j] ?? 0;
@@ -322,7 +322,7 @@ function withChange(shown: string, from: string, to: string): string {
 }
 
 /** The CodeMirror view the open Source or Diff view types into (the Diff view's right side), once it is mounted. */
-function sourceView(root: HTMLElement): EditorView | null {
+export function sourceView(root: HTMLElement): EditorView | null {
   const at = root
     .closest('.mdxeditor-diff-source-wrapper')
     ?.querySelector<HTMLElement>('.mdxeditor-source-editor, .mdxeditor-diff-editor .cm-merge-b');
@@ -336,7 +336,7 @@ function sourceView(root: HTMLElement): EditorView | null {
 const CHAR_DIFF_WORK = 1_000_000;
 
 /** `view` shows `next` by changing only the characters that differ, so its caret, selection and scroll map through. */
-function showInView(view: EditorView, next: string): void {
+export function showInView(view: EditorView, next: string): void {
   const shown = view.state.doc.toString();
   // What both start and end with is left alone, so one contiguous change costs a pass over the text.
   const most = Math.min(shown.length, next.length);

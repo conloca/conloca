@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   type ContentWatchEvent,
@@ -255,6 +256,31 @@ describe('own writes', () => {
     await edit(cli, 'CLI');
     await onChange(pagePath);
     expect(messages).toContainEqual(expect.objectContaining({ event: 'conloca:content-update' }));
+  });
+
+  it('keeps an entry whose file another program emptied before writing it, told of the first step only', async () => {
+    const fragment = getCreatedId(
+      await watched.createContent({
+        kind: 'fragment',
+        collection: 'general',
+        type: 'mdx',
+        name: 'footer',
+        locales: { en: { meta: { title: 'Footer' }, content: { mdx: 'Before\n' } } },
+      }),
+    );
+    const file = join(dir, 'fragments', 'general', 'footer.en.mdx');
+    const text = await readFile(file, 'utf8');
+    await writeFile(file, '');
+    const told = onChange(file);
+    // The watcher swallows a second change this soon after the first. Written at once as this shorter timer ends, the
+    // text is there before the longer one of the handler, however slow the machine is.
+    await Bun.sleep(10);
+    writeFileSync(file, text.replace('Before', 'After'));
+    await told;
+    expect((await watched.getLocalized(fragment, 'en'))?.localized.content.mdx).toContain('After');
+    expect(messages).toEqual([
+      expect.objectContaining({ data: { action: 'update', manifest: expect.objectContaining({ id: fragment }) } }),
+    ]);
   });
 
   it('refreshes for a save only once the save has ended', async () => {

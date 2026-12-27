@@ -189,7 +189,13 @@ export function useCreateContent() {
 
 /** Keep the saved body in the localized cache, never in the manifest sent with subsequent reads. */
 function cacheSavedLocale(queryClient: QueryClient, id: string, locale: string, entry: LocalizedEntry) {
-  queryClient.setQueryData(queryKeys.localized(id, locale), entry);
+  const queryKey = queryKeys.localized(id, locale);
+  queryClient.setQueryData(queryKey, entry);
+  // A read still on its way may have been answered before the write, and would put the replaced version back. It is sent
+  // again, not dropped: it may have been sent for a later change.
+  if (queryClient.isFetching({ queryKey, exact: true }) > 0) {
+    void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'all' });
+  }
   queryClient.setQueryData<ContentManifest | null>(queryKeys.content(id), (old) => {
     if (!old) return old;
     const { content: _, ...version } = entry.localized;

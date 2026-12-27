@@ -1,4 +1,6 @@
+import { stat } from 'node:fs/promises';
 import { normalize, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { FileSystemContentAPI } from './filesystem-content-api.js';
 import type { ContentAPIOptions } from './types.js';
 
@@ -27,6 +29,9 @@ interface ReindexableContentAPI {
   /** Whether the file holds this process's own last write there. */
   isOwnWriteFile?(filePath: string): boolean;
 }
+
+/** Longer than the 50 ms after a change in which the file watcher (chokidar) reports no other change to the same file. */
+const FILLED_AFTER_MS = 100;
 
 /**
  * The files the content scanner indexes: .mdx and .vxjson, and .json only under the content root's data/ directory.
@@ -83,6 +88,12 @@ export function createContentWatchHandlers(
       // Judged when the event fires: the editor already holds its own write or delete, so announcing it would refetch
       // for nothing.
       const ownWrite = contentApi.isOwnWriteFile?.(normalizedFile) ?? false;
+
+      // Many programs empty a file and then write it, and the watcher may tell of the first step only. Read empty, the
+      // file would lose its id, and an editor that has the entry open could no longer save it.
+      if (action !== 'delete' && (await stat(normalizedFile).catch(() => null))?.size === 0) {
+        await sleep(FILLED_AFTER_MS);
+      }
 
       try {
         // Reindex the file

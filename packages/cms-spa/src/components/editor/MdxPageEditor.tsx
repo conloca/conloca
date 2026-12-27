@@ -753,7 +753,8 @@ function SavedMdxPageEditor({
 
   const [currentLocale, setCurrentLocale] = useState<string>(initialLocale);
   const { save: saveSettings } = useLivePageSettings(id || '', currentLocale);
-  const [currentEtag, setCurrentEtag] = useState<string>('');
+  // Read by a save that waited for another, before React renders what that one stored.
+  const currentEtagRef = useRef('');
   const [nativeDocument, setNativeDocument] = useState(false);
   // Never normalize an invalid source into a different document, or hide its imports from the author.
   const [sourceProblem, setSourceProblem] = useState<string>();
@@ -778,6 +779,8 @@ function SavedMdxPageEditor({
   // keydown effect closes over the `value` prop.
   const [content, setContent] = useState<string>('');
   const [discardVersion, setDiscardVersion] = useState(0);
+  // Counts the versions put in place of the text on screen.
+  const [textVersion, setTextVersion] = useState(0);
   useOwnBlockSelection(`${id}-${currentLocale}-${discardVersion}`);
   const [localeLoading, setLocaleLoading] = useState(false);
   const [localeLoadError, setLocaleLoadError] = useState<string | null>(null);
@@ -826,7 +829,7 @@ function SavedMdxPageEditor({
   const seenReconciliation = useRef<typeof reconciled>(null);
   const { newer, unseen } = useChangedElsewhere({
     read: settings,
-    etag: currentEtag,
+    etag: currentEtagRef.current,
     dirty: isDirty,
     busy: isDirty || saveState === 'saving' || metadataDialogOpen,
   });
@@ -849,13 +852,13 @@ function SavedMdxPageEditor({
     // With the same text, as after a change to the front matter alone, the caret and the undo steps stay.
     const stored = storedRef.current;
     if (!isContentLoaded || mdx !== stored.mdx || contentRef.current !== stored.shown) {
-      if (isContentLoaded && mdx !== contentRef.current) setDiscardVersion((count) => count + 1);
+      if (isContentLoaded && mdx !== contentRef.current) setTextVersion((count) => count + 1);
       storedRef.current = isContentLoaded ? mdxEditor.storedAfterReload(stored, mdx) : { mdx, shown: mdx, opened: mdx };
       savedContentRef.current = mdx;
       setContent(mdx);
     }
     setNativeDocument(version.localized.mdxPageSource === 'native');
-    setCurrentEtag(version.localized.etag);
+    currentEtagRef.current = version.localized.etag;
     setIsContentLoaded(true);
   }, [loadedContent, isContentLoaded, isDirty, reconciled, mdxEditor, newer]);
 
@@ -900,7 +903,7 @@ function SavedMdxPageEditor({
   }, [saveState]);
 
   const saveRefusal = useRef<string | undefined>(undefined);
-  const persist = async (newContent: string, overwrite?: Overwrite): Promise<PersistStatus> => {
+  const writeContent = async (newContent: string, overwrite?: Overwrite): Promise<PersistStatus> => {
     saveRefusal.current = undefined;
     if (!id || refused || closed || !mdxEditor) return 'error';
     const problem =
@@ -941,7 +944,7 @@ function SavedMdxPageEditor({
         id,
         locale: currentLocale,
         data: { content: { mdx } },
-        etag: overwrite?.etag ?? currentEtag,
+        etag: overwrite?.etag ?? currentEtagRef.current,
       });
       answered = true;
 
@@ -951,7 +954,7 @@ function SavedMdxPageEditor({
           return 'saved';
         }
         // Otherwise text the author has not seen came along: the editor keeps its version until it shows that one.
-        if (mdx === mine) setCurrentEtag(result.etag);
+        if (mdx === mine) currentEtagRef.current = result.etag;
         storedRef.current = { ...stored, mdx: mine, shown: newContent };
         savedContentRef.current = newContent;
         if (contentRef.current === newContent) setSourceProblem(undefined);
@@ -974,6 +977,21 @@ function SavedMdxPageEditor({
       setSaveState(switchedAway() ? 'idle' : 'error');
       return 'error';
     }
+  };
+
+  const runningSave = useRef<Promise<PersistStatus> | null>(null);
+  /** Saves one at a time: a save made from the version before the one still running would clash with the author's own. */
+  const persist = async (newContent: string, overwrite?: Overwrite): Promise<PersistStatus> => {
+    while (runningSave.current) {
+      // oxlint-disable-next-line no-await-in-loop -- Another waiting save may have started first.
+      const status = await runningSave.current;
+      if (status !== 'saved') return status;
+      if (!overwrite && newContent === savedContentRef.current) return 'saved';
+    }
+    runningSave.current = writeContent(newContent, overwrite).finally(() => {
+      runningSave.current = null;
+    });
+    return runningSave.current;
   };
 
   const isDirtyRef = useRef(isDirty);
@@ -1036,11 +1054,13 @@ function SavedMdxPageEditor({
     const result = await saveSettings(metadata, formEtag, descriptor);
     if (result.etag !== undefined && startedOnLoad === appliedLocaleLoads.current)
       return acknowledgeSettings(
-        currentEtag,
+        currentEtagRef.current,
         formEtag,
         result.etag,
         'updatedContent' in result ? result.updatedContent : undefined,
-        setCurrentEtag,
+        (etag) => {
+          currentEtagRef.current = etag;
+        },
         descriptor,
       );
     return undefined;
@@ -1091,13 +1111,13 @@ function SavedMdxPageEditor({
       if (!newLocaleContent) {
         // Missing locale → clear so the dirty-check doesn't misfire and the
         // unsaved-changes dialog can't write OLD content under the NEW locale.
-        setCurrentEtag('');
+        currentEtagRef.current = '';
         setSourceProblem(undefined);
         storedRef.current = { mdx: '', shown: '', opened: '' };
         savedContentRef.current = '';
         setContent('');
       } else {
-        setCurrentEtag(newLocaleContent.localized.etag);
+        currentEtagRef.current = newLocaleContent.localized.etag;
         setNativeDocument(newLocaleContent.localized.mdxPageSource === 'native');
         const newData = newLocaleContent.localized.content as { mdx?: string } | undefined;
         const mdx = newData?.mdx || '';
@@ -1267,7 +1287,9 @@ function SavedMdxPageEditor({
                   // the chosen saved markdown — `value` is read once on first
                   // mount (the underlying BaseMDXEditor seeds its Lexical state
                   // from the initial prop and doesn't reactively swap it).
-                  key={`${id}-${currentLocale}-${discardVersion}`}
+                  // A native document has an editor of its own kind.
+                  key={`${id}-${currentLocale}-${discardVersion}-${nativeDocument}`}
+                  textVersion={textVersion}
                   nativeDocument={nativeDocument}
                   value={content}
                   toolbarOpen={embedded || formattingOpen}

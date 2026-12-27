@@ -468,8 +468,8 @@ function SavedFragmentEditor({
     dirty: isDirty,
     busy: blocksExit,
   });
-  // Counts the versions put in place of the text on screen: the editor reads its text only as it mounts.
-  const [replaced, setReplaced] = useState(0);
+  // Counts the versions put in place of the text on screen.
+  const [textVersion, setTextVersion] = useState(0);
   // Before the browser takes the next key, which would otherwise go into the text being replaced.
   useLayoutEffect(() => {
     if (!isContentLoaded || !isMdxFragment(newer, id, currentLocale) || holdsDrafts()) return;
@@ -482,7 +482,7 @@ function SavedFragmentEditor({
     savedContentRef.current = mdx;
     if (mdx === content) return;
     setContent(mdx);
-    setReplaced((count) => count + 1);
+    setTextVersion((count) => count + 1);
   }, [newer, isContentLoaded, id, currentLocale, content, mdxEditor]);
 
   useEffect(() => {
@@ -892,7 +892,8 @@ function SavedFragmentEditor({
       <FragmentEditorSurface
         EditorComponent={EditorComponent}
         propsPanel={<mdxEditor.JsxPropsPanel />}
-        editorKey={`${id}-${currentLocale}-${replaced}`}
+        editorKey={`${id}-${currentLocale}`}
+        textVersion={textVersion}
         content={content}
         savedContent={savedContentRef.current}
         resolvedTheme={resolvedTheme}
@@ -1242,6 +1243,7 @@ interface FragmentEditorSurfaceProps {
   /** What the live preview renders; `content` by default. */
   preview?: string;
   extraPlugins?: CMSMDXEditorProps['extraPlugins'];
+  textVersion?: CMSMDXEditorProps['textVersion'];
 }
 
 function FragmentEditorSurface({
@@ -1258,6 +1260,7 @@ function FragmentEditorSurface({
   onSave,
   preview = content,
   extraPlugins,
+  textVersion,
 }: FragmentEditorSurfaceProps) {
   // The props panel reads a selection shared across editors; a block from another or a disposed editor must not show.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear again when the editor remounts under a new key.
@@ -1289,6 +1292,7 @@ function FragmentEditorSurface({
           // from the initial prop and doesn't reactively swap it).
           key={editorKey}
           value={content}
+          textVersion={textVersion}
           toolbarOpen={toolbarOpen}
           fragment
           // Fragment content has no canonical page route, so we

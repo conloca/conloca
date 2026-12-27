@@ -7,7 +7,8 @@ import { BaseMDXEditor, type BaseMDXEditorProps } from '@conloca/mdx';
 // `.conloca-prose` for (0,2,0) against MDXEditor's (0,1,0).
 import '@conloca/mdx/style.css';
 import type { JsxComponentDescriptor, MDXEditorMethods, RealmPlugin } from '@mdxeditor/editor';
-import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { uploadingPictures } from '../../editor-flush.js';
 import { useTheme } from '../../hooks/useTheme.js';
 import { buildUploadFormData } from '../../hooks/useUpload.js';
@@ -16,6 +17,7 @@ import { holdsUnfinishedPicture } from '../../live/pasted-pictures.js';
 import { isJsxDescriptor, toJsxComponentDescriptor, useMdxComponents } from '../../mdx-components.js';
 import { prepareImageUpload } from '../../media/prepare-image-upload.js';
 import { BROWSER_LISTS_AND_LINKS_CSS, deriveProseSurfaceStyles } from '../../prose-surface-css.js';
+import { setSelectedBlock } from '../../selected-block.js';
 import { useSiteRender } from '../../site-render.js';
 import {
   type SiteStyles,
@@ -39,6 +41,7 @@ import { InsertMdxComponentButton } from './insert-menu/InsertMdxComponentButton
 import { mdxComponentsPlugin } from './insert-menu/mdx-components-plugin.js';
 import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
 import { nestedCaretPlugin } from './nested-caret-plugin.js';
+import { newerText } from './newer-text.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
 import { pastedPicturesPlugin } from './pasted-pictures-plugin.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
@@ -104,10 +107,15 @@ export interface CMSMDXEditorProps
   fragment?: boolean;
   /** Native pages share the fragment vocabulary, never the documentation renderer's imports. */
   nativeDocument?: boolean;
+  /**
+   * Counts the newer versions of the text, such as one another program changed. The editor reads `value` as it mounts and
+   * when this count changes: it then shows `value` in place, the author's caret, selection and view kept.
+   */
+  textVersion?: number;
 }
 
 export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
-  ({ previewRouteUrl, fragment = false, nativeDocument = false, ...props }, ref) => {
+  ({ previewRouteUrl, fragment = false, nativeDocument = false, textVersion = 0, ...props }, ref) => {
     const siteComponents = fragment || nativeDocument;
     const uploadAsset = useUploadAsset();
     const { vocabulary } = useSiteRender();
@@ -277,6 +285,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // editor. The hostWrapperPlugin's renderers read reactively from their
     // own Cells, so we DON'T need to remount the entire editor for this.
     // The caller's plugins (co-editing) come after the editor's own.
+    const [newer] = useState(newerText);
     const extraPlugins = useMemo<RealmPlugin[]>(
       () => [
         jsxLayoutPlugin(),
@@ -288,11 +297,46 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
         nestedCaretPlugin(),
+        newer.plugin,
         hostWrapperPlugin({ wrapper: hostWrappers.content, codeBlockWrapper: hostWrappers.codeBlock }),
         ...(props.extraPlugins ?? []),
       ],
-      [siteComponents, hostWrappers, props.extraPlugins],
+      [siteComponents, newer, hostWrappers, props.extraPlugins],
     );
+    const editorRef = useRef<MDXEditorMethods | null>(null);
+    const setEditor = useCallback(
+      (editor: MDXEditorMethods | null) => {
+        editorRef.current = editor;
+        if (typeof ref === 'function') ref(editor);
+        else if (ref) ref.current = editor;
+      },
+      [ref],
+    );
+    const shownVersion = useRef(textVersion);
+    // Counts the times the editor was mounted again to show a text.
+    const [mounts, setMounts] = useState(0);
+    const { value, onChange } = props;
+    // The text that was opened or last shown in its place: what the Diff view compares with, unless told otherwise.
+    const [opened, setOpened] = useState(value);
+    useLayoutEffect(() => {
+      if (shownVersion.current === textVersion) return;
+      shownVersion.current = textVersion;
+      // Before the next key, but after React's commit: the editor renders its blocks synchronously.
+      queueMicrotask(() => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        setOpened(value);
+        if (newer.show(editor, value)) {
+          // As at the mount, the editor's own form of the text is no edit.
+          onChange(editor.getMarkdown(), true);
+          return;
+        }
+        // Only a text on screen may count as saved: a caret that jumps is better than a text that the next save undoes.
+        setSelectedBlock(null);
+        // At once: a key that reached the old text would make it the content again, under the newer version's etag.
+        flushSync(() => setMounts((count) => count + 1));
+      });
+    }, [textVersion, value, onChange, newer]);
     const jsxComponentDescriptors = useMemo<JsxComponentDescriptor[]>(
       // Filter to JSX flavors before translating — snippets live in the same
       // registry but aren't valid input for @mdxeditor/editor's jsxPlugin, and
@@ -337,7 +381,9 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     return (
       <FragmentModeContext.Provider value={nativeDocument ? 'document' : fragment}>
         <BaseMDXEditor
-          ref={ref}
+          key={mounts}
+          ref={setEditor}
+          diffMarkdown={opened}
           {...props}
           imageDialog={ImagePickerDialog}
           disableImageSettingsButton={true}

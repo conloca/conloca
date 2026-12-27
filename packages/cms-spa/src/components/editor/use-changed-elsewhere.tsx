@@ -1,6 +1,6 @@
 import type { LocalizedEntry } from '@conloca/content-api-client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { CHANGED_ELSEWHERE_EVENT } from '../../editor-flush.js';
 import { usePagesAutosave } from '../../hooks/usePagesAutosave.js';
 import { holdsDrafts } from '../../selected-block.js';
@@ -21,6 +21,8 @@ interface OpenText {
  * Keeps a text that is stored by Save open on local files while another program changes content: the server merges
  * unsaved text with the file at the next save. `newer` is the stored version to show in place of the text on screen,
  * null until nothing is unsaved; `unseen` until then: the author is to be told with {@link ChangedElsewhereNotice}.
+ * A text typed in since it was opened stays open once saved too: the dev server tells of one change several times, for
+ * seconds, and loading again after the save would take the author's caret.
  * A key typed just now may be in its field only, before `dirty` tells of it (see `trackDraft`), so whoever shows `newer`
  * asks `holdsDrafts` first and waits while a field holds some. Nothing is written for the author, who may take it back.
  */
@@ -30,11 +32,17 @@ export function useChangedElsewhere({ read, etag, dirty, busy }: OpenText) {
   // From the cache itself: right after a save, `read` may still be the version before it.
   const stored = read && client.getQueryData<LocalizedEntry | null>(['content', read.id, read.localized.locale]);
   const newer = local && stored && stored.localized.etag !== etag ? stored : null;
+  const typedIn = useRef(false);
 
+  // Not for what a field still holds, which may be taken back. Asked at each render: a save has the field write its text
+  // while `dirty` stays true.
+  useEffect(() => {
+    if (dirty && !holdsDrafts()) typedIn.current = true;
+  });
   useEffect(() => {
     if (!local) return undefined;
     const stay = (event: Event) => {
-      if (busy || holdsDrafts()) event.preventDefault();
+      if (busy || typedIn.current || holdsDrafts()) event.preventDefault();
     };
     window.addEventListener(CHANGED_ELSEWHERE_EVENT, stay);
     return () => window.removeEventListener(CHANGED_ELSEWHERE_EVENT, stay);
