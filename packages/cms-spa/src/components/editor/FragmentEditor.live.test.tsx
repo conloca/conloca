@@ -173,6 +173,24 @@ function typeAtEnd(editor: LexicalEditor, keys: string): void {
   );
 }
 
+/** A list item as the Word desktop app copies it: a paragraph, with its level only in Word's own `mso-list`. */
+const wordItem = (level: number) =>
+  `<p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l0 level${level} lfo1'><![if !supportLists]>` +
+  `<span style='mso-list:Ignore'>·<span>&nbsp;&nbsp;</span></span><![endif]>Level ${level}<o:p></o:p></p>`;
+const WORD_LIST = `${wordItem(1)}\n${wordItem(2)}`;
+
+/** Pastes `html` at the end of `editor`. */
+function pasteAtEnd(editor: LexicalEditor, html: string): void {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/html', html);
+  act(() => {
+    editor.update(() => $getRoot().selectEnd(), { discrete: true });
+    editor
+      .getRootElement()
+      ?.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+}
+
 interface JsxNode {
   getMdastNode(): { name: string | null };
   setMdastNode(node: { name: string | null }): void;
@@ -898,6 +916,12 @@ describe('FragmentEditor bound to a shared doc', () => {
       await waitFor(() => expect(body().toJSON()).toContain('Hi!'));
     });
 
+    it('takes a list pasted from the Word desktop app', async () => {
+      const { inner } = await openBody();
+      pasteAtEnd(inner, `<p>there</p>${WORD_LIST}`);
+      await waitFor(() => expect(body().toJSON()).toContain('  Hithere\n\n  - Level 1\n    - Level 2\n'));
+    });
+
     it("takes a teammate's change elsewhere, and undo reverts only the local typing", async () => {
       const { editor, inner } = await openBody();
       typeInBody(inner, '!');
@@ -1043,6 +1067,67 @@ describe('FragmentEditor without a doc channel', () => {
     await mount('Hello\n', { channel: false });
     expect(await screen.findByRole('button', { name: 'Save edits' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Page draft' })).toBeNull();
+  });
+
+  it('stores a list pasted from the Word desktop app and shows it on the page', async () => {
+    const { id } = await openFromPage('Starter\n', 'Starter', { channel: false });
+    pasteAtEnd((await rootEditor()).editor, `<p>, edited</p>${WORD_LIST}`);
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(async () =>
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content.mdx?.trim()).toBe(
+        'Starter, edited\n\n- Level 1\n  - Level 2',
+      ),
+    );
+    goBackToPage();
+    await waitFor(() =>
+      expect(screen.getByRole('region', { name: 'Canvas' }).querySelector('ul ul li')?.textContent).toBe('Level 2'),
+    );
+  });
+
+  // Only the first paragraph of these is saved: a list after it would be shown, then lost.
+  it.each([
+    [
+      'at the end of a table cell',
+      '| a | b |\n| - | - |\n| c | d |\n',
+      'td',
+      wordItem(1),
+      '| a | b |\n| - | - |\n| c·\u00a0\u00a0Level 1 | d |',
+    ],
+    [
+      'nested, in an empty table cell',
+      '| a | b |\n| - | - |\n|  | d |\n| e | f |\n',
+      'td',
+      WORD_LIST,
+      '| a | b |\n| - | - |\n| ·\u00a0\u00a0Level 1 | d |\n| e | f |',
+    ],
+    [
+      'in a one-line component body',
+      'Say <Callout>Hi</Callout> here\n',
+      'aside',
+      wordItem(1),
+      'Say <Callout>Hi·\u00a0\u00a0Level 1</Callout> here',
+    ],
+  ])('stores the text of a Word desktop list pasted %s', async (_case, mdx, holder, html, stored) => {
+    const { id } = await mount(mdx, { channel: false });
+    const { root } = await rootEditor();
+    const inner = await waitFor(() => {
+      const editor = getNearestEditorFromDOMNode(root.querySelector(`${holder} [contenteditable="true"]`));
+      if (!editor) throw new Error(`no editor in ${holder}`);
+      return editor;
+    });
+    pasteAtEnd(inner, html);
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    let text = '';
+    await waitFor(async () => {
+      text = (await testApi.getLocalized(id, 'en'))?.localized.content.mdx ?? '';
+      expect(text).not.toBe(mdx);
+    });
+    // Without what lines up a table's columns.
+    expect(text.replace(/ +/g, ' ').replace(/-+/g, '-').trim()).toBe(stored);
   });
 
   it('stores a saved edit and shows it back on the page without a reload', async () => {

@@ -1,6 +1,13 @@
 import { $createHeadingNode } from '@lexical/rich-text';
-import { addLexicalNode$, realmPlugin } from '@mdxeditor/editor';
-import { $setFormatFromDOM, type DOMConversionMap, ParagraphNode } from 'lexical';
+import { addLexicalNode$, createRootEditorSubscription$, realmPlugin } from '@mdxeditor/editor';
+import {
+  $setFormatFromDOM,
+  COMMAND_PRIORITY_CRITICAL,
+  type DOMConversionMap,
+  PASTE_COMMAND,
+  ParagraphNode,
+} from 'lexical';
+import { readDesktopLists } from './word-desktop-lists.js';
 
 const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
@@ -47,9 +54,9 @@ interface OpenList {
 }
 
 /**
- * Word web copies each list item as a list of its own, with its depth only in `data-aria-level`. Moves the items of the
- * lists right after `first` into it, nested again, before Lexical reads what is in it. A wrapper goes once it is empty:
- * whatever else it holds stays where it is.
+ * Word web copies each list item as a list of its own, with its depth only in `data-aria-level`; items from the desktop
+ * app come here in the same form (`readDesktopLists`). Moves the items of the lists right after `first` into it, nested
+ * again, before Lexical reads what is in it. A wrapper goes once it is empty: whatever else it holds stays where it is.
  */
 function joinWordLists(first: Element): void {
   const depth = wordDepth(first);
@@ -127,5 +134,18 @@ class WordPasteImportNode extends ParagraphNode {
 export const wordPastePlugin = realmPlugin({
   init(realm) {
     realm.pub(addLexicalNode$, WordPasteImportNode);
+    // On the root editor alone: a paste into a component body or a table cell passes here too, before it is read.
+    realm.pub(createRootEditorSubscription$, (editor) =>
+      editor.registerCommand(
+        PASTE_COMMAND,
+        (event, target) => {
+          // A table cell or a one-line body saves only its first paragraph: a list after it would be lost.
+          if (target === editor || target.getRootElement()?.hasAttribute('data-conloca-block-body'))
+            readDesktopLists(event);
+          return false;
+        },
+        COMMAND_PRIORITY_CRITICAL,
+      ),
+    );
   },
 });

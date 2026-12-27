@@ -1671,6 +1671,26 @@ describe('the Insert menu', () => {
     expect(insertRows().Table).toBe(true);
   });
 
+  test('on a page, a Word desktop list pasted in a component body, which is one line there, keeps its text', async () => {
+    const ref = createRef<MDXEditorMethods>();
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CMSMDXEditor ref={ref} value={'<LinkOut>\n  Hi\n</LinkOut>'} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    const body = await editorIn(container, '[data-mdx-block="LinkOut"]');
+    place(body, () => $getRoot().selectEnd());
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      'text/html',
+      "<p style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>1. </span>One</p>",
+    );
+    act(() => {
+      body.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
+    });
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('Hi1. One'));
+  });
+
   test('in a table cell only Picture and text components are enabled', async () => {
     setMdxComponents([...descriptors, { name: 'Badge', kind: 'text', hasChildren: true }]);
     const { container } = renderEditor('| a | b |\n| - | - |\n| c | d |');
