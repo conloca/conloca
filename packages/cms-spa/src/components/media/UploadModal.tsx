@@ -2,6 +2,7 @@ import { File01Icon, Upload01Icon } from '@conloca/ui';
 import { useEffect } from 'react';
 import { ACCEPTED_TYPES, useUploadFlow } from '../../hooks/index.js';
 import * as Dialog from '../dialog.js';
+import { WindowRoot } from '../dialogs/WindowRoot.js';
 import { AssetTile, Banner, Button, DropZone, Input, Progress, TabPanel, Tabs } from '../ui/index.js';
 
 interface UploadModalProps {
@@ -44,7 +45,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
   }, [isOpen, reset]);
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => open || onClose()}>
+    <WindowRoot open={isOpen} onClose={onClose}>
       {/* Its top edge is pinned (about where the centred first tab puts it) and only the bottom moves, so a tab, a
           picked file or an error never shifts the tabs under the pointer. */}
       <Dialog.Content
@@ -206,6 +207,6 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
           )}
         </Dialog.Footer>
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useUnsavedWork } from '../../unsaved-work.js';
 import * as Dialog from '../dialog.js';
 import { Button, Field, Input } from '../ui/index.js';
+import { WindowRoot } from './WindowRoot.js';
 
 interface CreateFolderDialogProps {
   open: boolean;
@@ -35,7 +36,7 @@ export function CreateFolderDialog({ open, isPending, error, onClose, onCreate }
   const shownError = folderName.trim() === submittedName ? error : undefined;
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => next || onClose()}>
+    <WindowRoot open={open} onClose={onClose}>
       <Dialog.Content size="sm" initialFocus={inputRef} data-testid="create-folder-dialog">
         <Dialog.Header title="Create New Folder" />
         <Dialog.Body>
@@ -68,6 +69,6 @@ export function CreateFolderDialog({ open, isPending, error, onClose, onCreate }
           </Button>
         </Dialog.Footer>
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }

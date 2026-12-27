@@ -1,12 +1,12 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type EditorFlushResult, flushOpenEditor } from '../../editor-flush.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { dropHeldDataValues, heldDataMessage } from '../../live/data-binding.js';
 import { useDocChannel } from '../../live/doc-channel.js';
 import { dropHeldFragmentEdits } from '../../live/held-fragment-edits.js';
 import { flushLive, useLiveStatus } from '../../live/use-live.js';
-import * as Dialog from '../dialog.js';
 import { Button } from '../ui/index.js';
+import { QuestionFrame } from './DiscardDialog.js';
 
 interface UnsavedChangesDialogProps {
   pending?: boolean;
@@ -49,73 +49,6 @@ export function LiveLeaveGuard({ unsaved = false, entry }: { unsaved?: boolean; 
   );
 }
 
-/** Open while mounted: the blocker mounts it. Escape, the backdrop and the close button keep editing (`onCancel`). */
-function Frame({
-  title,
-  onCancel,
-  keep,
-  actions,
-  children,
-}: {
-  title: string;
-  onCancel: () => void;
-  /** The keep-editing button, which has the focus as the prompt opens. */
-  keep: RefObject<HTMLButtonElement | null>;
-  actions: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <Dialog.Root open onOpenChange={(open) => open || onCancel()}>
-      <Dialog.Content
-        size="sm"
-        initialFocus={keep}
-        // Escape answers this question only: a window it was asked over closes on any Escape the document gets.
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') event.stopPropagation();
-        }}
-      >
-        <Dialog.Header title={title} closeLabel="Close dialog" />
-        <Dialog.Body className="flex flex-col gap-2 text-sm leading-5">{children}</Dialog.Body>
-        <Dialog.Footer>{actions}</Dialog.Footer>
-      </Dialog.Content>
-    </Dialog.Root>
-  );
-}
-
-/** Asks before a move away drops text that only the form it is typed in can store. */
-export function DiscardDialog({
-  title,
-  discardLabel,
-  onDiscard,
-  onCancel,
-  children,
-}: Pick<UnsavedChangesDialogProps, 'onDiscard' | 'onCancel'> & {
-  title: string;
-  discardLabel: string;
-  children: ReactNode;
-}) {
-  const keep = useRef<HTMLButtonElement>(null);
-  return (
-    <Frame
-      title={title}
-      onCancel={onCancel}
-      keep={keep}
-      actions={
-        <>
-          <Button ref={keep} variant="secondary" size="sm" onClick={onCancel}>
-            Keep editing
-          </Button>
-          <Button variant="danger" size="sm" onClick={onDiscard}>
-            {discardLabel}
-          </Button>
-        </>
-      }
-    >
-      <p className="text-foreground">{children}</p>
-    </Frame>
-  );
-}
-
 function SaveChangesDialog({
   onSave,
   onDiscard,
@@ -126,7 +59,7 @@ function SaveChangesDialog({
 }: UnsavedChangesDialogProps) {
   const keep = useRef<HTMLButtonElement>(null);
   return (
-    <Frame
+    <QuestionFrame
       title={pageName ? `Save changes to ${pageName}?` : 'Save changes?'}
       onCancel={onCancel}
       keep={keep}
@@ -158,7 +91,7 @@ function SaveChangesDialog({
             ? "By going back without saving, changes you've made will be discarded. Are you sure you don't want to save changes?"
             : 'You have unsaved changes.'}
       </p>
-    </Frame>
+    </QuestionFrame>
   );
 }
 
@@ -229,7 +162,7 @@ function UnsyncedChangesDialog({ onDiscard, onCancel }: UnsavedChangesDialogProp
 
   const keep = useRef<HTMLButtonElement>(null);
   return (
-    <Frame
+    <QuestionFrame
       title="Changes not synced yet"
       onCancel={stay}
       keep={keep}
@@ -258,6 +191,6 @@ function UnsyncedChangesDialog({ onDiscard, onCancel }: UnsavedChangesDialogProp
           {failure}
         </p>
       )}
-    </Frame>
+    </QuestionFrame>
   );
 }

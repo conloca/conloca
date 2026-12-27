@@ -613,6 +613,23 @@ describe('CreatePageDialog when Create is pressed before the path check answers'
     expect(onCreatePage).not.toHaveBeenCalled();
   });
 
+  test('Escape after the click asks, and makes no page even for an author who stays', async () => {
+    configureUI({});
+    const onCreatePage = mock(() => {});
+    const openCheck = installHoldingClient();
+    render(<CreatePageDialog open documentation onCreatePage={onCreatePage} />);
+
+    typeTitle('Team');
+    fireEvent.click(createButton());
+    const team = await openCheck('/team');
+    fireEvent.keyDown(screen.getByTestId('page-title-input'), { key: 'Escape' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep editing' }));
+    await act(async () => team.resolve(true));
+
+    expect(onCreatePage).not.toHaveBeenCalled();
+    expect(createButton().disabled).toBe(false);
+  });
+
   test.each([
     { answer: 'taken', settle: (check: OpenCheck) => check.resolve(false) },
     { answer: 'failed', settle: (check: OpenCheck) => check.reject(new Error('network down')) },

@@ -39,6 +39,7 @@ import * as Dialog from '../dialog.js';
 import { DeleteConfirmDialog } from '../dialogs/DeleteConfirmDialog.js';
 import { type DialogFailure, DialogFailureBanner, resultFailure, thrownFailure } from '../dialogs/DialogFailure.js';
 import { FragmentPropertiesDialog } from '../dialogs/FragmentPropertiesDialog.js';
+import { WindowRoot } from '../dialogs/WindowRoot.js';
 import { CreateFragmentDialog } from '../editor/CreateFragmentDialog.js';
 import { Button, Field, Input, Select } from '../ui/index.js';
 
@@ -213,6 +214,11 @@ export function FragmentList() {
   const newFileName = slugify(newName);
   const renameUnchanged = newName === renameDialog.currentName || newFileName === renameDialog.currentName;
 
+  const closeRename = () => {
+    closeRenameDialog();
+    setNewName('');
+  };
+
   const handleConfirmRename = async () => {
     if (!renameDialog.fragmentId || !newFileName || renameUnchanged) return;
 
@@ -230,8 +236,7 @@ export function FragmentList() {
       });
 
       if (result.success) {
-        closeRenameDialog();
-        setNewName('');
+        closeRename();
       } else {
         openRenameDialog({ ...renameDialog, failure: resultFailure(result, 'Failed to rename fragment') });
       }
@@ -460,14 +465,7 @@ export function FragmentList() {
       />
 
       {/* Rename Fragment Dialog */}
-      <Dialog.Root
-        open={renameDialog.isOpen}
-        onOpenChange={(open) => {
-          if (open || updateLocalized.isPending) return;
-          closeRenameDialog();
-          setNewName('');
-        }}
-      >
+      <WindowRoot open={renameDialog.isOpen} pending={updateLocalized.isPending} onClose={closeRename}>
         <Dialog.Content size="sm" initialFocus={renameInputRef} data-testid="rename-fragment-dialog">
           <Dialog.Header title="Rename Fragment" closeDisabled={updateLocalized.isPending} />
           <Dialog.Body>
@@ -506,14 +504,7 @@ export function FragmentList() {
             {renameDialog.failure && <DialogFailureBanner failure={renameDialog.failure} className="mt-4" />}
           </Dialog.Body>
           <Dialog.Footer>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                closeRenameDialog();
-                setNewName('');
-              }}
-              disabled={updateLocalized.isPending}
-            >
+            <Button variant="ghost" onClick={closeRename} disabled={updateLocalized.isPending}>
               Cancel
             </Button>
             <Button
@@ -527,7 +518,7 @@ export function FragmentList() {
             </Button>
           </Dialog.Footer>
         </Dialog.Content>
-      </Dialog.Root>
+      </WindowRoot>
 
       {/* Edit Properties Dialog */}
       <FragmentPropertiesDialog

@@ -8,6 +8,7 @@ import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Button } from '../ui/index.js';
 import { type DialogFailure, DialogFailureBanner } from './DialogFailure.js';
+import { WindowRoot } from './WindowRoot.js';
 
 interface FragmentPropertiesDialogProps {
   isOpen: boolean;
@@ -43,7 +44,11 @@ export function FragmentPropertiesDialog({
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>(initialValues);
   const drafts = useHoldsDrafts();
-  useUnsavedWork(isOpen && (drafts || JSON.stringify(formValues) !== JSON.stringify(initialValues)), true);
+  // A field emptied in the form holds undefined where the fragment has an empty text.
+  const edited = Object.entries(initialValues).some(
+    ([name, initial]) => JSON.stringify(formValues[name] ?? '') !== JSON.stringify(initial),
+  );
+  useUnsavedWork(isOpen && (drafts || edited), true);
   const [saveError, setSaveError] = useState<DialogFailure | null>(null);
 
   // Reset form when dialog opens with new data
@@ -81,7 +86,7 @@ export function FragmentPropertiesDialog({
   const canSave = typeof formValues.title === 'string' && formValues.title.trim().length > 0;
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => open || isSaving || onCancel()}>
+    <WindowRoot open={isOpen} pending={isSaving} onClose={onCancel}>
       <Dialog.Content size="sm" data-testid="properties-dialog">
         <Dialog.Header title="Edit Fragment Properties" closeDisabled={isSaving} />
         <Dialog.Body className="flex flex-col gap-4">
@@ -102,6 +107,6 @@ export function FragmentPropertiesDialog({
           </Button>
         </Dialog.Footer>
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }

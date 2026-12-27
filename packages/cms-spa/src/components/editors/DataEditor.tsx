@@ -24,7 +24,8 @@ import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
 import { PeerAvatars } from '../conflicts/PeerAvatars.js';
 import { draftToolsPage } from '../conflicts/use-page-conflicts.js';
-import { DiscardDialog, LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
+import { DiscardDialog } from '../dialogs/DiscardDialog.js';
+import { LiveLeaveGuard, UnsavedChangesDialog } from '../dialogs/UnsavedChangesDialog.js';
 import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { OutdatedSchemaNotice, SchemaForm } from '../forms/SchemaForm.js';
 

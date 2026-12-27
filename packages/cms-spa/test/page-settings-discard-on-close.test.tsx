@@ -75,12 +75,13 @@ async function openSettings(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Each way the dialog closes without saving: a close control (Cancel; the X is another), Escape, a click outside it. */
-const closeWithoutSaving: [string, () => void][] = [
-  ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
-  ['Escape', () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })],
+/** Each way the dialog closes without saving, and whether it asks first: Cancel, Escape, a click outside it. */
+const closeWithoutSaving: [string, boolean, () => void][] = [
+  ['Cancel', false, () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ['Escape', true, () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })],
   [
     'a click on the backdrop',
+    true,
     () => {
       const backdrop = document.querySelector('[data-slot="dialog-backdrop"]');
       if (!backdrop) throw new Error('the dialog has no backdrop');
@@ -92,13 +93,14 @@ const closeWithoutSaving: [string, () => void][] = [
 ];
 
 describe('Page settings closed without saving', () => {
-  test.each(closeWithoutSaving)('closed with %s, it reopens showing the saved settings', async (_, close) => {
+  test.each(closeWithoutSaving)('closed with %s, it reopens showing the saved settings', async (_, asks, close) => {
     render(<Editor />);
 
     await openSettings();
     fireEvent.change(field('Title'), { target: { value: 'Half-typed tit' } });
     fireEvent.change(field('Author'), { target: { value: 'Someone else' } });
     close();
+    if (asks) fireEvent.click(await screen.findByRole('button', { name: 'Leave' }));
     // Plain booleans in this file's polls: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
     await waitFor(() => expect(screen.queryByRole('dialog') === null).toBe(true));
 

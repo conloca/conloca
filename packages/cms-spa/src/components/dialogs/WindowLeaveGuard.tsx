@@ -2,7 +2,7 @@ import { type ReactNode, useState } from 'react';
 import { Outlet, useBlocker } from 'react-router-dom';
 import { opensAnotherEditor } from '../../hooks/useUnsavedChangesGuard.js';
 import { holdsWindowText, useHoldsWindowText } from '../../unsaved-work.js';
-import { DiscardDialog } from './UnsavedChangesDialog.js';
+import { LeaveQuestion } from './WindowRoot.js';
 
 /** Around every screen: asks before Back, or a host, leaves one with text typed in a window over it. */
 export function WindowLeaveGuard() {
@@ -43,12 +43,4 @@ export function useAskBeforeLocaleChange(change: (locale: string) => void): [(lo
       />
     ),
   ];
-}
-
-function LeaveQuestion({ onLeave, onStay }: { onLeave: () => void; onStay: () => void }) {
-  return (
-    <DiscardDialog title="Leave without saving?" discardLabel="Leave" onDiscard={onLeave} onCancel={onStay}>
-      What you typed in the open window isn't saved. Leaving drops it, and any other change that isn't saved yet.
-    </DiscardDialog>
-  );
 }

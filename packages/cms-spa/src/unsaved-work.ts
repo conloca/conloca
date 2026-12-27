@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { notifyEditorDirtyChanged } from './editor-dirty-event.js';
 
 /** One per editor, form or field with typed text that nothing has stored yet. */
@@ -66,6 +66,19 @@ export function releaseWindowText(): void {
 
 export function useHoldsWindowText(): boolean {
   return useSyncExternalStore(subscribe, holdsWindowText);
+}
+
+/**
+ * Answers whether the window open while `open` holds typed text of its own: what a window under it held as it opened
+ * stays there when this one closes.
+ */
+export function useOwnWindowText(open: boolean): () => boolean {
+  const under = useRef<ReadonlySet<symbol>>(windows);
+  // A layout effect: before any effect of the window's fields adds its text.
+  useLayoutEffect(() => {
+    if (open) under.current = new Set(windows);
+  }, [open]);
+  return () => [...windows].some((holder) => !under.current.has(holder));
 }
 
 /** `latest`, or while there is unsaved work the value from before it: for a change that opens the editor afresh. */

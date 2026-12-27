@@ -29,6 +29,7 @@ import { useHoldsDrafts } from '../editor/use-page-body.js';
 import { HintForm } from '../forms/HintForm.js';
 import { SchemaForm } from '../forms/SchemaForm.js';
 import { Banner, Button, Field, Input } from '../ui/index.js';
+import { WindowRoot } from './WindowRoot.js';
 
 type Assert<T extends true> = T;
 type DialogCoreField = 'title' | keyof typeof pathnameOnlyFields | keyof typeof seoPublishingFields;
@@ -128,7 +129,7 @@ export function PageMetadataDialog({
   );
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <WindowRoot open={open} onClose={() => onOpenChange?.(false)}>
       <Dialog.Content
         size="lg"
         initialFocus={() => {
@@ -147,12 +148,12 @@ export function PageMetadataDialog({
           live={live}
           descriptor={descriptor}
           onSave={onSave}
-          onSaved={() => onOpenChange?.(false)}
+          onClose={() => onOpenChange?.(false)}
           pathnameNote={pathnameNote}
           publishDateNote={publishDateNote ?? hostNote ?? undefined}
         />
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }
 
@@ -163,7 +164,7 @@ interface PageMetadataFormProps {
   live?: boolean;
   descriptor: PageSchemaDescriptor | null;
   onSave?: PageMetadataDialogProps['onSave'];
-  onSaved: () => void;
+  onClose: () => void;
   pathnameNote?: string;
   publishDateNote?: string;
 }
@@ -246,7 +247,7 @@ function PageMetadataForm({
   live,
   descriptor: pageDescriptor,
   onSave,
-  onSaved,
+  onClose,
   pathnameNote,
   publishDateNote,
 }: PageMetadataFormProps) {
@@ -428,7 +429,7 @@ function PageMetadataForm({
     }
 
     // Closing abandons this form, not a later form opened while its write was in flight.
-    if (mounted.current && revision.current === submittedRevision) onSaved();
+    if (mounted.current && revision.current === submittedRevision) onClose();
   };
 
   const publishDateNoteId = useId();
@@ -555,7 +556,9 @@ function PageMetadataForm({
         )}
 
         <Dialog.Footer>
-          <Dialog.Close render={<Button variant="ghost">Cancel</Button>} />
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
           <Button
             type="submit"
             variant="primary"

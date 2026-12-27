@@ -19,10 +19,12 @@ import { ReloadHold } from '../src/components/ReloadHold.js';
 import { Toaster, toast } from '../src/components/toast.js';
 import { setDataSchemas } from '../src/data-schemas.js';
 import { setMdxComponents } from '../src/mdx-components.js';
+import { definePageSchema } from '../src/page-schema-define.js';
+import { setPageSchemas } from '../src/page-schemas.js';
 import { setPuckConfig } from '../src/puck-config.js';
 import { setSiteRender } from '../src/site-render.js';
 import { configureUI } from '../src/ui-config.js';
-import { requiredBio } from './fixtures/typia/host-schemas.js';
+import { authorImageFields, requiredBio } from './fixtures/typia/host-schemas.js';
 
 let dir: string;
 let files: FileSystemContentAPI;
@@ -31,6 +33,8 @@ let pageId: string;
 let goTo: (path: string) => void;
 /** Where the editor is now. */
 let shownPath: string;
+/** While set, a write reaches the server only once this resolves. */
+let writesHeld: Promise<void> | undefined;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'unsaved-text-'));
@@ -77,12 +81,14 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  writesHeld = undefined;
   toast.dismiss();
   cleanup();
   configureUI({});
   setPuckConfig({ components: {} });
   setDataSchemas({});
   setMdxComponents([]);
+  setPageSchemas({});
   setSiteRender({});
   FileSystemContentAPI.clearCaches();
   await rm(dir, { recursive: true, force: true });
@@ -93,9 +99,10 @@ function openEditor(path: string) {
     contentRoot: join(dir, 'content'),
     assetsPath: join(dir, 'media'),
   });
-  const transport = (input: RequestInfo | URL, init?: RequestInit) => {
+  const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
-    return Promise.resolve(routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init));
+    if ((init?.method ?? 'GET') !== 'GET') await writesHeld;
+    return routes.request(`${pathname.replace('/__cms/api', '')}${search}`, init);
   };
   configureUI({
     contentClient: new ContentAPIClient({
@@ -191,6 +198,8 @@ interface Form {
   save?: (field: HTMLElement) => boolean | Promise<boolean>;
   /** What the files hold then, where it is not the text as typed. */
   stored?: string;
+  /** Its window saves what was typed as it closes, or asks a question of its own. */
+  ownClosing?: true;
 }
 
 const forms: Form[] = [
@@ -273,6 +282,7 @@ const forms: Form[] = [
     },
     typed: 'The team at work',
     save: (field) => fireEvent.blur(field),
+    ownClosing: true,
   },
   {
     form: 'the tags of a picture',
@@ -283,6 +293,7 @@ const forms: Form[] = [
     },
     typed: 'office',
     save: (field) => fireEvent.blur(field),
+    ownClosing: true,
   },
   {
     form: 'a new media folder',
@@ -316,6 +327,7 @@ const forms: Form[] = [
       return press('Create');
     },
     stored: 'ada.en.json',
+    ownClosing: true,
   },
   {
     form: 'a new data entry',
@@ -325,6 +337,7 @@ const forms: Form[] = [
     },
     typed: 'Ada Lovelace',
     save: () => press('Create'),
+    ownClosing: true,
   },
 ];
 
@@ -435,6 +448,234 @@ describe('text typed in a form', () => {
       press('Cancel');
     }
     await waitFor(() => expect(showsTheNewCode()).toBe(true));
+  });
+});
+
+const clickBeside = () => {
+  const backdrop = document.querySelector('[data-slot="dialog-backdrop"]');
+  if (!backdrop) throw new Error('the window has no backdrop');
+  // A window closes on the click that completes a press beside it, not on the press alone.
+  fireEvent.pointerDown(backdrop);
+  return fireEvent.click(backdrop);
+};
+const pressEscape = (target: HTMLElement) => fireEvent.keyDown(target, { key: 'Escape' });
+const asked = () => screen.queryByRole('dialog', { name: 'Leave without saving?' }) !== null;
+
+/** What closes a window besides its Cancel. */
+const closings: [string, (field: HTMLElement) => boolean][] = [
+  ['Escape', pressEscape],
+  ['a click beside it', clickBeside],
+  ['its X', () => press('Close')],
+];
+const closedWindows = forms
+  .filter((form) => !form.ownClosing)
+  .flatMap((form) => closings.map(([how, close]) => ({ form: form.form, how, window: form, close })));
+
+/** Opens the form with its window ready to be closed: it listens for clicks beside it a tick after it opens. */
+async function openWindow(form: Form) {
+  const field = await form.open();
+  await act(() => Bun.sleep(5));
+  return field;
+}
+async function typeInto(field: HTMLElement, value: string) {
+  fireEvent.input(field, { target: { value } });
+  // A field that keeps its text to itself says so in a task of its own.
+  await act(() => Bun.sleep(5));
+}
+const windowGone = (field: HTMLElement) => waitFor(() => expect(field.isConnected).toBe(false));
+
+describe('a window closed over its text', () => {
+  test.each(closedWindows)(
+    '$form, by $how: asks, and Leave closes it with nothing stored',
+    async ({ window: form, close }) => {
+      const field = await openWindow(form);
+      await typeInto(field, form.typed);
+
+      close(field);
+      // At once: a question that had to load first would leave the window unanswered without a network.
+      expect(asked()).toBe(true);
+      press('Leave');
+      await windowGone(field);
+      expect(screen.queryByRole('dialog') === null).toBe(true);
+      expect(asksBeforeReload()).toBe(false);
+      expect((await onDisk()).includes(form.typed)).toBe(false);
+    },
+  );
+
+  test.each(closedWindows)(
+    '$form, by $how: Keep editing keeps the text, to be saved or typed on',
+    async ({ window: form, close }) => {
+      const field = await openWindow(form);
+      await typeInto(field, form.typed);
+
+      close(field);
+      const question = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+      press('Keep editing');
+      await waitFor(() => expect(question.isConnected).toBe(false));
+      expect(field.isConnected).toBe(true);
+      expect(field).toHaveValue(form.typed);
+
+      if (!form.save) return;
+      await form.save(field);
+      await waitFor(async () => expect((await onDisk()).includes(form.stored ?? form.typed)).toBe(true));
+      await windowGone(field);
+    },
+  );
+
+  test.each(closedWindows)(
+    '$form, by $how: closes at once with nothing typed, or all of it removed',
+    async ({ window: form, close }) => {
+      const untouched = await openWindow(form);
+      close(untouched);
+      await windowGone(untouched);
+      cleanup();
+
+      const field = await openWindow(form);
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) throw new Error('not a field');
+      const { value } = field;
+      await typeInto(field, form.typed);
+      await typeInto(field, value);
+      close(field);
+      await windowGone(field);
+    },
+  );
+
+  test.each(forms.filter((form) => !form.ownClosing))('$form: Cancel closes at once', async (form) => {
+    const field = await openWindow(form);
+    await typeInto(field, form.typed);
+    press('Cancel');
+    await windowGone(field);
+    expect(screen.queryByRole('dialog') === null).toBe(true);
+  });
+
+  const formNamed = (name: string) => {
+    const form = forms.find((candidate) => candidate.form === name);
+    if (!form) throw new Error(`no form is ${name}`);
+    return form;
+  };
+
+  test.each<[string, boolean, (field: HTMLElement) => Promise<void>]>([
+    [
+      'Leave',
+      false,
+      async (field) => {
+        pressEscape(field);
+        press('Leave');
+      },
+    ],
+    [
+      'Cancel',
+      false,
+      async () => {
+        press('Cancel');
+      },
+    ],
+    [
+      'Create',
+      true,
+      async (field) => {
+        await formNamed('a new page').save?.(field);
+      },
+    ],
+  ])('New page opened again after %s is empty, and closes at once', async (_how, stores, end) => {
+    const field = await openWindow(formNamed('a new page'));
+    await typeInto(field, 'Our team');
+    await end(field);
+    await windowGone(field);
+    if (stores) {
+      await waitFor(() => expect(shownPath).toStartWith('/pages/'));
+      goTo('/pages');
+    }
+    expect((await onDisk()).includes('Our team')).toBe(stores);
+
+    fireEvent.click(await screen.findByTestId('new-page-button'));
+    const title = await screen.findByTestId('page-title-input');
+    expect(title).toHaveValue('');
+    expect(screen.getByTestId('page-path-input')).toHaveValue('');
+    await act(() => Bun.sleep(5));
+    pressEscape(title);
+    expect(asked()).toBe(false);
+    await windowGone(title);
+  });
+
+  test('a save under way stores the text, and takes the question with the window', async () => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    const field = await openWindow(formNamed('Page settings'));
+    await typeInto(field, 'Who we are');
+    press('Save');
+    await screen.findByRole('button', { name: 'Saving…' });
+
+    pressEscape(field);
+    await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    write.resolve();
+    await windowGone(field);
+    expect(screen.queryByRole('dialog') === null).toBe(true);
+    expect((await onDisk()).includes('Who we are')).toBe(true);
+  });
+
+  test('a fragment being created keeps its window open and asks nothing', async () => {
+    const write = Promise.withResolvers<void>();
+    writesHeld = write.promise;
+    const field = await openWindow(formNamed('a new fragment'));
+    await typeInto(field, 'Opening hours');
+    press('Create');
+    await screen.findByRole('button', { name: 'Creating...' });
+
+    pressEscape(field);
+    clickBeside();
+    await act(() => Bun.sleep(5));
+    expect(asked()).toBe(false);
+    expect(field.isConnected).toBe(true);
+    write.resolve();
+    await waitFor(() => expect(shownPath).toStartWith('/fragments/'));
+    expect((await onDisk()).includes('Opening hours')).toBe(true);
+  });
+
+  test('a window over another is asked about its own text only', async () => {
+    setPageSchemas({
+      '/about': definePageSchema({
+        label: 'About page',
+        schema: authorImageFields,
+        ui: { featuredImage: { control: 'image', label: 'Featured image' } },
+      }),
+    });
+    const description = await openWindow(formNamed('Page settings'));
+    await typeInto(description, 'Who we are');
+
+    const browse = screen.getByRole('button', { name: 'Browse images' });
+    fireEvent.click(browse);
+    const picker = await screen.findByRole('dialog', { name: 'Select Image' });
+    pressEscape(picker);
+    await windowGone(picker);
+    expect(asked()).toBe(false);
+
+    fireEvent.click(browse);
+    const pickerAgain = await screen.findByRole('dialog', { name: 'Select Image' });
+    fireEvent.click(within(pickerAgain).getByRole('button', { name: 'Upload' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'From URL' }));
+    const address = await screen.findByLabelText('Image URL');
+    await typeInto(address, 'https://example.com/hero.png');
+    pressEscape(address);
+    const question = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    press('Keep editing');
+    await windowGone(question);
+    // The picker's backdrop is the one on the screen, and the picker is not the window on top.
+    clickBeside();
+    await act(() => Bun.sleep(5));
+    expect(address.isConnected).toBe(true);
+    pressEscape(address);
+    await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    press('Leave');
+    await windowGone(address);
+    expect(asked()).toBe(false);
+    expect(pickerAgain.isConnected).toBe(true);
+    pressEscape(pickerAgain);
+    await windowGone(pickerAgain);
+
+    expect(description).toHaveValue('Who we are');
+    pressEscape(description);
+    await screen.findByRole('dialog', { name: 'Leave without saving?' });
   });
 });
 

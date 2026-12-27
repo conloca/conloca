@@ -6,6 +6,7 @@ import { contentFailureMessage } from '../../utils/content-failure.js';
 import { untitledName, untitledNameNote } from '../../utils/entry-name.js';
 import { slugify } from '../../utils/slugify.js';
 import * as Dialog from '../dialog.js';
+import { WindowRoot } from '../dialogs/WindowRoot.js';
 import { Button, Field, Input } from '../ui/index.js';
 
 // Friendly inline copy for the typed failures the server can return when
@@ -169,7 +170,7 @@ export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: Cre
   };
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => open || isPending || onClose()}>
+    <WindowRoot open={isOpen} pending={isPending} onClose={onClose}>
       <Dialog.Content size="sm" initialFocus={inputRef} data-testid="create-fragment-dialog">
         <Dialog.Header title="Create New Fragment" closeDisabled={isPending} />
         <Dialog.Body>
@@ -216,6 +217,6 @@ export function CreateFragmentDialog({ isOpen, locale, onClose, onCreated }: Cre
           </Button>
         </Dialog.Footer>
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }

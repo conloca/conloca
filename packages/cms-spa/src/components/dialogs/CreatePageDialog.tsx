@@ -15,6 +15,7 @@ import { slugify } from '../../utils/slugify.js';
 import { localeLabel } from '../data/locale-label.js';
 import * as Dialog from '../dialog.js';
 import { Banner, Button, ChoiceRow, Input, RadioGroup, Select } from '../ui/index.js';
+import { WindowRoot } from './WindowRoot.js';
 
 interface CreatePageDialogProps {
   open: boolean;
@@ -281,6 +282,12 @@ function CreatePageForm({
     if (pendingDraft === draft && pathnameCheck === 'available') void createPage();
   });
 
+  const close = () => {
+    setPendingDraft(null);
+    setCreateFailure(null);
+    onOpenChange?.(false);
+  };
+
   const pathError = Boolean(pathShapeError || (pathnameCheck === 'taken' && path));
   // A title such as 'Фото' makes no path, so the field stays empty until the author types one.
   const titleMakesNoPath = title.trim() !== '' && !slugify(title);
@@ -288,18 +295,14 @@ function CreatePageForm({
   const formatMissing = !format && title !== '';
 
   return (
-    <Dialog.Root
+    <WindowRoot
       open={open}
-      onOpenChange={(next) => {
-        // The create's answer belongs to this dialog: it shows here, so the dialog stays until it arrives.
-        if (creating) return;
-        setPendingDraft(null);
-        setCreateFailure(null);
-        onOpenChange?.(next);
-      }}
-      onOpenChangeComplete={(isOpen) => {
-        if (!isOpen) onClosed();
-      }}
+      // The create's answer belongs to this dialog: it shows here, so the dialog stays until it arrives.
+      pending={creating}
+      // Asked to close, the dialog makes no page of a Create still waiting for the path check.
+      onAsk={() => setPendingDraft(null)}
+      onClose={close}
+      onClosed={onClosed}
     >
       <Dialog.Content size="md" initialFocus={titleRef} data-testid="create-page-dialog">
         <Dialog.Header title={documentation ? 'New documentation page' : 'Create New Page'} closeDisabled={creating} />
@@ -469,7 +472,9 @@ function CreatePageForm({
             )}
           </Dialog.Body>
           <Dialog.Footer>
-            <Dialog.Close disabled={creating} render={<Button variant="ghost">Cancel</Button>} />
+            <Button variant="ghost" onClick={close} disabled={creating}>
+              Cancel
+            </Button>
             <Button
               type="submit"
               variant="primary"
@@ -489,6 +494,6 @@ function CreatePageForm({
           </Dialog.Footer>
         </form>
       </Dialog.Content>
-    </Dialog.Root>
+    </WindowRoot>
   );
 }

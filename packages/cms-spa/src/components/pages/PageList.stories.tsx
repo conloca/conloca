@@ -1156,8 +1156,9 @@ async function backdropFadesIn(act: () => Promise<void>): Promise<boolean> {
 }
 
 /**
- * A draft left with Escape is gone the next time New page opens: the form starts empty, the cursor in Title. Each
- * opening fades in: the fresh form mounts after the last close, not already open.
+ * A draft left with Escape, once the question about it is answered with Leave, is gone the next time New page opens:
+ * the form starts empty, the cursor in Title, and Escape closes it at once. Each opening fades in: the fresh form
+ * mounts after the last close, not already open.
  */
 export const NewPageStartsEmptyAfterEscape: Story = {
   render: () => <PageListStory pages={{ kind: 'pages', items: PAGES }} />,
@@ -1170,12 +1171,18 @@ export const NewPageStartsEmptyAfterEscape: Story = {
     await userEvent.type(await body.findByTestId('page-title-input'), 'Team');
     await expect(body.getByTestId('page-path-input')).toHaveValue('/team');
     await userEvent.keyboard('{Escape}');
+    const question = await body.findByRole('dialog', { name: 'Leave without saving?' });
+    await expect(body.getByTestId('page-title-input')).toHaveValue('Team');
+    await userEvent.click(within(question).getByRole('button', { name: 'Leave' }));
     await waitFor(() => expect(body.queryByTestId('create-page-dialog')).toBeNull());
     await expect(await backdropFadesIn(opened)).toBe(true);
     const title = await body.findByTestId('page-title-input');
     await expect(title).toHaveValue('');
     await expect(body.getByTestId('page-path-input')).toHaveValue('');
     await waitFor(() => expect(title).toHaveFocus());
+    await userEvent.keyboard('{Escape}');
+    await expect(body.queryByRole('dialog', { name: 'Leave without saving?' })).toBeNull();
+    await waitFor(() => expect(body.queryByTestId('create-page-dialog')).toBeNull());
   },
 };
 
