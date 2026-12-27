@@ -44,6 +44,7 @@ import { nestedCaretPlugin } from './nested-caret-plugin.js';
 import { newerText } from './newer-text.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
 import { pastedPicturesPlugin } from './pasted-pictures-plugin.js';
+import { pastedTablesPlugin } from './pasted-tables-plugin.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
 import { wordPastePlugin } from './word-paste-plugin.js';
 
@@ -293,6 +294,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         softBreakPlugin(),
         inlineStylePlugin(),
         wordPastePlugin(),
+        pastedTablesPlugin({ markdownOnly: nativeDocument }),
         pastedPicturesPlugin(),
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
@@ -301,7 +303,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         hostWrapperPlugin({ wrapper: hostWrappers.content, codeBlockWrapper: hostWrappers.codeBlock }),
         ...(props.extraPlugins ?? []),
       ],
-      [siteComponents, newer, hostWrappers, props.extraPlugins],
+      [siteComponents, nativeDocument, newer, hostWrappers, props.extraPlugins],
     );
     const editorRef = useRef<MDXEditorMethods | null>(null);
     const setEditor = useCallback(

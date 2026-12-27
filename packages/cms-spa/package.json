@@ -168,6 +168,7 @@
     "@conloca/content-api-client": "workspace:*",
     "@conloca/mdx": "workspace:*",
     "@conloca/ui": "workspace:*",
+    "@lexical/html": "^0.48.0",
     "@lexical/react": "^0.48.0",
     "@lexical/rich-text": "^0.48.0",
     "@mdxeditor/editor": "^4.2.3",

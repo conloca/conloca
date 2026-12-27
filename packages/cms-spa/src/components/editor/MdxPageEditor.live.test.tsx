@@ -304,6 +304,49 @@ describe('document page Source view', () => {
   );
 });
 
+describe('a table pasted into a document page', () => {
+  it.each([true, false])('is stored as Markdown with the text typed after it (live: %s)', async (live) => {
+    const { editor, root, id } = await openPage('Hello\n', { live, mdxPageSource: 'native' });
+    const told: unknown[] = [];
+    const listen = (event: Event) => told.push(event instanceof CustomEvent ? event.detail : event);
+    window.addEventListener('conloca:toast-error', listen);
+    onTestFinished(() => window.removeEventListener('conloca:toast-error', listen));
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      'text/html',
+      '<table><tr><td><p>Plan</p></td><td><p>Notes</p></td></tr>' +
+        '<tr><td><p><b>First.</b></p><p><a href="https://example.com/guide"><u>Second</u></a>.</p></td>' +
+        '<td><u>Line</u> H<sub>2</sub>O m<sup>2</sup></td></tr>' +
+        '<tr><td><img alt="Cat" src="https://example.com/cat.png" width="40" height="20"></td><td>End</td></tr></table>' +
+        '<p>After</p>',
+    );
+    act(() => {
+      editor.update(() => $getRoot().selectEnd(), { discrete: true });
+      root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    act(() => typeAtEnd(editor, ' word'));
+    if (!live) fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const stored = await waitFor(async () => {
+      const mdx = String(live ? body().toJSON() : (await testApi.getContent(id))?.locales.en?.content.mdx);
+      expect(mdx).toContain('After word');
+      return mdx;
+    });
+    // Without the spaces and dashes that line up the columns.
+    expect(stored.trim().replace(/ +/g, ' ').replace(/-{2,}/g, '-')).toBe(`Hello
+
+| Plan | Notes |
+| - | - |
+| **First.** [Second](https://example.com/guide). | Line H2O m2 |
+| ![Cat](https://example.com/cat.png) | End |
+
+After word`);
+    expect(screen.queryByText(/Not saved/)).toBeNull();
+    expect(told).toEqual([
+      'Table cells cannot hold everything you pasted. Not kept: line breaks, underlined text, lowered text, raised text, picture sizes. The text is still there.',
+    ]);
+  });
+});
+
 const unsent = () => screen.queryByLabelText<HTMLTextAreaElement>('Your unsent edit')?.value ?? null;
 
 /** Opens the Source view of the document on screen; answers what replaces its whole text, as typing does. */

@@ -115,7 +115,7 @@ class WordPasteImportNode extends ParagraphNode {
       },
       ol: importList,
       ul: importList,
-      // The table importer reads its cells' text itself, not through their paragraphs.
+      // The table importer reads its cells itself, not through their paragraphs.
       table: (element) => {
         dropParagraphMarks(element);
         return null;

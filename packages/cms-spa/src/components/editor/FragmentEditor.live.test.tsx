@@ -1057,4 +1057,34 @@ describe('FragmentEditor without a doc channel', () => {
     goBackToPage();
     await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
   });
+
+  it('stores the links, bold text and paragraphs of a table pasted from Word and shows them on the page', async () => {
+    const { id } = await openFromPage('Starter\n', 'Starter', { channel: false });
+    const { editor, root } = await rootEditor();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      'text/html',
+      '<table><tr><td><p>Plan</p></td><td><p>Notes</p></td></tr>' +
+        '<tr><td><p><a href="https://example.com/guide">Guide</a></p></td>' +
+        '<td><p><span style="font-weight: bold">First.</span></p><p>Second.</p></td></tr></table>',
+    );
+    act(() => {
+      editor.update(() => $getRoot().selectEnd(), { discrete: true });
+      root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(async () =>
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content.mdx).toMatch(
+        /\| \[Guide\]\(https:\/\/example\.com\/guide\) \| \*\*First\.\*\*<br \/>Second\. +\|/,
+      ),
+    );
+    goBackToPage();
+    await waitFor(() =>
+      expect(screen.getByRole('region', { name: 'Canvas' }).querySelector('tbody')?.innerHTML).toBe(
+        '<tr><td><a href="https://example.com/guide">Guide</a></td><td><strong>First.</strong><br>Second.</td></tr>',
+      ),
+    );
+  });
 });
