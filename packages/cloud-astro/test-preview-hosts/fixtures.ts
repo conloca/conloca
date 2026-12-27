@@ -336,6 +336,8 @@ function shapeOptions(adapter: Adapter, shape: Shape): FixtureSiteOptions {
   if (shape === 'static-routed') files['wrangler.jsonc'] = ROUTED_WRANGLER;
   // The one remote host the image endpoint may answer: the fake Conloca serves an image there.
   const extraConfig: string[] = ["image: { domains: ['127.0.0.1'] },"];
+  // As `conloca connect` writes it: the Node server takes its address from the request only for a listed domain.
+  if (adapter === 'node') extraConfig.push("security: { allowedDomains: [{ hostname: '127.0.0.1' }] },");
   if (shape === 'server-i18n') {
     files['content/sites.json'] =
       '{"sites":{"default":{"locales":["en","fr","bg"],"defaultLocale":"en"}},"globalLocales":["en","fr","bg"]}\n';

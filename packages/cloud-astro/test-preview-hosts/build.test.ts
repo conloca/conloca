@@ -39,7 +39,7 @@ const REFUSED = new Set<Shape>(['isr', 'edge']);
 const EDGE: Shape[] = ADAPTER === 'vercel' || ADAPTER === 'netlify' ? ['edge'] : [];
 /** Where a d8 build also publishes the original of the CMS layout's image (`<adapter> <shape>`). */
 const ORIGINAL_ADDED = new Set(
-  (['node', 'vercel'] as const).flatMap((adapter) =>
+  (['node', 'vercel', 'cloudflare'] as const).flatMap((adapter) =>
     ['static', 'static-base', 'server', 'server-i18n'].map((shape) => `${adapter} ${shape}`),
   ),
 );
@@ -251,7 +251,7 @@ describe(`${ADAPTER}: d8 fixture builds`, () => {
         .filter((f) => !(a.has(f) && allowed.test(f)))
         // A static Cloudflare build is an assets-only deploy, its config beside the assets; d8 makes it a Worker.
         .filter((f) => !(ADAPTER === 'cloudflare' && !a.has(f) && /^(docs\/)?wrangler\.json$/u.test(f)))
-        // Added only, on the node and vercel shapes where it happens: the original of the layout's image, which a
+        // Added only, on the shapes where it happens: the original of the layout's image, which a
         // draft renders on demand and its image URL names.
         .filter(
           (f) =>

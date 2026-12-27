@@ -276,13 +276,15 @@ const PRERENDER_FALSE = /^\s*export\s+const\s+prerender\s*=\s*false/mu;
  * Astro's own image services, Cloudflare's and Netlify's (whose URLs go to `/.netlify/images`): they serve `<Image>`
  * URLs that do not depend on the endpoint route.
  */
-export function knownImageService(entrypoint: string | undefined): boolean {
+export function knownImageService(service: AstroConfig['image']['service'] | undefined): boolean {
   // Unset is Astro's default (sharp).
-  return (
-    entrypoint === undefined ||
-    entrypoint.startsWith('astro/assets/services/') ||
-    entrypoint.startsWith('@astrojs/cloudflare/image-service') ||
-    entrypoint.startsWith('@astrojs/netlify/image-service')
+  if (service === undefined) return true;
+  // Since Astro 7.4 a site may name one service for its built pages and another for those rendered on demand.
+  return ('runtime' in service ? [service.build, service.runtime] : [service]).every(
+    ({ entrypoint }) =>
+      entrypoint.startsWith('astro/assets/services/') ||
+      entrypoint.startsWith('@astrojs/cloudflare/image-service') ||
+      entrypoint.startsWith('@astrojs/netlify/image-service'),
   );
 }
 

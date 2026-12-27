@@ -211,8 +211,7 @@ export function conlocaCloud(options: ConlocaCloudOptions = {}): AstroIntegratio
               // A hybrid site keeps its `/_image` for drafts too: Astro reads `image.endpoint` once, before routes
               // exist, and its on-demand pages need the real one. A third-party service may build live `<Image>` URLs
               // from the route, so only known services move it. Read before registering: nothing below may throw.
-              const moveImage =
-                knownImageService(config.image?.service?.entrypoint) && !(await hasOnDemandRoutes(config));
+              const moveImage = knownImageService(config.image?.service) && !(await hasOnDemandRoutes(config));
               injectRoute({ pattern: `${PREVIEW_ROUTE_SEGMENT}/[...path]`, entrypoint, prerender: false });
               addMiddleware({ entrypoint: '@conloca/cloud-astro/d8-middleware', order: 'pre' });
               // The middleware's Cloudflare runtime import, as in the preview build below.

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -6,7 +7,7 @@ import type { ContentManifest } from '@conloca/content-api';
 import { previewBranchSlug } from '@conloca/content-api/editor-host';
 import { FileSystemContentAPI } from '@conloca/content-api/node';
 import { Glob } from 'bun';
-import { removeFixtureSites } from '../test-editor-build/fixture-site.js';
+import { PNG_1X1, removeFixtureSites } from '../test-editor-build/fixture-site.js';
 import {
   BRANCH_MEDIA,
   DRAFT_TEXT,
@@ -672,6 +673,17 @@ describe(`${ADAPTER}: images`, () => {
     expect(image.status).toBe(200);
     expect(image.headers.get('content-type') ?? '').toStartWith('image/');
   });
+
+  if (ADAPTER === 'node') {
+    // GHSA-r3h5-4585-7x3w: Astro before 7.4.7 compared the two folders without regard to letter case.
+    it("refuses an image from a folder whose name differs from the build output's only in letter case", async () => {
+      const sibling = join(dirs.get('hybrid-plain') ?? '', 'DIST', 'client');
+      await mkdir(sibling, { recursive: true });
+      await writeFile(join(sibling, 'outside.png'), PNG_1X1);
+      const href = encodeURIComponent('/../../DIST/client/outside.png');
+      expect((await navigate('hybrid-plain', `/_image?href=${href}&w=1&h=1&f=png`)).status).toBe(400);
+    });
+  }
 });
 
 describe(`${ADAPTER}: headers on every answer under the prefix`, () => {

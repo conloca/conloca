@@ -71,7 +71,7 @@ interface SiteConfig {
   trailingSlash: 'always' | 'never' | 'ignore';
   build: { format: 'directory' | 'file' | 'preserve'; serverEntry: string };
   adapter?: { name: string; hooks?: Pick<AstroIntegration['hooks'], 'astro:config:done'> };
-  image?: { service: { entrypoint: string } };
+  image?: { service: { entrypoint: string } | { build: { entrypoint: string }; runtime: { entrypoint: string } } };
 }
 
 function siteConfig(): SiteConfig {
@@ -457,6 +457,19 @@ describe('the site build under d8', () => {
     const { calls } = await runSetup('build', { image: { service: { entrypoint: 'acme-image-cdn/service' } } });
     expect(calls.routes).toHaveLength(1);
     expect(calls.updates.filter((update) => 'image' in update)).toEqual([]);
+  });
+
+  it('judges both image services of a site that names one for the build and one for the server', async () => {
+    await d8Site();
+    const sharp = { entrypoint: 'astro/assets/services/sharp' };
+    const cdn = { entrypoint: 'acme-image-cdn/service' };
+    const moved = async (build: typeof sharp, runtime: typeof sharp) =>
+      (await runSetup('build', { image: { service: { build, runtime } } })).calls.updates.some(
+        (update) => 'image' in update,
+      );
+    expect(await moved(sharp, sharp)).toBe(true);
+    expect(await moved(cdn, sharp)).toBe(false);
+    expect(await moved(sharp, cdn)).toBe(false);
   });
 
   it('keeps the image endpoint on a server site', async () => {
