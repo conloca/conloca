@@ -12,10 +12,9 @@ import { Toaster, toast } from '../toast.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 
 /**
- * A whole article pasted from Word for the web into a co-edited fragment, with the browser's own copy and paste. The
- * markup is what Word web puts on the clipboard, shortened: aligned paragraphs that end in a space for the paragraph
- * mark, each list item in a list of its own, styles on the outer of two spans, headings and the title as paragraphs, a
- * picture as image data.
+ * A whole article pasted from Word for the web into a co-edited fragment. The markup is what Word web puts on the
+ * clipboard, shortened: aligned paragraphs that end in a space for the paragraph mark, each list item in a list of its
+ * own, styles on the outer of two spans, headings and the title as paragraphs, a picture as image data.
  */
 
 const run = (text: string, style = '') =>
@@ -89,7 +88,7 @@ Text with **bold**, <u>a line</u> and [a link](https://example.com/guide).
 
 Closing words.`;
 
-/** Copies `html` and pastes it into the empty editor, both with the browser's own keys; answers the editor. */
+/** Pastes `html` into the empty editor; answers the editor. */
 async function pasteWord(canvasElement: HTMLElement, html: string): Promise<HTMLElement> {
   const { userEvent: real } = await import('vitest/browser');
   const editable = await waitFor(() => {
@@ -98,13 +97,10 @@ async function pasteWord(canvasElement: HTMLElement, html: string): Promise<HTML
     return root;
   });
   await real.click(editable);
-  const copy = (event: ClipboardEvent) => {
-    event.preventDefault();
-    event.clipboardData?.setData('text/html', html);
-  };
-  document.addEventListener('copy', copy, { once: true });
-  await real.copy();
-  await real.paste();
+  // Story files run side by side and share the browser's clipboard: a real copy could paste another file's text.
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/html', html);
+  editable.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   return editable;
 }
 
@@ -172,6 +168,115 @@ export const WholeArticle: StoryObj<typeof meta> = {
     const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
     await real.keyboard(`{${mod}>}z{/${mod}}`);
     await waitFor(() => expect(text.toJSON().trim()).toBe('Hello.'));
+  },
+};
+
+/**
+ * An item of a multilevel list. Word web copies the pattern of its number (`%1.%2`), its level and how far that level
+ * has counted, but not the number itself.
+ */
+const clause = (level: number, count: number, pattern: string, words: string, style = 'decimal', list = 1) =>
+  `<div class="ListContainerWrapper" style="white-space: pre-wrap;"><ol role="list" start="${count}" style="list-style-type: ${style};">` +
+  `<li data-leveltext="${pattern}" data-listid="${list}" data-aria-posinset="${count}" data-aria-level="${level}" role="listitem">` +
+  `${words.startsWith('<p') ? words : paragraph(run(words))}</li></ol></div>`;
+
+/** Clause numbers are put together from what Word web copies; a clause copied without the one it is in stays an item. */
+export const ClauseNumbers: StoryObj<typeof meta> = {
+  play: async ({ canvasElement }) => {
+    await pasteWord(
+      canvasElement,
+      [
+        clause(2, 7, '%1.%2', 'Its section is not copied', 'decimal', 3),
+        block(paragraph(run('Terms'))),
+        clause(1, 1, '%1.', 'Definitions'),
+        clause(2, 1, '%1.%2', 'The service.'),
+        clause(2, 2, '%1.%2', 'The team.'),
+        clause(3, 1, '%1.%2.%3', 'Its members.'),
+        clause(1, 10, '%1.', 'Services'),
+        clause(2, 11, '%1.%2.', paragraph(run('Ours'), 'role="heading" aria-level="2"')),
+        block(paragraph(run('A line between.'))),
+        clause(3, 1, '(%3)', 'answer', 'lower-alpha'),
+        clause(3, 2, '(%3)', 'fix', 'lower-alpha'),
+        clause(1, 5, '%1.', 'Another list', 'decimal', 2),
+        clause(2, 12, '%1.%2.', 'Yours.'),
+        clause(3, 2, '%1.%2(%3)', 'One marker.', 'lower-alpha'),
+        clause(4, 1, '%1.%2.%4', 'A level that counts on.'),
+      ].join(''),
+    );
+    const markdown = `7. Its section is not copied
+
+Terms
+
+1. Definitions
+
+1.1 The service.
+
+1.2 The team.
+
+1.2.1 Its members.
+
+10. Services
+
+## 10.11. Ours
+
+A line between.
+
+1. answer
+2. fix
+
+5) Another list
+
+10.12. Yours.
+
+10.12(b) One marker.
+
+10.12.1 A level that counts on.`;
+    await waitFor(() => expect(text.toJSON().trim()).toBe(markdown));
+
+    teammateWrites('Hello.\n\n');
+    await waitFor(() => expect(editorRef.current?.getMarkdown().trim()).toBe(`Hello.\n\n${markdown}`));
+  },
+};
+
+/** An anchor without an address, and a link to a bookmark of Word, are text, in a table too; other links stay. */
+export const Bookmarks: StoryObj<typeof meta> = {
+  play: async ({ canvasElement }) => {
+    const underlined = 'text-decoration: underline;';
+    await pasteWord(
+      canvasElement,
+      [
+        block(paragraph(`<a name="_Toc1">${run('Bold', 'font-weight: bold;')}${run(' words')}</a>`)),
+        block(paragraph(`${run('See ')}<a href="#_Ref1">${run('clause 2.1', underlined)}</a>${run('.')}`)),
+        table(
+          cell(run('Clause')) + cell(run('Notes')),
+          `<td><a name="_Ref1"><p>One.</p><p>Two.</p></a></td>` +
+            cell(`${run('See ')}<a href="#_Ref1">${run('clause 2.1', underlined)}</a>`),
+        ),
+        // A web page.
+        '<h2><a id="intro"></a>Introduction</h2>',
+        '<p>Read <a id="top" name="top" href="https://example.com/guide">the guide</a>, ' +
+          '<a href="mailto:team@example.com">write</a> or go to <a href="#section">the section</a>.</p>',
+        '<p><a name="section">The section</a> is <a href="">here</a>.</p>',
+      ].join(''),
+    );
+    const markdown = `**Bold** words
+
+See clause 2.1.
+
+| Clause | Notes |
+| - | - |
+| One.<br />Two. | See clause 2.1 |
+
+## Introduction
+
+Read [the guide](https://example.com/guide), [write](mailto:team@example.com) or go to [the section](#section).
+
+The section is here.`;
+    await waitFor(() => expect(unaligned(text.toJSON())).toBe(markdown));
+    await expect(shownToasts()).toEqual([]);
+
+    teammateWrites('Hello.\n\n');
+    await waitFor(() => expect(unaligned(editorRef.current?.getMarkdown() ?? '')).toBe(`Hello.\n\n${markdown}`));
   },
 };
 

@@ -7,7 +7,13 @@ import {
   PASTE_COMMAND,
   ParagraphNode,
 } from 'lexical';
-import { readDesktopLists } from './word-desktop-lists.js';
+import { readWordLists } from './word-desktop-lists.js';
+
+/**
+ * A pasted link that stays one. An anchor without an address only names a place, and no such name is kept: a link to a
+ * bookmark that Word made itself, all of which start with `_` (`#_Toc123`, `#_Ref456`), would lead nowhere.
+ */
+export const KEPT_LINK = 'a[href]:not([href=""], [href^="#_"])';
 
 const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
@@ -47,6 +53,15 @@ function listAfter(list: Element): Element | null {
   return next instanceof Element && next.matches('ol, ul') ? next : null;
 }
 
+/** Whether `next` starts at another number than an item added to `list` would show. */
+function countsAnew(list: Element, next: Element): boolean {
+  return (
+    list instanceof HTMLOListElement &&
+    next instanceof HTMLOListElement &&
+    next.start !== list.start + list.childElementCount
+  );
+}
+
 interface OpenList {
   list: Element;
   depth: number;
@@ -55,7 +70,7 @@ interface OpenList {
 
 /**
  * Word web copies each list item as a list of its own, with its depth only in `data-aria-level`; items from the desktop
- * app come here in the same form (`readDesktopLists`). Moves the items of the lists right after `first` into it, nested
+ * app come here in the same form (`readWordLists`). Moves the items of the lists right after `first` into it, nested
  * again, before Lexical reads what is in it. A wrapper goes once it is empty: whatever else it holds stays where it is.
  */
 function joinWordLists(first: Element): void {
@@ -71,6 +86,11 @@ function joinWordLists(first: Element): void {
     const continues = parent !== open && next.tagName === open.list.tagName;
     // A list of the other kind at the top is a list of its own.
     if (!continues && !parent) return;
+    // So is "5." right after the (a) and (b) of a clause. Markdown tells two such lists apart by `.` and `)`.
+    if (!parent && nextDepth < open.depth && countsAnew(open.list, next)) {
+      next.setAttribute('data-md-marker', first.getAttribute('data-md-marker') === ')' ? '.' : ')');
+      return;
+    }
     const wrapper = wrapperOf(next);
     if (continues) {
       for (let item = contentFrom(next.firstChild); item; item = contentFrom(next.firstChild)) open.list.append(item);
@@ -120,6 +140,8 @@ class WordPasteImportNode extends ParagraphNode {
           priority: 1,
         };
       },
+      // Any other anchor is left out, and its content takes its place.
+      a: (element) => (element.matches(KEPT_LINK) ? null : { conversion: () => null, priority: 2 }),
       ol: importList,
       ul: importList,
       // The table importer reads its cells itself, not through their paragraphs.
@@ -141,7 +163,7 @@ export const wordPastePlugin = realmPlugin({
         (event, target) => {
           // A table cell or a one-line body saves only its first paragraph: a list after it would be lost.
           if (target === editor || target.getRootElement()?.hasAttribute('data-conloca-block-body'))
-            readDesktopLists(event);
+            readWordLists(event);
           return false;
         },
         COMMAND_PRIORITY_CRITICAL,

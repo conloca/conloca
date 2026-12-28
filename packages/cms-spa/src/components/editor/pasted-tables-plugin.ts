@@ -26,6 +26,7 @@ import {
 } from 'lexical';
 import type { PhrasingContent, Table } from 'mdast';
 import type { ToastErrorEvent } from '../toast.js';
+import { KEPT_LINK } from './word-paste-plugin.js';
 
 const TOAST_ERROR: ToastErrorEvent = 'conloca:toast-error';
 
@@ -62,7 +63,7 @@ function flattenCell(cell: HTMLTableCellElement, lost: Set<string>): void {
   for (const block of cell.querySelectorAll<HTMLElement>('*')) {
     if (!isBlockDomNode(block) && !block.matches('th, caption')) continue;
     // A line of its own would split the link it is in.
-    const inLink = block.closest('a');
+    const inLink = block.closest(KEPT_LINK);
     if (inLink && !block.style.fontWeight) {
       block.replaceWith(' ', ...block.childNodes, ' ');
       continue;

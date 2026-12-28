@@ -7,6 +7,7 @@ import {
   type TextFormatType,
   TextNode,
 } from 'lexical';
+import { KEPT_LINK } from './word-paste-plugin.js';
 
 /** The nearest explicit weight decides, as the reader saw it: 600 and up is bold. */
 function boldOf(element: HTMLElement): boolean | undefined {
@@ -31,7 +32,7 @@ class InlineStyleImportNode extends TextNode {
         let bold: boolean | undefined;
         let italic: boolean | undefined;
         // Unlike weight and style, a line or a raised position on the outside cannot be reset further in.
-        let underline: true | undefined;
+        let underline: boolean | undefined;
         let strikethrough: true | undefined;
         let script: 'subscript' | 'superscript' | undefined;
         let parent = element.parentElement;
@@ -55,8 +56,9 @@ class InlineStyleImportNode extends TextNode {
             if (bold !== undefined || parent === cell) break;
           }
         }
-        // A link's own underline is no formatting.
-        if (element.parentElement?.closest('a')) underline = undefined;
+        // A link's own underline is no formatting, and goes with a link that is not kept.
+        const link = element.parentElement?.closest('a[href]');
+        if (link) underline = link.matches(KEPT_LINK) ? undefined : false;
         const formats: [TextFormatType, boolean | undefined][] = [
           ['bold', bold],
           ['italic', italic],

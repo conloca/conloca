@@ -4,7 +4,7 @@ import {
   $isListItemNode,
   $isListNode,
   ListItemNode,
-  type ListNode,
+  ListNode,
 } from '@lexical/list';
 import type { LexicalExportVisitor, MdastImportVisitor } from '@mdxeditor/editor';
 import {
@@ -16,8 +16,10 @@ import {
   $isTextNode,
   $setState,
   createState,
+  type DOMConversionMap,
   type LexicalEditor,
   type LexicalNode,
+  ParagraphNode,
 } from 'lexical';
 import type * as Mdast from 'mdast';
 import type { Extension as FromMarkdownExtension } from 'mdast-util-from-markdown';
@@ -46,6 +48,35 @@ declare module 'mdast' {
 export const listMarkerState = createState('mdListMarker', {
   parse: (value) => (typeof value === 'string' ? value : ''),
 });
+
+/**
+ * Gives a numbered list in pasted HTML the marker in its `data-md-marker`. Registers only an importer: a paste handler
+ * writes the attribute on a list that must stay apart from the list right before it, which would take its items.
+ */
+export class MarkedListImportNode extends ParagraphNode {
+  override $config() {
+    return this.config('conloca-marked-list-import', { extends: ParagraphNode });
+  }
+
+  static override importDOM(): DOMConversionMap {
+    return {
+      ol: (element) => {
+        const marker = element.getAttribute('data-md-marker');
+        const stock = marker ? ListNode.importDOM?.()?.ol?.(element) : null;
+        if (!marker || !stock) return null;
+        return {
+          conversion: (list) => {
+            const output = stock.conversion(list);
+            const node = output?.node;
+            if (!Array.isArray(node) && $isListNode(node)) $setState(node, listMarkerState, marker);
+            return output;
+          },
+          priority: 1,
+        };
+      },
+    };
+  }
+}
 
 /** True when this Lexical list continues the mdast list before it: a list mixing task and plain items is split on import. */
 export const listContinuesState = createState('mdListContinues', {

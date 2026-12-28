@@ -26,6 +26,7 @@ import {
   LexicalSpreadListItemVisitor,
   listItemGapJoin,
   listMarkerFromMarkdown,
+  MarkedListImportNode,
   MdastMarkedListVisitor,
   MdastSpreadListItemVisitor,
   markedListHandler,
@@ -66,7 +67,7 @@ export const markdownFidelityPlugin = realmPlugin({
         LexicalLinkDefinitionVisitor,
         LexicalSourceRuleVisitor,
       ],
-      [addLexicalNode$]: [LinkDefinitionNode],
+      [addLexicalNode$]: [LinkDefinitionNode, MarkedListImportNode],
       [addMdastExtension$]: [
         hardBreakFromMarkdown,
         linkWrappersFromMarkdown,
