@@ -60,10 +60,7 @@ import type { SiteStyles } from './site-styles.js';
  * <h2> would otherwise capture 35px as its font-size and the editor's
  * inline links would all render heading-sized).
  *
- * `li`, `th`, `td` are inline-context tags too: they're inside a
- * parent (`ul`/`ol`, `tr`) that establishes their typography. We
- * probe them directly under the wrapper because their parent's
- * styling is captured separately and the cascade handles inheritance. */
+ * List items and cells are measured inside their respective parents. */
 const BLOCK_PROBE_TAGS = [
   'h1',
   'h2',
@@ -75,7 +72,6 @@ const BLOCK_PROBE_TAGS = [
   'pre',
   'ul',
   'ol',
-  'li',
   'blockquote',
   'table',
   'th',
@@ -343,7 +339,7 @@ function readColumn(root: HTMLElement | null): HostColumn | null {
   narrow.style.width = narrow.style.minWidth = `${width}px`;
   const nested = doc.createElement('div');
   narrow.append(block, nested);
-  const samples = BLOCK_PROBE_TAGS.filter((tag) => tag !== 'li' && tag !== 'th' && tag !== 'td').map((tag) => {
+  const samples = BLOCK_PROBE_TAGS.filter((tag) => tag !== 'th' && tag !== 'td').map((tag) => {
     const own = doc.createElement(tag);
     const inner = doc.createElement(tag);
     // A table too: shrunk to its text, the space that centres it would read as a margin.
@@ -577,11 +573,8 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null, fragme
   // editor's later paragraphs/headings would render flush against each
   // other.
   //
-  // We always use `<p>` as the preceding sibling because: (a) every
-  // prose block tag commonly follows a paragraph in real content; (b)
-  // Starlight's spacing rules are sibling-type-agnostic except for the
-  // "heading after non-heading" rule, which also fires when the
-  // previous sibling is a `<p>`.
+  // A paragraph is the usual predecessor. Headings also get measured
+  // first in the fragment, and as the predecessor of a paragraph.
   for (const tag of BLOCK_PROBE_TAGS) {
     const rule = probeBlockTagInSiblingContext(view, wrapper, copied, tag);
     if (rule) rules.push(rule);
@@ -681,33 +674,16 @@ function readTokens(view: Window, el: HTMLElement): string {
  * computed styles. This gives the "this element follows other content"
  * margin context that single-sample probing misses.
  *
- * Special-case: when probing `<p>` itself we use another `<p>` as
- * the preceding sibling. For `<li>` and table-cell tags we need to
- * inject them inside a parent (`<ul>`/`<ol>`/`<table>`), preceded by
- * a sibling of the same kind so list-item and cell adjacency rules fire.
+ * Table cells and list items follow a sibling of the same kind inside their parent.
  */
 function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, copied: HTMLElement, tag: string): string {
   const doc = wrapper.ownerDocument;
 
-  // List items and table cells: inside their parent, after a sibling of the same kind.
-  if (tag === 'li' || tag === 'th' || tag === 'td') {
-    let host: HTMLElement;
-    let target: HTMLElement;
-    if (tag === 'li') {
-      host = doc.createElement('ul');
-      host.appendChild(makeProbeEl(doc, 'li'));
-      target = makeProbeEl(doc, 'li');
-      host.appendChild(target);
-    } else {
-      host = doc.createElement('table');
-      const tr1 = doc.createElement('tr');
-      tr1.appendChild(makeProbeEl(doc, tag));
-      host.appendChild(tr1);
-      const tr2 = doc.createElement('tr');
-      target = makeProbeEl(doc, tag);
-      tr2.appendChild(target);
-      host.appendChild(tr2);
-    }
+  if (tag === 'th' || tag === 'td') {
+    const host = doc.createElement('table');
+    host.insertRow().append(makeProbeEl(doc, tag));
+    const target = makeProbeEl(doc, tag);
+    host.insertRow().append(target);
     host.setAttribute('data-conloca-probe-host', 'true');
     wrapper.appendChild(host);
     try {
@@ -729,15 +705,75 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, copie
   wrapper.append(before, target, after);
   const { clone, editable } = editorShape(view, wrapper, copied);
   const twin = makeProbeEl(doc, tag);
-  editable.append(makeProbeEl(doc, 'p'), twin, makeProbeEl(doc, 'p'));
+  const twinAfter = makeProbeEl(doc, 'p');
+  editable.append(makeProbeEl(doc, 'p'), twin, twinAfter);
   try {
-    return generateRule(view, target, tag, view.getComputedStyle(twin));
+    const rule = generateRule(view, target, tag, view.getComputedStyle(twin));
+    if (tag === 'ul' || tag === 'ol') {
+      const item = makeProbeEl(doc, 'li');
+      target.replaceChildren(makeProbeEl(doc, 'li'), item);
+      return `${rule}\n${generateRule(view, item, `${tag} > li`)}`;
+    }
+    if (/^h[1-6]$/.test(tag) && wrapper.matches(MARKED_ELEMENT)) {
+      return `${rule}\n${headingFlow(view, wrapper, target, after, twinAfter)}`;
+    }
+    return rule;
   } finally {
     before.remove();
     target.remove();
     after.remove();
     clone.remove();
   }
+}
+
+/** Measure what the anchor and the page's ancestors add to a top-level heading and the paragraph after it. */
+function headingFlow(
+  view: Window,
+  wrapper: HTMLElement,
+  heading: HTMLElement,
+  after: HTMLElement,
+  twinAfter: HTMLElement,
+) {
+  const tag = heading.localName;
+  const root = ':where(.conloca-prose--editor)';
+  const selector = `${root} > ${tag}`;
+  const style = view.getComputedStyle(heading);
+  const { marginBlockStart: bareMargin, borderBlockStart: bareBorder, paddingBlockStart: barePadding } = style;
+  heading.id = '';
+  const rules: string[] = [];
+  const { marginBlockStart, counterIncrement, borderBlockStart, paddingBlockStart } = style;
+  const marker = view.getComputedStyle(heading, '::before');
+  const numbered = marker.getPropertyValue('content').startsWith('counter(');
+  const divided = borderBlockStart !== bareBorder || paddingBlockStart !== barePadding;
+  if (marginBlockStart !== bareMargin) rules.push(`${selector} { margin-block-start: ${marginBlockStart}; }`);
+  // A page can hide the number while keeping the section divider.
+  if (divided || numbered) {
+    rules.push(`${selector} {
+  counter-increment: ${counterIncrement}; border-block-start: ${borderBlockStart}; padding-block-start: ${paddingBlockStart};
+}`);
+  }
+  if (numbered) {
+    rules.push(`${selector}::before {
+  content: ${marker.content}; display: ${marker.display}; margin: ${marker.margin};
+  font: ${marker.font}; letter-spacing: ${marker.letterSpacing}; color: ${marker.color};
+}`);
+  }
+
+  const paragraph = view.getComputedStyle(after);
+  const gap = paragraph.marginBlockStart;
+  const followsSection = heading.matches('h2 ~ *');
+  wrapper.prepend(heading, after);
+  const initialGap = followsSection ? paragraph.marginBlockStart : gap;
+  if (initialGap !== view.getComputedStyle(twinAfter).marginBlockStart) {
+    rules.push(`${selector} + p { margin-block-start: ${initialGap}; }`);
+  }
+  if (gap !== initialGap) {
+    rules.push(`${root} > h2 ~ ${tag} + p { margin-block-start: ${gap}; }`);
+  }
+  if (style.marginBlockStart !== marginBlockStart) {
+    rules.push(`${selector}:first-child { margin-block-start: ${style.marginBlockStart}; }`);
+  }
+  return rules.join('\n');
 }
 
 /**
@@ -813,7 +849,7 @@ function probeWrapper(view: Window, wrapper: HTMLElement): string {
   const decls: string[] = [];
   for (const prop of WRAPPER_PROBE_PROPS) {
     const value = cs.getPropertyValue(prop);
-    if (value && value !== 'normal' && value !== 'none') {
+    if (value && (value !== 'normal' || prop === 'line-height') && value !== 'none') {
       decls.push(`${propMap[prop]}: ${value}`);
     }
   }
@@ -965,7 +1001,7 @@ function generateRule(
   for (const prop of PROBE_PROPS) {
     if (LIST_STYLE_PROPS.has(prop) && !isListContainer) continue;
     const value = cs.getPropertyValue(prop);
-    if (value && value !== 'normal' && value !== 'none') {
+    if (value && (value !== 'normal' || prop === 'line-height') && value !== 'none') {
       // Spacing the site's own CSS also gives the block in the editor (a wrapper
       // flow rule like `.prose > p + p`) is only a fallback: unlayered, this
       // one sample's value would override the rule for every other pair of
@@ -980,7 +1016,9 @@ function generateRule(
       const merelyInherited =
         INHERITED_PROPS.has(prop) &&
         around?.getPropertyValue(prop) === value &&
-        (reproduced || (aroundInEditor && aroundInEditor.getPropertyValue(prop) === inEditor?.getPropertyValue(prop)));
+        (reproduced ||
+          sample.localName === 'li' ||
+          (aroundInEditor && aroundInEditor.getPropertyValue(prop) === inEditor?.getPropertyValue(prop)));
       if (!merelyInherited) (reproduced ? fallback : decls).push(`${prop}: ${value}`);
       if (isHeading && HEADING_SCALE_PROPS[prop]) {
         // The editor's own unlayered heading scale would beat the layer; hand the property back to the layers.

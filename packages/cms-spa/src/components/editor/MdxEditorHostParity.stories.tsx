@@ -1,13 +1,17 @@
 import { draftMediaRef } from '@conloca/content-api-client';
+import { defineFragmentComponents } from '@conloca/mdx/render';
+import type { MDXEditorMethods } from '@mdxeditor/editor';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { createRef, type ReactNode, useEffect, useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 import { holdHostWrappers } from '../../../.storybook/held-wrappers.js';
 import { ThemeProvider, useTheme } from '../../hooks/useTheme.js';
 import { findFragment, readProbedPage } from '../../host-style-probe.js';
+import { setMdxComponents } from '../../mdx-components.js';
 import { filterProseSurfaceCss } from '../../prose-surface-css.js';
+import { setSiteRender } from '../../site-render.js';
 import { setEditorStyles, setSiteStyles, useInjectHostStyles } from '../../site-styles.js';
 import { THEME_STORAGE_KEY } from '../../theme.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
@@ -1230,6 +1234,8 @@ function columnPageHtml({ css, body }: ColumnPage): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; } ${QUOTE_CSS} ${css}</style></head><body>${body}</body></html>`;
 }
 
+const columnEditor = createRef<MDXEditorMethods>();
+
 /** One editor on `page`: in a parent frame the probe finds the wrapper and CSS, locally the dev server answers them. */
 function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurface }) {
   const { resolvedTheme } = useTheme();
@@ -1265,6 +1271,7 @@ function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurf
     <div className={`conloca-mdx-editor-surround ${resolvedTheme}`} data-theme={resolvedTheme} data-surface={surface}>
       {pageUrl && (
         <CMSMDXEditor
+          ref={columnEditor}
           value={page.markdown ?? COLUMN_MARKDOWN}
           onChange={() => {}}
           previewRouteUrl={pageUrl}
@@ -1449,6 +1456,186 @@ export const SiteFontTokensReachTheText: Story = columnStory(FONT_TOKENS_PAGE, a
     timeout: 5000,
   });
 });
+
+const ARTICLE_CSS = `h2, h3, p { margin: 0; }
+.conloca-prose { counter-reset: section; }
+.conloca-prose > * + * { margin-top: 40px; }
+.conloca-prose > p + p { margin-top: 24px; }
+.article > [data-conloca-content-root] > :is(h2, .label) ~ :not(h2[id], .label) { margin-top: 24px; }
+.group > * + * { margin-top: 24px; }
+.article[data-number] > [data-conloca-content-root] > h2[id] {
+  counter-increment: section; padding-top: 55px; border-top: 1px solid red;
+}
+.article[data-number] > [data-conloca-content-root] > h2[id]::before {
+  display: block; margin-bottom: 24px; font: 12px/16px monospace; content: counter(section, decimal-leading-zero) / "";
+}
+.article[data-number] > [data-conloca-content-root]:has(blockquote h2[id]) > h2[id]::before { content: none; }`;
+
+function headingLook(heading: Element) {
+  const { marginTop, paddingTop, borderTop, borderTopWidth, counterIncrement } = getComputedStyle(heading);
+  const { content, display, marginBottom, font } = getComputedStyle(heading, '::before');
+  const divider = borderTopWidth === '0px' ? 'none' : borderTop;
+  const marker = content === 'none' ? 'none' : [content, display, marginBottom, font];
+  return [heading.textContent, marginTop, paddingTop, divider, counterIncrement, marker];
+}
+
+function articleBlocks(root: Element) {
+  // The editor keeps an empty line after a component that ends the text.
+  return [...root.querySelectorAll(':scope > h2, :scope > p:not(:has(> br:only-child))')].map((block) =>
+    block.localName === 'p' ? [block.textContent, getComputedStyle(block).marginTop] : headingLook(block),
+  );
+}
+
+function articleStory(
+  markdown: string,
+  blocks: string,
+  check = async (text: HTMLElement, article: Element) => {
+    await expect(articleBlocks(text)).toEqual(articleBlocks(article));
+  },
+): Story {
+  return columnStory(
+    {
+      markdown,
+      body: `<article class="article" data-number><div class="post conloca-prose" data-conloca-content-root>${blocks}</div></article>`,
+      css: ARTICLE_CSS,
+    },
+    async (canvas) => {
+      const paragraph = await openColumnSurface(canvas, 'framed fragment from a page');
+      const published = canvas.querySelector<HTMLIFrameElement>('iframe[title="published"]')?.contentDocument;
+      const article = published?.querySelector('.post');
+      if (!article || !paragraph.parentElement) throw new Error('Missing article');
+      await check(paragraph.parentElement, article);
+    },
+  );
+}
+
+export const HeadingsKeepTheirPositionAndNumber = articleStory(
+  '## First\n\nText\n\nMore\n\n## Second\n\nLast',
+  '<h2 id="first">First</h2><p>Text</p><p>More</p><h2 id="second">Second</h2><p>Last</p>',
+);
+
+const EDITED_ARTICLE =
+  'Intro\n\n## First\n\nText\n\n## Second\n\nMore\n\n## Third\n\nLast\n\n<Group>\n  Inside\n</Group>';
+
+const Group = ({ children }: { children?: ReactNode }) => <div className="group">{children}</div>;
+
+const groupedHeadings = (root: Element) => [...root.querySelectorAll('.group h2')].map(headingLook);
+
+/** The page's blocks for these lines, a heading written as `# title`. */
+const publishedBlocks = (lines: string[]) =>
+  lines.map((line) => (line.startsWith('# ') ? `<h2 id="x">${line.slice(2)}</h2>` : `<p>${line}</p>`)).join('');
+
+/** The editor's text, the empty lines that cutting and pasting leaves aside. */
+const editedMarkdown = () => columnEditor.current?.getMarkdown().replace(/\n{3,}/g, '\n\n');
+
+/**
+ * Whatever an author does to the headings, each looks as the page draws an ordinary one there, and only the author's
+ * own keys change the text. The page these are measured on also shows two headings without an anchor.
+ */
+export const HeadingsLookAlikeWhileEditing: Story = {
+  ...articleStory(
+    EDITED_ARTICLE,
+    '<p>Intro</p><h2 id="first">First</h2><p>Text</p><h2>Second</h2><p>More</p><h2>Third</h2><p>Last</p><div class="group"><p>Inside</p></div>',
+    async (text, article) => {
+      // The static catalog has no Vitest browser runner.
+      const { userEvent: real } = await import('vitest/browser');
+      const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
+      const inEditor: unknown[] = [];
+      const onPage: unknown[] = [];
+      /** Compares the editor with the page as it is published with these blocks. */
+      const compare = (step: string, blocks: string[], group: string[]) => {
+        article.innerHTML = `${publishedBlocks(blocks)}<div class="group">${publishedBlocks(group)}</div>`;
+        inEditor.push([step, articleBlocks(text), groupedHeadings(text)]);
+        onPage.push([step, articleBlocks(article), groupedHeadings(article)]);
+      };
+      const caretAfter = async (title: string) => {
+        await real.click(within(text).getByText(title, { exact: true }));
+        await real.keyboard('{End}');
+      };
+      /** The whole heading, with the line break before it. */
+      const selectHeading = async (title: string) => {
+        await caretAfter(title);
+        await real.keyboard('{Shift>}{Home}{ArrowLeft}{/Shift}');
+      };
+
+      await expect(editedMarkdown()).toBe(EDITED_ARTICLE);
+      compare('opened', ['Intro', '# First', 'Text', '# Second', 'More', '# Third', 'Last'], ['Inside']);
+
+      await real.click(within(text).getByText('Second'));
+      await real.keyboard('{Home}New{Enter}');
+      compare('inserted', ['Intro', '# First', 'Text', '# New', '# Second', 'More', '# Third', 'Last'], ['Inside']);
+
+      await selectHeading('Third');
+      await real.cut();
+      await caretAfter('Inside');
+      await real.paste();
+      const grouped = ['Inside', '# Third'];
+      compare('moved into a group', ['Intro', '# First', 'Text', '# New', '# Second', 'More', 'Last'], grouped);
+
+      await caretAfter('Second');
+      await real.keyboard(' renamed');
+      compare('renamed', ['Intro', '# First', 'Text', '# New', '# Second renamed', 'More', 'Last'], grouped);
+
+      await selectHeading('Third');
+      await real.cut();
+      await caretAfter('Last');
+      await real.paste();
+      const movedOut = ['Intro', '# First', 'Text', '# New', '# Second renamed', 'More', 'Last', '# Third'];
+      compare('moved out', movedOut, ['Inside']);
+
+      await selectHeading('First');
+      await real.keyboard('{Delete}');
+      compare('deleted', ['Intro', 'Text', '# New', '# Second renamed', 'More', 'Last', '# Third'], ['Inside']);
+
+      await real.keyboard(`{${mod}>}z{/${mod}}`);
+      compare('undone', movedOut, ['Inside']);
+      await expect(inEditor).toEqual(onPage);
+      await expect(editedMarkdown()).toBe(
+        'Intro\n\n## First\n\nText\n\n## New\n\n## Second renamed\n\nMore\n\nLast\n\n## Third\n\n<Group>\n  Inside\n\n</Group>',
+      );
+    },
+  ),
+  beforeEach: () => {
+    setSiteRender({ vocabulary: defineFragmentComponents({ components: { Group } }) });
+    setMdxComponents([{ name: 'Group', kind: 'flow', hasChildren: true }]);
+    return () => {
+      setSiteRender({});
+      setMdxComponents([]);
+    };
+  },
+};
+
+export const SectionsKeepDividersWhenQuotesHideNumbers = articleStory(
+  '> ## Example\n\n## First\n\nText',
+  '<blockquote><h2 id="example">Example</h2></blockquote><h2 id="first">First</h2><p>Text</p>',
+);
+
+export const ParagraphGapsBeforeAndInsideSections = articleStory(
+  '### Intro\n\nBefore\n\n## Section\n\n### Detail\n\nAfter',
+  '<h3>Intro</h3><p>Before</p><h2 id="section">Section</h2><h3>Detail</h3><p>After</p>',
+);
+
+function headingAndListType(root: ParentNode) {
+  return [...root.querySelectorAll('h2, h3, li')].map((el) => {
+    const { fontFamily, fontSize, lineHeight, listStyleType } = getComputedStyle(el);
+    return [el.textContent, fontFamily, fontSize, lineHeight, listStyleType];
+  });
+}
+
+export const ListsAndHeadingsKeepTheirOwnType: Story = columnStory(
+  {
+    markdown: '## Heading\n\nText\n\n### Smaller\n\n- Bullet\n\n1. Number',
+    body: `<main><div class="post conloca-prose" data-conloca-content-root>
+<h2>Heading</h2><p>Text</p><h3>Smaller</h3><ul><li>Bullet</li></ul><ol><li>Number</li></ol></div></main>`,
+    css: '.conloca-prose :where(ul) { font: 17px/27px ui-serif, Georgia, serif; }',
+  },
+  async (canvas) => {
+    const paragraph = await openColumnSurface(canvas, 'local fragment from a page');
+    const published = canvas.querySelector<HTMLIFrameElement>('iframe[title="published"]')?.contentDocument;
+    if (!published || !paragraph.parentElement) throw new Error('Missing text');
+    await expect(headingAndListType(paragraph.parentElement)).toEqual(headingAndListType(published));
+  },
+);
 
 /** Two fragments: the first in a column of 640px, the second light on a dark band in one of 560px. */
 const TWO_FRAGMENTS_PAGE: ColumnPage = {

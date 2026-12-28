@@ -277,7 +277,7 @@ const BAND_PAGE = `<!doctype html><html class="site"><head><style>${BAND_CSS}</s
 <h2>Title</h2><p>Text with a <a href="/x">link</a> and <code>code</code></p><ul><li>Item</li></ul>
 <h3>Smaller title</h3></div></details></section></main></body></html>`;
 
-function OpenedFromAPage() {
+function OpenedFromAPage({ markdown = SAMPLE }: { markdown?: string }) {
   const [pathname, setPathname] = useState<string>();
   const { setTheme } = useTheme();
   useEffect(() => {
@@ -293,7 +293,7 @@ function OpenedFromAPage() {
       <div data-testid="pane" style={{ width: 500 }}>
         {pathname && (
           <MDXLivePreview
-            markdown={SAMPLE}
+            markdown={markdown}
             debounceMs={0}
             page={{ pathname, collection: 'pages' }}
             fragmentId="vx-post"
@@ -308,6 +308,60 @@ function OpenedFromAPage() {
     </div>
   );
 }
+
+function fullHeightStory(fromPage: boolean): Story {
+  const markdown = '<Callout>Full height</Callout>\n\nEnd of fragment';
+  return {
+    beforeEach: () => {
+      setSiteRender({
+        evaluate: evaluateMDXToComponent,
+        vocabulary: defineFragmentComponents({
+          components: {
+            Callout: () => (
+              <aside style={{ minHeight: '100vh' }}>
+                <button type="button">Full height</button>
+              </aside>
+            ),
+          },
+        }),
+      });
+    },
+    render: () => (
+      <ThemeProvider>
+        {fromPage ? <OpenedFromAPage markdown={markdown} /> : <MDXLivePreview markdown={markdown} />}
+      </ThemeProvider>
+    ),
+    play: async ({ canvasElement }) => {
+      // Only the browser test runner provides native key presses, not the Storybook UI.
+      const { userEvent: real } = await import('vitest/browser');
+      const { start, end, frame } = await waitFor(() => {
+        const doc = previewDocument(canvasElement);
+        const button = doc?.querySelector('button');
+        const paragraph = doc?.querySelector('p');
+        const iframe = doc?.defaultView?.frameElement;
+        if (!button || !paragraph || !iframe?.clientHeight) throw new Error('Missing preview content');
+        return { start: button, end: paragraph, frame: iframe };
+      });
+      const pane = fromPage ? within(canvasElement).getByTestId('pane') : canvasElement;
+      const body = end.ownerDocument.body;
+      await waitFor(() => expect(getComputedStyle(body).overflowY).toMatch(/^(auto|scroll)$/));
+      await waitFor(() => expect(body.getBoundingClientRect().width).toBeLessThanOrEqual(pane.clientWidth));
+      await expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+      const height = frame.clientHeight;
+      await expect(height).toBeLessThanOrEqual(window.innerHeight);
+      await expect(end.getBoundingClientRect().top).toBeGreaterThanOrEqual(height);
+      // A hidden overflow box would still respond to scrollIntoView, but not to a reader pressing End.
+      start.focus();
+      await real.keyboard('{End}');
+      await waitFor(() => expect(end.getBoundingClientRect().bottom).toBeLessThanOrEqual(height + 1));
+      await expect(end.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      await expect(frame.clientHeight).toBe(height);
+    },
+  };
+}
+
+export const FullHeightBlockFromPage: Story = fullHeightStory(true);
+export const FullHeightBlockFromList: Story = fullHeightStory(false);
 
 /** As the page shows it, in a pane narrower than the page's breakpoint, and in the editor's theme. */
 export const LookOfThePageItWasOpenedFrom: Story = {

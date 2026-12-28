@@ -1,5 +1,5 @@
 import cn from 'clsx';
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElementAttributes, HostColumn, PageShell } from '../../host-style-probe.js';
 import { PAGE_PREVIEW_L0_CSS, useSandboxPreviewStyles } from '../../sandbox-preview-styles.js';
@@ -89,7 +89,7 @@ export function InlinePreviewFrame({ children, title, look }: { children: ReactN
   const [paneWidth, setPaneWidth] = useState<number>();
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [body, setBody] = useState<HTMLElement | null>(null);
-  const [height, setHeight] = useState(0);
+  const [height, setHeight] = useState<number | '100vh'>();
   const [paper, setPaper] = useState<CSSProperties>();
 
   useEffect(() => {
@@ -108,13 +108,27 @@ export function InlinePreviewFrame({ children, title, look }: { children: ReactN
     if (!body) return undefined;
     const doc = body.ownerDocument;
     for (const type of ['click', 'auxclick', 'submit']) doc.addEventListener(type, preventLinkNavigation, true);
-    const observer = new ResizeObserver(() => setHeight(Math.ceil(body.getBoundingClientRect().height)));
-    observer.observe(body);
     return () => {
       for (const type of ['click', 'auxclick', 'submit']) doc.removeEventListener(type, preventLinkNavigation, true);
-      observer.disconnect();
     };
   }, [body]);
+
+  useLayoutEffect(() => {
+    if (!body) return undefined;
+    const measured = Math.ceil(body.getBoundingClientRect().height);
+    // If fitting the body changed its height, the content depends on the frame's viewport.
+    // Use the editor's viewport instead and scroll the pane-width body, not the wider page.
+    if (typeof height === 'number' && measured !== height) {
+      setHeight('100vh');
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      const next = Math.ceil(body.getBoundingClientRect().height);
+      if (height === undefined || next !== measured) setHeight(next);
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [body, height]);
 
   useEffect(() => {
     if (!pane) return undefined;
@@ -145,13 +159,19 @@ export function InlinePreviewFrame({ children, title, look }: { children: ReactN
         title={title}
         srcDoc={EMPTY_DOCUMENT}
         className="block w-full max-w-none border-0"
-        style={look ? { height, width: '100vw' } : { height }}
+        style={{ height: height ?? '100vh', width: look ? '100vw' : undefined }}
       />
       {body && createPortal(<style data-conloca-preview-styles="">{styles}</style>, body.ownerDocument.head)}
       {body &&
         look &&
         paneWidth !== undefined &&
         createPortal(<style>{`body { max-width: ${paneWidth}px !important; }`}</style>, body.ownerDocument.head)}
+      {body &&
+        height === '100vh' &&
+        createPortal(
+          <style>{'body { max-height: 100vh !important; overflow: auto !important; }'}</style>,
+          body.ownerDocument.head,
+        )}
       {body && createPortal(children, body)}
     </div>
   );
