@@ -5,11 +5,14 @@ import {
   addComposerChild$,
   addNestedEditorChild$,
   addTableCellEditorChild$,
+  Cell,
+  createRootEditorSubscription$,
   editorRootElementRef$,
   linkDialogState$,
   NESTED_EDITOR_UPDATED_COMMAND,
   type Realm,
   realmPlugin,
+  rootEditor$,
   updateLink$,
   useCellValue,
   useNestedEditorContext,
@@ -21,16 +24,59 @@ import {
   getNearestEditorFromDOMNode,
   HISTORIC_TAG,
   HISTORY_MERGE_TAG,
+  type LexicalEditor,
 } from 'lexical';
 import { useEffect } from 'react';
 import { writeCell } from '../../live/markdown-live-plugin.js';
 import { draftsChanged, trackDraft } from '../../selected-block.js';
 
 /**
+ * The editors (the text's own, a component's body, a table cell) whose last edit could not be written as markdown. The
+ * document then lacks what they show, so their text counts as typed and not saved until an edit is written again.
+ */
+const unwritten$ = Cell<readonly LexicalEditor[]>([]);
+
+function setUnwritten(realm: Realm, editor: LexicalEditor, isUnwritten: boolean): void {
+  const editors = realm.getValue(unwritten$);
+  if (editors.includes(editor) === isUnwritten) return;
+  realm.pub(unwritten$, isUnwritten ? [...editors, editor] : editors.filter((other) => other !== editor));
+}
+
+/** Runs `write`, which takes the text of `editor` into the document. */
+function writeFrom(realm: Realm, editor: LexicalEditor, write: () => void): void {
+  let written = false;
+  try {
+    write();
+    written = true;
+  } finally {
+    setUnwritten(realm, editor, !written);
+  }
+}
+
+/** Notices when the library fails to write the text itself: its listener throws, and nothing after it runs. */
+function watchTextWrites(realm: Realm): void {
+  let written = true;
+  // Lexical calls these in the order they were added: here before the library's listener, below after it.
+  realm.sub(rootEditor$, (editor) =>
+    editor?.registerUpdateListener(({ dirtyElements, dirtyLeaves }) => {
+      if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return;
+      written = false;
+      queueMicrotask(() => setUnwritten(realm, editor, !written));
+    }),
+  );
+  realm.pub(createRootEditorSubscription$, (editor) =>
+    editor.registerUpdateListener(({ dirtyElements, dirtyLeaves }) => {
+      if (dirtyElements.size > 0 || dirtyLeaves.size > 0) written = true;
+    }),
+  );
+}
+
+/**
  * Writes a component's body back to the document on each edit. The library writes it back only when the body loses
  * focus, so the document, and with it the unsaved-changes state, lagged behind typing until the author clicked away.
  */
 function BodySync() {
+  const realm = useRealm();
   const [editor] = useLexicalComposerContext();
   const { parentEditor } = useNestedEditorContext();
   useEffect(() => {
@@ -44,7 +90,7 @@ function BodySync() {
           // Set here, not around the call: inside an update of the document already, this one runs later.
           copying = true;
           try {
-            editor.dispatchCommand(NESTED_EDITOR_UPDATED_COMMAND, undefined);
+            writeFrom(realm, editor, () => editor.dispatchCommand(NESTED_EDITOR_UPDATED_COMMAND, undefined));
           } finally {
             copying = false;
           }
@@ -71,8 +117,9 @@ function BodySync() {
     return () => {
       stopListening();
       stopCopying();
+      setUnwritten(realm, editor, false);
     };
-  }, [editor, parentEditor]);
+  }, [editor, parentEditor, realm]);
   return null;
 }
 
@@ -83,23 +130,25 @@ function BodySync() {
 function CellSync() {
   const realm = useRealm();
   const [cell] = useLexicalComposerContext();
-  useEffect(
-    () =>
-      cell.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
-        if (tags.has(HISTORY_MERGE_TAG) || (dirtyElements.size === 0 && dirtyLeaves.size === 0)) return;
-        // Co-edited, `markdownLivePlugin` writes the cell.
-        if (realm.getValue(externalHistory$) !== null) return;
-        // Out of the document's history, as a body's copy is: leaving the cell makes the one undo step.
-        getNearestEditorFromDOMNode(cell.getRootElement()?.parentElement ?? null)?.update(
-          () => {
-            $addUpdateTag(HISTORIC_TAG);
-            writeCell(cell);
-          },
-          { discrete: true },
-        );
-      }),
-    [cell, realm],
-  );
+  useEffect(() => {
+    const stopListening = cell.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
+      if (tags.has(HISTORY_MERGE_TAG) || (dirtyElements.size === 0 && dirtyLeaves.size === 0)) return;
+      // Co-edited, `markdownLivePlugin` writes the cell.
+      if (realm.getValue(externalHistory$) !== null) return;
+      // Out of the document's history, as a body's copy is: leaving the cell makes the one undo step.
+      getNearestEditorFromDOMNode(cell.getRootElement()?.parentElement ?? null)?.update(
+        () => {
+          $addUpdateTag(HISTORIC_TAG);
+          writeFrom(realm, cell, () => writeCell(cell));
+        },
+        { discrete: true },
+      );
+    });
+    return () => {
+      stopListening();
+      setUnwritten(realm, cell, false);
+    };
+  }, [cell, realm]);
   return null;
 }
 
@@ -127,9 +176,11 @@ function linkDraft(realm: Realm, request: DraftRequest): boolean {
   return true;
 }
 
-function LinkDialogDraft() {
+function TextDrafts() {
   const realm = useRealm();
   useEffect(() => trackDraft((request) => linkDraft(realm, request)), [realm]);
+  useEffect(() => trackDraft(() => realm.getValue(unwritten$).length > 0), [realm]);
+  useEffect(() => realm.sub(unwritten$, draftsChanged), [realm]);
   // Cancel takes the typed text away without an input, and with the focus already elsewhere nothing else tells of it.
   const { type } = useCellValue(linkDialogState$);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the dialog opening or closing is the event.
@@ -140,10 +191,11 @@ function LinkDialogDraft() {
 /** Has what is typed in the text's own fields reach the document before the editor is saved, replaced or reloaded. */
 export const bodySyncPlugin = realmPlugin({
   init(realm) {
+    watchTextWrites(realm);
     realm.pubIn({
       [addNestedEditorChild$]: BodySync,
       [addTableCellEditorChild$]: CellSync,
-      [addComposerChild$]: LinkDialogDraft,
+      [addComposerChild$]: TextDrafts,
       [trackDraft$]: trackDraft,
     });
   },

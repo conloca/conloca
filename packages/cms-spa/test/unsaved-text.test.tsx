@@ -13,7 +13,17 @@ import { ContentAPIClient } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
+import {
+  $createParagraphNode,
+  $createTextNode,
+  $getEditor,
+  $getRoot,
+  $isParagraphNode,
+  getNearestEditorFromDOMNode,
+  type LexicalEditor,
+  type TextNode,
+} from 'lexical';
+import type { ReactNode } from 'react';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { ReloadHold } from '../src/components/ReloadHold.js';
 import { Toaster, toast } from '../src/components/toast.js';
@@ -998,6 +1008,35 @@ const drawn = (selector: string) =>
     return field;
   });
 
+const Note = ({ children }: { children?: ReactNode }) => <aside>{children}</aside>;
+const inTheText = () => screen.findByText('First');
+const inAComponent = () => drawn('[data-conloca-block-body]');
+const inACell = () => screen.findByText('Cell');
+
+/** Adds `text` to the end of what `editor` holds; one that is not `writable` stops the editor writing markdown. */
+function typeAtEnd(editor: LexicalEditor, text: string, writable = true): TextNode {
+  // A token is never joined with the text beside it, which would drop what is planted here.
+  let added: TextNode | undefined;
+  const update = () =>
+    editor.update(
+      () => {
+        added = $createTextNode(text).setMode('token');
+        // Markdown is written in a read with no editor of its own, unlike anything else that asks for the format.
+        if (!writable) added.getFormat = () => $getEditor() && 0;
+        const last = $getRoot().getLastChild();
+        if ($isParagraphNode(last)) last.append(added);
+        else $getRoot().append($createParagraphNode().append(added));
+      },
+      { discrete: true },
+    );
+  act(() => {
+    if (writable) update();
+    else expect(update).toThrow();
+  });
+  if (!added) throw new Error('nothing was typed');
+  return added;
+}
+
 describe('text typed in a field of the text editor that is not in the document yet', () => {
   test('the filename of a code block is asked about before a reload and saved without leaving it', async () => {
     await openTexts();
@@ -1074,6 +1113,39 @@ describe('text typed in a field of the text editor that is not in the document y
       field.textContent = text;
       fireEvent.input(field);
     };
+  });
+
+  describe('that the editor fails to write', () => {
+    test.each<[string, (mdx: string) => Promise<void>, () => Promise<HTMLElement>]>([
+      ['the text of a fragment', openText, inTheText],
+      ['the text of a page', openDocumentation, inTheText],
+      ['a component in a fragment', openText, inAComponent],
+      ['a table cell', openText, inACell],
+    ])('in %s is not called saved, and is saved once it can be written', async (_, open, field) => {
+      setSiteRender({ vocabulary: defineFragmentComponents({ components: { Note } }) });
+      setMdxComponents([
+        { name: 'Note', kind: 'flow', hasChildren: true, import: { from: 'site-note-of-unsaved-text' }, props: [] },
+      ]);
+      await open('First\n\n<Note>\n\nBody\n\n</Note>\n\n| Cell |\n| ---- |\n| one |\n');
+      const editor = editorOf(await field());
+      const main = editorOf(await inTheText());
+      expect(asksBeforeReload()).toBe(false);
+      typeAtEnd(main, 'Kept');
+
+      const lost = typeAtEnd(editor, 'Lost', false);
+      expect(main.getRootElement()).toHaveTextContent('Lost');
+      fireEvent.click(saveButton());
+      await waitFor(async () => expect(await onDisk()).toContain('Kept'));
+      const status = screen.getByRole('status', { name: 'Save status' });
+      await waitFor(() => expect(status).not.toHaveTextContent('Saving'));
+      expect(status).toHaveTextContent(/^$/);
+      expect(await onDisk()).not.toContain('Lost');
+      expect(asksBeforeReload()).toBe(true);
+
+      Reflect.deleteProperty(lost, 'getFormat');
+      typeAtEnd(editor, 'Again');
+      await saveTexts('Lost');
+    });
   });
 
   test.each([

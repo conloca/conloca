@@ -7,6 +7,7 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $getSelection,
   $isElementNode,
   $isTextNode,
   $nodesOfType,
@@ -127,6 +128,17 @@ describe('adjacent lists with different markers (D22 loss 1)', () => {
   test('keeps the marker of a nested list', async () => {
     const input = '* star one\n  + nested plus\n* star two';
     expect(await editorRoundTrip(input)).toBe(input);
+  });
+  test('keeps them apart when a list item is typed between them', async () => {
+    const ref = createRef<MDXEditorMethods>();
+    const { findByText } = render(<MDXEditor ref={ref} value={'* star\n\nText\n\n+ plus'} onChange={() => {}} />);
+    const editor = getNearestEditorFromDOMNode(await findByText('Text'));
+    if (!editor) throw new Error('no Lexical editor');
+    const type = (text: string) => editor.update(() => $getSelection()?.insertText(text), { discrete: true });
+    editor.update(() => $getRoot().getAllTextNodes()[1]?.select(0, 0), { discrete: true });
+    type('-');
+    type(' ');
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe('* star\n\n+ Text\n+ plus'));
   });
   test('still writes dash for a list with no source marker', async () => {
     // control: lists the editor creates keep today's behaviour (TO_MARKDOWN_OPTIONS.bullet)

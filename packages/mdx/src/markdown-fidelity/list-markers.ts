@@ -43,9 +43,10 @@ declare module 'mdast' {
 /**
  * The list's source marker; `''` when unknown (lists made in the editor). This repo's `@lexical/list`
  * patch reads the value under this key to keep adjacent lists with different markers apart; without
- * the patch the lists merge as before and nothing breaks.
+ * the patch the lists merge as before and nothing breaks. The key is not `mdListMarker`: `@lexical/markdown`
+ * keeps the marker of a typed list under that one, and a node takes one state per key.
  */
-export const listMarkerState = createState('mdListMarker', {
+export const listMarkerState = createState('mdSourceListMarker', {
   parse: (value) => (typeof value === 'string' ? value : ''),
 });
 
