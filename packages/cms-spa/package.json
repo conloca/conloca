@@ -311,7 +311,7 @@
         }
       },
       "test-browser": {
-        "//": "The command names --maxWorkers=4, as maxWorkers in .storybook/vitest.config.ts does: with no count in the command, bounded-exec adds its own --maxWorkers of up to one per core less one, which overrides the config, and on a many-core CI runner the browser frames starve each other and time stories out. A count passed after -- still wins.",
+        "//": "The command names --maxWorkers=4, as maxWorkers in .storybook/vitest.config.ts does: with no count in the command, bounded-exec adds its own --maxWorkers of up to one per core less one, which overrides the config, and on a many-core CI runner the browser frames starve each other and time stories out. A count passed after -- still wins. The VITEST_CHROMIUM_GC_* variables make Vitest force a garbage collection in the page after every story file: each file's frame re-checks its modules with the server, every 304 answer keeps 2 MiB of Chromium's shared memory files until the page's next full collection (a Chromium bug that Vitest's source links), and a page that reaches Chromium's 32 GiB cap on them drops its connections mid-run ('Browser connection was closed'). It is these files that grow, to 31.7 GB before a run without the variables lost its page; the memory of the page's scripts stays under 1 GB. Vitest's own trigger waits for a nearly full temporary folder, so the threshold is set above any disk. They are undocumented Vitest 4.1 switches: drop them once Vitest is 5.1.1 or later, which no longer answers 304 here. timeoutMs limits the whole run, since bounded-exec reads no progress from Vitest: a green run took up to 291 s on a busy machine, so 600 s leaves room and still stops a hung run.",
         "executor": "@smoothbricks/nx-plugin:bounded-exec",
         "cache": true,
         "parallelism": false,
@@ -327,7 +327,11 @@
         "options": {
           "command": "smoo playwright ensure chromium && vitest run --maxWorkers=4 --config .storybook/vitest.config.ts",
           "cwd": "{projectRoot}",
-          "timeoutMs": 300000,
+          "env": {
+            "VITEST_CHROMIUM_GC_FORCE": "1",
+            "VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB": "1e6"
+          },
+          "timeoutMs": 600000,
           "killAfterMs": 10000
         }
       },
