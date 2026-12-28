@@ -742,28 +742,6 @@ body.mdxeditor-focus-mode .mdxeditor-root-contenteditable {
   :is(.conloca-generic-block__rendered, .conloca-fragment-block) [class*="_nestedEditor_"]::after {
     content: none !important;
   }
-
-  /* MDXEditor's NestedLexicalEditor always wraps the editor content in
-   * a "root paragraph" (block=false default; see
-   * @mdxeditor/editor/dist/plugins/core/NestedLexicalEditor.js line 100-103).
-   * For block-level children (Aside, Card, etc. whose mdast children are
-   * already paragraphs) this produces nested <p><p>...</p></p> in the
-   * DOM. The host's prose CSS then applies its 1em top/bottom margin to
-   * the INNER <p>, pushing the body text visibly down inside the block.
-   *
-   * Tight fix: zero margins/padding only when a <p> sits directly inside
-   * another <p> inside a nested editor. Doesn't match flat sibling
-   * paragraphs (which need their normal spacing).
-   *
-   * Structural fix is to switch NestedLexicalEditor to `block={true}`
-   * everywhere in GenericBlock.tsx — that'd skip the wrapper paragraph
-   * entirely. Deferred until we can verify save round-trip on all
-   * shapes (single-text-body Aside, multi-paragraph Aside, nested
-   * lists, etc). */
-  .conloca-generic-block__rendered [class*="_nestedEditor_"] p > p {
-    margin: 0 !important;
-    padding: 0 !important;
-  }
 }
 
 /* A component body's paragraphs are the site's paragraphs, spaced by its own

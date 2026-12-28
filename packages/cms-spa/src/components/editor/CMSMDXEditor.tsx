@@ -43,6 +43,7 @@ import { jsxLayoutPlugin } from './jsx-layout-plugin.js';
 import { nestedCaretPlugin } from './nested-caret-plugin.js';
 import { newerText } from './newer-text.js';
 import { FragmentModeContext, offeredMdxComponents } from './offered-mdx-components.js';
+import { oneLineTextPlugin } from './one-line-text-plugin.js';
 import { pastedPicturesPlugin } from './pasted-pictures-plugin.js';
 import { pastedTablesPlugin } from './pasted-tables-plugin.js';
 import { softBreakPlugin } from './soft-break-plugin.js';
@@ -312,6 +313,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         inlineStylePlugin(),
         wordPastePlugin(),
         pastedTablesPlugin({ markdownOnly: nativeDocument }),
+        oneLineTextPlugin({ markdownOnly: nativeDocument }),
         pastedPicturesPlugin(),
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),

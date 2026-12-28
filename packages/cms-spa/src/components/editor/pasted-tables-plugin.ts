@@ -25,10 +25,8 @@ import {
   ParagraphNode,
 } from 'lexical';
 import type { PhrasingContent, Table } from 'mdast';
-import type { ToastErrorEvent } from '../toast.js';
+import { tellNotKept } from './paste-losses.js';
 import { KEPT_LINK } from './word-paste-plugin.js';
-
-const TOAST_ERROR: ToastErrorEvent = 'conloca:toast-error';
 
 /** What a Markdown table cell, one line of text, cannot hold: how to find it, and what the writer calls it. */
 const NOT_IN_CELLS = [
@@ -205,13 +203,6 @@ function readTable(table: HTMLTableElement, realm: Realm, lost: Set<string>, mar
  */
 export const pastedTablesPlugin = realmPlugin<{ markdownOnly: boolean }>({
   init(realm, params) {
-    const lost = new Set<string>();
-    const tellWriter = () => {
-      const detail = `Table cells cannot hold everything you pasted. Not kept: ${[...lost].join(', ')}. The text is still there.`;
-      lost.clear();
-      window.dispatchEvent(new CustomEvent(TOAST_ERROR, { detail }));
-    };
-
     // Registers only an importer: the document gets a standard table node.
     class TableImportNode extends ParagraphNode {
       override $config() {
@@ -224,10 +215,9 @@ export const pastedTablesPlugin = realmPlugin<{ markdownOnly: boolean }>({
             priority: 4,
             conversion: (element) => {
               if (!(element instanceof HTMLTableElement)) return null;
-              const toldAlready = lost.size > 0;
+              const lost = new Set<string>();
               const node = $createTableNode(readTable(element, realm, lost, params?.markdownOnly ?? false));
-              // After the whole paste, whose other tables may lose something too.
-              if (lost.size > 0 && !toldAlready) queueMicrotask(tellWriter);
+              tellNotKept(lost, 'Table cells');
               // Read already: Lexical would import the cells once more and throw that away.
               element.replaceChildren();
               return { node };

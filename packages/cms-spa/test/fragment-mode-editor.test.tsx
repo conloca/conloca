@@ -1671,7 +1671,7 @@ describe('the Insert menu', () => {
     expect(insertRows().Table).toBe(true);
   });
 
-  test('on a page, a Word desktop list pasted in a component body, which is one line there, keeps its text', async () => {
+  test('on a page, a Word desktop list pasted in a component body is a list there', async () => {
     const ref = createRef<MDXEditorMethods>();
     const { container } = render(
       <QueryClientProvider client={new QueryClient()}>
@@ -1688,7 +1688,7 @@ describe('the Insert menu', () => {
     act(() => {
       body.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
     });
-    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('Hi1. One'));
+    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('<LinkOut>\n  Hi\n\n  1. One\n'));
   });
 
   test('in a table cell only Picture and text components are enabled', async () => {

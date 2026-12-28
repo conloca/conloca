@@ -1097,7 +1097,7 @@ describe('FragmentEditor without a doc channel', () => {
     );
   });
 
-  // Only the first paragraph of these is saved: a list after it would be shown, then lost.
+  // These hold a line of text, no list: its markers stay as text.
   it.each([
     [
       'at the end of a table cell',
@@ -1111,7 +1111,7 @@ describe('FragmentEditor without a doc channel', () => {
       '| a | b |\n| - | - |\n|  | d |\n| e | f |\n',
       'td',
       WORD_LIST,
-      '| a | b |\n| - | - |\n| ·\u00a0\u00a0Level 1 | d |\n| e | f |',
+      '| a | b |\n| - | - |\n| ·\u00a0\u00a0Level 1<br />·\u00a0\u00a0Level 2 | d |\n| e | f |',
     ],
     [
       'in a one-line component body',

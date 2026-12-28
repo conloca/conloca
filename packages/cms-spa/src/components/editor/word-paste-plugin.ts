@@ -161,7 +161,7 @@ export const wordPastePlugin = realmPlugin({
       editor.registerCommand(
         PASTE_COMMAND,
         (event, target) => {
-          // A table cell or a one-line body saves only its first paragraph: a list after it would be lost.
+          // A table cell or a one-line body cannot hold a list: there the markers stay as text.
           if (target === editor || target.getRootElement()?.hasAttribute('data-conloca-block-body'))
             readWordLists(event);
           return false;

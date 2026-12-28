@@ -90,6 +90,23 @@ export const LexicalHardBreakVisitor: LexicalExportVisitor<LineBreakNode, Mdast.
   },
 };
 
-/** Writes a break in its source form; breaks typed in the editor get the default `\\` + newline. */
-export const hardBreakHandler: Handle = (node: Mdast.Break, parent, state, info) =>
-  node.data?.source ?? defaultHandlers.break(node, parent, state, info);
+/** Whether `nodes` are written as tags alone, a picture with a size as `html`; true for none. */
+function isTagsOnly(nodes: Mdast.Nodes[]): boolean {
+  return nodes.every(
+    (node) => node.type === 'html' || (node.type === 'mdxJsxTextElement' && isTagsOnly(node.children)),
+  );
+}
+
+/**
+ * Writes a break in its source form; breaks typed in the editor get the default `\\` + newline. A space is written out
+ * at the start of two lines that would not be read again as text: MDX takes a line of tags alone for a block, as the last
+ * line of `<Note>text</Note>` can be, and the serializer puts `html` on the line before it, after the `\\`.
+ */
+export const hardBreakHandler: Handle = (node: Mdast.Break, parent: Mdast.Parents | undefined, state, info) => {
+  const written = node.data?.source ?? defaultHandlers.break(node, parent, state, info);
+  if (!parent || !written.endsWith('\n')) return written;
+  const siblings: Mdast.Nodes[] = parent.children;
+  const rest = siblings.slice(siblings.indexOf(node) + 1);
+  const isTagLine = rest[0]?.type === 'html' || (parent.type === 'mdxJsxTextElement' && isTagsOnly(rest));
+  return isTagLine ? `${written}&#x20;` : written;
+};

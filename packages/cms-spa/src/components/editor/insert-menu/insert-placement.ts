@@ -127,8 +127,8 @@ function componentOf(editor: LexicalEditor): Component | null {
 
 /**
  * What the editor the author is in can take. A one-line body is an inline component's in a fragment
- * (`<Eyebrow>text</Eyebrow>`) and every component's on a page; a block there would be cut on write-back, so a block
- * goes beside a text style's line instead, and nowhere in any other one-line body. Reads committed state only.
+ * (`<Eyebrow>text</Eyebrow>`); every component's on a documentation page counts as one. A block goes beside a text
+ * style's line instead, and nowhere in any other one-line body. Reads committed state only.
  */
 export function insertTargetOf(editor: LexicalEditor | null, site: InsertSite): InsertTarget | null {
   if (!editor) return null;

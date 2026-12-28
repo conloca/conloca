@@ -135,7 +135,7 @@ function exportOf(realm: Realm, root: RootNode): Mdast.Root {
 }
 
 /** Lexical nodes for `blocks`, made the way the editor loads a document. Call inside an update. */
-function $nodesOf(realm: Realm, blocks: Mdast.RootContent[]): LexicalNode[] {
+export function $nodesOf(realm: Realm, blocks: Mdast.RootContent[]): LexicalNode[] {
   const nodes: LexicalNode[] = [];
   importMdastTreeToLexical({
     root: { append: (node) => nodes.push(node), getType: () => 'root' },
@@ -193,7 +193,7 @@ function FragmentBlockEnter() {
         );
         if (!selection) return false;
         if (!selection.isCollapsed() || !$atBodyEnd(selection.anchor)) {
-          // A flow body can hold paragraphs; an inline body saves only the first, so split its line instead.
+          // A flow body can hold paragraphs; an inline body holds one, so split its line instead.
           if (mdastNode.type !== 'mdxJsxTextElement') return false;
           event.preventDefault();
           $setSelection(selection);

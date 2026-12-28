@@ -10,7 +10,7 @@ import {
 import { $getNodeByKey, getNearestEditorFromDOMNode } from 'lexical';
 import type * as Mdast from 'mdast';
 import type { MdxJsxFlowElement } from 'mdast-util-mdx-jsx';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { shiftedOffset } from '../../live/markdown-binding.js';
 import {
@@ -922,6 +922,13 @@ function isPureContainer(node: MdxJsxFlowElement): boolean {
   return sawJsx;
 }
 
+type BodyProps = ComponentProps<typeof NestedLexicalEditor>['contentEditableProps'] & Record<`data-${string}`, string>;
+
+/** Marks a body that holds paragraphs, lists and tables, not one line of text. */
+const BLOCK_BODY: BodyProps = { 'data-conloca-block-body': '' };
+/** Marks the body of a child that holds one line of text, inside a container that holds blocks. */
+const ONE_LINE_BODY: BodyProps = { 'data-conloca-one-line-body': '' };
+
 /**
  * One nested editor scoped to a single child inside a container's
  * render-tree. The parent's MDXEditor `JsxNode` owns the WHOLE mdast
@@ -945,8 +952,13 @@ function isPureContainer(node: MdxJsxFlowElement): boolean {
  * rare in container-child editing today.
  */
 function ContainerSlotEditor({ path }: { path: number[] }) {
+  const { mdastNode } = useNestedEditorContext<MdxJsxFlowElement>();
+  // As mounted: an edit of the container can leave another child at this path until the next render.
+  const [block] = useState(() => getMdastAtPath(mdastNode, path)?.type === 'mdxJsxFlowElement');
   return (
     <NestedLexicalEditor<MdxJsxFlowElement>
+      block={block}
+      contentEditableProps={block ? BLOCK_BODY : ONE_LINE_BODY}
       getContent={(parent) => {
         const target = getMdastAtPath(parent, path);
         return (target?.children as Mdast.PhrasingContent[]) ?? [];
@@ -1256,8 +1268,12 @@ export function GenericBlock({ mdastNode }: JsxEditorProps) {
     // This preserves focus while preventing stale editor callbacks.
   }, [html, containerMode]);
 
+  // `<Aside>text</Aside>` on one line is an inline element, whatever its descriptor says: it holds a line of text.
+  const block = node.type === 'mdxJsxFlowElement';
   const slot = (
     <NestedLexicalEditor<MdxJsxFlowElement>
+      block={block}
+      contentEditableProps={block ? BLOCK_BODY : undefined}
       getContent={(n) => n.children as Mdast.PhrasingContent[]}
       getUpdatedMdastNode={(n, children) => ({ ...n, children: children as MdxJsxFlowElement['children'] })}
     />
