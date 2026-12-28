@@ -192,6 +192,16 @@ function pasteAtEnd(editor: LexicalEditor, html: string): void {
   });
 }
 
+/** The text of the table cells below the headings. The test DOM's `innerText` leaves line breaks out. */
+function bodyCells(root: HTMLElement): string[] {
+  return Array.from(root.querySelectorAll('td:not([data-tool-cell]) [contenteditable="true"]'), (cell) =>
+    cell.innerHTML
+      .replace(/<br[^>]*>/g, '\n')
+      .replace(/<[^>]*>/g, '')
+      .trim(),
+  );
+}
+
 interface JsxNode {
   getMdastNode(): { name: string | null };
   setMdastNode(node: { name: string | null }): void;
@@ -1176,6 +1186,50 @@ describe('FragmentEditor without a doc channel', () => {
       warnings: 0,
     });
   });
+
+  it.each([
+    [
+      'the values beside a cell merged over two rows under their headings',
+      '<table><tr><td>Group</td><td>Item</td><td>Quantity</td></tr>' +
+        '<tr><td rowspan="2">Fruit</td><td>plum</td><td>34</td></tr><tr><td>kiwi</td><td>45</td></tr></table>',
+      '| Group | Item | Quantity |\n| ----- | ---- | -------- |\n| Fruit | plum | 34       |\n|       | kiwi | 45       |',
+      ['Fruit', 'plum', '34', '', 'kiwi', '45'],
+      'merged cells',
+    ],
+    [
+      'both paragraphs around a divider in a cell on their own lines',
+      '<table><tr><td>Notes</td></tr><tr><td><p>Above.</p><hr><p>Below.</p></td></tr></table>',
+      '| Notes              |\n| ------------------ |\n| Above.<br />Below. |',
+      ['Above.\nBelow.'],
+      'dividers',
+    ],
+  ])('saves and reopens %s', async (_case, html, markdown, cells, lost) => {
+    const { id, router, client } = await mount('', { channel: false });
+    const { editor, root } = await rootEditor();
+    const warnings: unknown[] = [];
+    const listen = (event: Event) => warnings.push(event instanceof CustomEvent ? event.detail : event);
+    window.addEventListener('conloca:toast-error', listen);
+    onTestFinished(() => window.removeEventListener('conloca:toast-error', listen));
+    pasteAtEnd(editor, html);
+    await waitFor(() => expect(bodyCells(root)).toEqual(cells));
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(async () =>
+      expect((await testApi.getLocalized(id, 'en'))?.localized.content.mdx?.trim()).toBe(markdown),
+    );
+
+    await act(() => router.navigate('/fragments'));
+    await screen.findByText('Fragments');
+    client.clear();
+    await act(() => router.navigate(`/fragments/${id}`));
+    const reopened = (await rootEditor()).root;
+    await waitFor(() => expect(bodyCells(reopened)).toEqual(cells));
+    expect(warnings).toEqual([
+      `Table cells cannot hold everything you pasted. Not kept: ${lost}. The text is still there.`,
+    ]);
+  });
+
   it('stores the links, bold text and paragraphs of a table pasted from Word and shows them on the page', async () => {
     const { id } = await openFromPage('Starter\n', 'Starter', { channel: false });
     const { editor, root } = await rootEditor();

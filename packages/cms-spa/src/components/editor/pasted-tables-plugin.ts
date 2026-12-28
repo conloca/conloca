@@ -33,6 +33,7 @@ const TOAST_ERROR: ToastErrorEvent = 'conloca:toast-error';
 const NOT_IN_CELLS = [
   ['h1, h2, h3, h4, h5, h6, [role="heading"]', 'headings'],
   ['ul, ol', 'lists'],
+  ['hr', 'dividers'],
   ['table', 'tables inside a cell'],
   ['blockquote', 'quotes'],
   ['pre', 'code blocks'],
@@ -47,7 +48,8 @@ const HTML_MARKS = [
 
 /** Leaves only text, its marks, links and pictures in `cell`, a `div` for each line; adds what is lost to `lost`. */
 function flattenCell(cell: HTMLTableCellElement, lost: Set<string>): void {
-  if (cell.colSpan > 1 || cell.rowSpan > 1) lost.add('merged cells');
+  // A `rowSpan` of 0 reaches to the end of the group of rows.
+  if (cell.colSpan > 1 || cell.rowSpan !== 1) lost.add('merged cells');
   for (const [selector, words] of NOT_IN_CELLS) if (cell.querySelector(selector)) lost.add(words);
   for (const picture of cell.querySelectorAll('img')) {
     // Word's desktop app names a file on the writer's computer instead, which the browser cannot read.
@@ -111,6 +113,34 @@ function $joinLines(nodes: LexicalNode[], $separator: () => LexicalNode): Paragr
 }
 
 /**
+ * The cells of each row of `table` by column, undefined where a merged cell reaches from above or from the left; without
+ * the columns no cell starts in. A table with no cell merged over rows keeps its rows as they are.
+ */
+function cellsByColumn(table: HTMLTableElement): (HTMLTableCellElement | undefined)[][] {
+  const rows = Array.from(table.rows);
+  if (rows.every((row) => Array.from(row.cells).every((cell) => cell.rowSpan === 1)))
+    return rows.map((row) => Array.from(row.cells));
+  // For each column, the first row that the cells above leave free.
+  let freeFrom: number[] = [];
+  const grid = rows.map((row, y) => {
+    // No cell reaches out of its group of rows: the head, a body or the foot.
+    if (row.parentNode !== rows[y - 1]?.parentNode) freeFrom = [];
+    const cells: (HTMLTableCellElement | undefined)[] = [];
+    for (const cell of row.cells) {
+      while ((freeFrom[cells.length] ?? 0) > y) cells.push(undefined);
+      const end = cell.rowSpan === 0 ? Number.POSITIVE_INFINITY : y + cell.rowSpan;
+      for (let x = cells.length; x < cells.length + cell.colSpan; x++) freeFrom[x] = Math.max(freeFrom[x] ?? 0, end);
+      cells.push(cell);
+    }
+    return cells;
+  });
+  const columns = Array.from({ length: Math.max(...grid.map((cells) => cells.length)) }, (_, x) => x).filter((x) =>
+    grid.some((cells) => cells[x]),
+  );
+  return grid.map((cells) => columns.map((x) => cells[x]));
+}
+
+/**
  * `table` as Markdown holds it, each cell read by the importers that read pasted text anywhere else. `markdownOnly`
  * keeps HTML tags out of the cells.
  */
@@ -158,9 +188,9 @@ function readTable(table: HTMLTableElement, realm: Realm, lost: Set<string>, mar
   };
   return {
     type: 'table',
-    children: Array.from(table.rows, (row) => ({
+    children: cellsByColumn(table).map((cells) => ({
       type: 'tableRow',
-      children: Array.from(row.cells, (cell) => ({ type: 'tableCell', children: readCell(cell) })),
+      children: cells.map((cell) => ({ type: 'tableCell', children: cell ? readCell(cell) : [] })),
     })),
   };
 }

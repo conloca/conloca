@@ -256,6 +256,109 @@ export const TableFromElsewhere: StoryObj<typeof meta> = {
   },
 };
 
+const HEADINGS = '<tr><td>Group</td><td>Item</td><td>Quantity</td></tr>';
+const HEADING_ROWS = '| Group | Item | Quantity |\n| - | - | - |';
+
+/** Each table's rows as pasted, and the Markdown rows its values must be in: every one under its own heading. */
+const MERGED_ROWS: readonly [rows: string, markdown: string][] = [
+  // Two rows and three rows.
+  [
+    `${HEADINGS}<tr><td rowspan="2">Fruit</td><td>plum</td><td>34</td></tr><tr><td>kiwi</td><td>45</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| | kiwi | 45 |`,
+  ],
+  [
+    `${HEADINGS}<tr><td rowspan="3">Fruit</td><td>plum</td><td>34</td></tr><tr><td>kiwi</td><td>45</td></tr>` +
+      '<tr><td>fig</td><td>56</td></tr><tr><td>Root</td><td>beet</td><td>67</td></tr>',
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| | kiwi | 45 |\n| | fig | 56 |\n| Root | beet | 67 |`,
+  ],
+  // In the middle, in the last column, and both ends of one row.
+  [
+    `${HEADINGS}<tr><td>Fruit</td><td rowspan="2">plum</td><td>34</td></tr><tr><td>Stone</td><td>45</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| Stone | | 45 |`,
+  ],
+  [
+    `${HEADINGS}<tr><td>Fruit</td><td>plum</td><td rowspan="2">34</td></tr><tr><td>Stone</td><td>kiwi</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| Stone | kiwi | |`,
+  ],
+  [
+    `${HEADINGS}<tr><td rowspan="2">Fruit</td><td>plum</td><td rowspan="2">34</td></tr><tr><td>kiwi</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| | kiwi | |`,
+  ],
+  // Over columns too, and beside a cell that claims more columns than there are.
+  [
+    `${HEADINGS}<tr><td rowspan="2" colspan="2">Fruit</td><td>34</td></tr><tr><td>45</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | | 34 |\n| | | 45 |`,
+  ],
+  [
+    `${HEADINGS}<tr><td rowspan="2">Fruit</td><td colspan="2">plum</td></tr><tr><td>kiwi</td><td>45</td></tr>` +
+      '<tr><td colspan="100">Total</td></tr>',
+    `${HEADING_ROWS}\n| Fruit | plum | |\n| | kiwi | 45 |\n| Total | | |`,
+  ],
+  // More rows than there are, all rows that are left, and no further than the group of rows the cell is in.
+  [
+    `${HEADINGS}<tr><td rowspan="9">Fruit</td><td>plum</td><td>34</td></tr><tr><td>kiwi</td><td>45</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| | kiwi | 45 |`,
+  ],
+  [
+    `${HEADINGS}<tr><td rowspan="0">Fruit</td><td>plum</td><td>34</td></tr><tr><td>kiwi</td><td>45</td></tr>` +
+      '<tr><td>fig</td><td>56</td></tr>',
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |\n| | kiwi | 45 |\n| | fig | 56 |`,
+  ],
+  [
+    '<thead><tr><th rowspan="5">Group</th><th>Item</th><th>Quantity</th></tr></thead>' +
+      '<tbody><tr><td>Fruit</td><td>plum</td><td>34</td></tr></tbody>',
+    `${HEADING_ROWS}\n| Fruit | plum | 34 |`,
+  ],
+  // Merged over columns alone: read as it always was.
+  [
+    `${HEADINGS}<tr><td>Fruit</td><td colspan="2">plum</td></tr><tr><td colspan="2">Total</td><td>79</td></tr>`,
+    `${HEADING_ROWS}\n| Fruit | plum | |\n| Total | 79 | |`,
+  ],
+];
+
+/** Below a cell merged over several rows the other values stay under their headings, with an empty cell in its place. */
+export const MergedRows: StoryObj<typeof meta> = {
+  play: async ({ canvasElement }) => {
+    await pasteWord(canvasElement, MERGED_ROWS.map(([rows]) => `<table>${rows}</table>`).join(''));
+    const markdown = MERGED_ROWS.map(([, rows]) => rows).join('\n\n');
+    await waitFor(() => expect(unaligned(text.toJSON())).toContain('| Total | 79 | |'));
+    await expect(unaligned(text.toJSON())).toBe(markdown);
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        'Table cells cannot hold everything you pasted. Not kept: merged cells. The text is still there.',
+      ]),
+    );
+
+    teammateWrites('Hello.\n\n');
+    await waitFor(() => expect(unaligned(editorRef.current?.getMarkdown() ?? '')).toBe(`Hello.\n\n${markdown}`));
+  },
+};
+
+/** A divider in a cell is lost, which the writer is told; the paragraphs around it stay on lines of their own. */
+export const DividerInCell: StoryObj<typeof meta> = {
+  play: async ({ canvasElement }) => {
+    const editable = await pasteWord(
+      canvasElement,
+      '<table><tr><td>Notes</td></tr><tr><td><p>Above.</p><hr><p>Below.</p></td></tr></table>',
+    );
+    const rows = '| Notes |\n| - |\n| Above.<br />Below. |';
+    await waitFor(() => expect(unaligned(text.toJSON())).toBe(rows));
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        'Table cells cannot hold everything you pasted. Not kept: dividers. The text is still there.',
+      ]),
+    );
+
+    teammateWrites('Hello.\n\n');
+    await waitFor(() => expect(unaligned(editorRef.current?.getMarkdown() ?? '')).toBe(`Hello.\n\n${rows}`));
+    await waitFor(() =>
+      expect(editable.querySelector<HTMLElement>('td:not([data-tool-cell]) [contenteditable="true"]')?.innerText).toBe(
+        'Above.\nBelow.',
+      ),
+    );
+  },
+};
+
 /** What a cell cannot hold leaves its words behind, and the writer is told once what it was. */
 export const TableCellsNotKept: StoryObj<typeof meta> = {
   play: async ({ canvasElement }) => {
@@ -264,9 +367,9 @@ export const TableCellsNotKept: StoryObj<typeof meta> = {
       canvasElement,
       table(
         cell(run('Wide')).replace('<td', '<td colspan="2"'),
-        `<td>${heading(1, 'Part')}${item('ul', 1, 'Point')}${item('ul', 2, 'Deeper')}</td>` +
+        `<td>${heading(1, 'Part')}<hr>${item('ul', 1, 'Point')}${item('ul', 2, 'Deeper')}</td>` +
           `<td>${table(cell(run('Inner one')) + cell(run('Inner two')))}</td>`,
-        cell(run('Photo') + lost) + cell(run('End')),
+        cell(run('Photo') + lost) + cell(run('End')).replace('</td>', '<hr></td>'),
       ) + table(`<td>${item('ol', 1, 'Step')}</td>`),
     );
     await waitFor(() =>
@@ -280,7 +383,7 @@ export const TableCellsNotKept: StoryObj<typeof meta> = {
     );
     await waitFor(() =>
       expect(shownToasts()).toEqual([
-        'Table cells cannot hold everything you pasted. Not kept: merged cells, headings, lists, tables inside a cell, pictures missing from the clipboard. The text is still there.',
+        'Table cells cannot hold everything you pasted. Not kept: merged cells, headings, lists, dividers, tables inside a cell, pictures missing from the clipboard. The text is still there.',
       ]),
     );
   },
