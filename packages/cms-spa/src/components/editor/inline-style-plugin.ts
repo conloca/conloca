@@ -8,6 +8,16 @@ import {
   TextNode,
 } from 'lexical';
 
+/** The nearest explicit weight decides, as the reader saw it: 600 and up is bold. */
+function boldOf(element: HTMLElement): boolean | undefined {
+  const { fontWeight } = element.style;
+  // shortcut: `lighter` is ignored, so it can stay bold; compute the inherited weight if pastes use it.
+  if (fontWeight === 'bold' || fontWeight === 'bolder' || Number(fontWeight) >= 600) return true;
+  if (fontWeight === 'normal' || (fontWeight && Number(fontWeight) < 600)) return false;
+  if (element.nodeName === 'STRONG' || element.nodeName === 'B') return true;
+  return undefined;
+}
+
 // Lexical replaces repeated tags' formatters and adds marks across different tags without clearing resets.
 class InlineStyleImportNode extends TextNode {
   override $config() {
@@ -24,16 +34,11 @@ class InlineStyleImportNode extends TextNode {
         let underline: true | undefined;
         let strikethrough: true | undefined;
         let script: 'subscript' | 'superscript' | undefined;
-        for (let parent = element.parentElement; parent && isInlineDomNode(parent); parent = parent.parentElement) {
-          const { fontWeight, fontStyle, textDecoration, verticalAlign } = parent.style;
+        let parent = element.parentElement;
+        for (; parent && isInlineDomNode(parent); parent = parent.parentElement) {
+          const { fontStyle, textDecoration, verticalAlign } = parent.style;
           const tag = parent.nodeName;
-          if (bold === undefined) {
-            // The nearest explicit weight decides, as the reader saw it: 600 and up is bold.
-            // shortcut: `lighter` is ignored, so it can stay bold; compute the inherited weight if pastes use it.
-            if (fontWeight === 'bold' || fontWeight === 'bolder' || Number(fontWeight) >= 600) bold = true;
-            else if (fontWeight === 'normal' || (fontWeight && Number(fontWeight) < 600)) bold = false;
-            else if (tag === 'STRONG' || tag === 'B') bold = true;
-          }
+          bold ??= boldOf(parent);
           if (fontStyle === 'normal') italic ??= false;
           if (fontStyle === 'italic' || tag === 'EM' || tag === 'I') italic ??= true;
           const lines = textDecoration.split(' ');
@@ -41,6 +46,14 @@ class InlineStyleImportNode extends TextNode {
           if (lines.includes('line-through')) strikethrough = true;
           if (verticalAlign === 'super' || tag === 'SUP') script ??= 'superscript';
           if (verticalAlign === 'sub' || tag === 'SUB') script ??= 'subscript';
+        }
+        // A pasted cell is the import root, not an inline ancestor. Its lines can reset its weight.
+        const cell = bold === undefined && parent?.closest('td, th');
+        if (cell) {
+          for (; parent; parent = parent.parentElement) {
+            bold = boldOf(parent);
+            if (bold !== undefined || parent === cell) break;
+          }
         }
         // A link's own underline is no formatting.
         if (element.parentElement?.closest('a')) underline = undefined;

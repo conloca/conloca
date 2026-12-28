@@ -6,6 +6,7 @@ import { createRef } from 'react';
 import { expect, waitFor } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
+import { TABLE_MARKDOWN, TABLE_RUNS, tableRuns, WORD_TABLE } from '../../../test/word-table.js';
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { Toaster, toast } from '../toast.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
@@ -171,6 +172,19 @@ export const WholeArticle: StoryObj<typeof meta> = {
     const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
     await real.keyboard(`{${mod}>}z{/${mod}}`);
     await waitFor(() => expect(text.toJSON().trim()).toBe('Hello.'));
+  },
+};
+
+/** A cell's weight applies only where the writer did not choose another weight. */
+export const CellWeight: StoryObj<typeof meta> = {
+  play: async ({ canvasElement }) => {
+    const editable = await pasteWord(canvasElement, WORD_TABLE);
+    await waitFor(() => expect(tableRuns(editable)).toHaveLength(TABLE_RUNS.length));
+    await expect({ runs: tableRuns(editable), markdown: text.toJSON().trim(), warnings: shownToasts() }).toEqual({
+      runs: TABLE_RUNS,
+      markdown: TABLE_MARKDOWN,
+      warnings: [],
+    });
   },
 };
 

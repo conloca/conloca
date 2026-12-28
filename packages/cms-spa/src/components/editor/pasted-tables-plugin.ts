@@ -60,14 +60,17 @@ function flattenCell(cell: HTMLTableCellElement, lost: Set<string>): void {
   for (const block of cell.querySelectorAll<HTMLElement>('*')) {
     if (!isBlockDomNode(block) && !block.matches('th, caption')) continue;
     // A line of its own would split the link it is in.
-    if (block.closest('a')) {
+    const inLink = block.closest('a');
+    if (inLink && !block.style.fontWeight) {
       block.replaceWith(' ', ...block.childNodes, ' ');
       continue;
     }
-    const line = block.ownerDocument.createElement('div');
-    line.style.whiteSpace = block.matches('pre') ? 'pre' : block.style.whiteSpace;
+    const line = block.ownerDocument.createElement(inLink ? 'span' : 'div');
+    line.style.fontWeight = block.style.fontWeight;
+    if (!inLink) line.style.whiteSpace = block.matches('pre') ? 'pre' : block.style.whiteSpace;
     line.append(...block.childNodes);
-    block.replaceWith(line);
+    if (inLink) block.replaceWith(' ', line, ' ');
+    else block.replaceWith(line);
   }
 }
 

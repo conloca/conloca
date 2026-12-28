@@ -37,6 +37,7 @@ import {
   type FakeDocChannelOptions,
 } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
+import { TABLE_MARKDOWN, WORD_TABLE } from '../../../test/word-table.js';
 import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { type EditorFlushResult, isOpenEditorDirty } from '../../editor-flush.js';
 import { ThemeProvider } from '../../hooks/useTheme.js';
@@ -304,26 +305,47 @@ describe('document page Source view', () => {
   );
 });
 
+function pasteTable(editor: LexicalEditor, html: string) {
+  const told: unknown[] = [];
+  const listen = (event: Event) => told.push(event instanceof CustomEvent ? event.detail : event);
+  window.addEventListener('conloca:toast-error', listen);
+  onTestFinished(() => window.removeEventListener('conloca:toast-error', listen));
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/html', html);
+  act(() => {
+    editor.update(() => $getRoot().selectEnd(), { discrete: true });
+    editor
+      .getRootElement()
+      ?.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  return told;
+}
+
 describe('a table pasted into a document page', () => {
+  it('stores bold cells and plain exceptions without a loss notice', async () => {
+    const { editor, id } = await openPage('', { live: false, mdxPageSource: 'native' });
+    const told = pasteTable(editor, WORD_TABLE);
+    await waitFor(() => expect(isOpenEditorDirty()).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const stored = await waitFor(async () => {
+      const mdx = (await testApi.getContent(id))?.locales.en?.content.mdx;
+      expect(mdx).toContain('Whole');
+      return mdx?.trim();
+    });
+    expect(stored).toBe(TABLE_MARKDOWN);
+    expect(told).toEqual([]);
+  });
+
   it.each([true, false])('is stored as Markdown with the text typed after it (live: %s)', async (live) => {
-    const { editor, root, id } = await openPage('Hello\n', { live, mdxPageSource: 'native' });
-    const told: unknown[] = [];
-    const listen = (event: Event) => told.push(event instanceof CustomEvent ? event.detail : event);
-    window.addEventListener('conloca:toast-error', listen);
-    onTestFinished(() => window.removeEventListener('conloca:toast-error', listen));
-    const clipboardData = new DataTransfer();
-    clipboardData.setData(
-      'text/html',
+    const { editor, id } = await openPage('Hello\n', { live, mdxPageSource: 'native' });
+    const told = pasteTable(
+      editor,
       '<table><tr><td><p>Plan</p></td><td><p>Notes</p></td></tr>' +
         '<tr><td><p><b>First.</b></p><p><a href="https://example.com/guide"><u>Second</u></a>.</p></td>' +
         '<td><u>Line</u> H<sub>2</sub>O m<sup>2</sup></td></tr>' +
         '<tr><td><img alt="Cat" src="https://example.com/cat.png" width="40" height="20"></td><td>End</td></tr></table>' +
         '<p>After</p>',
     );
-    act(() => {
-      editor.update(() => $getRoot().selectEnd(), { discrete: true });
-      root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-    });
     act(() => typeAtEnd(editor, ' word'));
     if (!live) fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const stored = await waitFor(async () => {

@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /** The fragment editor inside a frame with a doc channel: its body is co-edited live, as an MDX page's is. */
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, onTestFinished, spyOn } from 'bun:test';
 import { getContentAPIClient, type LocalizedEntry } from '@conloca/content-api-client';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -21,6 +21,7 @@ import { createMemoryRouter, RouterProvider, useSearchParams } from 'react-route
 import type * as Y from 'yjs';
 import { createFakeDocChannel, type FakeDocChannel } from '../../../test/fake-doc-channel.js';
 import { pressOption, setupTestAPI, testApi } from '../../../test/test-utils.js';
+import { TABLE_MARKDOWN, TABLE_RUNS, tableRuns, WORD_TABLE } from '../../../test/word-table.js';
 import type { DraftToolsHost } from '../../draft-tools.js';
 import { openEditorChrome, requestEditorChrome } from '../../editor-chrome.js';
 import { flushOpenEditor, isOpenEditorDirty } from '../../editor-flush.js';
@@ -1143,6 +1144,38 @@ describe('FragmentEditor without a doc channel', () => {
     await waitFor(() => expect(canvasText()).toBe('Starter, edited'));
   });
 
+  it('saves and reopens bold Word table cells with the plain runs left plain', async () => {
+    const { id, router, client } = await mount('', { channel: false });
+    const { editor, root } = await rootEditor();
+    const warnings: Event[] = [];
+    const listen = (event: Event) => warnings.push(event);
+    window.addEventListener('conloca:toast-error', listen);
+    onTestFinished(() => window.removeEventListener('conloca:toast-error', listen));
+    pasteAtEnd(editor, WORD_TABLE);
+    await waitFor(() => expect(tableRuns(root)).toHaveLength(TABLE_RUNS.length));
+    const pasted = tableRuns(root);
+    const save = await screen.findByRole('button', { name: 'Save edits' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    const stored = await waitFor(async () => {
+      const mdx = (await testApi.getLocalized(id, 'en'))?.localized.content.mdx;
+      expect(mdx).toContain('Whole');
+      return mdx?.trim();
+    });
+
+    await act(() => router.navigate('/fragments'));
+    await screen.findByText('Fragments');
+    client.clear();
+    await act(() => router.navigate(`/fragments/${id}`));
+    const reopened = (await rootEditor()).root;
+    await waitFor(() => expect(tableRuns(reopened)).toHaveLength(TABLE_RUNS.length));
+    expect({ pasted, stored, reopened: tableRuns(reopened), warnings: warnings.length }).toEqual({
+      pasted: TABLE_RUNS,
+      stored: TABLE_MARKDOWN,
+      reopened: TABLE_RUNS,
+      warnings: 0,
+    });
+  });
   it('stores the links, bold text and paragraphs of a table pasted from Word and shows them on the page', async () => {
     const { id } = await openFromPage('Starter\n', 'Starter', { channel: false });
     const { editor, root } = await rootEditor();
