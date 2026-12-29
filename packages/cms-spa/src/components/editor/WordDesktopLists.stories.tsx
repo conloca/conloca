@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRef } from 'react';
 import { expect, waitFor } from 'storybook/test';
 import '../../main.css';
+import { pasteInto } from '../../../.storybook/clipboard.js';
 import { AGREEMENT, AGREEMENT_MARKDOWN, wordClause, wordDocument, wordLine } from '../../../test/word-agreement.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 
@@ -84,11 +85,7 @@ function pasted(html: string, markdown: string): StoryObj<typeof meta> {
         return root;
       });
       await real.click(editable);
-      // Story files run side by side and share the browser's clipboard: a real copy could paste another file's text.
-      const clipboardData = new DataTransfer();
-      clipboardData.setData('text/html', html);
-      clipboardData.setData('text/plain', 'The plain text of the article');
-      editable.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      pasteInto(editable, { 'text/html': html, 'text/plain': 'The plain text of the article' });
       await waitFor(() => expect(editorRef.current?.getMarkdown().trim()).toBe(markdown));
 
       const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';

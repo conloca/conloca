@@ -7,6 +7,7 @@ import { createRef, type ReactNode } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import type { UserEvent } from 'vitest/browser';
 import '../../main.css';
+import { throughClipboard } from '../../../.storybook/clipboard.js';
 import { type MdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSiteRender } from '../../site-render.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
@@ -321,10 +322,10 @@ export const CutFromMainTextPasteIntoBody: Story = {
     await real.click(await editableIn(canvasElement, '[contenteditable="true"] > p'));
     // From the end of the lead line each Shift+ArrowRight takes in the next block: the table, the code, the component.
     await real.keyboard('{End}{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}{/Shift}');
-    await real.cut();
-    await waitFor(() => expect(markdown()).not.toContain('Apples'));
-    await real.click(await editableIn(canvasElement, 'section.site-section [contenteditable="true"]'));
-    await real.paste();
+    await throughClipboard('cut', async () => {
+      await waitFor(() => expect(markdown()).not.toContain('Apples'));
+      await real.click(await editableIn(canvasElement, 'section.site-section [contenteditable="true"]'));
+    });
     // The table, the code block with its fence and language, and the component as a component, not only their text.
     const moved = ['| Apples', '```ts', 'const moved = true;', '<Eyebrow>', 'One line label'];
     await waitFor(() => {

@@ -9,6 +9,7 @@ import { createRef, type ReactElement, type ReactNode, type RefObject, useState 
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
+import { pasteInto } from '../../../.storybook/clipboard.js';
 import { isOpenEditorDirty } from '../../editor-flush.js';
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { setSiteRender } from '../../site-render.js';
@@ -216,9 +217,7 @@ async function caretAtEnd(root: HTMLElement): Promise<void> {
 /** Pastes `html` at the end of `root`. */
 async function paste(root: HTMLElement, html: string): Promise<void> {
   await caretAtEnd(root);
-  const clipboardData = new DataTransfer();
-  clipboardData.setData('text/html', html);
-  root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  pasteInto(root, { 'text/html': html });
 }
 
 function command(root: HTMLElement, step: LexicalCommand<void>): void {
@@ -640,12 +639,9 @@ export const CopiedInsideTheEditor: Story = {
       },
     };
     const paragraph = { type: 'paragraph', version: 1, children: [image], direction: null, format: '', indent: 0 };
-    const clipboardData = new DataTransfer();
-    clipboardData.setData(
-      'application/x-lexical-editor',
-      JSON.stringify({ namespace: 'NestedEditor', nodes: [paragraph, callout] }),
-    );
-    root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    pasteInto(root, {
+      'application/x-lexical-editor': JSON.stringify({ namespace: 'NestedEditor', nodes: [paragraph, callout] }),
+    });
     const refs = (await uploaded(2)).map((upload) => upload.finish());
     await waitFor(() => expect(addresses(draft())).toEqual([]));
     for (const ref of refs) await expect(draft()).toContain(ref);
@@ -661,9 +657,7 @@ export const OtherPastesAsBefore: Story = {
     await waitFor(() => expect(shared()).toBe('Text.\n\n![Web](https://example.com/a.png)'));
     await expect(uploads).toHaveLength(0);
     const file = new File([await (await fetch(png('green'))).blob()], 'shot.png', { type: 'image/png' });
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(file);
-    root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    pasteInto(root, file);
     const [upload] = await uploaded(1);
     await expect(upload?.name).toBe('shot.png');
     await expect(shared()).toBe('Text.\n\n![Web](https://example.com/a.png)');

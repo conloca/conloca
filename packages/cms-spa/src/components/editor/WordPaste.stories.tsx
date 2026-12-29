@@ -6,6 +6,7 @@ import { createRef } from 'react';
 import { expect, waitFor } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
+import { pasteInto } from '../../../.storybook/clipboard.js';
 import { TABLE_MARKDOWN, TABLE_RUNS, tableRuns, WORD_TABLE } from '../../../test/word-table.js';
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { Toaster, toast } from '../toast.js';
@@ -97,10 +98,7 @@ async function pasteWord(canvasElement: HTMLElement, html: string): Promise<HTML
     return root;
   });
   await real.click(editable);
-  // Story files run side by side and share the browser's clipboard: a real copy could paste another file's text.
-  const clipboardData = new DataTransfer();
-  clipboardData.setData('text/html', html);
-  editable.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  pasteInto(editable, { 'text/html': html });
   return editable;
 }
 
@@ -118,6 +116,15 @@ const shownToasts = () => Array.from(document.querySelectorAll('[data-sonner-toa
 
 /** The server: it stores what is uploaded under the picture's name. */
 const store = async () => Response.json({ filename: 'blue-test-picture.png', folder: '/' });
+/** Waits until every pasted picture has its stored address instead of its temporary one: a slow machine needs longer. */
+const picturesStored = () =>
+  waitFor(
+    async () => {
+      await expect(text.toJSON()).toContain('/assets/blue-test-picture.png');
+      await expect(text.toJSON()).not.toContain('pasted-picture-');
+    },
+    { timeout: 5000 },
+  );
 
 const queryClient = new QueryClient();
 const editorRef = createRef<MDXEditorMethods>();
@@ -158,6 +165,7 @@ export const WholeArticle: StoryObj<typeof meta> = {
   play: async ({ canvasElement }) => {
     const { userEvent: real } = await import('vitest/browser');
     const editable = await pasteWord(canvasElement, ARTICLE);
+    await picturesStored();
     await waitFor(() => expect(text.toJSON().trim()).toBe(MARKDOWN));
 
     // What the editor shows and would save after a teammate's edit stays the same article.
@@ -313,6 +321,7 @@ export const TableCells: StoryObj<typeof meta> = {
 | A **bold** word, [the guide](https://example.com/guide) and 1 \\| 2 | First paragraph.<br />Second paragraph. |
 | ![Blue test picture](/assets/blue-test-picture.png) | |
 | <img height="20" width="40" alt="Blue test picture" src="/assets/blue-test-picture.png" /> | Sized |`;
+    await picturesStored();
     await waitFor(() => expect(unaligned(text.toJSON())).toBe(rows));
     await expect(shownToasts()).toEqual([]);
 

@@ -5,14 +5,15 @@ import { type ReactNode, useState } from 'react';
 import { expect, waitFor } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
+import { pasteInto } from '../../../.storybook/clipboard.js';
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { setSiteRender } from '../../site-render.js';
 import { Toaster, toast } from '../toast.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 
 /**
- * Several lines pasted into a table cell or a component of a co-edited text, with the browser's own copy and paste: the
- * second writer gets every line, and one undo takes them back.
+ * Several lines pasted into a table cell or a component of a co-edited text: the second writer gets every line, and one
+ * undo takes them back.
  */
 
 const Callout = ({ children }: { children?: ReactNode }) => (
@@ -107,16 +108,7 @@ function pasted(place: keyof typeof PLACES, data: Record<string, string>): Story
       await waitFor(() => fieldOf(canvasElement, 1, shows));
       await real.click(field);
       await real.keyboard('{End}');
-      document.addEventListener(
-        'copy',
-        (event) => {
-          event.preventDefault();
-          for (const [type, content] of Object.entries(data)) event.clipboardData?.setData(type, content);
-        },
-        { once: true },
-      );
-      await real.copy();
-      await real.paste();
+      pasteInto(field, data);
 
       const bothShow = (lines: string[]) =>
         waitFor(() =>

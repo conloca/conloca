@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 import { browserEnv } from './browser-env.js';
+import { clipboardCommands } from './clipboard-lock.js';
 import { sandboxFramePlugin } from './sandbox-frame-plugin.js';
 import { testInitialGlobals } from './theme-pair-core.js';
 import { typiaFixtures, typiaRuntimeHelpers } from './typia-fixtures.js';
@@ -53,6 +54,7 @@ export default defineConfig({
       enabled: true,
       provider: playwright({ launchOptions }),
       headless: true,
+      commands: clipboardCommands,
       instances: [{ browser: 'chromium' }],
       // Storybook's runner sets 1200x900 before each story without its own viewport. Starting each
       // file's frame there keeps that call from resizing it, whose `resize` event would otherwise

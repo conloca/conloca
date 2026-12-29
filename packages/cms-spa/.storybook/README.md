@@ -25,6 +25,17 @@ remain as they are until their owning feature is migrated. New props-only compon
 StateBus screen scenarios must use an isolated composed runtime and reducer event streams, not mocked StateBus hooks or
 a second component-state authority.
 
+## The clipboard
+
+Story files run side by side in one browser and share its clipboard, so a story that copies and pastes by itself can get
+what another one has just copied. Use `clipboard.ts` instead:
+
+- `pasteInto(field, data)` for content the story makes up. The paste carries its data and needs no clipboard.
+- `throughClipboard('cut', placeCaret)` for what the editor itself copies or cuts. It keeps the clipboard from the copy
+  to the paste; other story files wait for their turn.
+
+A story that presses a copy button replaces `navigator.clipboard.writeText` with a stub.
+
 ## Light and dark at once
 
 Every story renders twice side by side, once per admin theme, with no story edited: the preview's `withThemePair`

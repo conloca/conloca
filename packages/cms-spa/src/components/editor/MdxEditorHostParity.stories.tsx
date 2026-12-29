@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRef, type ReactNode, useEffect, useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
+import { throughClipboard } from '../../../.storybook/clipboard.js';
 import { holdHostWrappers } from '../../../.storybook/held-wrappers.js';
 import { ThemeProvider, useTheme } from '../../hooks/useTheme.js';
 import { findFragment, readProbedPage } from '../../host-style-probe.js';
@@ -1568,9 +1569,7 @@ export const HeadingsLookAlikeWhileEditing: Story = {
       compare('inserted', ['Intro', '# First', 'Text', '# New', '# Second', 'More', '# Third', 'Last'], ['Inside']);
 
       await selectHeading('Third');
-      await real.cut();
-      await caretAfter('Inside');
-      await real.paste();
+      await throughClipboard('cut', () => caretAfter('Inside'));
       const grouped = ['Inside', '# Third'];
       compare('moved into a group', ['Intro', '# First', 'Text', '# New', '# Second', 'More', 'Last'], grouped);
 
@@ -1579,9 +1578,7 @@ export const HeadingsLookAlikeWhileEditing: Story = {
       compare('renamed', ['Intro', '# First', 'Text', '# New', '# Second renamed', 'More', 'Last'], grouped);
 
       await selectHeading('Third');
-      await real.cut();
-      await caretAfter('Last');
-      await real.paste();
+      await throughClipboard('cut', () => caretAfter('Last'));
       const movedOut = ['Intro', '# First', 'Text', '# New', '# Second renamed', 'More', 'Last', '# Third'];
       compare('moved out', movedOut, ['Inside']);
 

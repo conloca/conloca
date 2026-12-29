@@ -28,6 +28,7 @@ import { createRef, type ReactNode, type RefObject, useMemo, useState } from 're
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
+import { pasteInto } from '../../../.storybook/clipboard.js';
 import {
   applyMarkdownEdit,
   type Caret,
@@ -1501,7 +1502,7 @@ export const LiveRemoteTrailingBlankLine: Story = {
 /** A web address typed or pasted is saved as a link to all of it, also when a teammate's edit lands while it is typed. */
 export const LiveAddressKeepsItsUnderscores: Story = {
   render: () => <SoloEditor initial={'Open\n\nOld http://localhost:4321/\\_\\_old\n\nEnd\n'} />,
-  play: async () => {
+  play: async ({ canvasElement }) => {
     // The browser runner that sends real keys is not in the static catalog build.
     const { userEvent: real } = await import('vitest/browser');
     const address = 'http://localhost:4321/__cms';
@@ -1517,16 +1518,7 @@ export const LiveAddressKeepsItsUnderscores: Story = {
     soloTeammateEdit((text) => text.insert(0, 'Hi. '));
     await soloSettled(`Hi. OpenOld ${old}End ${address}`);
     await real.keyboard('/a_b or ');
-    document.addEventListener(
-      'copy',
-      (event) => {
-        event.preventDefault();
-        event.clipboardData?.setData('text/plain', `${address}?c=1&d=*`);
-      },
-      { once: true },
-    );
-    await real.copy();
-    await real.paste();
+    pasteInto(canvasElement.ownerDocument.activeElement ?? canvasElement, { 'text/plain': `${address}?c=1&d=*` });
     await real.keyboard('2 now.');
     await soloSettled(`Hi. OpenOld ${old}End ${address}/a_b or ${address}?c=1&d=*2 now.`);
     // The paragraph nobody edited keeps its bytes.
