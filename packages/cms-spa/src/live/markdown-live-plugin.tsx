@@ -40,8 +40,10 @@ import {
   $getRoot,
   $getSelection,
   $isElementNode,
+  $isLineBreakNode,
   $isParagraphNode,
   $isRangeSelection,
+  $isTextNode,
   $setSelection,
   COMMAND_PRIORITY_CRITICAL,
   FOCUS_COMMAND,
@@ -196,31 +198,46 @@ function fixNotice(body: string, error: string): string {
   return `This page has MDX that needs fixing (${error}). Fix it here in the Source view to edit it live again.`;
 }
 
+/** What a block's text is made of, in order: its text nodes, line breaks and inline objects. */
+function $leavesOf(node: LexicalNode): LexicalNode[] {
+  return $isElementNode(node) ? node.getChildren().flatMap($leavesOf) : [node];
+}
+
+/** The caret in the text `$blockTexts` gives its block, so a line break before it counts. */
 function $readCaret(): Caret | null {
   const selection = $getSelection();
   if (!$isRangeSelection(selection)) return null;
-  const anchor = selection.anchor.getNode();
-  const block = anchor.getTopLevelElement();
+  const { anchor } = selection;
+  const node = anchor.getNode();
+  const block = node.getTopLevelElement();
   if (!block) return null;
-  let offset = 0;
-  for (const node of block.getAllTextNodes()) {
-    if (node.is(anchor)) return { block: block.getIndexWithinParent(), offset: offset + selection.anchor.offset };
-    offset += node.getTextContentSize();
-  }
-  return { block: block.getIndexWithinParent(), offset: 0 };
+  // On a line without text the caret stands in an element: before one of its children, or after the last.
+  const next = $isElementNode(node) ? node.getChildAtIndex(anchor.offset) : node;
+  const at = next ?? node;
+  const leaves = $leavesOf(block);
+  const under = leaves.map((leaf) => leaf.is(at) || at.isParentOf(leaf));
+  const passed = next ? Math.max(0, under.indexOf(true)) : under.lastIndexOf(true) + 1;
+  const before = leaves.slice(0, passed).reduce((sum, leaf) => sum + leaf.getTextContentSize(), 0);
+  return { block: block.getIndexWithinParent(), offset: $isTextNode(node) ? before + anchor.offset : before };
 }
 
-/** Puts the caret back at `offset` in top-level block `block`, clamped to the block's text. */
+/** Puts the caret back at `offset` in the text of top-level block `block`, clamped to it. */
 function $restoreCaret({ block, offset }: Caret): void {
   const element = $getRoot().getChildAtIndex(block);
   if (!$isElementNode(element)) return;
   let rest = offset;
-  for (const node of element.getAllTextNodes()) {
-    if (rest <= node.getTextContentSize()) {
-      node.select(rest, rest);
+  for (const leaf of $leavesOf(element)) {
+    const size = leaf.getTextContentSize();
+    if ($isTextNode(leaf) && rest <= size) {
+      leaf.select(rest, rest);
       return;
     }
-    rest -= node.getTextContentSize();
+    // A line without text: the caret stands before the break that ends it.
+    if ($isLineBreakNode(leaf) && rest === 0) {
+      leaf.selectPrevious();
+      return;
+    }
+    rest -= size;
   }
   element.selectEnd();
 }
@@ -1508,13 +1525,20 @@ export function markdownLivePlugin(input: {
           if (!caret) return;
           editor.update(
             () => {
-              const placed = caret.anchor
-                ? caretAtAnchor(replica.text, caret.anchor, $blockTexts())
-                : step !== undefined && caretAfterStep(caret.was, $blockTexts());
+              const shown = $blockTexts();
+              let placed = caret.anchor
+                ? caretAtAnchor(replica.text, caret.anchor, shown)
+                : step !== undefined && caretAfterStep(caret.was, shown);
+              if (!placed) {
+                placed = caretAfterRemoteEdit(before, after, caret.read);
+                // A line break that came or went before the caret moves it too.
+                const was = caret.was[caret.read.block] ?? '';
+                placed.offset = shiftedOffset(was, shown[placed.block] ?? '', caret.read.offset);
+              }
               const at = document.activeElement;
               const inToolbar = at instanceof HTMLElement && isPartOftheEditorUI(at, root);
               if (!inFocus && !inToolbar && withPicker.has(editor)) $addUpdateTag(SKIP_DOM_SELECTION_TAG);
-              $restoreCaret(placed || caretAfterRemoteEdit(before, after, caret.read));
+              $restoreCaret(placed);
             },
             { discrete: true },
           );

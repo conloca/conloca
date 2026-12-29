@@ -16,10 +16,14 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $getSelection,
+  $selectAll,
+  COPY_COMMAND,
   getNearestEditorFromDOMNode,
   KEY_ENTER_COMMAND,
   type LexicalEditor,
   PASTE_COMMAND,
+  type ParagraphNode,
   UNDO_COMMAND,
 } from 'lexical';
 import type { MdxJsxTextElement } from 'mdast-util-mdx-jsx';
@@ -454,6 +458,130 @@ describe.each(['page', 'fragment', 'docs'] as const)('lines pasted in a text (%s
     expect(await saved()).toBe(cellWith(isMarkdownOnly ? 'Start Uno' : 'Start<br />Uno'));
     expect(told).toEqual([]);
   });
+});
+
+const THREE = ['Uno', 'Dos', 'Tres'];
+const TEN = Array.from({ length: 10 }, (_, index) => `Line ${index + 1}`);
+/** As Google Docs copies paragraphs: all in a `<b>` that is not bold, weights in styles. */
+const docs = (lines: string[]) =>
+  `<b style="font-weight:normal;" id="docs-internal-guid-1">${lines
+    .map((line) => `<p dir="ltr"><span style="font-weight:400;white-space:pre-wrap;">${line}</span></p>`)
+    .join('')}</b><br class="Apple-interchange-newline">`;
+
+/** Puts the caret in the text node `text`, `offset` characters from its start, or selects from there to `to`. */
+const $caret = (text: string, offset: number, to?: [text: string, offset: number]) => {
+  const texts = $getRoot().getAllTextNodes();
+  const start = texts.find((node) => node.getTextContent() === text);
+  const end = to && texts.find((node) => node.getTextContent() === to[0]);
+  if (!start || (to && !end)) throw new Error(`no text ${text}`);
+  const selection = start.select(offset, offset);
+  if (to && end) selection.focus.set(end.getKey(), to[1], 'text');
+};
+/** Puts the caret between two nodes of the line, where the browser puts it on a line without text. */
+const $caretAt = (offset: number) => void $getRoot().getFirstChildOrThrow<ParagraphNode>().select(offset, offset);
+
+/** `|` is where the pasted lines go; what else changes is what was selected. */
+const BESIDE_BREAKS: [string, string, () => void, string][] = [
+  ['before the break', 'one<br />two', () => $caret('one', 3), 'one|<br />two'],
+  ['after the break', 'one<br />two', () => $caret('two', 0), 'one<br />|two'],
+  ['in the text after the break', 'one<br />two', () => $caret('two', 1), 'one<br />t|wo'],
+  ['after the first of two breaks', 'one<br />two<br />three', () => $caret('two', 0), 'one<br />|two<br />three'],
+  ['before the last of three breaks', 'a<br />b<br />c<br />d', () => $caret('c', 1), 'a<br />b<br />c|<br />d'],
+  ['on the empty line between two breaks', 'one<br /><br />two', () => $caretAt(2), 'one<br />|<br />two'],
+  ['on the empty line at the end', 'one<br />', () => $caretAt(2), 'one<br />|'],
+  [
+    'before a break with an attribute',
+    'one<br class="wide" />two',
+    () => $caret('one', 3),
+    'one|<br class="wide" />two',
+  ],
+  [
+    'after a link before the break',
+    '[one](https://example.com/a)<br />two',
+    () => $getRoot().getAllTextNodes()[0]?.getParentOrThrow().selectNext(0, 0),
+    '[one](https://example.com/a)|<br />two',
+  ],
+  [
+    'after a picture before the break',
+    '![Pic](https://example.com/a.png)<br />two',
+    () => $caretAt(1),
+    '![Pic](https://example.com/a.png)|<br />two',
+  ],
+  ['before bold text after the break', 'one<br />**two**', () => $caret('one', 3), 'one|<br />**two**'],
+  ['over a selection across a break', 'one<br />two', () => $caret('one', 1, ['two', 1]), 'o|wo'],
+  ['over the whole text', 'one<br />two', () => void $selectAll(), '|'],
+];
+
+// A page's own text refuses the tag, so it holds no such break.
+describe.each([
+  ['a table cell', cellWith, '<br />'],
+  ['a one-line component', (text: string) => `<Note>${text}</Note>`, '\\\n'],
+])('lines pasted in %s that already has a line break', (_place, holding, separator) => {
+  test.each(BESIDE_BREAKS)('are all kept %s', async (_, before, $select, after) => {
+    const editor = await open('fragment', holding(before));
+    const shownBefore = linesIn(editor);
+    await paste(editor, { 'text/plain': THREE.join('\n') }, $select);
+    const shown = linesIn(editor);
+    expect(await saved()).toBe(holding(after.replace('|', THREE.join(separator))));
+    await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined));
+    expect(linesIn(editor)).toEqual(shownBefore);
+    expect(linesIn(await reload('fragment'))).toEqual(shown);
+  });
+
+  test.each<[string, string[], Record<string, string>]>([
+    ['two lines of plain text', TWO, { 'text/plain': TWO.join('\n') }],
+    ['ten lines of plain text', TEN, { 'text/plain': TEN.join('\r\n') }],
+    ['three paragraphs from Google Docs', THREE, { 'text/html': docs(THREE) }],
+    [
+      'three paragraphs from Word',
+      THREE,
+      { 'text/html': THREE.map((line) => `<p class=MsoNormal>${line}<o:p></o:p></p>`).join('\n') },
+    ],
+  ])('are all kept: %s', async (_, lines, data) => {
+    const editor = await open('docs', holding('one<br />two'));
+    await paste(editor, data, () => $caret('one', 3));
+    expect(linesIn(editor)).toEqual([`one${lines[0]}`, ...lines.slice(1), 'two']);
+    expect(await saved()).toBe(holding(`one${lines.join(separator)}<br />two`));
+    expect(told).toEqual([]);
+  });
+
+  test('do not take in what is typed after a break copied with them', async () => {
+    const editor = await open('fragment', holding('one<br />two'));
+    const copied = new DataTransfer();
+    act(() => {
+      editor.update(() => $caret('one', 0, ['two', 0]), { discrete: true });
+      editor.dispatchCommand(COPY_COMMAND, new ClipboardEvent('copy', { clipboardData: copied }));
+    });
+    const type = 'application/x-lexical-editor';
+    await paste(editor, { [type]: copied.getData(type) }, () => $caret('two', 0));
+    act(() => editor.update(() => $getSelection()?.insertText('Uno '), { discrete: true }));
+    expect(await saved()).toBe(holding('one<br />one<br />Uno two'));
+  });
+});
+
+test.each([
+  ['plain text that ends with an empty line', { 'text/plain': 'Uno\nDos\n' }, 'oneUno<br />Dos<br />Tres<br />two'],
+  ['paragraphs from Google Docs', { 'text/html': docs(TWO) }, 'oneUno<br />DosTres<br />two'],
+])('what is typed after %s goes on where the paste ended', async (_, data, after) => {
+  const cell = await open('fragment', cellWith('one<br />two'));
+  await paste(cell, data, () => $caret('one', 3));
+  act(() => cell.update(() => $getSelection()?.insertText('Tres'), { discrete: true }));
+  expect(await saved()).toBe(cellWith(after));
+});
+
+test('what is typed between a picture and a line break of a table cell is saved', async () => {
+  const cell = await open('fragment', cellWith('![Pic](https://example.com/a.png)<br />two'));
+  // As the browser reports the caret there: a place among the line's nodes, right before the tag.
+  await act(async () => {
+    const line = cell.getRootElement()?.firstElementChild;
+    if (!line) throw new Error('the cell is empty');
+    cell.getRootElement()?.focus();
+    window.getSelection()?.collapse(line, 1);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  act(() => cell.update(() => $getSelection()?.insertText('Uno'), { discrete: true }));
+  expect(linesIn(cell)).toEqual(['Uno', 'two']);
+  expect(await saved()).toBe(cellWith('![Pic](https://example.com/a.png)Uno<br />two'));
 });
 
 /** The editor in the text whose own text, without that of the components in it, starts with `text`. */

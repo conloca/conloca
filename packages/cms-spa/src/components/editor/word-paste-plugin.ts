@@ -142,6 +142,8 @@ class WordPasteImportNode extends ParagraphNode {
       },
       // Any other anchor is left out, and its content takes its place.
       a: (element) => (element.matches(KEPT_LINK) ? null : { conversion: () => null, priority: 2 }),
+      // Browsers and Google Docs end what they copy with a break that is no part of the text.
+      br: (element) => (element.matches('.Apple-interchange-newline') ? { conversion: () => null, priority: 1 } : null),
       ol: importList,
       ul: importList,
       // The table importer reads its cells itself, not through their paragraphs.

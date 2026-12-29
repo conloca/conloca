@@ -1,6 +1,5 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
-  $createGenericHTMLNode,
   $isCodeBlockNode,
   $isTableNode,
   addNestedEditorChild$,
@@ -39,6 +38,7 @@ import {
 } from 'lexical';
 import type { MdxJsxTextElement } from 'mdast-util-mdx-jsx';
 import { useLayoutEffect } from 'react';
+import { $createBreakTagNode, BreakTagNode } from './break-tag-plugin.js';
 import { $nodesOf } from './FragmentBlockTypeSelect.js';
 import { tellNotKept } from './paste-losses.js';
 import { readWordMarkup } from './word-desktop-lists.js';
@@ -64,6 +64,11 @@ interface OneLine {
 
 function $isBlock(node: LexicalNode): boolean {
   return ($isElementNode(node) || $isDecoratorNode(node)) && !$isInlineElementOrDecoratorNode(node);
+}
+
+/** Markdown's own line break, or one pasted as HTML: not yet the tag that a cell takes. */
+function $isMarkdownBreak(node: LexicalNode): boolean {
+  return $isLineBreakNode(node) && !(node instanceof BreakTagNode);
 }
 
 function isComponentNode(node: LexicalNode): node is LexicalNode & { getMdastNode(): MdastJsx } {
@@ -98,7 +103,7 @@ function $linesOf(realm: Realm, nodes: LexicalNode[], lost: Set<string>, splitBr
   const lines: ParagraphNode[] = [];
   let line: ParagraphNode | null = null;
   for (const node of nodes) {
-    if (splitBreaks && $isLineBreakNode(node)) line = null;
+    if (splitBreaks && $isMarkdownBreak(node)) line = null;
     else if (!$isBlock(node)) {
       if (!line) {
         line = $createParagraphNode();
@@ -117,7 +122,7 @@ function $linesOf(realm: Realm, nodes: LexicalNode[], lost: Set<string>, splitBr
 
 /** Markdown's own line breaks in `node`, those inside a link too. */
 const $breaksIn = (node: LexicalNode): LexicalNode[] =>
-  $isLineBreakNode(node) ? [node] : $isElementNode(node) ? node.getChildren().flatMap($breaksIn) : [];
+  $isMarkdownBreak(node) ? [node] : $isElementNode(node) ? node.getChildren().flatMap($breaksIn) : [];
 
 /** Joins the blocks of the editor being updated in its one paragraph, a line break between two lines that hold something. */
 function $joinLines(realm: Realm, { place, separator }: OneLine): void {
@@ -129,10 +134,14 @@ function $joinLines(realm: Realm, { place, separator }: OneLine): void {
   if (blocks.length < 2 && !($isParagraphNode(first) && first.getChildren().some(isSplit))) return;
   const $separator = () => {
     if (keepsBreaks) return $createLineBreakNode();
-    if (separator === 'tag') return $createGenericHTMLNode('br', 'mdxJsxTextElement', []);
+    if (separator === 'tag') return $createBreakTagNode();
     if ($hasUpdateTag(PASTE_TAG)) tellNotKept(['line breaks'], place);
     return $createTextNode(' ');
   };
+  const selection = $getSelection();
+  const caret = $isRangeSelection(selection) ? selection.anchor : null;
+  // A caret on a line without text stands in its block, before one of the nodes there.
+  const next = caret?.type === 'element' ? caret.getNode().getChildAtIndex(caret.offset) : null;
   const joined = $createParagraphNode();
   for (const line of $linesOf(realm, blocks, new Set(), !keepsBreaks)) {
     if (line.getChildren().every((node) => $isTextNode(node) && !node.getTextContent().trim())) continue;
@@ -141,12 +150,13 @@ function $joinLines(realm: Realm, { place, separator }: OneLine): void {
   }
   if (!keepsBreaks) for (const inLink of $breaksIn(joined)) inLink.replace($separator());
   root.splice(0, root.getChildrenSize(), [joined]);
-  const selection = $getSelection();
   if (!$isRangeSelection(selection)) return;
   const stays = [selection.anchor, selection.focus].every(
     ({ type, key }) => type === 'text' && $getNodeByKey(key)?.isAttached(),
   );
-  if (!stays) joined.selectEnd();
+  if (stays) return;
+  if (next?.isAttached()) next.selectPrevious();
+  else joined.selectEnd();
 }
 
 /**

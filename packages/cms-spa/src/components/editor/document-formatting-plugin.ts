@@ -22,6 +22,7 @@ import {
 import type { Nodes } from 'mdast';
 import type { MdxJsxFlowElement, MdxJsxTextElement } from 'mdast-util-mdx-jsx';
 import { useLayoutEffect } from 'react';
+import { BreakTagNode } from './break-tag-plugin.js';
 import { tellNotKept } from './paste-losses.js';
 import { holdsMdast } from './pasted-pictures-plugin.js';
 
@@ -82,6 +83,8 @@ export function $asMarkdown(nodes: LexicalNode[], lost: Set<string>): LexicalNod
         Array.isArray(value) ? value.flatMap((child) => (isHtmlTag(child) ? withoutTag(child, lost) : [child])) : value,
       );
       Object.assign(content, kept);
+    } else if (node instanceof BreakTagNode) {
+      return [$createLineBreakNode()];
     } else if ($isElementNode(node)) {
       const align = node.getFormatType();
       if (align) node.setFormat('');

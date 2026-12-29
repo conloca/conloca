@@ -128,7 +128,7 @@ function literalChars(markdown: string): ShownChar[] {
 
 /**
  * The characters the editor shows from `markdown`, one block, in order, read from the same MDX parse the editor uses:
- * text, code spans and code blocks, whatever escapes, entities, tags or expressions sit between.
+ * text, code spans, code blocks and line breaks, whatever escapes, entities, tags or expressions sit between.
  */
 function shownChars(markdown: string): ShownChar[] {
   const tree = parseMdx(markdown);
@@ -137,7 +137,10 @@ function shownChars(markdown: string): ShownChar[] {
   const visit = (node: Nodes) => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
-    if (node.type !== 'text' && node.type !== 'inlineCode' && node.type !== 'code') {
+    const isTag = node.type === 'mdxJsxTextElement' && node.name === 'br' && node.children.length === 0;
+    if (node.type === 'break' || isTag) {
+      if (end !== undefined) chars.push({ char: '\n', end });
+    } else if (node.type !== 'text' && node.type !== 'inlineCode' && node.type !== 'code') {
       if ('children' in node) for (const child of node.children) visit(child);
     } else if (start !== undefined && end !== undefined) {
       // A code block's fence line and a code span's backticks are skipped: they could hold the value's first characters.
@@ -153,7 +156,7 @@ function shownChars(markdown: string): ShownChar[] {
 
 /**
  * Where text the editor shows ends in `markdown`, whose shown characters are `chars`: its non-space characters matched
- * in order, then as many of its trailing spaces as the markdown has there.
+ * in order, then as many of its trailing spaces and line breaks as the markdown has there.
  */
 function markdownIndexOf(markdown: string, chars: ShownChar[], shown: string): number {
   let next = 0;
@@ -166,10 +169,9 @@ function markdownIndexOf(markdown: string, chars: ShownChar[], shown: string): n
     next++;
   }
   let trailing = shown.length - shown.trimEnd().length;
-  while (trailing > 0 && SPACE.test(markdown[index] ?? '')) {
-    index++;
-    trailing--;
-  }
+  for (; trailing > 0 && SPACE.test(chars[next]?.char ?? ''); trailing--) index = chars[next++].end;
+  // Spaces the parse leaves out, as at the end of a paragraph.
+  for (; trailing > 0 && SPACE.test(markdown[index] ?? ''); trailing--) index++;
   return index;
 }
 

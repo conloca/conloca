@@ -5,6 +5,7 @@ import { EditorView, runScopeHandlers } from '@codemirror/view';
 import * as mdx from '@conloca/mdx';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
+  addExportVisitor$,
   addNestedEditorChild$,
   addTableCellEditorChild$,
   BoldItalicUnderlineToggles,
@@ -28,7 +29,9 @@ import {
   $createTextNode,
   $getRoot,
   $getSelection,
+  $isLineBreakNode,
   $isRangeSelection,
+  $isTextNode,
   type ElementNode,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
@@ -38,6 +41,7 @@ import {
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
+import { $createBreakTagNode, breakTagPlugin } from '../components/editor/break-tag-plugin.js';
 import { GenericBlock } from '../components/editor/GenericBlock.js';
 import { JsxPropsPanel } from '../components/editor/JsxPropsPanel.js';
 import { jsxLayoutPlugin } from '../components/editor/jsx-layout-plugin.js';
@@ -75,6 +79,16 @@ afterEach(() => {
   setMdxComponents([]);
 });
 
+/** Writes a Markdown line break as one, as the page editor does; the stock editor writes a plain line ending. */
+const lineBreakPlugin = realmPlugin({
+  init: (realm) =>
+    realm.pub(addExportVisitor$, {
+      testLexicalNode: $isLineBreakNode,
+      priority: 10,
+      visitLexicalNode: ({ mdastParent, actions }) => actions.appendToParent(mdastParent, { type: 'break' }),
+    }),
+});
+
 /**
  * The page editor's shape: an editor with a toolbar and the editor's own component layout, whose component blocks
  * publish to the side panel next to it.
@@ -107,6 +121,8 @@ function LiveEditor({
       ],
     }),
     jsxLayoutPlugin(),
+    breakTagPlugin(),
+    lineBreakPlugin(),
     tablePlugin(),
     toolbarPlugin({ toolbarContents: () => <BoldItalicUnderlineToggles /> }),
     ...(fragmentCheck ? [softBreakPlugin()] : []),
@@ -3704,5 +3720,186 @@ describe('in a fragment, an edit the save check refuses', () => {
     expect(live.text.toJSON()).toBe(before);
     await waitFor(() => expect(live.container.textContent).toContain('Not saved: no loud intro'));
     expect(live.held.at(-1)).toEqual(['Not saved: no loud intro', expect.stringContaining('Hello!')]);
+  });
+});
+
+/** Texts of several lines: `/` is a line break, `|` the caret. */
+const withLines = (marked: string, typed: string, separator: string) =>
+  marked.replaceAll('/', separator).replace('|', typed);
+const inCell = (text: string) => `| Head | Next |\n| - | - |\n| ${text} | cell |`;
+const inParagraph = (text: string) => `Intro\n\n${text}`;
+const inComponent = (text: string) => `<Callout>\n\n${text}\n\n</Callout>`;
+/** Without what lines up a table's columns. */
+const compact = (markdown: string) => markdown.replace(/ +/g, ' ').replace(/-{2,}/g, '-').trim();
+
+/** The innermost editor that starts with `aaa`, once it can take keys, or the whole text's. */
+const linesField = (container: HTMLElement) =>
+  waitFor(() => {
+    const fields = [...container.querySelectorAll<HTMLElement>('[contenteditable="true"]')];
+    const field = fields.findLast((candidate) => /^(Intro)?(Hey )?aaa/.test(candidate.textContent ?? ''));
+    const editor = getNearestEditorFromDOMNode(field ?? null);
+    if (!editor) throw new Error('the lines are not shown');
+    return editor;
+  });
+
+/** Puts the caret at the `|` of `marked` in the block that shows its lines. */
+function $placeCaret(marked: string) {
+  const above = marked.slice(0, marked.indexOf('|')).split('/');
+  const column = above.at(-1)?.length ?? 0;
+  const block = $getRoot()
+    .getChildren<ElementNode>()
+    .find((child) => child.getTextContent().startsWith('aaa'));
+  if (!block) throw new Error('no block with the lines');
+  const breaks = block.getChildren().filter($isLineBreakNode);
+  const index = above.length === 1 ? 0 : (breaks[above.length - 2]?.getIndexWithinParent() ?? 0) + 1;
+  const node = block.getChildAtIndex(index);
+  if ($isTextNode(node)) node.select(column, column);
+  else block.select(index, index);
+}
+
+/** Types `keys` where the caret is, or first puts it at the `|` of `marked`. */
+function typeLines(editor: LexicalEditor, keys: string, marked?: string) {
+  act(() => {
+    editor.getRootElement()?.focus();
+    editor.update(
+      () => {
+        if (marked) $placeCaret(marked);
+        const selection = $getSelection();
+        if (!$isRangeSelection(selection)) throw new Error('no caret');
+        selection.insertText(keys);
+      },
+      { discrete: true },
+    );
+  });
+}
+
+/** The text held unsent last. */
+const lastHeld = ({ held }: { held: [string | null, string | null][] }) => compact(held.at(-1)?.[1] ?? '');
+
+/** Undoes the last step in `editor`; answers the editor that has the caret then. */
+async function undoLines(container: HTMLElement, editor: LexicalEditor) {
+  await press(editor, UNDO_COMMAND);
+  await frames();
+  const field = await linesField(container);
+  await waitFor(() => expect(document.activeElement === field.getRootElement()).toBe(true));
+  return field;
+}
+
+describe('what is typed after a change was shown goes where the caret was, among line breaks', () => {
+  const AT = [
+    ['at the end of a middle line', 'aaa/bbb|/ccc'],
+    ['inside a middle line', 'aaa/b|bb/ccc'],
+    ['at the start of a middle line', 'aaa/|bbb/ccc'],
+    ['at the end of the first line', 'aaa|/bbb/ccc'],
+    ['in the last line', 'aaa/bbb/c|cc'],
+    ['on an empty line', 'aaa/|/ccc'],
+    ['in a text of one line', 'aaa b|b'],
+  ] as const;
+
+  describe.each([
+    ['a table cell', inCell, '<br />'],
+    ['a paragraph', inParagraph, '<br />'],
+    ['a component', inComponent, '<br />'],
+    ['a paragraph with Markdown breaks', inParagraph, '\\\n'],
+    ['a component with Markdown breaks', inComponent, '\\\n'],
+  ])('in %s', (_place, holding, separator) => {
+    const markdown = (marked: string, typed: string) => holding(withLines(marked, typed, separator));
+
+    it.each(AT)('after Undo %s', async (_, marked) => {
+      const live = openLive(markdown(marked, ''));
+      const editor = await linesField(live.container);
+      typeLines(editor, 'X', marked);
+      expect(compact(live.text.toJSON())).toBe(markdown(marked, 'X'));
+      const field = await undoLines(live.container, editor);
+      expect(live.text.toJSON()).toBe(markdown(marked, ''));
+      typeLines(field, 'Y');
+      expect(compact(live.text.toJSON())).toBe(markdown(marked, 'Y'));
+    });
+
+    it.each(AT)("after a teammate's change beside it %s", async (_, marked) => {
+      const live = openLive(markdown(marked, ''));
+      const editor = await linesField(live.container);
+      act(() => {
+        editor.getRootElement()?.focus();
+        editor.update(() => $placeCaret(marked), { discrete: true });
+      });
+      live.teammate((shared) => shared.insert(shared.toJSON().indexOf('aaa'), 'Hey '));
+      await frames();
+      const field = await linesField(live.container);
+      await waitFor(() => expect(document.activeElement === field.getRootElement()).toBe(true));
+      typeLines(field, 'Y');
+      expect(compact(live.text.toJSON())).toBe(markdown(`Hey ${marked}`, 'Y'));
+    });
+  });
+
+  it('after a second Undo in a table cell, from an empty line', async () => {
+    const live = openLive(inCell('aaa<br /><br />ccc'));
+    const editor = await linesField(live.container);
+    typeLines(editor, 'X', 'aaa/|/ccc');
+    await act(() => Bun.sleep(600));
+    typeLines(editor, 'Z');
+    const once = await undoLines(live.container, editor);
+    const twice = await undoLines(live.container, once);
+    typeLines(twice, 'Y');
+    expect(compact(live.text.toJSON())).toBe(inCell('aaa<br />Y<br />ccc'));
+  });
+
+  it('after Undo of lines pasted in the middle of a table cell without a break', async () => {
+    const live = openLive(inCell('aaart'));
+    const editor = await linesField(live.container);
+    act(() => {
+      editor.getRootElement()?.focus();
+      editor.update(
+        () => {
+          $placeCaret('aaa|rt');
+          const lines = ['Uno', 'Dos', 'Tres'].flatMap((line) => [$createBreakTagNode(), $createTextNode(line)]);
+          $getSelection()?.insertNodes(lines.slice(1));
+        },
+        { discrete: true },
+      );
+    });
+    expect(compact(live.text.toJSON())).toBe(inCell('aaaUno<br />Dos<br />Tresrt'));
+    typeLines(await undoLines(live.container, editor), 'Y');
+    expect(compact(live.text.toJSON())).toBe(inCell('aaaYrt'));
+  });
+
+  describe.each([
+    ['a table cell', inCell],
+    ['a paragraph', inParagraph],
+    ['a component', inComponent],
+  ])('after Undo while held, in %s', (_place, holding) => {
+    it.each(AT)('%s', async (_, marked) => {
+      const live = openChecked(
+        (markdown) => (markdown.includes('X') ? 'no X' : null),
+        holding(withLines(marked, '', '<br />')),
+      );
+      const editor = await linesField(live.container);
+      typeLines(editor, 'X', marked);
+      await act(() => Bun.sleep(600));
+      typeLines(editor, 'Z');
+      expect(lastHeld(live)).toBe(holding(withLines(marked, 'XZ', '<br />')));
+      typeLines(await undoLines(live.container, editor), 'Y');
+      expect(lastHeld(live)).toBe(holding(withLines(marked, 'XY', '<br />')));
+    });
+  });
+
+  it('after Undo of a line break while held', async () => {
+    const live = openChecked((markdown) => (markdown.includes('X') ? 'no X' : null), inParagraph('aaabbb'));
+    const editor = await linesField(live.container);
+    typeLines(editor, 'X', 'aaabbb|');
+    await act(() => Bun.sleep(600));
+    act(() =>
+      editor.update(
+        () => {
+          $placeCaret('aaa|bbb');
+          const selection = $getSelection();
+          if ($isRangeSelection(selection)) selection.insertLineBreak();
+        },
+        { discrete: true },
+      ),
+    );
+    expect(lastHeld(live)).toBe(inParagraph('aaa\\\nbbbX'));
+    typeLines(await undoLines(live.container, editor), 'Y');
+    expect(lastHeld(live)).toBe(inParagraph('aaaYbbbX'));
   });
 });
