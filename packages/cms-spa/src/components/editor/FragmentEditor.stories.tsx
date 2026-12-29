@@ -8,7 +8,7 @@ import { BaseMDXEditor } from '@conloca/mdx';
 import { defineFragmentComponents } from '@conloca/mdx/render';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { $getRoot, getNearestEditorFromDOMNode, type LexicalNode } from 'lexical';
+import { $getRoot, $getSelection, $isRangeSelection, getNearestEditorFromDOMNode, type LexicalNode } from 'lexical';
 import { type ReactNode, useEffect, useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, screen, spyOn, userEvent, waitFor, within } from 'storybook/test';
@@ -1015,13 +1015,168 @@ export const LiveLooksLeaveTheToolbarAlone: Story = {
     await expect(document.getSelection()?.toString()).toBe('footer');
     await real.click(toolbar.getByRole('radio', { name: 'Italic' }));
     await waitFor(() => expect(liveBody()).toContain('Shared _**footer**_ today'));
-    await real.click(toolbar.getByRole('radio', { name: /^Undo/ }));
+    const undo = toolbar.getByRole('radio', { name: /^Undo/ });
+    await real.click(undo);
+    // Bold and Italic are one step when they come within half a second, and two on a slower machine.
+    if (liveBody().includes('**')) await real.click(undo);
     await waitFor(() => expect(liveBody()).toContain('Shared footer today'));
     await waitFor(() => expect(root).toHaveFocus());
     await real.keyboard('X');
     await waitFor(() => expect(liveBody()).toContain('X'));
   },
 };
+
+const footerReads = (line: string) => waitFor(() => expect(liveBody()).toBe(`# Title\n\n${line}`));
+
+/**
+ * After Undo and Redo from the toolbar the next key lands in the text, by mouse and by keyboard. Browsers differ in when
+ * a disabled button loses focus: before the change shows, or only after. Here it always loses it at once.
+ */
+function undoThenType(beforeEach: Story['beforeEach']): Story {
+  return {
+    beforeEach,
+    render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+    play: async ({ canvasElement }) => {
+      const { root, canvas } = await openLiveEditor(canvasElement);
+      // The native keyboard is only available in the browser runner, not standalone Storybook.
+      const { userEvent: real } = await import('vitest/browser');
+      const toolbar = canvas.getByRole('toolbar');
+      const disabled = new MutationObserver(() => {
+        const at = document.activeElement;
+        if (at instanceof HTMLButtonElement && at.disabled) at.blur();
+      });
+      disabled.observe(toolbar, { subtree: true, attributes: true, attributeFilter: ['disabled'] });
+      try {
+        await real.click(within(root).getByText('Shared footer today'));
+        /* oxlint-disable no-await-in-loop -- one author's steps, each on the text the last one left. */
+        for (const by of ['mouse', 'keyboard']) {
+          const press = async (name: RegExp, line: string) => {
+            const button = within(toolbar).getByRole('radio', { name });
+            await waitFor(() => expect(button).toBeEnabled());
+            if (by === 'mouse') await real.click(button);
+            else {
+              button.focus();
+              await real.keyboard('{Enter}');
+            }
+            await footerReads(line);
+            await waitFor(() => expect(root).toHaveFocus());
+          };
+          document.getSelection()?.collapse(...edgeOf(root, 'footer', true));
+          await nextFrame();
+          await real.keyboard('A');
+          await footerReads('Shared footerA today');
+          await press(/^Undo/, 'Shared footer today');
+          await real.keyboard('B');
+          await footerReads('Shared footerB today');
+          await press(/^Undo/, 'Shared footer today');
+          await press(/^Redo/, 'Shared footerB today');
+          await real.keyboard('C');
+          await footerReads('Shared footerBC today');
+          await press(/^Undo/, 'Shared footerB today');
+          await press(/^Undo/, 'Shared footer today');
+        }
+        /* oxlint-enable no-await-in-loop */
+      } finally {
+        disabled.disconnect();
+      }
+    },
+  };
+}
+export const LiveUndoThenTypeWithLooks = undoThenType(
+  installLiveLooks(installLiveFrame('# Title\n\nShared footer today')),
+);
+export const LiveUndoThenTypeWithoutLooks = undoThenType(installLiveFrame('# Title\n\nShared footer today'));
+
+/** Undo from the toolbar shows at once in the component body it was typed in, and the next key lands there. */
+export const LiveUndoThenTypeInAComponentBody: Story = {
+  beforeEach: installLiveFrame('Intro\n\n<Callout>\n  Hi\n</Callout>\n'),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { root, canvas } = await openLiveEditor(canvasElement);
+    // The native keyboard is only available in the browser runner, not standalone Storybook.
+    const { userEvent: real } = await import('vitest/browser');
+    const undo = within(canvas.getByRole('toolbar')).getByRole('radio', { name: /^Undo/ });
+    // Each undo rebuilds the body.
+    const body = () => root.querySelector<HTMLElement>('[contenteditable="true"]');
+    await waitFor(() => expect(body()).toHaveTextContent('Hi'));
+    await real.click(within(root).getByText('Hi'));
+    await real.keyboard('{End}A');
+    await waitFor(() => expect(liveBody()).toContain('HiA'));
+    await real.click(undo);
+    await waitFor(() => expect(body()).toHaveTextContent(/^Hi$/));
+    await waitFor(() => expect(body()).toHaveFocus());
+    await real.keyboard('B');
+    await waitFor(() => expect(liveBody()).toContain('HiB'));
+    undo.focus();
+    await real.keyboard('{Enter}');
+    await waitFor(() => expect(body()).toHaveTextContent(/^Hi$/));
+    await waitFor(() => expect(body()).toHaveFocus());
+    await real.keyboard('C');
+    await waitFor(() => expect(liveBody()).toContain('HiC'));
+  },
+};
+
+/** Undo and Redo from the toolbar leave a link dialog open with the address typed in it, which its Save still writes. */
+function undoBesideAnAddress(mdx: string, linked: string): Story {
+  return {
+    beforeEach: installLiveFrame(mdx),
+    render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+    play: async ({ canvasElement }) => {
+      const { root, canvas } = await openLiveEditor(canvasElement);
+      // The native keyboard is only available in the browser runner, not standalone Storybook.
+      const { userEvent: real } = await import('vitest/browser');
+      const toolbar = canvas.getByRole('toolbar');
+      await real.click(await within(root).findByText('Intro'));
+      await real.keyboard('{End}!');
+      await waitFor(() => expect(liveBody()).toContain('Intro!'));
+      const text = within(root).getByText('Hi');
+      await real.click(text);
+      await real.keyboard('{End}');
+      // The link goes where the editor has the caret, which it learns from the browser only a frame after the key.
+      await waitFor(() => {
+        const caret = getNearestEditorFromDOMNode(text)?.getEditorState().read($getSelection);
+        return expect($isRangeSelection(caret) && caret.anchor.offset).toBe(2);
+      });
+      await real.keyboard('{Control>}k{/Control}');
+      const address = await waitFor(() => {
+        const field = canvasElement.ownerDocument.querySelector<HTMLInputElement>('form input[name="url"]');
+        if (!field) throw new Error('The link dialog is not open.');
+        return field;
+      });
+      await waitFor(() => expect(address).toHaveFocus());
+      await real.keyboard('{Control>}a{/Control}https://example.com/');
+      /** Presses `name`, has the shared text read `shared` after it, and finds the address as it was typed. */
+      const press = async (by: 'mouse' | 'keyboard', name: RegExp, shared: string) => {
+        const button = within(toolbar).getByRole('radio', { name });
+        await waitFor(() => expect(button).toBeEnabled());
+        if (by === 'mouse') await real.click(button);
+        else {
+          button.focus();
+          await real.keyboard('{Enter}');
+        }
+        await waitFor(() => expect(liveBody()).toContain(shared));
+        await nextFrame();
+        await nextFrame();
+        await expect(address).toBeInTheDocument();
+        await expect(address).toHaveValue('https://example.com/');
+      };
+      await press('mouse', /^Undo/, 'Intro\n');
+      await press('mouse', /^Redo/, 'Intro!\n');
+      await press('keyboard', /^Undo/, 'Intro\n');
+      await press('keyboard', /^Redo/, 'Intro!\n');
+      await press('mouse', /^Undo/, 'Intro\n');
+      await real.click(screen.getByRole('button', { name: 'Set URL' }));
+      await waitFor(() => expect(liveBody()).toContain(linked));
+      await expect(liveBody()).toContain('Intro\n');
+    },
+  };
+}
+const LINKED = 'Hi[https://example.com/](https://example.com/)';
+export const LiveUndoKeepsATypedLinkAddress = undoBesideAnAddress('Intro\n\nHi', LINKED);
+export const LiveUndoKeepsATypedLinkAddressInAComponentBody = undoBesideAnAddress(
+  'Intro\n\n<Callout>\n  Hi\n</Callout>\n',
+  LINKED,
+);
 
 const colour = (el: Element | null | undefined) => el && el.ownerDocument.defaultView?.getComputedStyle(el).color;
 

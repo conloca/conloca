@@ -1658,7 +1658,22 @@ export function markdownLivePlugin(input: {
         // Read-only writes nothing, undo included; the editor's own history never runs either way. A step a teammate's
         // change already erased is dropped from the history with no event, so the buttons read it again after each.
         const unlessLocked = (step: () => void) => () => {
-          if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix && !removedField) step();
+          if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix && !removedField) {
+            // Pressed in the toolbar, a step first gives the focus back to the text with the caret, and so shows as its
+            // key's does. The button cannot be relied on to keep it until then: Undo is disabled once nothing is left to
+            // undo, and some browsers take the focus off a disabled button at once. Coming from a side-panel field, the
+            // text has no caret (see `leaveSelection`). An open link dialog keeps the address typed in it: the focus, like
+            // a teammate's change (see `showRemote`), would close it.
+            if (
+              realm.getValue(linkDialogState$).type !== 'edit' &&
+              !editor.getRootElement()?.contains(document.activeElement)
+            ) {
+              const active = realm.getValue(activeEditor$);
+              const typedIn = active?.getRootElement()?.isConnected ? active : editor;
+              if (typedIn.getEditorState().read($getSelection)) typedIn.focus();
+            }
+            step();
+          }
           showHistory();
           return true;
         };

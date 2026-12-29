@@ -494,6 +494,29 @@ describe('FragmentEditor bound to a shared doc', () => {
       expect((await screen.findByRole('alert')).textContent).toContain('Your text: [https://example.com/]');
       await waitFor(() => expect(root.textContent).toBe('Text'));
     });
+
+    it("keeps a link address typed in a component's body while Undo and Redo are pressed in the toolbar", async () => {
+      const { editor, root, inner } = await openBody();
+      editor.update(() => $getRoot().getAllTextNodes()[0]?.select().insertText('!'), { discrete: true });
+      await waitFor(() => expect(body().toJSON()).toContain('Intro!\n'));
+      const field = await typeAddress(inner, inner.getRootElement() ?? root, 'https://example.com/');
+      /* oxlint-disable no-await-in-loop -- one author's presses, each after what the last one showed. */
+      for (const [step, shared] of [
+        [/^Undo/, 'Intro\n'],
+        [/^Redo/, 'Intro!\n'],
+      ] as const) {
+        const button = screen.getByLabelText<HTMLButtonElement>(step);
+        await waitFor(() => expect(button.disabled).toBe(false));
+        act(() => button.focus());
+        fireEvent.click(button);
+        await act(nextFrame);
+        expect(body().toJSON()).toContain(shared);
+        expect([field.isConnected, field.value]).toEqual([true, 'https://example.com/']);
+      }
+      /* oxlint-enable no-await-in-loop */
+      expect(await act(() => flushOpenEditor())).toEqual({ ok: true });
+      expect(body().toJSON()).toContain('Hi[https://example.com/](https://example.com/)');
+    });
   });
 
   it("shows a teammate's change and keeps the caret in its block", async () => {
