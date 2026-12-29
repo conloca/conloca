@@ -175,7 +175,7 @@ export default meta;
 type Story = StoryObj;
 
 export const BlocksGetThePagesDatesOnTheCanvas: Story = {
-  name: "blocks on the canvas get the page's dates as Date objects, and a changed date reaches them",
+  name: "blocks on the canvas, one in a slot too, get the page's dates as Date objects, and a changed date reaches them with the caret kept",
   render: () => <ProbePageEditor />,
   play: async ({ canvasElement }) => {
     const created = [
@@ -183,13 +183,27 @@ export const BlocksGetThePagesDatesOnTheCanvas: Story = {
       await canvasPart(canvasElement, 'Probe-2', 'created'),
     ];
     for (const date of created) await waitFor(() => expect(date.textContent).toBe(PUBLISHED.toISOString()));
+    const title = (await canvasPart(canvasElement, 'Probe-2', 'block-title')).querySelector<HTMLElement>(
+      '[data-puck-overlay-portal]',
+    );
+    if (!title) throw new Error('the title in the slot cannot be edited in place');
+    // Puck lets the text be typed in once the pointer is on it.
+    await userEvent.hover(title);
+    await waitFor(() => expect(title.isContentEditable).toBe(true));
+    title.focus();
+    await expect(title.ownerDocument.activeElement).toBe(title);
 
-    await userEvent.click(within(canvasElement).getByRole('button', { name: "Move the page's date" }));
+    // Not a click, which would take the focus itself.
+    within(canvasElement).getByRole('button', { name: "Move the page's date" }).click();
 
-    // The elements found before the change: a block that remounted on it would leave them detached.
     for (const date of created) {
       await waitFor(() => expect(date.textContent).toBe(MOVED.toISOString()), { timeout: 5_000 });
     }
+    // The date shows a moment before Puck takes the new metadata, which is when a block could mount again.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // The elements found before the change: a block that mounted again left them detached.
+    await expect(created.every((date) => date.isConnected)).toBe(true);
+    await expect(title.ownerDocument.activeElement).toBe(title);
   },
 };
 

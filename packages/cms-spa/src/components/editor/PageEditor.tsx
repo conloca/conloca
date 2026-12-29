@@ -1,6 +1,6 @@
 import type { DataContext, LocalizedEntry, UpdateResult } from '@conloca/content-api-client';
 import { Monitor01Icon, Phone01Icon, Phone02Icon } from '@conloca/ui';
-import { type Config, createUsePuck, type Permissions } from '@puckeditor/core';
+import { type Config, createUsePuck, type Permissions, type Plugin } from '@puckeditor/core';
 import cn from 'clsx';
 import React, { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushOpenEditor, notifyEditorDirtyChanged, registerEditorFlushHandler } from '../../editor-flush.js';
@@ -127,6 +127,13 @@ const viewports = [
  * styles by element rather than by utility class.
  */
 const CANVAS_IFRAME = { syncHostStyles: false };
+
+/**
+ * No plugins, a module constant on purpose. Without the prop `<Puck>` 0.23 makes a new empty list each time `config` or
+ * `metadata` changes, as after every save, and builds each slot anew for it: the blocks in a container mount again on
+ * the canvas, and the text being typed there loses the caret and the keys that follow.
+ */
+const NO_PLUGINS: Plugin[] = [];
 
 /**
  * Stable field type overrides for Puck.
@@ -930,6 +937,7 @@ export function PageEditor({
                         headerTitle={entry.localized.meta.title || 'Untitled Page'}
                         viewports={viewports}
                         overrides={overrides}
+                        plugins={NO_PLUGINS}
                         iframe={CANVAS_IFRAME}
                         permissions={held ? NO_EDITS : undefined}
                       />
