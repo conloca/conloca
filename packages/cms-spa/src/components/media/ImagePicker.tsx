@@ -74,10 +74,6 @@ export function ImagePicker({ isOpen, onSelect, onClose, editorDialog = false, f
           editorDialog={editorDialog}
           folder={currentFolder}
           onClose={() => setShowUpload(false)}
-          onUploadComplete={() => {
-            setShowUpload(false);
-            // MediaLibrary will auto-refresh via React Query invalidation
-          }}
         />
       </Dialog.Content>
     </Dialog.Root>

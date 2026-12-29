@@ -911,13 +911,19 @@ export function useAsset(path: string) {
   });
 }
 
-export function useUploadAsset() {
+/**
+ * `networkMode: 'always'`: offline the upload fails in view instead of being sent on reconnect, when the window that
+ * asked for it may be gone. A picture pasted into a text stays in sight there, so its upload waits.
+ */
+export function useUploadAsset(options: { networkMode?: 'always' } = {}) {
   const client = getContentAPIClient();
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...options,
     mutationFn: (formData: FormData) => client.uploadAsset(formData),
-    onSuccess: () => {
+    // Also after a failure: the server may have stored the file and only its answer was lost.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.assets() });
       queryClient.invalidateQueries({ queryKey: ['asset-folders'] });
       queryClient.invalidateQueries({ queryKey: queryKeys.folderTree() });
@@ -932,7 +938,9 @@ export function useImportAssetUrl() {
   return useMutation({
     mutationFn: ({ url, alt, folder }: { url: string; alt?: string; folder?: string }) =>
       client.importAssetUrl(url, alt, folder),
-    onSuccess: () => {
+    // As for a delete: offline it fails in view, and nothing is sent on reconnect.
+    networkMode: 'always',
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.assets() });
       queryClient.invalidateQueries({ queryKey: ['asset-folders'] });
       queryClient.invalidateQueries({ queryKey: queryKeys.folderTree() });

@@ -20,4 +20,4 @@ export { usePageConversion } from './usePageConversion.js';
 export { useSiteBaseUrl } from './useSiteBaseUrl.js';
 export { buildUploadFormData, useImportUrl, useUpload } from './useUpload.js';
 export type { UploadProgress, UseUploadFlowReturn } from './useUploadFlow.js';
-export { ACCEPTED_TYPES, useUploadFlow } from './useUploadFlow.js';
+export { ACCEPTED_TYPES, uploadFailure, useUploadFlow } from './useUploadFlow.js';

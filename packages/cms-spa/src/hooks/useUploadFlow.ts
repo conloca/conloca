@@ -5,6 +5,7 @@ import {
   useUploadAsset,
 } from '@conloca/content-api-client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { loadFailureMessage } from '../components/editor/load-failure-message.js';
 import { prepareImageUpload } from '../media/prepare-image-upload.js';
 import { useUnsavedWork } from '../unsaved-work.js';
 import { buildUploadFormData } from './useUpload.js';
@@ -16,17 +17,29 @@ import { buildUploadFormData } from './useUpload.js';
  */
 export const ACCEPTED_TYPES = [...new Set(Object.values(IMAGE_EXTENSION_MIME))].join(',');
 
+/** A host may refuse calls past a few dozen at once, and the editor's other requests need room among them. */
+const UPLOADS_AT_ONCE = 4;
+
+/** Why an upload or import failed, as the person reads it. Without an answer the picture may be stored all the same. */
+export function uploadFailure(reason: Error): string {
+  return loadFailureMessage(reason.message) === reason.message
+    ? reason.message
+    : 'No answer arrived. Check the media list before you try again.';
+}
+
 export interface UploadProgress {
   total: number;
   completed: number;
-  failed: number;
+  /** For each file that failed, a line that names it and says why. */
+  failed: string[];
   inProgress: boolean;
 }
 
 interface UseUploadFlowOptions {
   folder: string;
+  /** Called once an upload or import has stored something. */
   onUploadComplete?: () => void;
-  /** Called after single-file upload/import succeeds or multi-file batch finishes (e.g. onClose for modals) */
+  /** Called when nothing is left to read or keep: every file is stored and no typed text remains (e.g. onClose). */
   onSuccess?: () => void;
 }
 
@@ -49,7 +62,7 @@ export interface UseUploadFlowReturn {
   uploadMutationIsPending: boolean;
   importMutationIsPending: boolean;
   // Handlers
-  handleFiles: (files: ArrayLike<File> | null) => void;
+  handleFiles: (files: ArrayLike<File>) => void;
   handleUpload: () => Promise<void>;
   handleImportUrl: () => void;
   handleCancel: () => void;
@@ -62,15 +75,18 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [activeTab, setActiveTab] = useState<'file' | 'url'>('file');
   const [importUrl, setImportUrl] = useState('');
-  useUnsavedWork(altText !== '' || importUrl !== '', true);
+  const holdsText = altText !== '' || importUrl !== '';
+  useUnsavedWork(holdsText, true);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   /** A file refused in the browser, before any request. */
   const [processingError, setProcessingError] = useState<Error | null>(null);
   /** True while a picked photo is shrunk, so a second click cannot send it twice. */
   const [isPreparing, setIsPreparing] = useState(false);
 
-  const uploadMutation = useUploadAsset();
+  const uploadMutation = useUploadAsset({ networkMode: 'always' });
   const importMutation = useImportAssetUrl();
+  const { reset: resetUpload } = uploadMutation;
+  const { reset: resetImport } = importMutation;
 
   const previewUrl = useMemo(() => {
     if (!pendingFile) return null;
@@ -87,84 +103,73 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
 
   const isUploading =
     isPreparing || uploadMutation.isPending || importMutation.isPending || (uploadProgress?.inProgress ?? false);
-  const error = processingError || uploadMutation.error || importMutation.error;
+  // A batch names each file that failed; its last failure is not said twice.
+  const error = uploadProgress ? null : processingError || uploadMutation.error || importMutation.error;
+
+  /** Forgets how the last upload or import went, so none of it shows beside the next. */
+  const forgetOutcome = useCallback(() => {
+    setUploadProgress(null);
+    setProcessingError(null);
+    resetUpload();
+    resetImport();
+  }, [resetUpload, resetImport]);
 
   const reset = useCallback(() => {
     setPendingFile(null);
     setAltText('');
     setImportUrl('');
-    setUploadProgress(null);
-    setProcessingError(null);
     setActiveTab('file');
-  }, []);
+    forgetOutcome();
+  }, [forgetOutcome]);
 
-  const handleSingleFile = useCallback((file: File) => {
-    setPendingFile(file);
-    setAltText('');
-    setProcessingError(null);
-  }, []);
+  // Shown for a moment once every file is stored, then closed. A failure, typed text or a next file keeps it open.
+  const finished = uploadProgress !== null && !uploadProgress.inProgress && uploadProgress.failed.length === 0;
+  useEffect(() => {
+    if (!finished || holdsText) return undefined;
+    const timer = setTimeout(() => onSuccess?.(), 2000);
+    return () => clearTimeout(timer);
+  }, [finished, holdsText, onSuccess]);
 
-  const handleMultipleFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return;
-
-      if (files.length === 1) {
-        handleSingleFile(files[0]);
-        return;
-      }
-
-      // Multi-file upload: upload all in parallel without alt text prompts
-      setUploadProgress({ total: files.length, completed: 0, failed: 0, inProgress: true });
-
-      let refusal: Error | null = null;
-      // One file decoded at a time: decoding many camera photos at once can exhaust a phone's memory.
-      let previous: Promise<unknown> = Promise.resolve();
-      const uploadPromises = files.map(async (file) => {
-        const preparing = previous.then(() => prepareImageUpload(file, DEFAULT_MAX_FILE_SIZE));
-        previous = preparing.catch(() => undefined);
-        let ready: File;
+  /** Uploads several files a few at a time, without asking for their alt text. */
+  const uploadBatch = async (files: ArrayLike<File>) => {
+    const progress: UploadProgress = { total: files.length, completed: 0, failed: [], inProgress: true };
+    setUploadProgress(progress);
+    // One file decoded at a time: decoding many camera photos at once can exhaust a phone's memory.
+    let decoding: Promise<unknown> = Promise.resolve();
+    const waiting = Array.from(files).values();
+    const uploadWaiting = async () => {
+      // Shared by the lanes: each takes the next file nobody has.
+      for (const file of waiting) {
+        const preparing = decoding.then(() => prepareImageUpload(file, DEFAULT_MAX_FILE_SIZE));
+        decoding = preparing.catch(() => undefined);
         try {
-          ready = await preparing;
+          // oxlint-disable-next-line no-await-in-loop -- a lane has one file on its way at a time.
+          await uploadMutation.mutateAsync(buildUploadFormData(await preparing, undefined, folder));
+          progress.completed += 1;
         } catch (reason) {
-          refusal ??= reason instanceof Error ? reason : new Error(String(reason));
-          throw reason;
+          const why = uploadFailure(reason instanceof Error ? reason : new Error(String(reason)));
+          progress.failed.push(why.includes(file.name) ? why : `${file.name}: ${why}`);
         }
-        return uploadMutation.mutateAsync(buildUploadFormData(ready, undefined, folder));
-      });
+        setUploadProgress({ ...progress });
+      }
+    };
+    await Promise.all(Array.from({ length: UPLOADS_AT_ONCE }, uploadWaiting));
+    setUploadProgress({ ...progress, inProgress: false });
+    if (progress.completed > 0) onUploadComplete?.();
+  };
 
-      const results = await Promise.allSettled(uploadPromises);
-      setProcessingError(refusal);
-
-      const completed = results.filter((r) => r.status === 'fulfilled').length;
-      const failed = results.filter((r) => r.status === 'rejected').length;
-
-      setUploadProgress({ total: files.length, completed, failed, inProgress: false });
-
-      // Clear progress after a delay, notify completion, then call onSuccess
-      setTimeout(() => {
-        setUploadProgress(null);
-        if (completed > 0) {
-          onUploadComplete?.();
-        }
-        onSuccess?.();
-      }, 2000);
-    },
-    [folder, uploadMutation, handleSingleFile, onUploadComplete, onSuccess],
-  );
-
-  const handleFiles = useCallback(
-    (files: ArrayLike<File> | null) => {
-      if (!files || files.length === 0) return;
-      // Never rejects: each upload settles inside Promise.allSettled.
-      void handleMultipleFiles(Array.from(files));
-    },
-    [handleMultipleFiles],
-  );
+  const handleFiles = (files: ArrayLike<File>) => {
+    if (isUploading) return;
+    forgetOutcome();
+    if (files.length === 1) setPendingFile(files[0]);
+    // Never rejects: each file's failure is counted.
+    else void uploadBatch(files);
+  };
 
   const handleUpload = async () => {
     if (!pendingFile || isUploading) return;
 
-    setProcessingError(null);
+    forgetOutcome();
     setIsPreparing(true);
     let file: File;
     try {
@@ -182,7 +187,9 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
         setPendingFile(null);
         setAltText('');
         onUploadComplete?.();
-        onSuccess?.();
+        // An address typed under From URL waits for its own import.
+        if (importUrl === '') onSuccess?.();
+        else setUploadProgress({ total: 1, completed: 1, failed: [], inProgress: false });
       },
     });
   };
@@ -190,6 +197,7 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   const handleImportUrl = () => {
     if (!importUrl.trim()) return;
 
+    forgetOutcome();
     importMutation.mutate(
       { url: importUrl.trim(), alt: altText || undefined, folder },
       {
@@ -207,7 +215,7 @@ export function useUploadFlow({ folder, onUploadComplete, onSuccess }: UseUpload
   const handleCancel = () => {
     setPendingFile(null);
     setAltText('');
-    setProcessingError(null);
+    forgetOutcome();
   };
 
   return {

@@ -1,6 +1,6 @@
 import { File01Icon, Upload01Icon } from '@conloca/ui';
 import { useEffect } from 'react';
-import { ACCEPTED_TYPES, useUploadFlow } from '../../hooks/index.js';
+import { ACCEPTED_TYPES, uploadFailure, useUploadFlow } from '../../hooks/index.js';
 import * as Dialog from '../dialog.js';
 import { WindowRoot } from '../dialogs/WindowRoot.js';
 import { AssetTile, Banner, Button, DropZone, Input, Progress, TabPanel, Tabs } from '../ui/index.js';
@@ -45,7 +45,8 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
   }, [isOpen, reset]);
 
   return (
-    <WindowRoot open={isOpen} onClose={onClose}>
+    // It stays until the answer arrives, which shows here and nowhere else.
+    <WindowRoot open={isOpen} pending={isUploading} onClose={onClose}>
       {/* Its top edge is pinned (about where the centred first tab puts it) and only the bottom moves, so a tab, a
           picked file or an error never shifts the tabs under the pointer. */}
       <Dialog.Content
@@ -53,7 +54,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
         data-editor-dialog={editorDialog ? '' : undefined}
         className="[--upload-top:max(1rem,calc(var(--conloca-ds-visual-height,100dvh)/2-11rem))] top-(--upload-top) translate-y-0 max-h-[calc(var(--conloca-ds-visual-height,100dvh)-var(--upload-top)-1rem)]"
       >
-        <Dialog.Header title="Upload Assets" />
+        <Dialog.Header title="Upload Assets" closeDisabled={isUploading} />
         <Dialog.Body>
           <Tabs
             value={activeTab}
@@ -72,13 +73,22 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
                       ? `Uploading ${uploadProgress.total} files...`
                       : `Upload complete: ${uploadProgress.completed}/${uploadProgress.total} succeeded`}
                   </p>
-                  {uploadProgress.failed > 0 && (
-                    <p className="text-sm text-warning mt-1">{uploadProgress.failed} file(s) failed to upload</p>
+                  {uploadProgress.failed.length > 0 && (
+                    <div role="alert" className="text-sm text-warning mt-1">
+                      {uploadProgress.failed.length} file(s) failed to upload
+                      <ul className="mt-1 list-disc pl-5 wrap-anywhere">
+                        {uploadProgress.failed.map((line, index) => (
+                          // Two files may share a name and a reason.
+                          // biome-ignore lint/suspicious/noArrayIndexKey: lines are only ever added at the end.
+                          <li key={index}>{line}</li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                   <div className="mt-2">
                     <Progress
                       label="Upload progress"
-                      value={uploadProgress.completed + uploadProgress.failed}
+                      value={uploadProgress.completed + uploadProgress.failed.length}
                       max={uploadProgress.total}
                     />
                   </div>
@@ -115,6 +125,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
                       size="sm"
                       id="alt-text"
                       type="text"
+                      disabled={isUploading}
                       value={altText}
                       onChange={(e) => setAltText(e.target.value)}
                       placeholder="Describe the image for accessibility"
@@ -122,13 +133,15 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
                   </div>
                 </div>
               ) : (
-                <DropZone onFiles={handleFiles} accept={ACCEPTED_TYPES}>
-                  <Upload01Icon className="mx-auto h-10 w-10 text-muted" />
-                  <p className="mt-2 text-sm text-muted">Drag and drop images here, or click to browse</p>
-                  <p className="mt-1 text-xs text-muted">
-                    JPEG, PNG, GIF, WebP, SVG, AVIF, ICO - Multiple files supported
-                  </p>
-                </DropZone>
+                <fieldset disabled={isUploading} className="min-w-0 disabled:opacity-50">
+                  <DropZone onFiles={handleFiles} accept={ACCEPTED_TYPES}>
+                    <Upload01Icon className="mx-auto h-10 w-10 text-muted" />
+                    <p className="mt-2 text-sm text-muted">Drag and drop images here, or click to browse</p>
+                    <p className="mt-1 text-xs text-muted">
+                      JPEG, PNG, GIF, WebP, SVG, AVIF, ICO - Multiple files supported
+                    </p>
+                  </DropZone>
+                </fieldset>
               )}
             </TabPanel>
 
@@ -145,6 +158,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
                     size="sm"
                     id="import-url"
                     type="url"
+                    disabled={isUploading}
                     value={importUrl}
                     onChange={(e) => setImportUrl(e.target.value)}
                     placeholder="https://example.com/image.jpg"
@@ -161,6 +175,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
                     size="sm"
                     id="url-alt-text"
                     type="text"
+                    disabled={isUploading}
                     value={altText}
                     onChange={(e) => setAltText(e.target.value)}
                     placeholder="Describe the image for accessibility"
@@ -172,7 +187,7 @@ export function UploadModal({ isOpen, onClose, folder, onUploadComplete, editorD
 
           {error && (
             <Banner variant="danger" layout="inline" className="mt-4">
-              {error instanceof Error ? error.message : 'Upload failed'}
+              {uploadFailure(error)}
             </Banner>
           )}
         </Dialog.Body>

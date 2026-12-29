@@ -92,14 +92,14 @@ describe('useUploadFlow', () => {
     expect(result.current.error).toBeNull();
   });
 
-  it('counts a refused file in a batch as failed and shows its refusal', async () => {
+  it('counts a refused file in a batch as failed and lists its refusal', async () => {
     const { result } = renderFlow();
 
     act(() => result.current.handleFiles(files(new File([], 'clip.mov'), new File(['GIF89a'], 'spinner.gif'))));
 
     await waitFor(() => expect(result.current.uploadProgress?.inProgress).toBe(false));
-    expect(result.current.uploadProgress).toMatchObject({ total: 2, completed: 1, failed: 1 });
-    expect(result.current.error?.message).toBe(videoRefusal('clip.mov'));
+    expect(result.current.uploadProgress).toMatchObject({ total: 2, completed: 1, failed: [videoRefusal('clip.mov')] });
+    expect(result.current.error).toBeNull();
     expect(sent).toHaveBeenCalledTimes(1);
   });
 
