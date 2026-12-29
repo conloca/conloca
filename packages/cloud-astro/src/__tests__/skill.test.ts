@@ -21,7 +21,7 @@ const silent = { info: () => {}, debug: () => {}, warn: () => {} };
 /** The config:setup hook, called with only the fields it reads. */
 type SetupHook = (args: {
   logger: AstroIntegrationLogger;
-  config: { root: URL; adapter: AstroIntegration };
+  config: { root: URL; srcDir: URL; adapter: AstroIntegration };
   injectRoute: () => void;
   updateConfig: () => void;
   addMiddleware: () => void;
@@ -180,7 +180,11 @@ describe('the integration scaffolds the skill at config:setup', () => {
     if (!isSetupHook(hook)) throw new Error('the integration has no astro:config:setup hook');
     hook({
       logger: silent as unknown as AstroIntegrationLogger,
-      config: { root: pathToFileURL(`${root}/`), adapter: { name: '@astrojs/node', hooks: {} } },
+      config: {
+        root: pathToFileURL(`${root}/`),
+        srcDir: pathToFileURL(`${root}/src/`),
+        adapter: { name: '@astrojs/node', hooks: {} },
+      },
       injectRoute: () => {},
       updateConfig: () => {},
       addMiddleware: () => {},

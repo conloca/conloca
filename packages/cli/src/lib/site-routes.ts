@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { AstroI18nLocales, StaticPageRoute } from '@conloca/astro-cms/checks';
 import { ContentIndex, type ContentType, FileSystemReaderBackend, type SitesConfig } from '@conloca/content-api/node';
 
@@ -61,21 +61,25 @@ export interface SiteRoute {
   hidden?: true;
 }
 
-/** The site's static src/pages routes, files given project-relative. */
+/** The static routes of the `pages` folder in the site's source folder, files given project-relative. */
 export async function readFileRoutes(
   projectDir: string,
-  config: { serverOutput: boolean; i18n?: AstroI18nLocales },
+  config: { folder: string; serverOutput: boolean; i18n?: AstroI18nLocales },
   sites: SitesConfig,
   site: string,
 ): Promise<StaticPageRoute[]> {
   // Lazy so commands that never list routes never load @conloca/astro-cms.
   const { collectStaticPageRoutes, nonDefaultLocalesOf } = await import('@conloca/astro-cms/checks');
   const routes = await collectStaticPageRoutes({
-    pagesDir: join(projectDir, 'src', 'pages'),
+    pagesDir: join(projectDir, config.folder, 'pages'),
     serverOutput: config.serverOutput,
     nonDefaultLocales: nonDefaultLocalesOf(sites, site, config.i18n),
   });
-  return routes.map(({ route, file, prerendered }) => ({ route, file: `src/pages/${file}`, prerendered }));
+  return routes.map(({ route, file, prerendered }) => ({
+    route,
+    file: posix.join(config.folder, 'pages', file),
+    prerendered,
+  }));
 }
 
 /** File routes and the site's default-locale pages in one list by route; a page under a file route is hidden. */

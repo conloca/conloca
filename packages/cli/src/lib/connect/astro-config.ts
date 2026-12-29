@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { type ASTNode, generateCode, type ProxifiedModule, parseExpression, parseModule } from 'magicast';
 import { containsOutsideStrings, stripComments } from '../config-text.js';
 import { isRecord } from '../is-record.js';
@@ -20,15 +21,25 @@ export const REMOVED_OPTIONS = new Set([
   'fragmentPreviewRoute',
 ]);
 
+/** Why a command does not know the site's source folder (see sourceFolderOf), as the start of a sentence. */
+export const SRC_DIR_UNREADABLE = "astro.config does not show the site's srcDir as a plain string";
+
+/** `path` in the source folder, as an option of astro.config names it; a placeholder for a folder that is unknown. */
+export function sourcePath(folder: string | null, path: string): string {
+  return folder === null ? `<your srcDir>/${path}` : `./${posix.join(folder, path)}`;
+}
+
 /** The options `astro setup` writes the starter files for. */
-const STARTER_CMS_OPTIONS =
-  "{ contentRoot: './content', puckConfigPath: './src/puck.config.tsx', layout: './src/layouts/Layout.astro' }";
+function starterCmsOptions(folder: string | null): string {
+  const puckConfig = quoted(sourcePath(folder, 'puck.config.tsx'));
+  return `{ contentRoot: './content', puckConfigPath: ${puckConfig}, layout: ${quoted(sourcePath(folder, 'layouts/Layout.astro'))} }`;
+}
 
 /** Every name Astro loads its config from, in the order connect picks one. */
 export const ASTRO_CONFIG_FILES = ['mjs', 'js', 'ts', 'mts', 'cjs'].map((extension) => `astro.config.${extension}`);
 
 /** Where the starter data schemas live; typia-vite.mjs and the Typia packages compile exactly this module. */
-export const DEFAULT_SCHEMAS_PATH = './src/schemas/data.ts';
+export const defaultSchemasPath = (folder: string | null) => sourcePath(folder, 'schemas/data.ts');
 
 const IMPORTS = {
   react: { from: '@astrojs/react', imported: 'default', local: 'react', sources: ['@astrojs/react'] },
@@ -68,8 +79,8 @@ function callNode(code: string): Node<'CallExpression'> {
   return node;
 }
 
-/** The object of `export default defineConfig({...})` or `export default {...}`; null for anything computed. */
-export function configObject(program: Node<'Program'>): ObjectNode | null {
+/** The object of `export default defineConfig({...})` or `export default {...}`, which may spread others in. */
+export function exportedObject(program: Node<'Program'>): ObjectNode | null {
   const exported = program.body.find((statement) => statement.type === 'ExportDefaultDeclaration')?.declaration;
   const config =
     exported?.type === 'CallExpression' &&
@@ -78,9 +89,13 @@ export function configObject(program: Node<'Program'>): ObjectNode | null {
     exported.arguments.length === 1
       ? exported.arguments[0]
       : exported;
-  return config?.type === 'ObjectExpression' && config.properties.every((p) => p.type === 'ObjectProperty')
-    ? config
-    : null;
+  return config?.type === 'ObjectExpression' ? config : null;
+}
+
+/** The exported config object with every option in view; null for anything computed. */
+export function configObject(program: Node<'Program'>): ObjectNode | null {
+  const config = exportedObject(program);
+  return config?.properties.every((p) => p.type === 'ObjectProperty') ? config : null;
 }
 
 export function property(object: ObjectNode, name: string): Node<'ObjectProperty'> | undefined {
@@ -223,7 +238,7 @@ function namesIdentifier(node: unknown, name: string): boolean {
 }
 
 /** What the site owner pastes when the config is not a plain object connect can edit. */
-function pasteLines(repoUri: string | null): string[] {
+function pasteLines(repoUri: string | null, folder: string | null): string[] {
   return [
     `import react from '${IMPORTS.react.from}';`,
     `import { conlocaCMS } from '${IMPORTS.cms.from}';`,
@@ -232,7 +247,7 @@ function pasteLines(repoUri: string | null): string[] {
     '// in defineConfig({ ... }); keep your own conlocaCMS options if it is already there',
     'integrations: [',
     '  react(),',
-    `  conlocaCMS(${STARTER_CMS_OPTIONS}),`,
+    `  conlocaCMS(${starterCmsOptions(folder)}),`,
     `  ${editorPageCall('conlocaCloud', repoUri)},`,
     '],',
   ];
@@ -240,10 +255,15 @@ function pasteLines(repoUri: string | null): string[] {
 
 /**
  * Wire react() → conlocaCMS() → conlocaCloud({ repoUri }) and drop removed key options. Never adds an adapter or
- * `output`. Options the site owner gave conlocaCloud() are kept.
+ * `output`. Options the site owner gave conlocaCloud() are kept. `folder` is the site's source folder; null when unknown.
  */
-export function wireAstroConfig(input: { path: string; text: string; repoUri: string | null }): StepResult {
-  const { path, text, repoUri } = input;
+export function wireAstroConfig(input: {
+  path: string;
+  text: string;
+  repoUri: string | null;
+  folder: string | null;
+}): StepResult {
+  const { path, text, repoUri, folder } = input;
   let mod: ProxifiedModule | undefined;
   try {
     mod = parseConfig(text);
@@ -264,7 +284,7 @@ export function wireAstroConfig(input: { path: string; text: string; repoUri: st
     return {
       state: 'needs-you',
       message: `${path} is not a plain defineConfig({ integrations: [...] }), so connect does not edit it: add these lines`,
-      lines: pasteLines(repoUri),
+      lines: pasteLines(repoUri, folder),
       edits: [],
     };
   }
@@ -294,7 +314,7 @@ export function wireAstroConfig(input: { path: string; text: string; repoUri: st
     return {
       state: 'needs-you',
       message: `${path} calls ${indirect.map((name) => `${name}()`).join(', ')} outside the integrations list, so connect does not add another: wire it the way these lines show`,
-      lines: pasteLines(repoUri),
+      lines: pasteLines(repoUri, folder),
       edits: [],
     };
   }
@@ -303,7 +323,14 @@ export function wireAstroConfig(input: { path: string; text: string; repoUri: st
 
   let cms = callIndex(elements, names.cms);
   if (cms < 0) {
-    elements.push(callNode(`${names.cms}(${STARTER_CMS_OPTIONS})`));
+    if (folder === null) {
+      return {
+        state: 'needs-you',
+        message: `${SRC_DIR_UNREADABLE}, so the folder for the content config and the starter files is unknown: nothing was installed or changed; write it like srcDir: './app', then run connect again`,
+        edits: [],
+      };
+    }
+    elements.push(callNode(`${names.cms}(${starterCmsOptions(folder)})`));
     cms = elements.length - 1;
     added.add('cms');
     notes.push('added conlocaCMS()');
@@ -466,7 +493,7 @@ export function objectProperties(code: string): ObjectNode['properties'] {
 }
 
 /** A plain string value; undefined when the config computes it. */
-function stringValue(value: Node<'ObjectProperty'>['value']): string | undefined {
+export function stringValue(value: Node<'ObjectProperty'>['value']): string | undefined {
   if (value.type === 'StringLiteral') return value.value;
   if (value.type === 'TemplateLiteral' && value.expressions.length === 0) return value.quasis[0]?.value.cooked;
   return undefined;
@@ -543,12 +570,12 @@ export function addAstroSiteStep(input: {
 }
 
 /** What the site owner pastes when the data schemas cannot be wired for them. */
-function dataSchemaLines(assetsPath: string): string[] {
+function dataSchemaLines(assetsPath: string, folder: string | null): string[] {
   return [
     "import { schemaTypia } from './typia-vite.mjs';",
     '',
     '// in conlocaCMS({ ... }); keep your own schemasPath and assetsPath if it has them',
-    `schemasPath: '${DEFAULT_SCHEMAS_PATH}',`,
+    `schemasPath: ${quoted(defaultSchemasPath(folder))},`,
     `assetsPath: '${assetsPath}',`,
     '',
     '// in defineConfig({ ... }), next to your own vite plugins',
@@ -564,8 +591,10 @@ function dataSchemaLines(assetsPath: string): string[] {
 export function wireDataSchemaOptions(input: {
   path: string;
   text: string;
+  /** The site's source folder; null when unknown. */
+  folder: string | null;
 }): StepResult & { schemasPath: string | null; assetsPath: string | null } {
-  const { path, text } = input;
+  const { path, text, folder } = input;
   let mod: ProxifiedModule | undefined;
   try {
     mod = parseConfig(text);
@@ -587,7 +616,7 @@ export function wireDataSchemaOptions(input: {
   const needsYou = (message: string) => ({
     state: 'needs-you' as const,
     message,
-    lines: dataSchemaLines(defaultAssets),
+    lines: dataSchemaLines(defaultAssets, folder),
     edits: [],
     schemasPath: null,
     assetsPath: null,
@@ -614,7 +643,10 @@ export function wireDataSchemaOptions(input: {
   if (ownAssets === null && publicDir === undefined) {
     return needsYou(`${path} computes publicDir, so the media folder inside it is unknown: add assetsPath yourself`);
   }
-  const values = { schemasPath: ownSchemas ?? DEFAULT_SCHEMAS_PATH, assetsPath: ownAssets ?? defaultAssets };
+  if (ownSchemas === null && folder === null) {
+    return needsYou(`${SRC_DIR_UNREADABLE}, so the folder for the data schemas is unknown: add schemasPath yourself`);
+  }
+  const values = { schemasPath: ownSchemas ?? defaultSchemasPath(folder), assetsPath: ownAssets ?? defaultAssets };
   const added: string[] = [];
   if (ownSchemas === null) added.push(`schemasPath: ${quoted(values.schemasPath)}`);
   if (ownAssets === null) added.push(`assetsPath: ${quoted(values.assetsPath)}`);

@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { $, type Subprocess } from 'bun';
+import { readCliManifest } from '../src/lib/project-template.js';
 
 const CLI = join(import.meta.dir, '..', 'dist', 'conloca.js');
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
@@ -121,7 +122,21 @@ async function removeProject(parent: string): Promise<void> {
   throw new Error(`${parent} kept being recreated during cleanup`);
 }
 
-describe('a created project', () => {
+async function linkModules(dir: string): Promise<void> {
+  // Loud failure, not a skip: the example site must be installed (bun install at the repo root).
+  const entries = await readdir(EXAMPLE_NODE_MODULES);
+  const modules = join(dir, 'node_modules');
+  await mkdir(modules);
+  await Promise.all(
+    entries
+      // `.bin` holds the astro launcher and has to come along; the other dot-entries are exactly
+      // the caches this project must write for itself.
+      .filter((entry) => !entry.startsWith('.') || entry === '.bin')
+      .map((entry) => symlink(join(EXAMPLE_NODE_MODULES, entry), join(modules, entry), 'dir')),
+  );
+}
+
+describe('a real site', () => {
   const servers: Server[] = [];
   const parents: string[] = [];
   afterAll(async () => {
@@ -145,8 +160,6 @@ describe('a created project', () => {
    * throwaway project, so that removing it removes them.
    */
   async function createProject(prefix: string): Promise<string> {
-    // Loud failure, not a skip: the example site must be installed (bun install at the repo root).
-    const entries = await readdir(EXAMPLE_NODE_MODULES);
     await mkdir(SCRATCH, { recursive: true });
     const parent = await mkdtemp(join(SCRATCH, prefix));
     parents.push(parent);
@@ -157,15 +170,33 @@ describe('a created project', () => {
       .env({ ...process.env, npm_config_registry: 'http://127.0.0.1:9' })
       .quiet();
     expect(JSON.parse(created.stdout.toString()).ok).toBe(true);
+    await linkModules(dir);
+    return dir;
+  }
 
-    const modules = join(dir, 'node_modules');
-    await mkdir(modules);
-    for (const entry of entries) {
-      // `.bin` holds the astro launcher and has to come along; the other dot-entries are exactly
-      // the caches this project must write for itself.
-      if (entry.startsWith('.') && entry !== '.bin') continue;
-      await symlink(join(EXAMPLE_NODE_MODULES, entry), join(modules, entry), 'dir');
-    }
+  /** A plain Astro site in a repository of its own, whose package.json already lists what connect installs. */
+  async function plainSite(folder: string, srcDir: string): Promise<string> {
+    await mkdir(SCRATCH, { recursive: true });
+    const dir = await mkdtemp(join(SCRATCH, 'conloca-src-dir-'));
+    parents.push(dir);
+    const { version } = await readCliManifest();
+    const dependencies = {
+      '@astrojs/react': '^6.0.5',
+      '@conloca/astro-cms': version,
+      '@conloca/cloud-astro': version,
+      '@vitejs/plugin-react': '^5.2.0',
+      astro: '^7.3.1',
+    };
+    const files = {
+      'package.json': JSON.stringify({ name: 'site', type: 'module', scripts: { build: 'astro build' }, dependencies }),
+      'bun.lock': '{}\n',
+      '.gitignore': 'node_modules/\ndist/\n.astro/\n.conloca/\n',
+      'astro.config.mjs': `import { defineConfig } from 'astro/config';\n\nexport default defineConfig({ site: 'https://www.example.com', srcDir: '${srcDir}' });\n`,
+      [join(folder, 'pages', 'index.astro')]: '<h1>Own page</h1>\n',
+    };
+    await Promise.all(Object.entries(files).map(([file, text]) => Bun.write(join(dir, file), text)));
+    await $`git init -q`.cwd(dir);
+    await linkModules(dir);
     return dir;
   }
 
@@ -233,6 +264,45 @@ describe('a created project', () => {
     expect(await editor.text()).toContain('<title>Conloca CMS</title>');
     console.info(`Scaffold served the editor after ${Date.now() - started}ms`);
   }, 180_000);
+
+  test.each([
+    ['app', './app'],
+    ['', '.'],
+  ])(
+    'connect puts its files in %p for srcDir %p, and the site shows its pages',
+    async (folder, srcDir) => {
+      const dir = await plainSite(folder, srcDir);
+      const connect = await $`${CLI} connect --yes`.cwd(dir).quiet().nothrow();
+      expect(connect.stdout.toString()).toContain('done      build:');
+      expect(connect.exitCode).toBe(0);
+      expect(await exists(join(dir, folder, 'content.config.ts'))).toBe(true);
+      expect(await exists(join(dir, folder, 'puck.config.tsx'))).toBe(true);
+      expect(await exists(join(dir, 'src'))).toBe(false);
+
+      await $`${CLI} page create --site default --collection pages --pathname /hello --title Hello`.cwd(dir).quiet();
+      const doctor = await $`${CLI} doctor`.cwd(dir).quiet().nothrow();
+      expect(doctor.stdout.toString()).toContain('✓ C1 ');
+      expect(doctor.exitCode).toBe(0);
+
+      await $`git add -A`.cwd(dir);
+      const again = await $`${CLI} connect --yes`.cwd(dir).quiet().nothrow();
+      expect(again.exitCode).toBe(0);
+      expect((await $`git diff`.cwd(dir).quiet()).stdout.toString()).toBe('');
+      expect((await $`git ls-files --others --exclude-standard`.cwd(dir).quiet()).stdout.toString()).toBe('');
+      expect(await Bun.file(join(dir, 'dist', 'hello', 'index.html')).text()).toContain('<title>Hello</title>');
+
+      const port = freePort();
+      const astro = join(dir, 'node_modules', '.bin', 'astro');
+      const server = startServer(dir, ['node', astro, 'dev', '--host', '127.0.0.1', '--port', String(port)], {
+        ASTRO_DEV_BACKGROUND: '1',
+      });
+      const page = await waitForServer(server, `http://127.0.0.1:${port}/hello`, Date.now() + 60_000);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('<title>Hello</title>');
+      await stopServer(server);
+    },
+    400_000,
+  );
 });
 
 describe('waitForServer', () => {

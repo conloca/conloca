@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { PackageManagerCommands } from '../lib/package-manager.js';
 
 /** The astro.config.mjs a created project starts with: every generated file already wired. */
@@ -118,6 +119,24 @@ export const TYPIA_TSCONFIG_TEMPLATE = `{
   "include": ["src/schemas/**/*.ts"]
 }
 `;
+
+/** typia-vite.mjs and its tsconfig for a site whose schemas live in `<folder>/schemas/`; '' is the project itself. */
+export function typiaFiles(folder: string): [file: string, text: string][] {
+  const schemas = posix.join(folder, 'schemas');
+  const pattern = schemas.replace(/[^\w/]/g, '\\$&').replaceAll('/', '[\\\\/]');
+  // In the project folder itself, `schemas` alone would also match those of installed packages.
+  const start = folder === '' ? '^(?!.*[\\\\/]node_modules[\\\\/]).*' : '';
+  return [
+    [
+      'typia-vite.mjs',
+      TYPIA_VITE_TEMPLATE.replace('/[\\\\/]src[\\\\/]schemas', () => `/${start}[\\\\/]${pattern}`).replaceAll(
+        'src/schemas/',
+        () => `${schemas}/`,
+      ),
+    ],
+    ['tsconfig.typia.json', TYPIA_TSCONFIG_TEMPLATE.replace('src/schemas/', () => `${schemas}/`)],
+  ];
+}
 
 export const TSCONFIG_TEMPLATE = `{
   "extends": "astro/tsconfigs/strict",

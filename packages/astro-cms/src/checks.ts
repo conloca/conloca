@@ -6,8 +6,8 @@
  */
 export { deriveAssetRefBase } from './asset-ref-base.js';
 export {
-  CONTENT_CONFIG_SNIPPET,
   type ContentConfigProblem,
+  contentConfigSnippet,
   findContentConfig,
   findContentConfigProblem,
 } from './lib/content-config-guard.js';

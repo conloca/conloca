@@ -3,8 +3,8 @@ import { readAstroSite, wireAstroConfig } from '../src/lib/connect/astro-config.
 
 const PATH = '/site/astro.config.mjs';
 
-function wire(text: string, repoUri: string | null = 'o/r') {
-  return wireAstroConfig({ path: PATH, text, repoUri });
+function wire(text: string, repoUri: string | null = 'o/r', folder: string | null = 'src') {
+  return wireAstroConfig({ path: PATH, text, repoUri, folder });
 }
 
 /** The single edit's new text; fails when the step edited nothing. */
@@ -216,6 +216,11 @@ export default defineConfig(makeConfig());
     expect(result.edits).toEqual([]);
     expect(result.lines?.length).toBeGreaterThan(0);
     expect(result.lines?.join('\n')).toContain("conlocaCloud({ repoUri: 'o/r' })");
+  });
+
+  test('names a placeholder in the lines when the source folder is unknown', () => {
+    const { lines = [] } = wire('export default defineConfig(await siteConfig());\n', null, null);
+    expect(lines.join('\n')).toContain("puckConfigPath: '<your srcDir>/puck.config.tsx'");
   });
 
   test('prints the lines and edits nothing for a spread in integrations', () => {

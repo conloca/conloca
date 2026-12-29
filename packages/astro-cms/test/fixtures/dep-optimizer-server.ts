@@ -13,7 +13,13 @@ let rolldownOptions: NonNullable<UserConfig['optimizeDeps']>['rolldownOptions'];
 // SAFETY: the setup hook reads only the config fields, callbacks, command and logger stubbed here.
 // oxlint-disable typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
 await conlocaCMS({ contentRoot: './test', puckConfigPath: './src/puck.config.tsx' }).hooks['astro:config:setup']?.({
-  config: { output: 'server', publicDir: pathToFileURL(`${cwd}public/`), base: '/', root: pathToFileURL(cwd) },
+  config: {
+    output: 'server',
+    publicDir: pathToFileURL(`${cwd}public/`),
+    base: '/',
+    root: pathToFileURL(cwd),
+    srcDir: pathToFileURL(`${cwd}src/`),
+  },
   updateConfig: ({ vite }: { vite?: UserConfig }) => {
     rolldownOptions = vite?.optimizeDeps?.rolldownOptions ?? rolldownOptions;
   },

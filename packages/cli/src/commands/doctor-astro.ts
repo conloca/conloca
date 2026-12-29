@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { join, posix, relative, sep } from 'node:path';
 import type { AstroI18nLocales, StaticPageRoute } from '@conloca/astro-cms/checks';
 import type { JsonValue, SitesConfig } from '@conloca/content-api/node';
 import {
@@ -13,12 +13,13 @@ import {
   stringLiteral,
   stripComments,
 } from '../lib/config-text.js';
-import { ASTRO_CONFIG_FILES } from '../lib/connect/astro-config.js';
+import { ASTRO_CONFIG_FILES, SRC_DIR_UNREADABLE, sourcePath } from '../lib/connect/astro-config.js';
 import { contentRootOf } from '../lib/content-root.js';
 import { isRecord } from '../lib/is-record.js';
 import { componentFindings, hasPuckItems, readSiteComponents } from '../lib/page-components.js';
 import { type ProjectPackage, readProjectDependencies } from '../lib/project-dependencies.js';
 import { type ConlocaPageRef, readFileRoutes, siteRoutes } from '../lib/site-routes.js';
+import { sourceFilesOf, sourceFolderOf } from '../lib/source-folder.js';
 import type { CheckOutcome, DoctorProblem } from './doctor.js';
 
 /** The project's astro config path, in the order Astro and connect pick one; undefined when there is none. */
@@ -68,8 +69,6 @@ const CMS_PEERS = ['@vitejs/plugin-react'];
 const PAGE_FILE_RE = /\.(?:astro|ts|md|mdx)$/;
 
 const STYLESHEET_RE = /\.(?:css|scss|sass|less|styl)$/;
-
-const SRC_PAGES_UNREADABLE = 'src/pages could not be read';
 
 /** The calls a `collections` member may be, for the config text to show every collection it makes. */
 const IN_VIEW_COLLECTION_CALLS = new Set(['conlocaPages', 'conlocaData', 'conlocaFragments', 'defineCollection']);
@@ -162,23 +161,32 @@ function outcomeOf(id: keyof typeof ASTRO_CHECK_LABELS): CheckOutcome {
 }
 
 /** C1 — the content config exists and registers Conloca's collections. */
-async function checkContentConfig(projectDir: string): Promise<CheckOutcome> {
+async function checkContentConfig(projectDir: string, folder: string | null): Promise<CheckOutcome> {
   const outcome = outcomeOf('C1');
+  if (folder === null) {
+    outcome.problems.push({
+      check: 'C1',
+      level: 'warn',
+      message: `${SRC_DIR_UNREADABLE}, so doctor could not find the content config — check manually that the one in that folder registers Conloca's collections`,
+    });
+    return outcome;
+  }
   // Lazy so `doctor` on a non-astro project never loads @conloca/astro-cms.
-  const { CONTENT_CONFIG_SNIPPET, findContentConfigProblem } = await import('@conloca/astro-cms/checks');
-  const problem = findContentConfigProblem(projectDir);
+  const { contentConfigSnippet, findContentConfigProblem } = await import('@conloca/astro-cms/checks');
+  const problem = findContentConfigProblem(join(projectDir, folder));
+  const file = posix.join(folder, 'content.config.ts');
   if (problem === 'missing') {
     outcome.problems.push({
       check: 'C1',
       level: 'error',
-      message: `no content config found — without it every CMS page 404s; create src/content.config.ts:\n${CONTENT_CONFIG_SNIPPET}`,
-      path: join(projectDir, 'src', 'content.config.ts'),
+      message: `no content config found — without it every CMS page 404s; create ${file}:\n${contentConfigSnippet(file)}`,
+      path: join(projectDir, file),
     });
   } else if (problem === 'not-wired') {
     outcome.problems.push({
       check: 'C1',
       level: 'error',
-      message: `the content config never registers Conloca's collections, so every CMS page 404s — wire it like:\n${CONTENT_CONFIG_SNIPPET}`,
+      message: `the content config never registers Conloca's collections, so every CMS page 404s — wire it like:\n${contentConfigSnippet(file)}`,
     });
   }
   return outcome;
@@ -301,7 +309,7 @@ function checkImportSource(configText: string): CheckOutcome {
 }
 
 /** C6 — the conlocaCMS options carry contentRoot, puckConfigPath, and routing or layout. */
-function checkCmsOptions(options: CallOptions): CheckOutcome {
+function checkCmsOptions(options: CallOptions, folder: string | null): CheckOutcome {
   const outcome = outcomeOf('C6');
   if (options.state === 'no-call') {
     outcome.problems.push({
@@ -321,9 +329,9 @@ function checkCmsOptions(options: CallOptions): CheckOutcome {
     });
     return outcome;
   }
-  const hints: Record<string, string> = {
+  const hints = {
     contentRoot: "add contentRoot: './content' so the CMS knows where the content lives",
-    puckConfigPath: "add puckConfigPath: './src/puck.config.tsx' so the editor knows the component config",
+    puckConfigPath: `add puckConfigPath: '${sourcePath(folder, 'puck.config.tsx')}' so the editor knows the component config`,
   };
   for (const [key, hint] of Object.entries(hints)) {
     if (options.entries.has(key)) continue;
@@ -496,16 +504,15 @@ async function checkTsconfigJsx(projectDir: string): Promise<CheckOutcome> {
   return outcome;
 }
 
-/** C10 — with output: 'server', every file under src/pages declares prerender. */
-async function checkPrerender(projectDir: string, configText: string): Promise<CheckOutcome> {
+/** C10 — with output: 'server', every file under `pages` declares prerender; null when that folder is unknown. */
+async function checkPrerender(projectDir: string, configText: string, pages: string | null): Promise<CheckOutcome> {
   const outcome = outcomeOf('C10');
   const output = astroOutputOf(configText);
   if (output === 'unknown') {
     outcome.problems.push({
       check: 'C10',
       level: 'warn',
-      message:
-        "the astro config sets output but doctor could not read its value — if it is 'server', every file under src/pages must set prerender",
+      message: `the astro config sets output but doctor could not read its value — if it is 'server', every file under ${pages ?? 'pages'} must set prerender`,
     });
     return outcome;
   }
@@ -513,7 +520,11 @@ async function checkPrerender(projectDir: string, configText: string): Promise<C
     outcome.skipped = "output is not 'server'";
     return outcome;
   }
-  const pagesDir = join(projectDir, 'src', 'pages');
+  if (pages === null) {
+    outcome.skipped = SRC_DIR_UNREADABLE;
+    return outcome;
+  }
+  const pagesDir = join(projectDir, pages);
   const names = await readdir(pagesDir, { recursive: true }).catch(() => [] as string[]);
   for (const name of names.filter((entry) => PAGE_FILE_RE.test(entry)).sort()) {
     const filePath = join(pagesDir, name);
@@ -522,14 +533,14 @@ async function checkPrerender(projectDir: string, configText: string): Promise<C
       outcome.problems.push({
         check: 'C10',
         level: 'warn',
-        message: `doctor could not read src/pages/${name} — check its prerender setting manually`,
+        message: `doctor could not read ${pages}/${name} — check its prerender setting manually`,
         path: filePath,
       });
     } else if (!text.includes('prerender')) {
       outcome.problems.push({
         check: 'C10',
         level: 'error',
-        message: `src/pages/${name} does not set prerender — with output: 'server' add "export const prerender = true" (or false on purpose) so its render mode is explicit`,
+        message: `${pages}/${name} does not set prerender — with output: 'server' add "export const prerender = true" (or false on purpose) so its render mode is explicit`,
         path: filePath,
       });
     }
@@ -537,21 +548,25 @@ async function checkPrerender(projectDir: string, configText: string): Promise<C
   return outcome;
 }
 
+/** The site's static file routes, or why they are not known. */
+type FileRoutes = readonly StaticPageRoute[] | string;
+
 /** C11 — no default-locale Conloca page of the site shares its path with a src/pages file, which always wins. */
 function checkHiddenPages(
   projectDir: string,
   options: CallOptions,
-  fileRoutes: readonly StaticPageRoute[] | null,
+  fileRoutes: FileRoutes,
   pages: readonly ConlocaPageRef[],
   site: string,
+  pagesFolder: string,
 ): CheckOutcome {
   const outcome = outcomeOf('C11');
   if (options.state === 'no-call') {
     outcome.skipped = 'conlocaCMS is not called in the astro config';
     return outcome;
   }
-  if (fileRoutes === null) {
-    outcome.skipped = SRC_PAGES_UNREADABLE;
+  if (typeof fileRoutes === 'string') {
+    outcome.skipped = fileRoutes;
     return outcome;
   }
   for (const { route, file, pageId, hidden } of siteRoutes(fileRoutes, pages, site)) {
@@ -559,7 +574,7 @@ function checkHiddenPages(
     outcome.problems.push({
       check: 'C11',
       level: 'warn',
-      message: `${file} hides the Conloca page ${route} (${pageId}) — a src/pages file always wins over a Conloca page at the same path; delete the file in the same change that makes the Conloca page live`,
+      message: `${file} hides the Conloca page ${route} (${pageId}) — a ${pagesFolder} file always wins over a Conloca page at the same path; delete the file in the same change that makes the Conloca page live`,
       path: join(projectDir, file),
     });
   }
@@ -567,10 +582,10 @@ function checkHiddenPages(
 }
 
 /** C13 — a site with static src/pages routes has at least one Conloca page for the editor. */
-function checkHasPages(fileRoutes: readonly StaticPageRoute[] | null, pages: readonly ConlocaPageRef[]): CheckOutcome {
+function checkHasPages(fileRoutes: FileRoutes, pages: readonly ConlocaPageRef[], pagesFolder: string): CheckOutcome {
   const outcome = outcomeOf('C13');
-  if (fileRoutes === null) {
-    outcome.skipped = SRC_PAGES_UNREADABLE;
+  if (typeof fileRoutes === 'string') {
+    outcome.skipped = fileRoutes;
     return outcome;
   }
   const routes = [...new Set(fileRoutes.map(({ route }) => route))];
@@ -579,7 +594,7 @@ function checkHasPages(fileRoutes: readonly StaticPageRoute[] | null, pages: rea
   outcome.problems.push({
     check: 'C13',
     level: 'warn',
-    message: `src/pages has ${routes.length} static page${routes.length === 1 ? '' : 's'} (${listed}) and no Conloca pages yet, so the editor has none to show — to make one editable, follow "Converting an existing Astro page" in .claude/skills/conloca/SKILL.md`,
+    message: `${pagesFolder} has ${routes.length} static page${routes.length === 1 ? '' : 's'} (${listed}) and no Conloca pages yet, so the editor has none to show — to make one editable, follow "Converting an existing Astro page" in .claude/skills/conloca/SKILL.md`,
   });
   return outcome;
 }
@@ -652,6 +667,7 @@ async function checkSiteStyles(
   cms: CallOptions,
   conlocaCloud: CallOptions,
   pages: readonly ConlocaPageRef[],
+  folder: string | null,
 ): Promise<CheckOutcome> {
   const outcome = outcomeOf('C15');
   if (cms.state === 'no-call') {
@@ -665,10 +681,13 @@ async function checkSiteStyles(
     return outcome;
   }
   if (pages.length === 0) return outcome;
+  if (folder === null) {
+    outcome.skipped = SRC_DIR_UNREADABLE;
+    return outcome;
+  }
   // Only a missing src/ means no stylesheets; any other failure to list it must not pass silently.
-  const names = await readdir(join(projectDir, 'src'), { recursive: true }).catch(
-    (error: NodeJS.ErrnoException): string[] | string =>
-      error.code === 'ENOENT' ? [] : `src/ could not be read (${error.code ?? error.message})`,
+  const names = await sourceFilesOf(projectDir, folder).catch((error: NodeJS.ErrnoException): string[] | string =>
+    error.code === 'ENOENT' ? [] : `${folder || '.'}/ could not be read (${error.code ?? error.message})`,
   );
   if (typeof names === 'string') {
     outcome.skipped = names;
@@ -683,7 +702,7 @@ async function checkSiteStyles(
   outcome.problems.push({
     check: 'C15',
     level: 'warn',
-    message: `Conloca pages exist but siteStyles is not set, so they look unstyled in the editor — add siteStyles: './src/${first}' to conlocaCMS(...)`,
+    message: `Conloca pages exist but siteStyles is not set, so they look unstyled in the editor — add siteStyles: '${sourcePath(folder, first)}' to conlocaCMS(...)`,
   });
   return outcome;
 }
@@ -730,26 +749,31 @@ export async function runAstroChecks(
   const siteNames = sites ? Object.keys(sites.sites) : null;
   const siteName = options.state === 'literal' ? resolveSiteNameText(options) : undefined;
   const site = siteName?.kind === 'literal' ? siteName.name : (siteNames?.[0] ?? '');
-  const fileRoutes = await readFileRoutes(
-    projectDir,
-    { serverOutput: astroOutputOf(configText) === 'server', i18n: astroI18nOf(configText) },
-    sites ?? { sites: {}, globalLocales: ['en'] },
-    site,
-  ).catch(() => null);
+  const folder = await sourceFolderOf(projectDir);
+  const pagesFolder = posix.join(folder ?? 'src', 'pages');
+  const fileRoutes: FileRoutes =
+    folder === null
+      ? SRC_DIR_UNREADABLE
+      : await readFileRoutes(
+          projectDir,
+          { folder, serverOutput: astroOutputOf(configText) === 'server', i18n: astroI18nOf(configText) },
+          sites ?? { sites: {}, globalLocales: ['en'] },
+          site,
+        ).catch(() => `${pagesFolder} could not be read`);
   const sitePages = pages.filter((page) => page.site === site);
 
   return [
-    await checkContentConfig(projectDir),
+    await checkContentConfig(projectDir, folder),
     checkSiteName(options, siteNames),
     checkImportSource(configText),
-    checkCmsOptions(options),
+    checkCmsOptions(options, folder),
     checkReactIntegration(projectDir, configText, pkg),
     checkPeers(pkg),
     await checkTsconfigJsx(projectDir),
-    await checkPrerender(projectDir, configText),
-    checkHiddenPages(projectDir, options, fileRoutes, sitePages, site),
-    checkHasPages(fileRoutes, sitePages),
+    await checkPrerender(projectDir, configText, folder === null ? null : pagesFolder),
+    checkHiddenPages(projectDir, options, fileRoutes, sitePages, site, pagesFolder),
+    checkHasPages(fileRoutes, sitePages, pagesFolder),
     await checkPageComponents(projectDir, options, sitePages),
-    await checkSiteStyles(projectDir, options, callOptions(configText, 'conlocaCloud'), sitePages),
+    await checkSiteStyles(projectDir, options, callOptions(configText, 'conlocaCloud'), sitePages, folder),
   ];
 }

@@ -71,9 +71,11 @@ Run it in the site's folder or the repository holding it. In order, it:
    site without `conlocaCMS()` also gets the `conloca astro setup` starter files. A config that is not a plain
    `defineConfig({ integrations: [...] })` is left alone: `connect` prints the lines to add. It never adds an adapter or
    `output`. Conloca's collections go into the site's content config, next to your own collections, or into a new
-   `src/content.config.ts`. When that file has no plain `export const collections = { ... }`, takes collections from
-   elsewhere or has its own `pages`, `connect` stops before it installs or changes anything, prints the lines to add
-   (those for `astro.config` too, when it needs them) and exits `2`.
+   `content.config.ts`. That file and the starter files belong in the site's `srcDir` (`src` unless you set another);
+   when `astro.config` does not show it as a plain string, `connect` writes nothing there and says so. When the content
+   config has no plain `export const collections = { ... }`, takes collections from elsewhere or has its own `pages`,
+   `connect` stops before it installs or changes anything, prints the lines to add (those for `astro.config` too, when
+   it needs them) and exits `2`.
 4. **Writes the address:** the host of Astro's `site` (or `--site-url`) into `sites.json` under the site's default
    locale, and Astro's `base` when it is not `/`. It never writes Astro's `site` itself.
 5. **Allows framing:** only where a committed header file (`public/_headers`, `netlify.toml`, `vercel.json`) forbids

@@ -1,12 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { stampSkill } from '@conloca/content-api/skill-stamp';
+import { defaultSchemasPath, sourcePath } from '../lib/connect/astro-config.js';
 import { readCliManifest } from '../lib/project-template.js';
 import { ensureSiteInSitesConfig } from '../lib/sites-config.js';
 // Kept as a real .md file so it stays editable markdown; Bun inlines it into
 // the bundle.
 import CONLOCA_SKILL_TEMPLATE from '../templates/conloca-skill.md' with { type: 'text' };
-import { DATA_SCHEMAS_TEMPLATE, TYPIA_TSCONFIG_TEMPLATE, TYPIA_VITE_TEMPLATE } from '../templates/project-files.js';
+import { DATA_SCHEMAS_TEMPLATE, typiaFiles } from '../templates/project-files.js';
 
 /** Site name every other Conloca default assumes for a single-site project. */
 export const DEFAULT_SITE_NAME = 'default';
@@ -643,18 +644,19 @@ export default puckConfig;
 /**
  * Scaffold the Astro-side files into `projectPath`, recording `siteName` in sites.json, and report what was written.
  * `dataSchemas: false` leaves out the data schemas and their Typia transform, for a config that does not load them.
- * `dryRun` returns the paths it would write, and writes and prints nothing.
+ * `dryRun` returns the paths it would write, and writes and prints nothing. `folder` is the site's source folder.
  */
 export async function setup(
   projectPath = '.',
   siteName = DEFAULT_SITE_NAME,
-  options: { dataSchemas?: boolean; dryRun?: boolean } = {},
+  options: { dataSchemas?: boolean; dryRun?: boolean; folder?: string } = {},
 ): Promise<string[]> {
   const dataSchemas = options.dataSchemas !== false;
   const dryRun = options.dryRun === true;
+  const folder = options.folder ?? 'src';
   try {
     const absolutePath = resolve(projectPath);
-    const srcDir = join(absolutePath, 'src');
+    const srcDir = join(absolutePath, folder);
 
     if (!dryRun) console.log('Setting up Conloca for Astro...\n');
 
@@ -680,83 +682,58 @@ export async function setup(
     const created: string[] = [];
     const skipped: string[] = [];
 
-    // Helper to write file if it doesn't exist
-    async function writeIfNotExists(filePath: string, content: string, description: string) {
+    const inSource = (file: string) => posix.join(folder, file);
+    // Helper to write file, named relative to the project, if it doesn't exist
+    async function writeIfNotExists(file: string, content: string) {
+      const filePath = join(absolutePath, file);
       try {
         await readFile(filePath);
-        skipped.push(description);
+        skipped.push(file);
       } catch {
         if (!dryRun) await writeFile(filePath, content, 'utf-8');
-        created.push(description);
+        created.push(file);
       }
     }
 
     // 1. Core components
-    await writeIfNotExists(
-      join(srcDir, 'components', 'ComponentLayout.tsx'),
-      COMPONENT_LAYOUT_TEMPLATE,
-      'src/components/ComponentLayout.tsx',
-    );
+    await writeIfNotExists(inSource('components/ComponentLayout.tsx'), COMPONENT_LAYOUT_TEMPLATE);
 
-    await writeIfNotExists(join(srcDir, 'components', 'Section.tsx'), SECTION_TEMPLATE, 'src/components/Section.tsx');
+    await writeIfNotExists(inSource('components/Section.tsx'), SECTION_TEMPLATE);
 
     // 3. Puck components
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'HeadingComponent.tsx'),
-      HEADING_COMPONENT_TEMPLATE,
-      'src/components/puck/HeadingComponent.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/HeadingComponent.tsx'), HEADING_COMPONENT_TEMPLATE);
 
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'Heading.tsx'),
-      HEADING_TEMPLATE,
-      'src/components/puck/Heading.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/Heading.tsx'), HEADING_TEMPLATE);
 
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'TextComponent.tsx'),
-      TEXT_COMPONENT_TEMPLATE,
-      'src/components/puck/TextComponent.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/TextComponent.tsx'), TEXT_COMPONENT_TEMPLATE);
 
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'Text.tsx'),
-      TEXT_TEMPLATE,
-      'src/components/puck/Text.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/Text.tsx'), TEXT_TEMPLATE);
 
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'Flex.tsx'),
-      FLEX_TEMPLATE,
-      'src/components/puck/Flex.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/Flex.tsx'), FLEX_TEMPLATE);
 
-    await writeIfNotExists(
-      join(srcDir, 'components', 'puck', 'Grid.tsx'),
-      GRID_TEMPLATE,
-      'src/components/puck/Grid.tsx',
-    );
+    await writeIfNotExists(inSource('components/puck/Grid.tsx'), GRID_TEMPLATE);
 
     // 4. Puck config
-    await writeIfNotExists(join(srcDir, 'puck.config.tsx'), PUCK_CONFIG_TEMPLATE, 'src/puck.config.tsx');
+    await writeIfNotExists(inSource('puck.config.tsx'), PUCK_CONFIG_TEMPLATE);
 
     // 5. Data schemas, and the native Typia transform that generates their
     // validators and form metadata (astro.config.mjs names typia-vite.mjs).
     if (dataSchemas) {
-      await writeIfNotExists(join(srcDir, 'schemas', 'data.ts'), DATA_SCHEMAS_TEMPLATE, 'src/schemas/data.ts');
-      await writeIfNotExists(join(absolutePath, 'typia-vite.mjs'), TYPIA_VITE_TEMPLATE, 'typia-vite.mjs');
-      await writeIfNotExists(join(absolutePath, 'tsconfig.typia.json'), TYPIA_TSCONFIG_TEMPLATE, 'tsconfig.typia.json');
+      await writeIfNotExists(inSource('schemas/data.ts'), DATA_SCHEMAS_TEMPLATE);
+      for (const [file, text] of typiaFiles(folder)) {
+        // oxlint-disable-next-line no-await-in-loop -- one after the other, the order they are reported in.
+        await writeIfNotExists(file, text);
+      }
     }
 
     // 6. Page layout
-    await writeIfNotExists(join(srcDir, 'layouts', 'Layout.astro'), PAGE_LAYOUT_TEMPLATE, 'src/layouts/Layout.astro');
+    await writeIfNotExists(inSource('layouts/Layout.astro'), PAGE_LAYOUT_TEMPLATE);
 
     // 6b. Agent skill — the one-page Conloca guide coding agents load when
     // working on this project.
     await writeIfNotExists(
-      join(absolutePath, '.claude', 'skills', 'conloca', 'SKILL.md'),
-      stampSkill(CONLOCA_SKILL_TEMPLATE, (await readCliManifest()).version),
       '.claude/skills/conloca/SKILL.md',
+      stampSkill(CONLOCA_SKILL_TEMPLATE, (await readCliManifest()).version),
     );
 
     // 7. Sites config. Without it the CMS creates no page collections, which
@@ -792,7 +769,7 @@ export async function setup(
 }
 
 /** What a human still has to wire by hand after `astro setup`: the astro config, the content config, and the first edit. */
-export function printSetupNextSteps(): void {
+export function printSetupNextSteps(folder: string): void {
   console.log('\nNext steps:');
   console.log(`1. content/sites.json now lists the site '${DEFAULT_SITE_NAME}'. To add a second site,`);
   console.log('   run `conloca init . <site-name>`.');
@@ -807,9 +784,9 @@ export function printSetupNextSteps(): void {
          react(),
          conlocaCMS({
            contentRoot: './content',
-           puckConfigPath: './src/puck.config.tsx',
-           schemasPath: './src/schemas/data.ts',
-           layout: './src/layouts/Layout.astro',
+           puckConfigPath: '${sourcePath(folder, 'puck.config.tsx')}',
+           schemasPath: '${defaultSchemasPath(folder)}',
+           layout: '${sourcePath(folder, 'layouts/Layout.astro')}',
          }),
        ],
        vite: { plugins: [...schemaTypia()] },
@@ -820,7 +797,7 @@ export function printSetupNextSteps(): void {
   console.log('\n   `layout` on its own turns on a catch-all /[...slug] route over the pages');
   console.log('   collection. Adding `routing` replaces that route, and the top-level `layout`');
   console.log('   is then ignored — name it under routing.routes.<name>.layout instead.');
-  console.log('\n3. Create src/content.config.ts. Without it every content page returns 404:\n');
+  console.log(`\n3. Create ${posix.join(folder, 'content.config.ts')}. Without it every content page returns 404:\n`);
   console.log(`     import { conlocaData, conlocaFragments, conlocaPages } from '@conloca/astro-cms/node/content';
      import { dataSchemas } from './schemas/data';
 
@@ -834,6 +811,6 @@ export function printSetupNextSteps(): void {
   console.log('   already declares its data collections, so they are covered before the first');
   console.log('   entry is saved.');
   console.log("\n4. Start your dev server and visit /__cms, below Astro's base if you set one, to edit pages");
-  console.log('5. Add more Puck components in src/components/puck/');
+  console.log(`5. Add more Puck components in ${posix.join(folder, 'components/puck')}/`);
   console.log('6. Working with a coding agent? .claude/skills/conloca/SKILL.md teaches it Conloca');
 }

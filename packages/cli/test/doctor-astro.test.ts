@@ -111,6 +111,23 @@ async function makeC14Project(prefix: string): Promise<string> {
   return dir;
 }
 
+/** The site with `srcDir` as written, whose sources, a page file hiding /about and a stylesheet are in `folder`. */
+async function makeSourceProject(srcDir: string, folder: string): Promise<string> {
+  const dir = await makeAstroProject('conloca-astro-src-dir-');
+  const config = GOOD_ASTRO_CONFIG.replaceAll('./src/', `./${folder}`).replace(
+    'defineConfig({',
+    `defineConfig({ output: 'server', srcDir: ${srcDir},`,
+  );
+  await Bun.write(join(dir, 'astro.config.mjs'), config);
+  await rm(join(dir, 'src'), { recursive: true });
+  const page = VALID_PAGE.replace('"home"', '"about"');
+  await Bun.write(join(dir, 'content', 'default', 'pages', 'about.en.vxjson'), page);
+  await Bun.write(join(dir, 'node_modules', 'a', 'a.css'), '');
+  const files = { 'content.config.ts': WIRED_CONTENT_CONFIG, 'pages/about.astro': '', 'styles/site.css': '' };
+  await Promise.all(Object.entries(files).map(([file, text]) => Bun.write(join(dir, folder, file), text)));
+  return dir;
+}
+
 async function runDoctor(dir: string): Promise<{ exitCode: number; stdout: string }> {
   const result = await $`${CLI} doctor ${dir}`.quiet().nothrow();
   return { exitCode: result.exitCode, stdout: result.stdout.toString() };
@@ -167,6 +184,53 @@ describe('conloca doctor astro checks', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('on a site with its own srcDir', () => {
+    test.each([
+      ["'./app'", 'app/'],
+      ["'.'", ''],
+    ])('checks the files in srcDir %s', async (srcDir, folder) => {
+      const dir = await makeSourceProject(srcDir, folder);
+      try {
+        const { stdout } = await runDoctor(dir);
+        expect(stdout).toContain('✓ C1 ');
+        expect(stdout).toContain(`error: ${folder}pages/about.astro does not set prerender`);
+        expect(stdout).toContain(`warn: ${folder}pages/about.astro hides the Conloca page /about`);
+        expect(stdout).toContain(`add siteStyles: './${folder}styles/site.css'`);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('C1: a content config left in src is an error naming the file Astro reads', async () => {
+      const dir = await makeSourceProject("'./app'", 'app/');
+      try {
+        await rm(join(dir, 'app', 'content.config.ts'));
+        await Bun.write(join(dir, 'src', 'content.config.ts'), WIRED_CONTENT_CONFIG);
+        const { exitCode, stdout } = await runDoctor(dir);
+        expect(exitCode).toBe(1);
+        expect(stdout).toContain('create app/content.config.ts:');
+        expect(stdout).toContain('// app/content.config.ts');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('C1: a srcDir doctor cannot read is a warning, and the checks that need it are skipped', async () => {
+      const dir = await makeSourceProject('folder', 'app/');
+      try {
+        const { exitCode, stdout } = await runDoctor(dir);
+        expect(exitCode).toBe(0);
+        const reason = "astro.config does not show the site's srcDir as a plain string";
+        expect(stdout).toContain(`warn: ${reason}, so doctor could not find the content config`);
+        for (const id of ['C10', 'C11', 'C13', 'C15']) {
+          expect(stdout).toMatch(new RegExp(`- ${id} .*skipped: ${reason}`));
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   test('C2: a siteName with no sites.json entry is an error naming both', async () => {

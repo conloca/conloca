@@ -170,6 +170,7 @@ describe('the content paths conlocaCMS publishes', () => {
       config: {
         output: 'static',
         root: pathToFileURL(`${projectRoot}/`),
+        srcDir: pathToFileURL(`${projectRoot}/src/`),
         publicDir: pathToFileURL(`${projectRoot}/${layout.publicDir ?? 'public'}/`),
         base: layout.base ?? '/',
       },

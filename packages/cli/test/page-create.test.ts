@@ -386,28 +386,29 @@ ${entries}
 `;
 }
 
+async function createBlogPage(config: string | null, json: boolean, folder = 'src') {
+  const dir = await makeProject('conloca-page-create-undeclared-');
+  try {
+    if (config !== null) await Bun.write(join(dir, folder, 'content.config.ts'), config);
+    if (folder !== 'src') await Bun.write(join(dir, 'astro.config.mjs'), `export default { srcDir: './${folder}' };\n`);
+    const flags = json ? ['--json'] : [];
+    const result =
+      await $`${CLI} page create ${flags} --site default --collection blog --pathname /blog/hello --title Hello ${dir}`
+        .quiet()
+        .nothrow();
+    const created = await stat(join(dir, 'content', 'default', 'blog', 'blog', 'hello.en.vxjson')).catch(() => null);
+    return { result, created };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * The build fails on content in a page collection the content config does
  * not declare. page create reads the config as text, never running it, and
  * warns only when the text plainly leaves the collection out.
  */
 describe('conloca page create — a collection the content config does not declare', () => {
-  async function createBlogPage(config: string | null, json: boolean) {
-    const dir = await makeProject('conloca-page-create-undeclared-');
-    try {
-      if (config !== null) await Bun.write(join(dir, 'src', 'content.config.ts'), config);
-      const flags = json ? ['--json'] : [];
-      const result =
-        await $`${CLI} page create ${flags} --site default --collection blog --pathname /blog/hello --title Hello ${dir}`
-          .quiet()
-          .nothrow();
-      const created = await stat(join(dir, 'content', 'default', 'blog', 'blog', 'hello.en.vxjson')).catch(() => null);
-      return { result, created };
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
-
   test.each([
     ['declares only the default pages collection', contentConfig('  pages: conlocaPages({ pageSchemas }),')],
     [
@@ -434,6 +435,13 @@ describe('conloca page create — a collection the content config does not decla
     expect(report.warnings[0]).toContain('"blog"');
     expect(report.warnings[0]).toContain("conlocaPages({ collection: 'blog' })");
     expect(result.stderr.toString()).toContain(`Warning: ${report.warnings[0]}`);
+  });
+
+  test('reads the config in the srcDir of the site', async () => {
+    const { result } = await createBlogPage(contentConfig('  pages: conlocaPages(),'), true, 'app');
+    expect(JSON.parse(result.stdout.toString()).warnings[0]).toContain(
+      'app/content.config.ts declares no page collection',
+    );
   });
 
   test('without --json the warning goes to stderr and the page is still created', async () => {

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import { contentRootOf } from '../lib/content-root.js';
 import { readJsonInput } from '../lib/json-input.js';
@@ -11,6 +11,7 @@ import {
   type PuckPayload,
   writePage,
 } from '../lib/page-write.js';
+import { sourceFolderOf } from '../lib/source-folder.js';
 import { declaredPageCollections } from './doctor-astro.js';
 
 /** The metadata flags `page create` and `page update` share, named as typed. */
@@ -78,7 +79,9 @@ function toCliMessage(error: PageWriteError, directory: string, options: PageCre
 async function undeclaredCollectionWarning(directory: string, collection: string): Promise<string | null> {
   // Lazy, as in doctor: only the commands that read a site's config load @conloca/astro-cms.
   const { findContentConfig } = await import('@conloca/astro-cms/checks');
-  const configPath = findContentConfig(resolve(directory));
+  const projectDir = resolve(directory);
+  const folder = await sourceFolderOf(projectDir);
+  const configPath = folder === null ? null : findContentConfig(join(projectDir, folder));
   const text = configPath === null ? null : await readFile(configPath, 'utf-8').catch(() => null);
   const declared = text === null ? null : declaredPageCollections(text);
   if (configPath === null || declared === null || declared.has(collection)) return null;

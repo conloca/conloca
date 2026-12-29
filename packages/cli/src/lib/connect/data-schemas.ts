@@ -2,19 +2,15 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { ASTNode, ProxifiedModule } from 'magicast';
-import {
-  CONTENT_CONFIG_TEMPLATE,
-  DATA_SCHEMAS_TEMPLATE,
-  TYPIA_TSCONFIG_TEMPLATE,
-  TYPIA_VITE_TEMPLATE,
-} from '../../templates/project-files.js';
+import { CONTENT_CONFIG_TEMPLATE, DATA_SCHEMAS_TEMPLATE, typiaFiles } from '../../templates/project-files.js';
 import { containsOutsideStrings, stripComments } from '../config-text.js';
 import { isRecord } from '../is-record.js';
 import { NATIVE_TYPESCRIPT_RANGE, THIRD_PARTY_VERSIONS } from '../project-template.js';
+import { sourceFolderOf } from '../source-folder.js';
 import { installedVersion } from '../versions.js';
 import {
   ASTRO_CONFIG_FILES,
-  DEFAULT_SCHEMAS_PATH,
+  defaultSchemasPath,
   objectProperties,
   parseConfig,
   printModule,
@@ -90,11 +86,12 @@ async function typescriptPackages(
 }
 
 /** Declare the data collections in the content config Astro loads, importing `dataSchemas` from `schemasPath`. */
-async function contentConfigStep(projectDir: string, schemasPath: string): Promise<StepResult> {
+async function contentConfigStep(projectDir: string, folder: string, schemasPath: string): Promise<StepResult> {
   // Lazy, as in doctor: only the commands that read a site's config load @conloca/astro-cms.
   const { findContentConfig } = await import('@conloca/astro-cms/checks');
-  const found = findContentConfig(projectDir);
-  const path = found ?? join(projectDir, 'src', 'content.config.ts');
+  const srcDir = join(projectDir, folder);
+  const found = findContentConfig(srcDir);
+  const path = found ?? join(srcDir, 'content.config.ts');
   const target = relative(dirname(path), resolve(projectDir, schemasPath).replace(/\.[cm]?[jt]sx?$/, ''));
   const specifier = target.startsWith(`..${sep}`) ? target.split(sep).join('/') : `./${target.split(sep).join('/')}`;
   if (found === null) {
@@ -153,10 +150,15 @@ export async function wireDataSchemas(projectDir: string): Promise<DataSchemasWi
     return { state: 'failed', message: `no astro.config in ${projectDir}`, edits: [], packages: [] };
   }
   const text = await readFile(configFile, 'utf8');
-  const options = wireDataSchemaOptions({ path: configFile, text });
+  const folder = await sourceFolderOf(projectDir);
+  const options = wireDataSchemaOptions({ path: configFile, text, folder });
   if (options.schemasPath === null || options.assetsPath === null) return { ...options, packages: [] };
   const { schemasPath, assetsPath } = options;
-  const content = await contentConfigStep(projectDir, schemasPath);
+  // With the folder unknown, the site's own schemasPath still counts, and its build checks the content config.
+  const content: StepResult =
+    folder === null
+      ? { state: 'done', message: '', edits: [] }
+      : await contentConfigStep(projectDir, folder, schemasPath);
   if (content.state === 'needs-you') return { ...content, packages: [] };
 
   // Keyed on the paths in use, not on what this run added, so a config wired by hand from the needs-you lines gets them too.
@@ -164,12 +166,8 @@ export async function wireDataSchemas(projectDir: string): Promise<DataSchemasWi
     ? []
     : [[join(assetsPath, '.gitkeep'), '']];
   let packages: [string, string][] = [];
-  if (schemasPath === DEFAULT_SCHEMAS_PATH) {
-    scaffold.push(
-      [schemasPath, DATA_SCHEMAS_TEMPLATE],
-      ['typia-vite.mjs', TYPIA_VITE_TEMPLATE],
-      ['tsconfig.typia.json', TYPIA_TSCONFIG_TEMPLATE],
-    );
+  if (folder !== null && schemasPath === defaultSchemasPath(folder)) {
+    scaffold.push([schemasPath, DATA_SCHEMAS_TEMPLATE], ...typiaFiles(folder));
     const manifest: unknown = JSON.parse(await readFile(join(projectDir, 'package.json'), 'utf8').catch(() => '{}'));
     const declared: Record<string, string> = {};
     const lists = isRecord(manifest) ? [manifest.dependencies, manifest.devDependencies].filter(isRecord) : [];

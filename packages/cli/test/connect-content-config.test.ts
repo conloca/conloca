@@ -14,7 +14,7 @@ async function wire(text: string, file = 'src/content.config.ts') {
   dir = await mkdtemp(join(tmpdir(), 'conloca-content-config-'));
   await mkdir(dirname(join(dir, file)), { recursive: true });
   await writeFile(join(dir, file), text);
-  return wireContentConfig(dir);
+  return wireContentConfig(dir, 'src');
 }
 
 const OWN = `// @ts-check

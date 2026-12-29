@@ -109,16 +109,17 @@ function withConlocaCollections(source: string): { after: string } | { refusal: 
 }
 
 /**
- * Register Conloca's collections in the content config Astro loads, or write one when the site has none. `needs-you`
- * carries the lines to add by hand.
+ * Register Conloca's collections in the content config Astro loads from the source folder `folder`, or write one when
+ * the site has none. `needs-you` carries the lines to add by hand.
  */
-export async function wireContentConfig(projectDir: string): Promise<StepResult> {
+export async function wireContentConfig(projectDir: string, folder: string): Promise<StepResult> {
   // Lazy, as in doctor: only the commands that read a site's config load @conloca/astro-cms.
   const { findContentConfig, findContentConfigProblem } = await import('@conloca/astro-cms/checks');
-  const problem = findContentConfigProblem(projectDir);
+  const srcDir = join(projectDir, folder);
+  const problem = findContentConfigProblem(srcDir);
   if (problem === null) return { state: 'done', message: '', edits: [] };
-  const found = findContentConfig(projectDir);
-  const path = found ?? join(projectDir, 'src', 'content.config.ts');
+  const found = findContentConfig(srcDir);
+  const path = found ?? join(srcDir, 'content.config.ts');
   const name = relative(projectDir, path);
   if (found === null) {
     return { state: 'changed', message: `writes ${name}`, edits: [{ path, before: null, after: CONTENT_CONFIG }] };

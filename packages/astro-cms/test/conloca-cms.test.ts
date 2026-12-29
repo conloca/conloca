@@ -74,6 +74,8 @@ interface HookRunOptions {
   base?: string;
   /** The Astro project root, as the hook's `config` reports it. Defaults to the folder the run starts in. */
   root?: URL;
+  /** The site's resolved source folder, as the hook's `config` reports it. Defaults to `src` in `root`. */
+  srcDir?: URL;
   route?: string;
   siteBaseUrl?: string;
   fragmentPreviewRoute?: ConlocaCMSOptions['fragmentPreviewRoute'];
@@ -97,6 +99,7 @@ async function collectConfigUpdates({
   publicDir = pathToFileURL(`${process.cwd()}/public/`),
   base = '/',
   root = pathToFileURL(`${process.cwd()}/`),
+  srcDir,
   route,
   siteBaseUrl,
   fragmentPreviewRoute,
@@ -121,7 +124,7 @@ async function collectConfigUpdates({
   // SAFETY: the setup hook reads only the config fields, callbacks, command and logger stubbed here.
   // oxlint-disable typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
   await integration.hooks['astro:config:setup']?.({
-    config: { output, publicDir, base, root },
+    config: { output, publicDir, base, root, srcDir: srcDir ?? new URL('src/', root) },
     updateConfig: (config: Record<string, unknown>) => updates.push(config),
     injectRoute: ({ pattern }: { pattern: string }) => routes.push(pattern),
     command,
@@ -406,17 +409,19 @@ describe('@conloca/astro-cms', () => {
     async function runFromRoot(
       configSource: string | null,
       options: HookRunOptions,
+      configFile = 'src/content.config.ts',
+      srcDir = 'src',
     ): Promise<{ error: unknown; warnings: string[] }> {
       const root = mkdtempSync(join(tmpdir(), 'conloca-unwired-'));
       const warnings = options.warnings ?? [];
       mkdirSync(join(root, 'test'), { recursive: true });
       if (configSource !== null) {
-        mkdirSync(join(root, 'src'), { recursive: true });
-        writeFileSync(join(root, 'src', 'content.config.ts'), configSource);
+        mkdirSync(dirname(join(root, configFile)), { recursive: true });
+        writeFileSync(join(root, configFile), configSource);
       }
       process.chdir(root);
       try {
-        await collectConfigUpdates({ ...options, warnings });
+        await collectConfigUpdates({ ...options, warnings, srcDir: pathToFileURL(`${join(root, srcDir)}/`) });
         return { error: null, warnings };
       } catch (error) {
         return { error, warnings };
@@ -445,6 +450,30 @@ describe('@conloca/astro-cms', () => {
 
       expect(error).toBeNull();
       expect(warnings.join('\n')).toContain('Conloca pages will 404');
+    });
+
+    describe.each([
+      ['app', 'app/'],
+      ['.', ''],
+      ['site/source', 'site/source/'],
+    ])('on a site with srcDir %s', (srcDir, prefix) => {
+      it.each(['content.config.ts', 'content.config.js', 'content.config.mjs', 'content/config.ts'])(
+        'should build with the collections in its %s',
+        async (file) => {
+          const source = 'export const collections = { pages: conlocaPages() };\n';
+          const { error } = await runFromRoot(source, { command: 'build' }, `${prefix}${file}`, srcDir);
+
+          expect(error).toBeNull();
+        },
+      );
+
+      it('should fail a build whose content config is in src, naming the file Astro reads', async () => {
+        const source = 'export const collections = { pages: conlocaPages() };\n';
+        const { error } = await runFromRoot(source, { command: 'build' }, 'src/content.config.ts', srcDir);
+
+        expect(String(error)).toContain('No content config found');
+        expect(String(error)).toContain(`// ${prefix}content.config.ts\n`);
+      });
     });
   });
 
@@ -524,6 +553,7 @@ describe('@conloca/astro-cms', () => {
         siteStyles: ['./src/styles/site.css'],
         editorStyles: './src/styles/asides.css',
         root: pathToFileURL(`${siteRoot}/`),
+        srcDir: pathToFileURL(`${process.cwd()}/src/`),
       });
 
       const channel = readEditorDescriptors(process.env);
@@ -1092,7 +1122,9 @@ describe('the asset paths the integration hands to Astro and Vite', () => {
     // so only the built plugin can prove them. dist/internal is written by
     // copy-assets and dist/ts by tsc, and nothing else checks that the
     // relative hop between those two producers still lands on a real file.
-    const { conlocaCMS: builtConlocaCMS } = await import('../dist/ts/node/index.js');
+    // Typed from the source, so a checkout without a build reads the call below the same way.
+    const built: { conlocaCMS: typeof conlocaCMS } = await import('../dist/ts/node/index.js');
+    const builtConlocaCMS = built.conlocaCMS;
     const distDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
     const noop = () => {};
     const entrypoints: string[] = [];
@@ -1106,7 +1138,12 @@ describe('the asset paths the integration hands to Astro and Vite', () => {
       routing: { enabled: true, routes: { pages: { pattern: '/[...slug]' } } },
       // Dev with on-demand output is the only run that injects all of them.
     }).hooks['astro:config:setup']?.({
-      config: { output: 'server', publicDir: pathToFileURL(`${process.cwd()}/public/`), base: '/' },
+      config: {
+        output: 'server',
+        publicDir: pathToFileURL(`${process.cwd()}/public/`),
+        srcDir: pathToFileURL(`${process.cwd()}/src/`),
+        base: '/',
+      },
       updateConfig: (config: Record<string, unknown>) => updates.push(config),
       injectRoute: ({ entrypoint }: { entrypoint: string }) => entrypoints.push(entrypoint),
       command: 'dev',
@@ -1181,17 +1218,24 @@ async function routesResolvedHook(routing: ConlocaCMSOptions['routing'], output:
   const integration = conlocaCMS({ contentRoot: './test', puckConfigPath: './src/puck.config.tsx', routing });
   const injected: { pattern: string; entrypoint: string }[] = [];
   const noop = () => {};
+  const config = {
+    output,
+    publicDir: pathToFileURL(`${process.cwd()}/public/`),
+    srcDir: pathToFileURL(`${process.cwd()}/src/`),
+    base: '/',
+  };
   // SAFETY: the setup hook reads only the config fields, callbacks, command and logger stubbed here.
   // oxlint-disable typescript/no-unsafe-type-assertion -- same reason as the SAFETY note.
   await integration.hooks['astro:config:setup']?.({
-    config: { output, publicDir: pathToFileURL(`${process.cwd()}/public/`), base: '/' },
+    config,
     updateConfig: noop,
     injectRoute: (route: { pattern: string; entrypoint: string }) => injected.push(route),
     command: 'build',
     logger: { info: noop, warn: noop, error: noop, debug: noop },
   } as never);
+  // SAFETY: the done hook reads only the config fields stubbed here.
+  await integration.hooks['astro:config:done']?.({ config } as never);
   // oxlint-enable typescript/no-unsafe-type-assertion
-  await integration.hooks['astro:config:done']?.({ config: { output } } as never);
   const own = injected[0];
   if (!own) throw new Error('Conloca did not inject its pages route');
   return { hook: integration.hooks['astro:routes:resolved'] as unknown as RoutesResolvedHook, own };

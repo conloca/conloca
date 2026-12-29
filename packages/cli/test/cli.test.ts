@@ -107,6 +107,32 @@ describe('Conloca CLI', () => {
     }
   });
 
+  test('astro setup writes into the srcDir astro.config sets, and nothing when it cannot read it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'conloca-setup-'));
+    const setup = () =>
+      $`./dist/conloca.js astro setup ${dir}`
+        .cwd(`${import.meta.dir}/..`)
+        .quiet()
+        .nothrow();
+    try {
+      await Bun.write(join(dir, 'astro.config.mjs'), 'export default { srcDir: folder };\n');
+      const refused = await setup();
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.toString()).toContain('srcDir as a plain string');
+      expect(await readdir(dir)).toEqual(['astro.config.mjs']);
+
+      await Bun.write(join(dir, 'astro.config.mjs'), "export default { srcDir: './app' };\n");
+      const output = (await setup()).stdout.toString();
+      expect(output).toContain("puckConfigPath: './app/puck.config.tsx'");
+      expect(output).toContain('Create app/content.config.ts');
+      expect(output).not.toContain('src/');
+      expect(await Bun.file(join(dir, 'app', 'schemas', 'data.ts')).exists()).toBe(true);
+      expect(await readdir(dir)).not.toContain('src');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('astro setup prints a content config that declares every collection', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'conloca-setup-collections-'));
     try {

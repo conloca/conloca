@@ -17,6 +17,7 @@ import { previewBuildKeys, previewSetupOf, siteAdapterOf } from './connect/previ
 import type { FileEdit, StepResult, StepState } from './connect/step.js';
 import { contentRootOf } from './content-root.js';
 import { siteDomainsOf } from './sites-config.js';
+import { sourceFolderOf } from './source-folder.js';
 import { compareVersions, D8_SINCE } from './versions.js';
 
 export interface MigrationContext {
@@ -61,7 +62,7 @@ async function removedOptionsStep(projectDir: string, repoRoot: string): Promise
   const text = await readFile(path, 'utf8');
   const names = removedNames(text);
   if (names.length === 0) return null;
-  const wired = wireAstroConfig({ path, text, repoUri: null });
+  const wired = wireAstroConfig({ path, text, repoUri: null, folder: await sourceFolderOf(projectDir) });
   if (wired.edits.some((edit) => removedNames(edit.after).length === 0)) {
     return { state: 'changed', message: wired.message, edits: wired.edits };
   }

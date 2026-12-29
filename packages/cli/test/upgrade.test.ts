@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { $ } from 'bun';
@@ -467,6 +467,17 @@ describe('runUpgrade', () => {
       expect(await mdxEntries()).toEqual({ mdx: MDX, mdxDev: undefined });
       expect((await runUpgrade(dir, opts, io, CLI_MANIFEST)).ok).toBe(true);
       expect(calls.map((call) => call.cmd)).toEqual(['pnpm install']);
+    });
+
+    test('finds the import in the srcDir of the site', async () => {
+      await rm(join(dir, 'package-lock.json'));
+      await writeFile(join(dir, 'pnpm-lock.yaml'), 'old\n');
+      await rename(join(dir, 'src'), join(dir, 'app'));
+      const config = join(dir, 'astro.config.mjs');
+      const text = await readFile(config, 'utf8');
+      await writeFile(config, text.replace('defineConfig({', "defineConfig({ srcDir: './app',"));
+      const report = await runUpgrade(dir, { ...opts, dryRun: true }, fakeIo('ok').io, CLI_MANIFEST);
+      expect(stepOf(report, 'packages')?.message).toContain('adds @conloca/mdx, which files in app/ import');
     });
 
     test('raises the package where pnpm has it as a development dependency, without a second entry', async () => {

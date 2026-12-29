@@ -456,6 +456,52 @@ describe('typia-vite.mjs', () => {
   });
 });
 
+/** Whether the written typia-vite.mjs compiles the module `id`. */
+const transforms = (vite: string | undefined, id: string) => {
+  const pattern = /const SCHEMAS = \/(.+)\/;/.exec(vite ?? '')?.[1];
+  return pattern !== undefined && new RegExp(pattern).test(id);
+};
+
+describe('wireDataSchemas on a site with its own srcDir', () => {
+  test.each([
+    ['./app', 'app/'],
+    ['.', ''],
+    ['site-a/source', 'site-a/source/'],
+  ])('puts the schemas in srcDir %s and compiles them there', async (srcDir, prefix) => {
+    const site = await makeSite({
+      'package.json': PACKAGE_JSON,
+      'astro.config.mjs': connectedConfig(STARTER_OPTIONS, `\n  srcDir: '${srcDir}',`),
+      [`${prefix}content.config.ts`]: CONNECT_CONTENT_CONFIG,
+    });
+    const result = await wireDataSchemas(site);
+    expect(editOf(result, 'astro.config.mjs')).toContain(`schemasPath: './${prefix}schemas/data.ts'`);
+    expect(editOf(result, `${prefix}content.config.ts`)).toContain("from './schemas/data'");
+    expect(editOf(result, `${prefix}schemas/data.ts`)).toBe(DATA_SCHEMAS_TEMPLATE);
+    expect(editOf(result, 'tsconfig.typia.json')).toContain(`"include": ["${prefix}schemas/**/*.ts"]`);
+    const vite = editOf(result, 'typia-vite.mjs');
+    expect(transforms(vite, `${site}/${prefix}schemas/data.ts`)).toBe(true);
+    expect(transforms(vite, `${site}/node_modules/other/schemas/data.ts`)).toBe(false);
+
+    await writeEdits(result.edits);
+    await addDependencies(site, result.packages);
+    expect((await wireDataSchemas(site)).state).toBe('done');
+  });
+
+  test('needs you when it cannot read srcDir, but not for a site that names its schemas', async () => {
+    const extra = '\n  srcDir: folder,';
+    const site = await makeSite({ ...CONNECTED, 'astro.config.mjs': connectedConfig(STARTER_OPTIONS, extra) });
+    const result = await wireDataSchemas(site);
+    expect(result.state).toBe('needs-you');
+    expect(result.message).toContain('srcDir as a plain string');
+    expect(result.edits).toEqual([]);
+
+    const named = STARTER_OPTIONS.replace('{', "{ schemasPath: './lib/schemas.ts', assetsPath: './public',");
+    await writeFile(join(site, 'astro.config.mjs'), connectedConfig(named, extra));
+    await mkdir(join(site, 'public'));
+    expect((await wireDataSchemas(site)).state).toBe('done');
+  });
+});
+
 describe('wireDataSchemas on a config it cannot edit', () => {
   test('needs you, with the lines to add, and writes nothing', async () => {
     await makeSite({ ...CONNECTED, 'astro.config.mjs': 'export default makeConfig();\n' });

@@ -67,6 +67,13 @@ const FRESH_NPM = {
   'src/pages/index.astro': '<h1>Hello</h1>\n',
 };
 
+const inApp = (config: string) => config.replace('defineConfig({', "defineConfig({ srcDir: './app',");
+const APP_SITE = {
+  'package.json': FRESH_NPM['package.json'],
+  'astro.config.mjs': inApp(STATIC_CONFIG),
+  'app/pages/index.astro': '<h1>Hello</h1>\n',
+};
+
 const PNPM_WITH_CMS = {
   'package.json': packageJson(ALL_PACKAGES),
   'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
@@ -459,6 +466,72 @@ describe('runConnect', () => {
     const before = await treeHashes(dir);
     expect((await runConnect(dir, options(), fakeIo().io)).steps.every((step) => step.state === 'done')).toBe(true);
     expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  describe('on a site with srcDir ./app', () => {
+    test('writes and names its files there, and nothing on a second run', async () => {
+      const { report, written, unnamed } = await connectNaming(APP_SITE);
+      expect(exitCodeOf(report)).toBe(0);
+      expect(unnamed).toEqual([]);
+      expect(written).toContain('app/content.config.ts');
+      expect(written).toContain('app/layouts/Layout.astro');
+      expect(written.filter((path) => path.startsWith('src/'))).toEqual([]);
+      const config = await readFile(join(root, 'astro.config.mjs'), 'utf8');
+      expect(config).toContain("puckConfigPath: './app/puck.config.tsx'");
+      expect(config).toContain("layout: './app/layouts/Layout.astro'");
+
+      const before = await treeHashes(root);
+      expect((await runConnect(root, options(), fakeIo().io)).steps.every((step) => step.state === 'done')).toBe(true);
+      expect(await treeHashes(root)).toEqual(before);
+    });
+
+    test.each(['content.config.ts', 'content.config.js', 'content.config.mjs', 'content/config.ts'])(
+      'adds its collections to app/%s',
+      async (file) => {
+        const own = "import { blog } from './blog';\n\nexport const collections = { blog };\n";
+        const { written } = await connectNaming({ ...APP_SITE, [`app/${file}`]: own });
+        expect(await readFile(join(root, 'app', file), 'utf8')).toContain('{ blog, pages: conlocaPages(),');
+        expect(written.filter((path) => /content(\.|\/)config/.test(path))).toEqual([`app/${file}`]);
+      },
+    );
+
+    test('adds the missing content config to a site an earlier release gave one in src', async () => {
+      const dir = await makeRepo({ ...PNPM_WITH_CMS, 'astro.config.mjs': inApp(CMS_CONFIG) });
+      const report = await runConnect(dir, options(), fakeIo().io);
+      expect(messageOf(report, 'config')).toContain('writes app/content.config.ts');
+      expect(await readFile(join(dir, 'app/content.config.ts'), 'utf8')).toContain('pages: conlocaPages()');
+    });
+  });
+
+  test('installs and writes nothing when astro.config takes its srcDir from a variable, and says so', async () => {
+    const config = STATIC_CONFIG.replace('defineConfig({', 'defineConfig({ srcDir: folder,');
+    const dir = await makeRepo({ ...FRESH_NPM, 'astro.config.mjs': config });
+    const before = await treeHashes(dir);
+    const { io, calls } = fakeIo();
+    const report = await runConnect(dir, options(), io);
+    expect(exitCodeOf(report)).toBe(2);
+    expect(messageOf(report, 'config')).toContain('srcDir as a plain string');
+    expect(calls).toEqual([]);
+    expect(await treeHashes(dir)).toEqual(before);
+  });
+
+  test('installs nothing for a config built elsewhere on a site without a src folder, and prints lines without one', async () => {
+    const config = "import { site } from './site.mjs';\n\nexport default defineConfig(site);\n";
+    const files = { ...FRESH_NPM, 'astro.config.mjs': config, 'app/pages/index.astro': '' };
+    const dir = await makeRepo(Object.fromEntries(Object.entries(files).filter(([path]) => !path.startsWith('src/'))));
+    const { io, calls } = fakeIo();
+    expect(exitCodeOf(await runConnect(dir, options(), io))).toBe(2);
+    expect(calls).toEqual([]);
+    expect(printed.join('\n')).toContain("puckConfigPath: '<your srcDir>/puck.config.tsx'");
+  });
+
+  test('still connects a site with the CMS whose srcDir it cannot read, and leaves the content config to the build', async () => {
+    const config = CMS_CONFIG.replace('defineConfig({', 'defineConfig({ srcDir: folder,');
+    const dir = await makeRepo({ ...PNPM_WITH_CMS, 'astro.config.mjs': config });
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(exitCodeOf(report)).toBe(0);
+    expect(messageOf(report, 'config')).toContain('the content config was not checked');
+    expect(stateOf(report, 'build')).toBe('done');
   });
 
   test('repairs a site whose astro.config is wired and whose content config is not', async () => {

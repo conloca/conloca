@@ -14,9 +14,11 @@ import { routes } from './commands/routes.js';
 import { DEFAULT_SITE_NAME, printSetupNextSteps, setup } from './commands/setup.js';
 import { upgrade } from './commands/upgrade.js';
 import { fail } from './lib/cli-output.js';
+import { SRC_DIR_UNREADABLE } from './lib/connect/astro-config.js';
 import { isCfPlan } from './lib/connect/cf-plan.js';
 import { PACKAGE_MANAGERS } from './lib/package-manager.js';
 import { readCliManifest } from './lib/project-template.js';
+import { sourceFolderOf } from './lib/source-folder.js';
 
 /** The hosts `connect --host` takes: the ones whose adapter renders drafts, and Cloudflare. */
 const CONNECT_HOSTS = ['vercel', 'netlify', 'cloudflare', 'node'] as const;
@@ -481,8 +483,15 @@ prints the astro.config options that load them.`,
     // The starter files use helpers an older @conloca/astro-cms lacks, so such a site upgrades before it gets them.
     const needed = await upgradeFirst(resolve(path), process.cwd(), 'astro setup');
     if (needed) fail(false, [needed.message, ...needed.lines.map((line) => `  ${line}`)].join('\n'));
-    await setup(path);
-    printSetupNextSteps();
+    const folder = await sourceFolderOf(resolve(path));
+    if (folder === null) {
+      fail(
+        false,
+        `${SRC_DIR_UNREADABLE}, so the folder for the starter files is unknown: nothing was written; write it like srcDir: './app', then run it again`,
+      );
+    }
+    await setup(path, DEFAULT_SITE_NAME, { folder });
+    printSetupNextSteps(folder);
   });
 
 async function main() {

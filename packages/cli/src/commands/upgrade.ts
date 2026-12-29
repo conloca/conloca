@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import {
@@ -26,6 +26,7 @@ import {
 } from '../lib/package-manager.js';
 import { type CliManifest, conlocaRange, readCliManifest } from '../lib/project-template.js';
 import { planSkillRefresh } from '../lib/skills.js';
+import { sourceFilesOf, sourceFolderOf } from '../lib/source-folder.js';
 import {
   compareVersions,
   conlocaDependencies,
@@ -180,12 +181,13 @@ async function refusalOf(
 async function unlistedPackages(
   manifests: Manifest[],
   projectDir: string,
+  folder: string,
   pm: PackageManager,
   cli: CliManifest,
 ): Promise<[string, string][]> {
   if (pm !== 'pnpm') return [];
-  const src = join(projectDir, 'src');
-  const names = await readdir(src, { recursive: true }).catch((): string[] => []);
+  const src = join(projectDir, folder);
+  const names = await sourceFilesOf(projectDir, folder).catch((): string[] => []);
   const texts = await Promise.all(
     names.filter((name) => /\.(?:astro|[cm]?[jt]sx?)$/.test(name)).map((name) => readFile(join(src, name), 'utf8')),
   );
@@ -338,7 +340,8 @@ async function planUpgrade(
       },
     })),
   );
-  const unlisted = await unlistedPackages(manifests, projectDir, install.packageManager, cli);
+  const folder = (await sourceFolderOf(projectDir)) ?? 'src';
+  const unlisted = await unlistedPackages(manifests, projectDir, folder, install.packageManager, cli);
   const added = [...planned.flatMap(({ step }) => step.result.packages), ...unlisted];
   const manifestEdits = manifestEditsOf(manifests, (name) => conlocaRange(cli, name), added);
   const packages: Step = {
@@ -350,7 +353,7 @@ async function planUpgrade(
             state: 'changed',
             message: [
               'raises each @conloca package to the version this CLI pins',
-              ...unlisted.map(([name]) => `adds ${name}, which files in src/ import`),
+              ...unlisted.map(([name]) => `adds ${name}, which files in ${folder || '.'}/ import`),
             ].join('; '),
             edits: manifestEdits,
           },

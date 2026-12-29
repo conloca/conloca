@@ -8,6 +8,7 @@ import { contentRootOf } from '../lib/content-root.js';
 import { isRecord } from '../lib/is-record.js';
 import { messageOf } from '../lib/message-of.js';
 import { CONTENT_GLOB, type ConlocaPageRef, pagesOf } from '../lib/site-routes.js';
+import { GENERATED_FOLDERS } from '../lib/source-folder.js';
 import { runAstroChecks } from './doctor-astro.js';
 import { runExtensionChecks } from './doctor-extensions.js';
 
@@ -235,23 +236,6 @@ async function checkContentIndex(
 
   return { outcome, pages };
 }
-
-/** Root folders that hold installed dependencies or build output, in report order. */
-const GENERATED_FOLDERS = [
-  'node_modules',
-  'dist',
-  'build',
-  '.astro',
-  '.next',
-  '.nuxt',
-  '.output',
-  '.vercel',
-  '.netlify',
-  '.turbo',
-  '.cache',
-  'coverage',
-  'vendor',
-];
 
 /**
  * C16 — Git tracks no dependency or build folder at the project root. A

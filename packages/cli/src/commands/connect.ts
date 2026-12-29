@@ -10,7 +10,13 @@ import { listAstroProjects } from '../lib/astro-projects.js';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import { callOptions, stringLiteral, stripComments } from '../lib/config-text.js';
 import { type AdapterName, addAdapterStep, type D8ConfigRefusal, HOST_ADAPTERS } from '../lib/connect/adapter.js';
-import { ASTRO_CONFIG_FILES, addAstroSiteStep, readAstroSite, wireAstroConfig } from '../lib/connect/astro-config.js';
+import {
+  ASTRO_CONFIG_FILES,
+  addAstroSiteStep,
+  readAstroSite,
+  SRC_DIR_UNREADABLE,
+  wireAstroConfig,
+} from '../lib/connect/astro-config.js';
 import { type CfPlan, cfPlanEdit, recordedCfPlan, sharedQuotaRoutes } from '../lib/connect/cf-plan.js';
 import { wireContentConfig } from '../lib/connect/content-config.js';
 import { framingStep } from '../lib/connect/framing.js';
@@ -52,6 +58,7 @@ import {
   THIRD_PARTY_VERSIONS,
 } from '../lib/project-template.js';
 import { newSitesConfig, siteDomainsOf } from '../lib/sites-config.js';
+import { sourceFolderOf } from '../lib/source-folder.js';
 import { compareVersions, conlocaDependencies, D8_SINCE, installedVersion, versionFloor } from '../lib/versions.js';
 import { DEFAULT_SITE_NAME, setup } from './setup.js';
 
@@ -661,16 +668,23 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   if (upgrade) return stop('packages', upgrade);
 
   const configText = await readFile(picked.configFile, 'utf8');
+  const folder = await sourceFolderOf(projectDir);
   const code = stripComments(configText);
   const cmsOptions = callOptions(code, 'conlocaCMS');
   const config: Step = {
     id: 'config',
-    result: wireAstroConfig({ path: picked.configFile, text: configText, repoUri }),
+    result: wireAstroConfig({ path: picked.configFile, text: configText, repoUri, folder }),
   };
   const starter = !options.update && cmsOptions.state === 'no-call' && config.result.state === 'changed';
+  // Without the folder, connect knows neither where the starter files go nor which paths the lines to add must name.
+  if (!options.update && folder === null && cmsOptions.state === 'no-call' && config.result.state === 'needs-you') {
+    return stop('config', config.result);
+  }
   // conlocaCMS() refuses to build without its collections, so a config that has the call needs them just the same.
-  if (!options.update) {
-    const content = await wireContentConfig(projectDir);
+  if (!options.update && folder === null) {
+    config.result.message += `; ${SRC_DIR_UNREADABLE}, so the content config was not checked: the build checks it`;
+  } else if (!options.update && folder !== null) {
+    const content = await wireContentConfig(projectDir, folder);
     const byHand = config.result.state === 'needs-you';
     if (content.state === 'needs-you') return stop('config', ...(byHand ? [config.result] : []), content);
     if (content.state === 'changed' && !byHand) {
@@ -837,7 +851,9 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     options.update
       ? undefined
       : [packages, config].find((step) => !['done', 'changed', 'differs'].includes(step.result.state));
-  const starterFiles = starter ? await setup(projectDir, DEFAULT_SITE_NAME, { dataSchemas: false, dryRun: true }) : [];
+  // Data schema files come with their astro.config wiring (wireDataSchemas), never as files nothing loads.
+  const starterOptions = { dataSchemas: false, folder: folder ?? undefined };
+  const starterFiles = starter ? await setup(projectDir, DEFAULT_SITE_NAME, { ...starterOptions, dryRun: true }) : [];
   const skillPage =
     options.build && buildBlocker() === undefined ? integrationSkillPage(projectDir, repoRoot, starter) : null;
   const shown = new Set(steps.flatMap((step) => step.result.edits.map((edit) => edit.path)));
@@ -917,8 +933,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
 
   if (accepted) {
     if (starter) {
-      // Data schema files come with their astro.config wiring (wireDataSchemas), never as files nothing loads.
-      await setup(projectDir, DEFAULT_SITE_NAME, { dataSchemas: false });
+      await setup(projectDir, DEFAULT_SITE_NAME, starterOptions);
       // It may have added its site to sites.json, which is no save of the owner.
       const [replaces] = address.result.replacement ?? [];
       if (replaces !== undefined) replaces.before = await readText(sitesPath);

@@ -63,6 +63,19 @@ describe('conloca routes', () => {
     expect(out).toContain('src/pages/pricing.astro hides Conloca page pricing');
   });
 
+  test('lists the files of a srcDir of its own, and fails for one it cannot read', async () => {
+    await Bun.write(join(dir, 'app', 'pages', 'pricing.astro'), '<h1>Pricing</h1>\n');
+    await Bun.write(join(dir, 'astro.config.mjs'), astroConfig(" srcDir: './app' "));
+    const out = (await $`${CLI} routes ${dir}`.quiet()).stdout.toString();
+    expect(out).toContain('app/pages/pricing.astro hides Conloca page pricing');
+    expect(out).not.toContain('src/pages');
+
+    await Bun.write(join(dir, 'astro.config.mjs'), astroConfig(' srcDir: folder '));
+    const failed = await $`${CLI} routes --json ${dir}`.quiet().nothrow();
+    expect(failed.exitCode).toBe(1);
+    expect(JSON.parse(failed.stdout.toString()).error).toContain('srcDir as a plain string');
+  });
+
   test('fails without an astro config', async () => {
     const result = await $`${CLI} routes ${emptyDir}`.quiet().nothrow();
     expect(result.exitCode).toBe(1);

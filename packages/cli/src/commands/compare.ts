@@ -4,10 +4,12 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { type JsonValue, readSitesConfig } from '@conloca/content-api/node';
 import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import { stripComments } from '../lib/config-text.js';
+import { SRC_DIR_UNREADABLE } from '../lib/connect/astro-config.js';
 import { contentRootOf } from '../lib/content-root.js';
 import { lockfileInstall, packageManagerCommands } from '../lib/package-manager.js';
 import { compareOutputs, isComparedOutputFile, routeOfOutputFile } from '../lib/page-compare.js';
 import { readConlocaPages, readFileRoutes, siteRoutes } from '../lib/site-routes.js';
+import { sourceFolderOf } from '../lib/source-folder.js';
 import { terminalIo } from './connect.js';
 import { astroI18nOf, astroOutputOf, findAstroConfig } from './doctor-astro.js';
 
@@ -56,6 +58,9 @@ export async function compare(
   const source = await readFile(configPath, 'utf-8').catch(() => null);
   if (source === null) fail(json, `could not read ${configPath} — check its file permissions`);
   const configText = stripComments(source);
+  const folder = await sourceFolderOf(projectDir);
+  if (folder === null)
+    fail(json, `${SRC_DIR_UNREADABLE}, so its pages folder is unknown: write it like srcDir: './app'`);
 
   const chosen = options.routes
     ?.split(',')
@@ -110,7 +115,7 @@ export async function compare(
   }
 
   const pages = await withStdoutRedirected(json, () => readConlocaPages(contentRoot, sites));
-  const config = { serverOutput: astroOutputOf(configText) === 'server', i18n: astroI18nOf(configText) };
+  const config = { folder, serverOutput: astroOutputOf(configText) === 'server', i18n: astroI18nOf(configText) };
   const routesNow = siteRoutes(await readFileRoutes(projectDir, config, sites, site), pages, site);
   const conlocaRoutes = routesNow
     .filter((route) => route.pageId !== undefined && route.hidden !== true)

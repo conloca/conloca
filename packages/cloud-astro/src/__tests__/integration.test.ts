@@ -128,7 +128,8 @@ interface ConfigHookArgs {
     base?: string;
     vite?: ViteUserConfig;
     adapter?: AstroIntegration;
-    srcDir?: URL;
+    /** Required, because Astro always resolves it. */
+    srcDir: URL;
     output?: 'static' | 'server';
     i18n?: AstroI18nLocales;
     build?: { format?: 'directory' | 'file' | 'preserve'; server?: URL; client?: URL; serverEntry?: string };
@@ -222,7 +223,16 @@ interface ConfigRun {
 async function runConfigHooks(
   hooks: AstroIntegration['hooks'],
   root: URL,
-  { command = 'build', vite = {}, adapter, base, logger = makeLogger(), registered = [], ...config }: ConfigRun = {},
+  {
+    command = 'build',
+    vite = {},
+    adapter,
+    base,
+    srcDir = new URL('src/', root),
+    logger = makeLogger(),
+    registered = [],
+    ...config
+  }: ConfigRun = {},
 ): Promise<void> {
   await configHook(
     hooks,
@@ -233,7 +243,7 @@ async function runConfigHooks(
     // The project's own adapter is in its config before any hook runs.
     config: {
       root,
-      srcDir: config.srcDir ?? new URL('src/', root),
+      srcDir,
       output: config.output ?? 'static',
       build: { format: 'directory' },
       ...(adapter ? { adapter } : {}),
@@ -250,6 +260,7 @@ async function runConfigHooks(
     config: {
       vite,
       root,
+      srcDir,
       ...(adapter ? { adapter } : {}),
       ...(base === undefined ? {} : { base }),
       ...config,
@@ -436,15 +447,10 @@ describe('conlocaCloud — astro:config:setup preview route injection', () => {
   afterEach(() => restore());
 
   async function runConfigSetup(injectRoute: (route: unknown) => void): Promise<void> {
-    const integration = conlocaCloud(validOptions({ siteId: 'website' }));
-    await (
-      integration.hooks['astro:config:setup'] as (args: {
-        logger: AstroIntegrationLogger;
-        injectRoute: (route: unknown) => void;
-        updateConfig: (update: Record<string, unknown>) => void;
-        addMiddleware: (m: unknown) => void;
-        config: { adapter?: unknown; root: URL };
-      }) => unknown
+    const { hooks } = conlocaCloud(validOptions({ siteId: 'website' }));
+    await configHook(
+      hooks,
+      'astro:config:setup',
     )({
       logger: makeLogger(),
       injectRoute,
@@ -452,7 +458,11 @@ describe('conlocaCloud — astro:config:setup preview route injection', () => {
       addMiddleware: () => undefined,
       // An SSR-capable project — the preview-build config override block is
       // exercised by its own describe; here it just needs to not throw.
-      config: { adapter: { name: 'ssr', hooks: {} }, root: new URL('file:///tmp/site/') },
+      config: {
+        adapter: { name: 'ssr', hooks: {} },
+        root: new URL('file:///tmp/site/'),
+        srcDir: new URL('file:///tmp/site/src/'),
+      },
     });
   }
 
@@ -465,7 +475,11 @@ describe('conlocaCloud — astro:config:setup preview route injection', () => {
       injectRoute: () => undefined,
       updateConfig: () => undefined,
       addMiddleware: (m: { order: string; entrypoint: string }) => added.push(m),
-      config: { adapter: { name: 'ssr', hooks: {} }, root: new URL('file:///tmp/site/') },
+      config: {
+        adapter: { name: 'ssr', hooks: {} },
+        root: new URL('file:///tmp/site/'),
+        srcDir: new URL('file:///tmp/site/src/'),
+      },
     });
     // Without this, the preview cookie is sent on every internal link and
     // nothing reads it — preview silently ends after one page view.
@@ -483,7 +497,11 @@ describe('conlocaCloud — astro:config:setup preview route injection', () => {
       injectRoute: () => undefined,
       updateConfig: () => undefined,
       addMiddleware: (m: unknown) => added.push(m),
-      config: { adapter: undefined, root: new URL('file:///tmp/site/') },
+      config: {
+        adapter: undefined,
+        root: new URL('file:///tmp/site/'),
+        srcDir: new URL('file:///tmp/site/src/'),
+      },
     });
     expect(added).toEqual([]);
   });
@@ -549,27 +567,23 @@ describe('conlocaCloud — astro:config:setup preview build config', () => {
 
   async function runPreviewConfigSetup(opts: {
     previewBuild?: import('../types.js').PreviewBuildOptions;
-    configAdapter?: unknown;
+    configAdapter?: AstroIntegration;
     root?: URL;
   }) {
+    const root = opts.root ?? siteRoot;
     const updates: Record<string, unknown>[] = [];
     const integration = conlocaCloud(
       validOptions({ siteId: 'website', ...(opts.previewBuild ? { previewBuild: opts.previewBuild } : {}) }),
     );
-    await (
-      integration.hooks['astro:config:setup'] as (args: {
-        logger: AstroIntegrationLogger;
-        injectRoute: (route: unknown) => void;
-        updateConfig: (update: Record<string, unknown>) => void;
-        addMiddleware: (m: unknown) => void;
-        config: { adapter?: unknown; root: URL };
-      }) => unknown
+    await configHook(
+      integration.hooks,
+      'astro:config:setup',
     )({
       logger: makeLogger(),
       injectRoute: () => undefined,
-      updateConfig: (update) => updates.push(update),
+      updateConfig: (update) => updates.push({ ...update }),
       addMiddleware: () => undefined,
-      config: { adapter: opts.configAdapter, root: opts.root ?? siteRoot },
+      config: { adapter: opts.configAdapter, root, srcDir: new URL('src/', root) },
     });
     return { updates, integration };
   }
@@ -846,7 +860,10 @@ describe('conlocaCloud — options inherited from conlocaCMS', () => {
     await configHook(
       hooks,
       'astro:config:setup',
-    )({ logger: makeLogger(), config: { root: new URL('./', buildDir.dist) } });
+    )({
+      logger: makeLogger(),
+      config: { root: new URL('./', buildDir.dist), srcDir: new URL('src/', buildDir.dist) },
+    });
     return hooks;
   }
 
@@ -866,7 +883,7 @@ describe('conlocaCloud — options inherited from conlocaCMS', () => {
   it('inherits even when conlocaCloud() runs its setup before conlocaCMS publishes', async () => {
     const hooks = await setUpWithoutPuckConfig();
     publishChannel();
-    await configHook(hooks, 'astro:config:done')({ config: { vite: {} } });
+    await configHook(hooks, 'astro:config:done')({ config: { vite: {}, srcDir: new URL('src/', buildDir.dist) } });
     const buildDone = hooks['astro:build:done'];
     if (!isBuildDoneHook(buildDone)) throw new Error('the integration has no astro:build:done hook');
     await Promise.resolve(expect(buildDone({ dir: buildDir.dist, logger: makeLogger() })).resolves.toBeUndefined());
@@ -874,9 +891,9 @@ describe('conlocaCloud — options inherited from conlocaCMS', () => {
 
   it('fails at config:done naming the fix when neither side gives puckConfigPath', async () => {
     const hooks = await setUpWithoutPuckConfig();
-    expect(() => configHook(hooks, 'astro:config:done')({ config: { vite: {} } })).toThrow(
-      'puckConfigPath is required',
-    );
+    expect(() =>
+      configHook(hooks, 'astro:config:done')({ config: { vite: {}, srcDir: new URL('src/', buildDir.dist) } }),
+    ).toThrow('puckConfigPath is required');
   });
 });
 
@@ -1660,7 +1677,7 @@ describe('conlocaCloud — the editor page', () => {
       'astro:config:setup',
     )({
       logger: makeLogger(),
-      config: { root: new URL('./', buildDir.dist) },
+      config: { root: new URL('./', buildDir.dist), srcDir: new URL('src/', buildDir.dist) },
     });
     const buildDone = hooks['astro:build:done'];
     if (!isBuildDoneHook(buildDone)) throw new Error('the integration has no astro:build:done hook');
@@ -1805,7 +1822,12 @@ describe('conlocaCloud — what the preview build bakes in', () => {
       injectRoute: (route) => patterns.push(route.pattern),
       updateConfig: (update) => updates.push(update),
       addMiddleware: () => undefined,
-      config: { ...config, adapter: { name: '@astrojs/node', hooks: {} }, root: pathToFileURL(`${root}/`) },
+      config: {
+        ...config,
+        adapter: { name: '@astrojs/node', hooks: {} },
+        root: pathToFileURL(`${root}/`),
+        srcDir: pathToFileURL(`${root}/src/`),
+      },
     });
     return { patterns, updates };
   }

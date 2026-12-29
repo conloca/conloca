@@ -19,7 +19,7 @@ import { deriveAssetRefBase } from './asset-ref-base.js';
 import type { MdxRegistryScanOptions } from './discovery/discover.js';
 import { createRegistryEndpoint } from './discovery/registry-endpoint.js';
 import { EDITOR_DESCRIPTORS_ENV_VAR, type EditorDescriptorChannel } from './editor-descriptors.js';
-import { CONTENT_CONFIG_SNIPPET, findContentConfigProblem } from './lib/content-config-guard.js';
+import { contentConfigName, contentConfigSnippet, findContentConfigProblem } from './lib/content-config-guard.js';
 import { keepContentFresh } from './lib/fresh-content.js';
 import {
   deriveComponentPaths,
@@ -1003,13 +1003,15 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
         // an empty Astro collection, so the injected route resolves nothing
         // and every page 404s with no other symptom. Astro exposes no hook
         // that reveals resolved collections, so check the file itself.
-        const contentConfigProblem = findContentConfigProblem(astroRoot);
+        const srcDir = fileURLToPath(config.srcDir);
+        const contentConfigProblem = findContentConfigProblem(srcDir);
         if (contentConfigProblem) {
           const cause =
             contentConfigProblem === 'missing'
               ? 'No content config found.'
               : 'Your content config does not declare Conloca collections.';
-          const hint = `${cause} Conloca pages will 404 until it does. Add this:\n\n${CONTENT_CONFIG_SNIPPET}\n`;
+          const file = contentConfigName(fileURLToPath(config.root), srcDir);
+          const hint = `${cause} Conloca pages will 404 until it does. Add this:\n\n${contentConfigSnippet(file)}\n`;
           if (command === 'build') {
             throw new Error(`[Conloca] ${hint}`);
           }
