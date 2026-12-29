@@ -1,6 +1,6 @@
 import { type Context, Hono } from 'hono';
 import { type AssetConfig, AssetOperations } from './asset-operations.js';
-import { findAssetUsage } from './asset-usage.js';
+import { findAssetUsage, findFragmentUsage } from './asset-usage.js';
 import type { ContentAPI } from './content-api.interface.js';
 import { normalizeAndValidatePathname } from './content-utils.js';
 import { createGitOperations, type GitAuthor, type GitConfig } from './git-operations.js';
@@ -1040,6 +1040,15 @@ export function createContentAPIRouter(api: ContentAPI, options?: ContentAPIRout
         logAndCreateErrorResponse(error, ErrorCodes.INTERNAL_ERROR, 'Failed to check fragment name availability'),
         500,
       );
+    }
+  });
+
+  // GET /fragments/usage/:id - the pages and fragments that place the fragment
+  app.get('/fragments/usage/:id', async (c) => {
+    try {
+      return c.json({ usage: await findFragmentUsage(api, c.req.param('id')) });
+    } catch (error) {
+      return c.json(logAndCreateErrorResponse(error, ErrorCodes.INTERNAL_ERROR, 'Failed to get fragment usage'), 500);
     }
   });
 

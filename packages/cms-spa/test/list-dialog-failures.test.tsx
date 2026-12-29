@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test';
 import { getContentAPIClient } from '@conloca/content-api-client';
-import { cleanup, fireEvent, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { FragmentList } from '../src/components/pages/FragmentList.js';
 import { renderWithProviders, setupTestAPI, testApi } from './test-utils.js';
 
@@ -66,12 +66,19 @@ async function openFragmentActions() {
   fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
 }
 
+/** Picks Delete in the open menu and confirms, once the dialog knows which pages use the fragment. */
+async function confirmDelete() {
+  fireEvent.click(await screen.findByText('Delete'));
+  const confirm = screen.getByRole('button', { name: 'Confirm Delete' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+}
+
 describe('the fragments list', () => {
   test('a refused delete says why in the delete dialog, which stays open', async () => {
     refuseDeletes('delete_error');
     await openFragmentActions();
-    fireEvent.click(await screen.findByText('Delete'));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await confirmDelete();
 
     expect((await dialogAlert()).textContent).toBe(REFUSAL);
     expect(screen.getByTestId('delete-confirm-message')).toBeTruthy();
@@ -80,8 +87,7 @@ describe('the fragments list', () => {
   test('a stale delete offers the reload in the delete dialog', async () => {
     refuseDeletes('stale_write');
     await openFragmentActions();
-    fireEvent.click(await screen.findByText('Delete'));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await confirmDelete();
 
     const alert = await dialogAlert();
     expect(alert.textContent).toContain(STALE);

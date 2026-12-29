@@ -1,9 +1,7 @@
-import { Skeleton, SkeletonGroup } from '@conloca/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAssetUsage } from '../../hooks/index.js';
-import { Banner, Button, List, ListRow } from '../ui/index.js';
-
-type UsageState = 'pending' | 'error' | 'unused' | 'used';
+import { UsageNotice, type UsageState } from '../dialogs/UsageNotice.js';
+import { List, ListRow } from '../ui/index.js';
 
 interface AssetUsageListProps {
   /** The images about to be moved or deleted, each by its path from the media root. */
@@ -28,24 +26,12 @@ export function AssetUsageList({ paths, onSettled }: AssetUsageListProps) {
 
   return (
     <div className="mb-4 text-sm">
-      {shown.includes('pending') ? (
-        <SkeletonGroup label="Checking which pages use this image" className="flex flex-col gap-2">
-          {[0, 1, 2].map((line) => (
-            <Skeleton key={line} />
-          ))}
-        </SkeletonGroup>
-      ) : shown.includes('error') ? (
-        <div className="flex items-center gap-2">
-          <p className="text-red-04 dark:text-red-08">Could not check which pages use this image.</p>
-          <Button variant="secondary" size="sm" onClick={() => setRetry((count) => count + 1)}>
-            Try again
-          </Button>
-        </div>
-      ) : shown.includes('used') ? (
-        <Banner variant="warning" layout="inline">
-          These pages use this image. Their links are not changed; they will show a broken image until you update them.
-        </Banner>
-      ) : null}
+      <UsageNotice
+        noun="image"
+        state={(['pending', 'error', 'used'] as const).find((state) => shown.includes(state)) ?? 'unused'}
+        effect="Their links are not changed; they will show a broken image until you update them."
+        onRetry={() => setRetry((count) => count + 1)}
+      />
       <List className="mt-2">
         {paths.map((path) => (
           <UsageRows key={path} path={path} retry={retry} onState={report} />

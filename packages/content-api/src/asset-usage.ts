@@ -22,18 +22,54 @@ export async function findAssetUsage(
   assetRefBase = '/assets',
 ): Promise<AssetUsage[]> {
   const link = `${assetRefBase}/${path.replace(/^\/+|\/+$/g, '')}`;
-  const whole = new RegExp(`(?<![\\w.~%/-])${link.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w./-])`);
+  const whole = new RegExp(`(?<![\\w.~%/-])${escaped(link)}(?![\\w./-])`);
+  return usageIn(api, (text) => whole.test(text));
+}
+
+/**
+ * Every page and fragment language that places the fragment `id`: as the `fragmentId` of a block or of a component in
+ * MDX, or as its own `Fragment_<id>` block. Fails when one of them cannot be read, as it may place the fragment too.
+ */
+export async function findFragmentUsage(api: AssetUsageSource, id: string): Promise<AssetUsage[]> {
+  const inText = new RegExp(`\\bfragmentId["']?\\s*[=:]\\s*\\{?\\s*(["'\`])${escaped(id)}\\1`);
+  return usageIn(
+    api,
+    (text, key) =>
+      (key === 'fragmentId' && text === id) || (key === 'type' && text === `Fragment_${id}`) || inText.test(text),
+    { skip: (manifest) => manifest.kind === 'data' || manifest.id === id, needsAll: true },
+  );
+}
+
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** How many entries are read at a time. */
+const READS = 8;
+
+/** Each language of the listed entries with a string that `matches`. With `needsAll`, one that is not found fails it. */
+async function usageIn(
+  api: AssetUsageSource,
+  matches: Matches,
+  { skip, needsAll }: { skip?: (manifest: ContentManifest) => boolean; needsAll?: boolean } = {},
+): Promise<AssetUsage[]> {
   const usage: AssetUsage[] = [];
   const severalSites = Object.keys(api.sitesConfig.sites).length > 1;
   // Listed first: reading an entry can re-index it, which must not disturb the listing being walked
-  const manifests: ContentManifest[] = [];
-  for await (const manifest of api.listAllContent()) manifests.push(manifest);
-  for (const manifest of manifests) {
-    for (const locale of Object.keys(manifest.locales)) {
-      const entry = await api.getLocalized(manifest.id, locale);
+  const versions: { manifest: ContentManifest; locale: string }[] = [];
+  for await (const manifest of api.listAllContent()) {
+    if (skip?.(manifest)) continue;
+    for (const locale of Object.keys(manifest.locales)) versions.push({ manifest, locale });
+  }
+  for (let start = 0; start < versions.length; start += READS) {
+    // oxlint-disable-next-line no-await-in-loop -- a site's entries are read a few at a time, never all at once.
+    const entries = await Promise.all(
+      versions.slice(start, start + READS).map(({ manifest, locale }) => api.getLocalized(manifest.id, locale)),
+    );
+    for (const [i, entry] of entries.entries()) {
+      const { manifest, locale } = versions[start + i];
+      if (!entry && needsAll) throw new Error(`${manifest.collection}/${manifest.id} (${locale}) could not be read`);
       if (!entry) continue;
       const { meta, content, pathname, name } = entry.localized;
-      const field = fieldWith({ meta, content }, whole);
+      const field = fieldWith({ meta, content }, matches);
       if (field) {
         const where = pathname ?? (name ? `${entry.collection}/${name}` : entry.id);
         const site = severalSites && entry.site ? `${entry.site}: ` : '';
@@ -44,17 +80,20 @@ export async function findAssetUsage(
   return usage;
 }
 
-/** The path of the first string field in `value` that `pattern` matches, e.g. `meta.ogImage`. */
-function fieldWith(value: unknown, pattern: RegExp, path = ''): string | null {
-  if (typeof value === 'string') return pattern.test(value) ? path : null;
+/** Whether a string is a use; `key` is the name of the field holding it. */
+type Matches = (text: string, key: string) => boolean;
+
+/** The path of the first string field in `value` that `matches`, e.g. `meta.ogImage`. */
+function fieldWith(value: unknown, matches: Matches, path = '', key = ''): string | null {
+  if (typeof value === 'string') return matches(value, key) ? path : null;
   if (Array.isArray(value)) {
     for (const [i, item] of value.entries()) {
-      const found = fieldWith(item, pattern, `${path}[${i}]`);
+      const found = fieldWith(item, matches, `${path}[${i}]`, key);
       if (found) return found;
     }
   } else if (value && typeof value === 'object') {
-    for (const [key, item] of Object.entries(value)) {
-      const found = fieldWith(item, pattern, path ? `${path}.${key}` : key);
+    for (const [name, item] of Object.entries(value)) {
+      const found = fieldWith(item, matches, path ? `${path}.${name}` : name, name);
       if (found) return found;
     }
   }

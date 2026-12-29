@@ -411,6 +411,14 @@ export class ContentAPIClient {
     }
   }
 
+  /** The pages and fragments that place the fragment `id`, in every language; fails when one cannot be read. */
+  async getFragmentUsage(id: string): Promise<AssetUsage[]> {
+    const response = await this.fetchAPI<{ usage: AssetUsage[] }>(
+      `${this.baseUrl}/fragments/usage/${encodeURIComponent(id)}`,
+    );
+    return response.usage;
+  }
+
   // Data operations
   async getData(collection?: string, locale?: string): Promise<ContentListResult> {
     const params = new URLSearchParams();

@@ -46,8 +46,8 @@ export type {
   FolderTreeNode,
 } from './asset-types.js';
 export { ASSET_METADATA_DIR } from './asset-types.js';
-// Which pages link an asset, over any listing of the content.
-export { type AssetUsageSource, findAssetUsage } from './asset-usage.js';
+// Which pages link an asset or place a fragment, over any listing of the content.
+export { type AssetUsageSource, findAssetUsage, findFragmentUsage } from './asset-usage.js';
 // Browser-safe exports
 export * from './component-registry.types.js';
 export type { ContentAPI } from './content-api.interface.js';

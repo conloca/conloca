@@ -1,3 +1,4 @@
+import type { FieldConflict } from '@conloca/content-api';
 import { type ContentMeta, type ContentMetaPatch, metaString } from '@conloca/content-api-client';
 
 /** The editable fields a fragment's properties dialog shows. */
@@ -44,4 +45,24 @@ export function entryMetaPatch(meta: EditableEntryMeta): ContentMetaPatch {
     category: meta.category ?? null,
     tags: meta.tags ?? null,
   };
+}
+
+/** What a field stores: an empty text or list is stored as none. */
+const storedField = (value: string | string[] | undefined) => (value?.length ? JSON.stringify(value) : undefined);
+
+/**
+ * The fields that changed from `seen` to `theirs` while the dialog was open and that saving `mine` would put back or
+ * overwrite. With none, `mine` can be saved over `theirs`.
+ */
+export function entryMetaClashes(
+  seen: EditableEntryMeta,
+  theirs: EditableEntryMeta,
+  mine: EditableEntryMeta,
+): FieldConflict[] {
+  return (['title', 'description', 'category', 'tags'] as const)
+    .filter((field) => {
+      const now = storedField(theirs[field]);
+      return now !== storedField(seen[field]) && now !== storedField(mine[field]);
+    })
+    .map((field) => ({ anchor: `meta.${field}`, base: seen[field], ours: mine[field], theirs: theirs[field] }));
 }

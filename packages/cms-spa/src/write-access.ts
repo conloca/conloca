@@ -39,6 +39,7 @@ const CONTENT_METHOD_ACCESS = {
   movePage: 'write',
   getFragments: 'read',
   getFragmentByName: 'read',
+  getFragmentUsage: 'read',
   getData: 'read',
   getDataByName: 'read',
   isDataNameAvailable: 'read',

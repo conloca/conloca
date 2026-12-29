@@ -162,6 +162,7 @@ describe('Delete Functionality', () => {
 
       // Confirm deletion
       const confirmButton = await screen.findByRole('button', { name: /confirm delete/i });
+      await waitFor(() => expect(confirmButton).toBeEnabled());
       fireEvent.click(confirmButton);
 
       // Wait for the fragment to be removed from the UI
@@ -208,6 +209,7 @@ describe('Delete Functionality', () => {
       // Delete and confirm via "More actions" menu
       await clickDeleteInActionsMenu();
       const confirmButton = await screen.findByRole('button', { name: /confirm delete/i });
+      await waitFor(() => expect(confirmButton).toBeEnabled());
       fireEvent.click(confirmButton);
 
       // The dialog stays open, says the fragment changed since it was read, and offers the reload
@@ -264,6 +266,7 @@ describe('Delete Functionality', () => {
       await clickDeleteInActionsMenu(0);
 
       const confirmButton = await screen.findByRole('button', { name: /confirm delete/i });
+      await waitFor(() => expect(confirmButton).toBeEnabled());
       fireEvent.click(confirmButton);
 
       // Hero Fragment should be removed, Feature Fragment should remain

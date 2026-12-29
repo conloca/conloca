@@ -31,7 +31,7 @@ export interface AssetEntry {
   ref?: string;
 }
 
-/** Asset usage reference - tracks where an asset is used */
+/** Asset usage reference - tracks where an asset, or a fragment, is used */
 export interface AssetUsage {
   page: string;
   field: string;

@@ -1,4 +1,4 @@
-import { contentEtag, getContentAPIClient, useDeleteContent, useSitePages } from '@conloca/content-api-client';
+import { useDeleteContent, useSitePages } from '@conloca/content-api-client';
 import { Alert01Icon, Plus01Icon } from '@conloca/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -11,6 +11,7 @@ import { type DialogFailure, resultFailure, staleWriteFailure, thrownFailure } f
 import { ErrorModal } from '../dialogs/ErrorModal.js';
 import { MakePagesEditableDialog } from '../dialogs/MakePagesEditableDialog.js';
 import { Button, ConlocaSegmentedControl, SearchInput, Select } from '../ui/index.js';
+import { deleteSnapshot } from './delete-snapshot.js';
 import { NoPagesYet } from './NoPagesYet.js';
 import { NoPagesShown, PageTable, PageTableSkeleton } from './PageTable.js';
 import {
@@ -38,33 +39,6 @@ function usePageNotes(): PageNote[] {
   });
   return data ?? NO_NOTES;
 }
-
-/**
- * The snapshot the server checks every locale file against. The listing defers the etag of a large imported file
- * (''), so those come from a fresh read, which must show the same locales and versions the list did: an etag the
- * list deferred is vouched for only by an unchanged modification time. A deferred locale the read leaves out is a
- * file no read can parse (a large import broken after its indexed head); it keeps its '' and the server's check of
- * the locked files decides, so such a page can still be deleted.
- */
-const deleteSnapshot = async (
-  id: string,
-  listed: Record<string, string>,
-  listedModified: Record<string, string>,
-): Promise<string | null> => {
-  if (!Object.values(listed).includes('')) return contentEtag(listed);
-  const fresh = await getContentAPIClient().getContent(id);
-  if (!fresh) return null;
-  const listedLocales = Object.keys(listed);
-  const sameVersions =
-    Object.keys(fresh.locales).every((locale) => locale in listed) &&
-    listedLocales.every((locale) => {
-      const version = fresh.locales[locale];
-      if (!version) return listed[locale] === '';
-      return listed[locale] === '' ? version.modified === listedModified[locale] : listed[locale] === version.etag;
-    });
-  if (!sameVersions) return null;
-  return contentEtag(Object.fromEntries(listedLocales.map((locale) => [locale, fresh.locales[locale]?.etag ?? ''])));
-};
 
 /** Wide enough for the header to hold the conversion offer beside New page without wrapping onto another line. */
 const HEADER_HOLDS_OFFER = '(min-width: 40rem)';

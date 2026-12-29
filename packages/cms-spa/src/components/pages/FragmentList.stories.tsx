@@ -1,4 +1,5 @@
 import {
+  type AssetUsage,
   ContentAPIClient,
   type ContentListResult,
   setContentAPIClient,
@@ -364,3 +365,74 @@ const cardsLineUp: Story = {
 export const CardsLineUp390: Story = { ...cardsLineUp, ...layoutViewport('phone390') };
 
 export const CardsLineUp1280: Story = { ...cardsLineUp, ...layoutViewport('desktop1280') };
+
+/** 30 pages place the fragment, one under a long path. */
+const USING_PAGES: AssetUsage[] = Array.from({ length: 30 }, (_, index) => ({
+  page: index === 0 ? `/${'getting-started-'.repeat(8)}guide (en)` : `/page-${index} (en)`,
+  field: 'content.puckData.content[0].props.fragmentId',
+}));
+
+class UsedFragmentAPI extends HeldRenameAPI {
+  deletes = 0;
+
+  override async getFragmentUsage(): Promise<AssetUsage[]> {
+    return USING_PAGES;
+  }
+
+  override async deleteContent() {
+    this.deletes += 1;
+    return { success: true };
+  }
+}
+
+/**
+ * Deleting a used fragment by keyboard alone: the dialog is a named modal that lists every page, scrolls that list
+ * inside itself so both buttons stay in view, and takes Enter on Confirm Delete.
+ */
+const deleteListsThePages: Story = {
+  beforeEach: () => {
+    api = new UsedFragmentAPI();
+  },
+  play: async ({ canvasElement }) => {
+    const { ownerDocument } = canvasElement;
+    const body = within(ownerDocument.body);
+    (await body.findByRole('button', { name: /more actions/i })).focus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(body.getByRole('menuitem', { name: 'Properties' })).toHaveFocus());
+    await userEvent.keyboard('{ArrowUp}');
+    await waitFor(() => expect(body.getByRole('menuitem', { name: 'Delete' })).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+
+    const element = await body.findByRole('dialog', { name: 'Delete Fragment' });
+    const dialog = within(element);
+    await waitFor(() => expect(dialog.getAllByRole('listitem')).toHaveLength(30));
+    await expect(dialog.getByRole('status')).toHaveTextContent(
+      'These pages use this fragment. Its text will disappear from them.',
+    );
+    const confirm = dialog.getByRole('button', { name: 'Confirm Delete' });
+    const view = ownerDocument.defaultView;
+    if (!view) throw new Error('the story has no window');
+    const inView = [dialog.getByRole('button', { name: 'Cancel' }), confirm].map((button) => {
+      const { top, bottom, left, right } = button.getBoundingClientRect();
+      return top >= 0 && left >= 0 && bottom <= view.innerHeight && right <= view.innerWidth;
+    });
+    await expect(inView).toEqual([true, true]);
+    const cutOff = [element, ...element.querySelectorAll('*')].filter(
+      ({ scrollWidth, clientWidth }) => clientWidth > 1 && scrollWidth > clientWidth + 1,
+    );
+    await expect(cutOff).toEqual([]);
+
+    for (let presses = 0; ownerDocument.activeElement !== confirm && presses < 8; presses += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- one key press after another, as a person does.
+      await userEvent.tab();
+    }
+    await expect(confirm).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(body.queryByRole('dialog')).toBeNull());
+    await expect(api instanceof UsedFragmentAPI && api.deletes).toBe(1);
+  },
+};
+
+export const DeleteListsThePages390: Story = { ...deleteListsThePages, ...layoutViewport('phone390') };
+
+export const DeleteListsThePages1280: Story = { ...deleteListsThePages, ...layoutViewport('desktop1280') };

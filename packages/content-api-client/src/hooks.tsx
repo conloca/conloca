@@ -80,6 +80,7 @@ const queryKeys = {
   fragments: (collection?: string, locale?: string) => ['fragments', collection, locale] as const,
   fragmentByName: (name: string, collection?: string, locale?: string) =>
     ['fragments', name, collection, locale] as const,
+  fragmentUsage: (id: string) => ['fragment-usage', id] as const,
   data: (collection?: string, locale?: string) => ['data', collection, locale] as const,
   dataByName: (name: string, collection: string, locale?: string) => ['data', name, collection, locale] as const,
   dataNameAvailability: (name: string, collection: string, excludeId?: string) =>
@@ -592,6 +593,19 @@ export function useFragmentByName(name: string, collection?: string, locale?: st
     queryKey: queryKeys.fragmentByName(name, collection, locale),
     queryFn: () => client.getFragmentByName(name, collection, locale),
     enabled: !!name,
+  });
+}
+
+export function useFragmentUsage(id: string) {
+  const client = getContentAPIClient();
+
+  return useQuery<AssetUsage[]>({
+    queryKey: queryKeys.fragmentUsage(id),
+    queryFn: () => client.getFragmentUsage(id),
+    // Asked before a delete: never answered from an earlier ask, and offline it fails in view instead of waiting.
+    staleTime: 0,
+    gcTime: 0,
+    networkMode: 'always',
   });
 }
 
