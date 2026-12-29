@@ -1,21 +1,45 @@
 /// <reference lib="dom" />
-/** An agreement pasted from Word, saved and opened again: the whole app over the real client, router and files. */
+/**
+ * An agreement pasted from Word, and the formatting that a document page and a text fragment hold, saved and opened
+ * again: the whole app over the real client, router and files.
+ */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
+import { checkDocumentMdx } from '@conloca/mdx/render';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { $getRoot, getNearestEditorFromDOMNode, type LexicalEditor } from 'lexical';
+import {
+  $getRoot,
+  $selectAll,
+  getNearestEditorFromDOMNode,
+  KEY_DOWN_COMMAND,
+  type LexicalEditor,
+  SELECTION_CHANGE_COMMAND,
+} from 'lexical';
 import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { configureUI } from '../src/ui-config.js';
-import { AGREEMENT, AGREEMENT_MARKDOWN } from './word-agreement.js';
+import {
+  AGREEMENT,
+  AGREEMENT_MARKDOWN,
+  COMMENTED_LINE,
+  FORMATTED_AGREEMENT,
+  FORMATTED_FRAGMENT,
+  FORMATTED_PAGE,
+  wordDocument,
+  wordLine,
+} from './word-agreement.js';
 
 let dir: string;
 let files: FileSystemContentAPI;
+let told: string[];
+const listen = (event: Event) => void (event instanceof CustomEvent && told.push(event.detail));
 
 beforeEach(async () => {
+  told = [];
+  window.addEventListener('conloca:toast-error', listen);
   dir = await mkdtemp(join(tmpdir(), 'word-agreement-'));
   await mkdir(join(dir, 'locks'));
   await mkdir(join(dir, 'content'));
@@ -26,12 +50,13 @@ beforeEach(async () => {
   files = await FileSystemContentAPI.create({
     contentRoot: join(dir, 'content'),
     lockDir: join(dir, 'locks'),
-    validateDocumentMdx: async () => undefined,
+    validateDocumentMdx: async (mdx) => checkDocumentMdx(mdx, new Set())?.message,
   });
 });
 
 afterEach(async () => {
   cleanup();
+  window.removeEventListener('conloca:toast-error', listen);
   configureUI({});
   FileSystemContentAPI.clearCaches();
   await rm(dir, { recursive: true, force: true });
@@ -57,7 +82,8 @@ const FILES = {
   fragment: 'content/fragments/fragments/terms.en.mdx',
 };
 
-test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an agreement', async (kind) => {
+/** Stores `mdx` as a text of `kind`, for the app to open; answers what saves the open text and reads its file. */
+async function store(kind: 'page' | 'fragment', mdx: string) {
   const collection = `${kind}s`;
   const place =
     kind === 'page'
@@ -67,7 +93,7 @@ test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an ag
     ...place,
     type: 'mdx',
     locales: {
-      en: { ...(kind === 'page' && { pathname: '/terms' }), meta: { title: 'Terms' }, content: { mdx: 'Old\n' } },
+      en: { ...(kind === 'page' && { pathname: '/terms' }), meta: { title: 'Terms' }, content: { mdx } },
     },
   });
   const writes: number[] = [];
@@ -87,8 +113,7 @@ test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an ag
     locales: { list: ['en'], defaultLocale: 'en' },
     memoryRouter: { initialPath: `/${collection}/${id}`, onNavigate: () => {}, subscribe: () => () => {} },
   });
-  /** Saves what is in the editor; answers the text in the file. */
-  const save = async () => {
+  return async () => {
     const button = screen.getByRole('button', { name: /^Save( edits)?$/ });
     await waitFor(() => expect(button.getAttribute('aria-disabled') === 'true').toBe(false));
     const before = writes.length;
@@ -96,16 +121,23 @@ test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an ag
     await waitFor(() => expect(writes.slice(before)).toEqual([200]));
     return (await readFile(join(dir, FILES[kind]), 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '').trim();
   };
+}
 
-  const pasting = await open('Old');
-  const clipboardData = new DataTransfer();
-  clipboardData.setData('text/html', AGREEMENT);
+/** Pastes `copied`, HTML or what a copy put on the clipboard, over all of the text. */
+function pasteOver(editor: LexicalEditor, copied: string | DataTransfer): void {
+  const clipboardData = copied instanceof DataTransfer ? copied : new DataTransfer();
+  if (typeof copied === 'string') clipboardData.setData('text/html', copied);
   act(() => {
-    pasting.update(() => $getRoot().select(0, $getRoot().getChildrenSize()), { discrete: true });
-    pasting
+    editor.update(() => $getRoot().select(0, $getRoot().getChildrenSize()), { discrete: true });
+    editor
       .getRootElement()
       ?.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   });
+}
+
+test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an agreement', async (kind) => {
+  const save = await store(kind, 'Old\n');
+  pasteOver(await open('Old'), AGREEMENT);
   expect(await save()).toBe(AGREEMENT_MARKDOWN);
 
   // The last line changes and changes back: each save writes the whole text anew.
@@ -115,4 +147,156 @@ test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an ag
   expect(await save()).toBe(AGREEMENT_MARKDOWN.replace(last, 'Changed.'));
   typeLast(await open('Changed.'), last);
   expect(await save()).toBe(AGREEMENT_MARKDOWN);
+});
+
+test.each([
+  [
+    'page',
+    FORMATTED_PAGE,
+    'This page cannot hold everything you pasted. Not kept: underlined text, alignment, raised text, lowered text, picture sizes. The text is still there.',
+  ],
+  ['fragment', FORMATTED_FRAGMENT, undefined],
+] as const)(
+  'a %s keeps the text of a formatted agreement, what it can of the formatting, and names the rest once',
+  async (kind, markdown, lost) => {
+    const save = await store(kind, 'Old\n');
+    pasteOver(await open('Old'), FORMATTED_AGREEMENT);
+    expect(await save()).toBe(markdown);
+    expect(told).toEqual(lost ? [lost] : []);
+
+    typeLast(await open('The end.'), 'The end, typed on.');
+    expect(await save()).toBe(markdown.replace('The end.', 'The end, typed on.'));
+  },
+);
+
+test('a page takes the words around pictures that are only files on the computer, one of them linked', async () => {
+  const save = await store('page', 'Old\n');
+  const picture = '<img width=40 height=20 src="file:///C:/Temp/image001.png">';
+  const pictures = `<a href="https://example.com/">${picture}</a>${picture}`;
+  pasteOver(await open('Old'), wordDocument(wordLine('Before.'), wordLine(pictures), wordLine(`${pictures}After.`)));
+  expect(await save()).toBe('Before.\n\nAfter.');
+  expect(told).toEqual([
+    'This page cannot hold everything you pasted. Not kept: pictures missing from the clipboard. The text is still there.',
+  ]);
+});
+
+test('a page takes what is copied from a fragment, in a table too', async () => {
+  await store(
+    'fragment',
+    `<u>One</u> and<br />two <kbd>K</kbd>
+
+<div align="center">
+  ## Middle
+</div>
+
+| <u>Head **<sub>low</sub>**</u><br />x |
+| - |
+| m<sup>2</sup> <img src="https://example.com/a.png" width="4" alt="A" /> |
+`,
+  );
+  const fragment = await open('One');
+  const copied = new DataTransfer();
+  act(() => {
+    fragment.update(() => void $selectAll(), { discrete: true });
+    fragment
+      .getRootElement()
+      ?.dispatchEvent(new ClipboardEvent('copy', { clipboardData: copied, bubbles: true, cancelable: true }));
+  });
+
+  const save = await store('page', 'Old\n');
+  pasteOver(await open('Old'), copied);
+  expect((await save()).replace(/ +/g, ' ').replace(/-{2,}/g, '-')).toBe(`One and\\
+two K
+
+## Middle
+
+| Head **low** x |
+| - |
+| m2 ![A](https://example.com/a.png) |`);
+  expect(told).toEqual([
+    'This page cannot hold everything you pasted. Not kept: underlined text, other formatting, alignment, lowered text, line breaks, raised text, picture sizes. The text is still there.',
+  ]);
+});
+
+/** What each button of the toolbar makes of a word, and its shortcut; those a document page would refuse come last. */
+const BUTTONS = [
+  ['Bold', 'b', '**Word on**'],
+  ['Italic', 'i', '_Word on_'],
+  ['Strikethrough', null, '~~Word on~~'],
+  ['Highlight', null, '==Word on=='],
+  ['Bulleted list', null, '- Word on'],
+  ['Numbered list', null, '1. Word on'],
+  ['Check list', null, '- [ ] Word on'],
+  ['Underline', 'u', '<u>Word on</u>'],
+  ['Superscript', null, '<sup>Word on</sup>'],
+  ['Subscript', null, '<sub>Word on</sub>'],
+] as const;
+const ONLY_IN_FRAGMENTS = ['Underline', 'Superscript', 'Subscript', 'Text alignment'];
+
+const pressKey = (editor: LexicalEditor, key: string) =>
+  editor.dispatchCommand(
+    KEY_DOWN_COMMAND,
+    new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`, ctrlKey: true }),
+  );
+
+test.each(['page', 'fragment'] as const)(
+  'a %s is saved with each button and shortcut its toolbar has',
+  async (kind) => {
+    const save = await store(kind, 'Word\n');
+    /** What is saved once `press` was done to the word and more was typed; the plain word is saved again after. */
+    const savedAfter = async (press: (editor: LexicalEditor) => void) => {
+      const editor = await open('Word');
+      act(() => {
+        editor.update(() => void $selectAll(), { discrete: true });
+        editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined);
+      });
+      act(() => press(editor));
+      typeLast(editor, 'Word on');
+      const saved = await save();
+      pasteOver(editor, '<p>Word</p>');
+      expect(await save()).toBe('Word');
+      return saved;
+    };
+    await open('Word');
+    for (const name of ONLY_IN_FRAGMENTS)
+      expect(screen.queryAllByLabelText(name)).toHaveLength(kind === 'page' ? 0 : 1);
+
+    for (const [name, key, markdown] of BUTTONS) {
+      const isOffered = kind === 'fragment' || !ONLY_IN_FRAGMENTS.includes(name);
+      if (isOffered)
+        // oxlint-disable-next-line no-await-in-loop -- one after another, each from the plain word.
+        expect(await savedAfter(() => fireEvent.click(screen.getByLabelText(name)))).toBe(markdown);
+      if (key)
+        // oxlint-disable-next-line no-await-in-loop -- one after another, each from the plain word.
+        expect(await savedAfter((editor) => pressKey(editor, key))).toBe(isOffered ? markdown : 'Word on');
+    }
+  },
+);
+
+/** The editor of the last cell of the table in `editor`. */
+const cellOf = (editor: LexicalEditor) =>
+  waitFor(() => {
+    const cells = editor.getRootElement()?.querySelectorAll('td [contenteditable="true"]') ?? [];
+    const inside = getNearestEditorFromDOMNode(cells[cells.length - 1] ?? null);
+    if (!inside) throw new Error('the cell is not open');
+    return inside;
+  });
+
+test('the shortcut for underlined text leaves a table cell of a page as it is', async () => {
+  const save = await store('page', '| Head |\n| ---- |\n| Cell |\n');
+  const editor = await open('Head');
+  const cell = await cellOf(editor);
+  act(() => {
+    cell.getRootElement()?.focus();
+    cell.update(() => void $selectAll(), { discrete: true });
+    pressKey(cell, 'u');
+    cell.update(() => $getRoot().selectEnd().insertText('s'), { discrete: true });
+  });
+  expect(await save()).toBe('| Head  |\n| ----- |\n| Cells |');
+});
+
+test('a comment pasted into a table cell leaves only the words it is about', async () => {
+  const save = await store('page', '| Head |\n| ---- |\n| Cell |\n');
+  pasteOver(await cellOf(await open('Head')), COMMENTED_LINE);
+  expect(await save()).toBe('| Head            |\n| --------------- |\n| Pay in advance. |');
 });

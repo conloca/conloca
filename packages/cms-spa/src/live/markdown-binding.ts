@@ -61,6 +61,26 @@ export function caretAfterRemoteEdit(before: string, after: string, caret: Caret
   return { block: Math.max(0, afterCount - 1), offset: caret.offset };
 }
 
+/**
+ * Where the caret goes once an undo or redo turned the blocks the editor showed, `before`, into `after`: the end of what
+ * changed, so typing goes on after text that came back. Null when no text changed, only a block without any (a component).
+ */
+export function caretAfterStep(before: string[], after: string[]): Caret | null {
+  const was = before.join('\n');
+  const now = after.join('\n');
+  let start = 0;
+  while (start < was.length && was[start] === now[start]) start++;
+  let rest = was.length;
+  let offset = now.length;
+  for (; rest > start && offset > start && was[rest - 1] === now[offset - 1]; rest--) offset--;
+  if (/^\n*$/.test(was.slice(start, rest) + now.slice(start, offset))) return null;
+  // Whole blocks came back: the end of the last one, not the start of the one after it.
+  if (offset > start && now[offset - 1] === '\n') offset--;
+  let block = 0;
+  for (; block < after.length - 1 && offset > after[block].length; block++) offset -= after[block].length + 1;
+  return { block, offset };
+}
+
 /** Where a caret at `offset` in `before` sits in `after`: kept while the text before it is unchanged, else by the text after it. */
 export function shiftedOffset(before: string, after: string, offset: number): number {
   if (after.startsWith(before.slice(0, offset))) return offset;

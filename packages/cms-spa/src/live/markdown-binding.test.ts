@@ -4,6 +4,7 @@ import {
   anchorCaret,
   applyMarkdownEdit,
   caretAfterRemoteEdit,
+  caretAfterStep,
   caretAtAnchor,
   componentDeleted,
   createEditorReplica,
@@ -494,6 +495,24 @@ describe('markdownBlockRanges', () => {
 
   it('returns no blocks for blank input', () => {
     expect(markdownBlockRanges('\n  \n')).toEqual([]);
+  });
+});
+
+describe('caretAfterStep', () => {
+  it.each([
+    ['after text that came back', ['One', 'Two.'], ['One', 'Two. More.'], { block: 1, offset: 10 }],
+    ['where text went', ['One', 'Two. More.'], ['One', 'Two.'], { block: 1, offset: 4 }],
+    ['after a word back in the middle', ['a c', 'd'], ['a b c', 'd'], { block: 0, offset: 4 }],
+    ['at the end of blocks that came back', ['One', 'End'], ['One', 'Two', 'Three', 'End'], { block: 2, offset: 5 }],
+    ['at the text left when the blocks after it went', ['One', 'Two'], ['One'], { block: 0, offset: 3 }],
+  ])('is %s', (_, before, after, caret) => {
+    expect(caretAfterStep(before, after)).toEqual(caret);
+  });
+
+  it('is not said when the step changed no text', () => {
+    expect(caretAfterStep(['One'], ['One'])).toBeNull();
+    expect(caretAfterStep(['One', 'Two'], ['One', '', 'Two'])).toBeNull();
+    expect(caretAfterStep(['', 'One'], ['One'])).toBeNull();
   });
 });
 

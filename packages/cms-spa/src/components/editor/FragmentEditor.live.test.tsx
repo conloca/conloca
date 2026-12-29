@@ -557,7 +557,7 @@ describe('FragmentEditor bound to a shared doc', () => {
       expect(fake.channel.held()).toBeNull();
     });
 
-    it('redo while held does nothing; undo shows the last sent text again and lets go of the hold', async () => {
+    it('redo while held does nothing; undo shows the last sent text again, lets go of the hold and can be redone', async () => {
       const { editor, root } = await openLive(CALLOUT_INTRO);
       const before = body().toJSON();
       renameComponent(editor, 'Callout', 'Unknown');
@@ -578,7 +578,7 @@ describe('FragmentEditor bound to a shared doc', () => {
       // A plain boolean: a failing toBeNull() makes bun's expect pretty-print the element, which blocks for seconds.
       await waitFor(() => expect(screen.queryByRole('alert') === null).toBe(true));
       expect(fake.channel.held()).toBeNull();
-      await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([true, true]));
+      await waitFor(() => expect([undo.disabled, redo.disabled]).toEqual([true, false]));
       expect(root.textContent).toContain('Hi');
       const updates = fake.updates().length;
       typeAtEnd(editor, '!');

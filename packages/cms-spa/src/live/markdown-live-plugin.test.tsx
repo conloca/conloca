@@ -29,6 +29,7 @@ import {
   $getRoot,
   $getSelection,
   $isRangeSelection,
+  type ElementNode,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
   REDO_COMMAND,
@@ -3278,6 +3279,23 @@ async function holdShout(live: { container: HTMLElement }) {
   return nested;
 }
 
+/** The editor of the whole text. */
+function lexicalRoot(container: HTMLElement): LexicalEditor {
+  const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]'));
+  if (!editor) throw new Error('no editor');
+  return editor;
+}
+
+/** Types `keys` at the end of the paragraph after the component, a step of its own, as a pause between words makes it. */
+async function typeInOther(root: LexicalEditor, keys: string) {
+  await act(() => Bun.sleep(600));
+  act(() =>
+    root.update(() => $getRoot().getLastChildOrThrow<ElementNode>().selectEnd().insertText(keys), { discrete: true }),
+  );
+}
+const press = (editor: LexicalEditor, command: typeof UNDO_COMMAND) =>
+  act(async () => void editor.dispatchCommand(command, undefined));
+
 const bogus = (markdown: string) => (markdown.includes('<Bogus731') ? 'unknown component Bogus731' : null);
 const refusedSource = '<Callout>\n\nHello\n\n</Callout>\n\n<Bogus731 />\n';
 
@@ -3506,6 +3524,115 @@ describe('in a fragment, an edit the save check refuses', () => {
       expect(live.held.at(-1)).toEqual(['Not saved: unknown component Bogus731', refusedSource]);
     });
   }
+
+  it('undo while held takes back one step at a time, and redo brings each back', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    await holdShout(live);
+    const root = lexicalRoot(live.container);
+    await typeInOther(root, ' one');
+    await typeInOther(root, ' two');
+    const states = ['Hello!Other one two', 'Hello!Other one', 'Hello!Other', 'HelloOther'].map(
+      (text) => `Callout${text}`,
+    );
+    const shown = () => live.container.querySelector('[contenteditable="true"]')?.textContent;
+    const seen = [shown()];
+    for (let i = 0; i < 3; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- one step after another.
+      await press(root, UNDO_COMMAND);
+      // oxlint-disable-next-line no-await-in-loop -- one step after another.
+      await frames();
+      seen.push(shown());
+    }
+    expect(seen).toEqual(states);
+    expect(live.queryByRole('alert')).toBeNull();
+    expect(live.held.at(-1)).toEqual([null, null]);
+    const again = [shown()];
+    for (let i = 0; i < 3; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- one step after another.
+      await press(root, REDO_COMMAND);
+      // oxlint-disable-next-line no-await-in-loop -- one step after another.
+      await frames();
+      again.push(shown());
+    }
+    expect(again).toEqual(states.toReversed());
+    expect(live.getByRole('alert').textContent).toContain('Not saved: no shouting');
+    expect(live.held.at(-1)?.[1]).toContain('Other one two');
+    expect(live.text.toJSON()).toBe(BODY);
+    expect(live.writes()).toBe(0);
+  });
+
+  it('an edit after an undo while held ends what redo could bring back, and undo goes on from there', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    await holdShout(live);
+    const root = lexicalRoot(live.container);
+    const buttons = () => live.realm().getValue(mdx.externalHistory$);
+    await typeInOther(root, ' one');
+    expect(buttons()).toEqual({ canUndo: true, canRedo: false });
+    await press(root, UNDO_COMMAND);
+    expect(buttons()).toEqual({ canUndo: true, canRedo: true });
+    await typeInOther(root, ' new');
+    expect(buttons()).toEqual({ canUndo: true, canRedo: false });
+    await press(root, REDO_COMMAND);
+    expect(live.held.at(-1)?.[1]).toContain('Other new');
+    await press(root, UNDO_COMMAND);
+    expect(live.held.at(-1)?.[1]).toContain('Hello!');
+    expect(live.held.at(-1)?.[1]).not.toContain('new');
+  });
+
+  it('text typed right after a redo while held is a step of its own', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    await holdShout(live);
+    const root = lexicalRoot(live.container);
+    await press(root, UNDO_COMMAND);
+    await press(root, REDO_COMMAND);
+    act(() => root.update(() => $getRoot().selectEnd().insertText(' one'), { discrete: true }));
+    await press(root, UNDO_COMMAND);
+    expect(live.held.at(-1)?.[1]?.trim()).toBe(BODY.replace('Hello', 'Hello!').trim());
+    await press(root, REDO_COMMAND);
+    expect(live.held.at(-1)?.[1]).toContain('Other one');
+  });
+
+  it('redo of a held edit keeps what a teammate wrote since it was undone', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    const nested = await holdShout(live);
+    await press(nested, UNDO_COMMAND);
+    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+    live.text.doc?.transact(() => live.text.insert(0, 'Intro\n\n'), REMOTE);
+    await waitFor(() => expect(live.container.textContent).toContain('Intro'));
+    await press(lexicalRoot(live.container), REDO_COMMAND);
+    await waitFor(() => expect(live.getByRole('alert').textContent).toContain('no shouting'));
+    expect(live.held.at(-1)?.[1]).toBe(`Intro\n\n${BODY.replace('Hello', 'Hello!')}`);
+    expect(live.text.toJSON()).toBe(`Intro\n\n${BODY}`);
+  });
+
+  it('undo while held keeps the caret in the text it was in, so typing goes on there', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    const nested = await holdShout(live);
+    await act(() => Bun.sleep(600));
+    act(() => nested.update(() => $getRoot().selectEnd().insertText('?'), { discrete: true }));
+    await press(nested, UNDO_COMMAND);
+    const { body, nested: rebuilt } = await bodyWith(live.container, 'Hello!');
+    await waitFor(() => expect(document.activeElement === body).toBe(true));
+    expect(caretOffset(rebuilt)).toBe('Hello!'.length);
+    await press(rebuilt, UNDO_COMMAND);
+    await waitFor(() => expect(live.queryByRole('alert')).toBeNull());
+    expect(live.text.toJSON()).toBe(BODY);
+  });
+
+  it('a sent edit undone before a refused one is not what redo brings back', async () => {
+    const live = openChecked((markdown) => (markdown.includes('Hello!') ? 'no shouting' : null));
+    await bodyWith(live.container, 'Hello');
+    const root = lexicalRoot(live.container);
+    await typeInOther(root, ' sent');
+    await press(root, UNDO_COMMAND);
+    await waitFor(() => expect(live.text.toJSON()).toBe(BODY));
+    await frames();
+    await holdShout(live);
+    await press(root, UNDO_COMMAND);
+    await press(root, REDO_COMMAND);
+    expect(live.held.at(-1)?.[1]).toContain('Hello!');
+    expect(live.held.at(-1)?.[1]).not.toContain('sent');
+  });
 
   for (const step of ['undo', 'redo'] as const) {
     it(`an ${step} whose text the check refuses is held with its reason, never written`, async () => {

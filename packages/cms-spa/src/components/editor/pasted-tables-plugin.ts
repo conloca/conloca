@@ -25,6 +25,7 @@ import {
   ParagraphNode,
 } from 'lexical';
 import type { PhrasingContent, Table } from 'mdast';
+import { $asMarkdown } from './document-formatting-plugin.js';
 import { tellNotKept } from './paste-losses.js';
 import { KEPT_LINK } from './word-paste-plugin.js';
 
@@ -36,13 +37,6 @@ const NOT_IN_CELLS = [
   ['table', 'tables inside a cell'],
   ['blockquote', 'quotes'],
   ['pre', 'code blocks'],
-] as const;
-
-/** The marks Markdown has no signs for, written as HTML tags, and what the writer calls them. */
-const HTML_MARKS = [
-  ['underline', 'underlined text'],
-  ['subscript', 'lowered text'],
-  ['superscript', 'raised text'],
 ] as const;
 
 /** Leaves only text, its marks, links and pictures in `cell`, a `div` for each line; adds what is lost to `lost`. */
@@ -72,18 +66,6 @@ function flattenCell(cell: HTMLTableCellElement, lost: Set<string>): void {
     line.append(...block.childNodes);
     if (inLink) block.replaceWith(' ', line, ' ');
     else block.replaceWith(line);
-  }
-}
-
-/** Takes out of a flattened cell's `line` what is written as an HTML tag; adds what the writer loses to `lost`. */
-function $keepMarkdown(line: ParagraphNode, lost: Set<string>): void {
-  for (const text of line.getAllTextNodes()) {
-    for (const [mark, words] of HTML_MARKS) {
-      if (!text.hasFormat(mark)) continue;
-      text.toggleFormat(mark);
-      // A link's own underline is no formatting.
-      if (mark !== 'underline' || text.getParent()?.getType() !== 'link') lost.add(words);
-    }
   }
 }
 
@@ -158,20 +140,12 @@ function readTable(table: HTMLTableElement, realm: Realm, lost: Set<string>, mar
   };
   const readCell = (cell: HTMLTableCellElement): PhrasingContent[] => {
     flattenCell(cell, lost);
-    if (markdownOnly) {
-      for (const picture of cell.querySelectorAll('img[width], img[height]')) {
-        picture.removeAttribute('width');
-        picture.removeAttribute('height');
-        lost.add('picture sizes');
-      }
-    }
     let content: PhrasingContent[] = [];
     editor.update(
       () => {
         const root = $getRoot().clear();
-        const line = $joinLines($generateNodesFromDOM(editor, cell), $separator);
-        if (markdownOnly) $keepMarkdown(line, lost);
-        root.append(line);
+        const nodes = $generateNodesFromDOM(editor, cell);
+        root.append($joinLines(markdownOnly ? $asMarkdown(nodes, lost) : nodes, $separator));
         const [paragraph] = exportLexicalTreeToMdast({
           root,
           visitors: realm.getValue(exportVisitors$),

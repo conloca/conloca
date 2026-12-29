@@ -7,7 +7,7 @@ import {
   PASTE_COMMAND,
   ParagraphNode,
 } from 'lexical';
-import { readWordLists } from './word-desktop-lists.js';
+import { readWordMarkup } from './word-desktop-lists.js';
 
 /**
  * A pasted link that stays one. An anchor without an address only names a place, and no such name is kept: a link to a
@@ -70,7 +70,7 @@ interface OpenList {
 
 /**
  * Word web copies each list item as a list of its own, with its depth only in `data-aria-level`; items from the desktop
- * app come here in the same form (`readWordLists`). Moves the items of the lists right after `first` into it, nested
+ * app come here in the same form (`readWordMarkup`). Moves the items of the lists right after `first` into it, nested
  * again, before Lexical reads what is in it. A wrapper goes once it is empty: whatever else it holds stays where it is.
  */
 function joinWordLists(first: Element): void {
@@ -161,7 +161,7 @@ export const wordPastePlugin = realmPlugin({
       editor.registerCommand(
         PASTE_COMMAND,
         (event, target) => {
-          if (target === editor) readWordLists(event, false);
+          if (target === editor) readWordMarkup(event, true);
           return false;
         },
         COMMAND_PRIORITY_CRITICAL,

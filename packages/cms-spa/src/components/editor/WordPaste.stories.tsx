@@ -1,9 +1,10 @@
+import { EditorView } from '@codemirror/view';
 import { ContentAPIClient, getContentAPIClient, setContentAPIClient } from '@conloca/content-api-client';
 import type { MDXEditorMethods } from '@mdxeditor/editor';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createRef } from 'react';
-import { expect, waitFor } from 'storybook/test';
+import { expect, waitFor, within } from 'storybook/test';
 import * as Y from 'yjs';
 import '../../main.css';
 import { pasteInto } from '../../../.storybook/clipboard.js';
@@ -11,6 +12,7 @@ import { TABLE_MARKDOWN, TABLE_RUNS, tableRuns, WORD_TABLE } from '../../../test
 import { markdownLivePlugin } from '../../live/markdown-live-plugin.js';
 import { Toaster, toast } from '../toast.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
+import { checkDocumentSave } from './fragment-save-check.js';
 
 /**
  * A whole article pasted from Word for the web into a co-edited fragment. The markup is what Word web puts on the
@@ -176,6 +178,99 @@ export const WholeArticle: StoryObj<typeof meta> = {
     const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
     await real.keyboard(`{${mod}>}z{/${mod}}`);
     await waitFor(() => expect(text.toJSON().trim()).toBe('Hello.'));
+  },
+};
+
+const checkDocument = (markdown: string) => checkDocumentSave(markdown)?.message ?? null;
+
+/** On a document page all of a paste and what is typed after it is saved; a refused tag then holds each edit as a step. */
+export const DocumentPage: StoryObj<typeof meta> = {
+  render: () => {
+    text = new Y.Doc().getText('body');
+    return (
+      <QueryClientProvider client={queryClient}>
+        <Toaster />
+        <CMSMDXEditor
+          ref={editorRef}
+          value=""
+          onChange={() => {}}
+          nativeDocument
+          extraPlugins={[
+            markdownLivePlugin({
+              text,
+              undoScope: [text],
+              onSelectionBlock() {},
+              check: checkDocument,
+              nativeDocument: true,
+            }),
+          ]}
+        />
+      </QueryClientProvider>
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const { userEvent: real } = await import('vitest/browser');
+    const canvas = within(canvasElement);
+    const editable = await pasteWord(canvasElement, ARTICLE.replaceAll('text-align: left', 'text-align: justify'));
+    const markdown = MARKDOWN.replace('<u>a line</u>', 'a line');
+    await picturesStored();
+    await waitFor(() => expect(text.toJSON().trim()).toBe(markdown));
+    await real.keyboard(' More.');
+    await waitFor(() => expect(text.toJSON().trim()).toBe(`${markdown} More.`));
+    await expect(canvas.queryByRole('alert')).toBeNull();
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        'This page cannot hold everything you pasted. Not kept: alignment, underlined text. The text is still there.',
+      ]),
+    );
+    const offered = ['Bold', 'Underline', 'Superscript', 'Subscript', 'Text alignment'].filter((name) =>
+      canvas.queryByLabelText(name),
+    );
+    await expect(offered).toEqual(['Bold']);
+
+    await real.click(await canvas.findByLabelText('Source mode'));
+    const source = await waitFor(() => {
+      const content = canvasElement.querySelector<HTMLElement>('.cm-content');
+      const view = content && EditorView.findFromDOM(content);
+      if (!view) throw new Error('Source view not mounted');
+      return view;
+    });
+    source.dispatch({ changes: { from: 0, insert: '<OnlyInDocs />\n\n' } });
+    await waitFor(() => expect(canvas.getByRole('alert')).toHaveTextContent("can't use <OnlyInDocs>"));
+    await real.click(canvas.getByLabelText('Rich text'));
+    const last = await waitFor(() => {
+      const words = Array.from(editable.querySelectorAll('p')).at(-1);
+      if (!words?.textContent?.startsWith('Closing words.')) throw new Error('the text is not shown');
+      return words;
+    });
+    await real.click(last);
+    await real.keyboard('{End}');
+
+    const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
+    const undo = `{${mod}>}z{/${mod}}`;
+    const redo = `{${mod}>}{Shift>}z{/Shift}{/${mod}}`;
+    // Undo and redo each end a step, so what is typed after one is a step of its own however fast it comes.
+    for (const [keys, shown, held] of [
+      [undo, '', false],
+      [redo, '', true],
+      [' One.', ' One.', true],
+      [undo, '', true],
+      [redo, ' One.', true],
+      [' Two.', ' One. Two.', true],
+      [undo, ' One.', true],
+      [redo, ' One. Two.', true],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one key after another.
+      await real.keyboard(keys);
+      // oxlint-disable-next-line no-await-in-loop -- each step is shown before the next.
+      await waitFor(() => {
+        void expect(Array.from(editable.querySelectorAll('p')).at(-1)?.textContent).toBe(
+          `Closing words. More.${shown}`,
+        );
+        void expect(canvas.queryAllByRole('alert')).toHaveLength(held ? 1 : 0);
+      });
+    }
+    await expect(text.toJSON().trim()).toBe(`${markdown} More.`);
   },
 };
 

@@ -25,9 +25,9 @@ function lettersCount(shown: string, format: string | undefined): number | undef
 
 /**
  * Makes each list item of the Word desktop app a list of its own, as Word web copies it. A clause number stays in front
- * of its paragraph, as text; so does every marker with `keepMarkers`.
+ * of its paragraph, as text; so does every marker unless the place `holdsLists`.
  */
-function convertDesktopItems(pasted: Document, keepMarkers: boolean): boolean {
+function convertDesktopItems(pasted: Document, holdsLists: boolean): boolean {
   let found = false;
   const styles = Array.from(pasted.querySelectorAll('style'), (style) => style.textContent).join('\n');
   /** By list, the last item at each level down to the item before, with its `lfo`: another one can count anew. */
@@ -63,7 +63,7 @@ function convertDesktopItems(pasted: Document, keepMarkers: boolean): boolean {
     if (list.matches('ol')) list.setAttribute('start', String(number));
     const item = pasted.createElement('li');
     item.setAttribute('data-aria-level', level);
-    if (!keepMarkers) marker.remove();
+    if (holdsLists) marker.remove();
     item.append(...paragraph.childNodes);
     list.append(item);
     paragraph.replaceWith(list);
@@ -109,24 +109,36 @@ function convertWebClauses(pasted: Document): boolean {
 }
 
 /**
+ * Takes the comments of the Word desktop app out: the mark after the words each is about (`[AB1]` and a space), and the
+ * list of their texts below the document.
+ */
+function dropComments(pasted: Document): boolean {
+  const comments = pasted.querySelectorAll(
+    '.msocomanchor, .msocomoff, .msocomtxt, [style*="mso-special-character:comment"], [style*="mso-element:comment-list"]',
+  );
+  for (const comment of comments) comment.remove();
+  return comments.length > 0;
+}
+
+/**
  * The Word desktop app copies a list as paragraphs: the level is only in its own `mso-list` property, the number or
  * bullet is text. Makes them lists in what the handlers after this one read from the paste `event`, and the clauses of
- * both Word apps numbered paragraphs. An importer would be too late: Lexical first writes the pasted style sheet into
- * the style attributes, which drops unknown properties. `keepMarkers` is for a place that holds no list: its items
- * become lines there, each with its number or bullet still in front.
+ * both Word apps numbered paragraphs, and takes comments out. An importer would be too late: Lexical first writes the
+ * pasted style sheet into the style attributes, which drops unknown properties. A place that `holdsLists` is false for
+ * makes lines of the items, each with its number or bullet still in front.
  */
-export function readWordLists(event: Event, keepMarkers: boolean): void {
+export function readWordMarkup(event: Event, holdsLists: boolean): void {
   const copied = event instanceof ClipboardEvent ? event.clipboardData : null;
   const html = copied?.getData('text/html');
   if (!copied || !html) return;
-  const convert = html.includes('mso-list')
-    ? convertDesktopItems
-    : /data-leveltext="[^"]*%\d[^"]*%\d/.test(html)
-      ? convertWebClauses
-      : undefined;
-  if (!convert) return;
+  const changes: ((pasted: Document, holdsLists: boolean) => boolean)[] = [];
+  if (/mso-?com/i.test(html)) changes.push(dropComments);
+  if (html.includes('mso-list')) changes.push(convertDesktopItems);
+  else if (/data-leveltext="[^"]*%\d[^"]*%\d/.test(html)) changes.push(convertWebClauses);
+  if (changes.length === 0) return;
   const pasted = new DOMParser().parseFromString(html, 'text/html');
-  if (!convert(pasted, keepMarkers)) return;
+  // Each of them, not up to the first that finds something.
+  if (!changes.map((change) => change(pasted, holdsLists)).includes(true)) return;
   // The browser lets nobody write to the clipboard data of a paste.
   const clipboardData = new DataTransfer();
   clipboardData.setData('text/plain', copied.getData('text/plain'));

@@ -11,7 +11,8 @@ Universal MDX package for both browser and Node.js environments.
   media-library integration, and an optional `imagePreviewHandler(src) => Promise<string>` that maps an image's `src` to
   the URL the editor canvas shows (for example an object URL of unpublished bytes); the saved markdown keeps the
   original `src`. Both editors take `insertButtons={false}`, which leaves out the toolbar's image, table, thematic break
-  and code block buttons for a host that offers those inserts its own way
+  and code block buttons for a host that offers those inserts its own way, and `markdownOnly`, which leaves out what
+  would be written as an HTML tag (Underline, Superscript, Subscript, Text alignment and resizing a picture)
 - **codeBlockWrapperInfo$** - Editor realm cell a host publishes so the editor's fenced code blocks inherit the host
   site's own code-block classes
 - **externalHistory$** - Editor realm cell a host publishes (`{ canUndo, canRedo }`, or `null`) when a history of its

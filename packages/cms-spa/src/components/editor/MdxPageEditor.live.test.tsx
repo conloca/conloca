@@ -26,6 +26,7 @@ import {
   $isRangeSelection,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
+  REDO_COMMAND,
   UNDO_COMMAND,
 } from 'lexical';
 import type { ReactNode } from 'react';
@@ -303,6 +304,19 @@ describe('document page Source view', () => {
       }
     },
   );
+
+  it('refuses an HTML tag written by hand, names it, and keeps it on screen', async () => {
+    const { editor, id, root } = await openPage('Hello\n', { mdxPageSource: 'native' });
+    (await openSource())('Hello <u>you</u>\n');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain("can't use <u> (line 1)"));
+    fireEvent.click(screen.getByLabelText('Rich text'));
+    act(() => typeAtEnd(editor, ' there'));
+    await waitFor(() => expect(heldFragmentEdit(`${id}:en`)?.markdown).toContain('there'));
+    expect(heldFragmentEdit(`${id}:en`)?.markdown).toContain('<u>you');
+    expect(root.textContent).toBe('Hello you there');
+    expect(screen.getByRole('alert').textContent).toContain("can't use <u>");
+    expect(body().toJSON()).toBe('Hello\n');
+  });
 });
 
 function pasteTable(editor: LexicalEditor, html: string) {
@@ -365,6 +379,98 @@ After word`);
     expect(screen.queryByText(/Not saved/)).toBeNull();
     expect(told).toEqual([
       'Table cells cannot hold everything you pasted. Not kept: line breaks, underlined text, lowered text, raised text, picture sizes. The text is still there.',
+    ]);
+  });
+});
+
+describe('undo on a document page while an edit is held', () => {
+  it('undoes and redoes step by step what is typed after a refused tag, in other paragraphs and a table cell too', async () => {
+    const page = 'One\n\nTwo\n\n| Head |\n| ---- |\n| cell |\n';
+    const { editor, id, root } = await openPage(page, { mdxPageSource: 'native' });
+    const replace = await openSource();
+    replace(`${page}\n<OnlyInDocs />\n`);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('OnlyInDocs'));
+    fireEvent.click(screen.getByLabelText('Rich text'));
+    const cell = () => {
+      const cells = root.querySelectorAll<HTMLElement>('td [contenteditable="true"]');
+      const inCell = getNearestEditorFromDOMNode(cells[cells.length - 1] ?? null);
+      if (!inCell) throw new Error('the cell is not open');
+      return inCell;
+    };
+    await waitFor(cell);
+    const held = (): string[] | null =>
+      (heldFragmentEdit(`${id}:en`)?.markdown ?? body().toJSON()).match(/One\w*|Two\w*|cell\w*|<OnlyInDocs/g);
+    const steps: (string[] | null)[] = [['One', 'Two', 'cell'], held()];
+    for (const [at, typed] of ['OneA', 'TwoB'].entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- a pause between two steps, as in typing.
+      await act(() => Bun.sleep(600));
+      act(() => editor.update(() => void $getRoot().getAllTextNodes().at(at)?.setTextContent(typed)));
+      // oxlint-disable-next-line no-await-in-loop -- one step after another.
+      await waitFor(() => expect(held()).toContain(typed));
+      steps.push(held());
+    }
+    await act(() => Bun.sleep(600));
+    act(() => {
+      cell().getRootElement()?.focus();
+      cell().update(() => $getRoot().selectEnd().insertText('C'), { discrete: true });
+    });
+    await waitFor(() => expect(held()).toContain('cellC'));
+    steps.push(held());
+    expect(steps.at(-1)).toEqual(['OneA', 'TwoB', 'cellC', '<OnlyInDocs']);
+
+    const undone = [held()];
+    for (let count = 1; count < steps.length; count++) {
+      // oxlint-disable-next-line no-await-in-loop -- one key after another.
+      await act(async () => void cell().dispatchCommand(UNDO_COMMAND, undefined));
+      undone.push(held());
+      // oxlint-disable-next-line no-await-in-loop -- the cell is still the one being edited, for the next key.
+      await waitFor(() => expect(document.activeElement === cell().getRootElement()).toBe(true));
+    }
+    expect(undone).toEqual(steps.toReversed());
+    expect(screen.queryByText(/Not saved/)).toBeNull();
+    const redone = [held()];
+    for (let count = 1; count < steps.length; count++) {
+      // oxlint-disable-next-line no-await-in-loop -- one key after another.
+      await act(async () => void editor.dispatchCommand(REDO_COMMAND, undefined));
+      redone.push(held());
+      // oxlint-disable-next-line no-await-in-loop -- each step is shown before the next.
+      await act(nextFrame);
+    }
+    expect(redone).toEqual(steps);
+    expect(root.textContent).toContain('OneATwoB');
+    expect(cell().read(() => $getRoot().getTextContent())).toBe('cellC');
+    expect(body().toJSON()).toBe(page);
+  });
+});
+
+describe('text pasted into a document page', () => {
+  it('is saved with what is typed after it, and undone and redone step by step', async () => {
+    const { editor, root } = await openPage('', { mdxPageSource: 'native' });
+    const told = pasteTable(
+      editor,
+      '<h2 style="text-align:center"><u>Terms</u></h2><p style="text-align:justify">On the 1<sup>st</sup>.</p>' +
+        '<p><img alt="Cat" src="https://example.com/cat.png" width="40" height="20"></p>' +
+        '<p><img alt="Lost" src="file:///C:/Temp/image001.png"></p><p>End</p>',
+    );
+    const pasted = '## Terms\n\nOn the 1st.\n\n![Cat](https://example.com/cat.png)\n\nEnd';
+    await waitFor(() => expect(body().toJSON().trim()).toBe(pasted));
+    await act(() => Bun.sleep(600));
+    act(() => typeAtEnd(editor, ' typed'));
+    await waitFor(() => expect(body().toJSON().trim()).toBe(`${pasted} typed`));
+
+    const seen: string[] = [];
+    for (const command of [UNDO_COMMAND, UNDO_COMMAND, REDO_COMMAND, REDO_COMMAND]) {
+      // oxlint-disable-next-line no-await-in-loop -- one key after another.
+      await act(async () => void editor.dispatchCommand(command, undefined));
+      // oxlint-disable-next-line no-await-in-loop -- each step is shown before the next.
+      await act(nextFrame);
+      seen.push(body().toJSON().trim());
+    }
+    expect(seen).toEqual([pasted, '', pasted, `${pasted} typed`]);
+    expect(root.textContent).toContain('End typed');
+    expect(screen.queryByText(/Not saved/)).toBeNull();
+    expect(told).toEqual([
+      'This page cannot hold everything you pasted. Not kept: alignment, underlined text, raised text, picture sizes, pictures missing from the clipboard. The text is still there.',
     ]);
   });
 });

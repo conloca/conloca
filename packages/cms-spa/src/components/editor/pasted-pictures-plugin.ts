@@ -41,7 +41,7 @@ import {
 const IMAGE_DATA = /data:image\/[^"'\\\s)]+/gi;
 
 /** A component or a table: its content is MDAST, not Lexical nodes. */
-function holdsMdast(node: LexicalNode): node is LexicalNode & { getMdastNode(): MdastJsx | Table } {
+export function holdsMdast(node: LexicalNode): node is LexicalNode & { getMdastNode(): MdastJsx | Table } {
   return node.getType() === 'jsx' || node.getType() === 'table';
 }
 

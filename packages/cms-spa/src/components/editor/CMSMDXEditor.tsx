@@ -30,6 +30,7 @@ import {
 import { getUIConfig, inEditorFrame } from '../../ui-config.js';
 import { assetRefOf } from '../../utils/asset-url.js';
 import { bodySyncPlugin } from './body-sync-plugin.js';
+import { documentFormattingPlugin } from './document-formatting-plugin.js';
 import { DRAFT_IMAGE_PLACEHOLDER, draftImagePreview } from './draft-media-config.js';
 import { FragmentBlockTypeSelect, fragmentBlockEnterPlugin } from './FragmentBlockTypeSelect.js';
 import { FragmentComponentBlock } from './FragmentComponentBlock.js';
@@ -94,6 +95,7 @@ export interface CMSMDXEditorProps
     | 'imageUploadHandler'
     | 'insertButtons'
     | 'jsxComponentDescriptors'
+    | 'markdownOnly'
   > {
   /**
    * Route URL whose styles should be applied in the editor (eg `/getting-started/`).
@@ -332,6 +334,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
         wordPastePlugin(),
         pastedTablesPlugin({ markdownOnly: nativeDocument }),
         oneLineTextPlugin({ markdownOnly: nativeDocument }),
+        ...(nativeDocument ? [documentFormattingPlugin()] : []),
         pastedPicturesPlugin(),
         ...(siteComponents ? [fragmentBlockEnterPlugin()] : []),
         bodySyncPlugin(),
@@ -428,6 +431,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
           disableImageSettingsButton={true}
           // Insert offers the picture, table, divider line and code block.
           insertButtons={false}
+          markdownOnly={nativeDocument}
           imageUploadHandler={imageUploadHandler}
           imagePreviewHandler={imagePreview}
           jsxComponentDescriptors={jsxComponentDescriptors}

@@ -123,6 +123,11 @@ export interface BaseMDXEditorProps {
    */
   insertButtons?: boolean;
   /**
+   * Leaves out what would be written as an HTML tag, for a text that may hold none (a document page): the toolbar's
+   * Underline, Superscript, Subscript and Text alignment, and dragging a picture to another size.
+   */
+  markdownOnly?: boolean;
+  /**
    * Upload handler for images pasted or dropped directly into the editor. When
    * provided, the underlying imagePlugin will route those events through this
    * function and insert the returned URL as the image src. Independent of the
@@ -232,6 +237,7 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
       imageDialog,
       disableImageSettingsButton = false,
       insertButtons = true,
+      markdownOnly = false,
       imageUploadHandler,
       imagePreviewHandler,
       jsxComponentDescriptors,
@@ -379,6 +385,7 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
             jsxComponentDescriptors: [...(jsxComponentDescriptors ?? []), ...wildcardJsxDescriptors],
           }),
           imagePlugin({
+            disableImageResize: markdownOnly,
             ...(imageDialog ? { ImageDialog: imageDialog, disableImageSettingsButton } : {}),
             ...(imageUploadHandler ? { imageUploadHandler } : {}),
             ...(imagePreviewHandler ? { imagePreviewHandler } : {}),
@@ -402,15 +409,15 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
                         <>
                           <UndoRedo />
                           <Separator />
-                          <BoldItalicUnderlineToggles />
-                          <StrikeThroughSupSubToggles />
+                          <BoldItalicUnderlineToggles options={markdownOnly ? ['Bold', 'Italic'] : undefined} />
+                          <StrikeThroughSupSubToggles options={markdownOnly ? ['Strikethrough'] : undefined} />
                           <HighlightToggle />
                           <ClearFormatting />
                           <Separator />
                           <ListsToggle />
                           <Separator />
                           {blockTypeSelect ?? <BlockTypeSelect />}
-                          <AlignmentSelect />
+                          {!markdownOnly && <AlignmentSelect />}
                           <Separator />
                           <CreateLink />
                           {insertButtons && (

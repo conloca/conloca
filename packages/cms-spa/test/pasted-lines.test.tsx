@@ -28,6 +28,7 @@ import { CmsSpaApp } from '../src/CmsSpaApp.js';
 import { setMdxComponents } from '../src/mdx-components.js';
 import { setSiteRender } from '../src/site-render.js';
 import { configureUI } from '../src/ui-config.js';
+import { commented, commentList } from './word-agreement.js';
 
 /** `docs` is a documentation page: its components mount their text otherwise than a page's own. */
 type Kind = 'page' | 'fragment' | 'docs';
@@ -192,7 +193,10 @@ const notKept = (place: string, words: string) =>
 const wordItem = (number: string, text: string) =>
   `<p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l0 level1 lfo1'><![if !supportLists]>` +
   `<span style='mso-list:Ignore'>${number}<span>&nbsp;&nbsp;</span></span><![endif]>${text}<o:p></o:p></p>`;
-const WORD = { 'text/html': `<h2>Uno<o:p></o:p></h2>${wordItem('1.', 'Dos')}${wordItem('2.', 'Tres')}` };
+/** The comment in it goes with its text wherever the list is pasted. */
+const WORD = {
+  'text/html': `<h2>Uno<o:p></o:p></h2>${wordItem('1.', commented(1, 'Dos'))}${wordItem('2.', 'Tres')}${commentList('A comment')}`,
+};
 
 const TWO = ['Uno', 'Dos'];
 const FIVE = ['Uno', 'Dos', 'Tres', 'Cuatro', 'Cinco'];

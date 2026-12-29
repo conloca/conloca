@@ -67,6 +67,7 @@ import {
   applyMarkdownEdit,
   type Caret,
   caretAfterRemoteEdit,
+  caretAfterStep,
   caretAtAnchor,
   componentDeleted,
   createEditorReplica,
@@ -407,8 +408,9 @@ export function markdownLivePlugin(input: {
   /**
    * Why a body may not be written (a fragment the site would refuse), or null. An edit that makes a passing body fail
    * is held in the editor unsent, with `Not saved: <reason>` shown and passed to `onHeld`; the first passing edit sends
-   * it as one change. A body the check refused (a returned reason) is not held, so it can still be fixed; a check that
-   * throws is no verdict on the body, so it always holds.
+   * it as one change. Until then Undo and Redo go through the held edits step by step. A body the check refused (a
+   * returned reason) is not held, so it can still be fixed; a check that throws is no verdict on the body, so it always
+   * holds.
    */
   check?: (markdown: string) => string | null;
   /** Document pages must expose even a pre-existing import for correction; only documentation hides ESM. */
@@ -671,9 +673,13 @@ export function markdownLivePlugin(input: {
         // Keys typed while a rebuilt body is on its way back: focus is on the page then, where a key does nothing.
         const heldKeys: string[] = [];
         heldKeyLists.add(heldKeys);
-        // The rebuilt body waited for: its block's key, moved along by later rebuilds, the caret to put back in it, and
-        // the frames left to wait while no key waits for it.
-        let pending: { key: string; at: { ordinal: number; caret: Caret; text: string }; frames: number } | null = null;
+        // The rebuilt body waited for: its block's key, moved along by later rebuilds, the caret to put back in it (for
+        // an undo or redo with the blocks it showed before, `was`), and the frames left to wait while no key waits for it.
+        let pending: {
+          key: string;
+          at: { ordinal: number; caret: Caret; text: string; was: string[] | null };
+          frames: number;
+        } | null = null;
         let selected: number | null = null;
         // A teammate change that would rebuild the block a toolbar or dialog acts on waits for that action to end; the
         // block a prop is typed in place in, or whose name is typed, shows a change beyond its props once the field is left.
@@ -686,6 +692,13 @@ export function markdownLivePlugin(input: {
 
         // The text of an edit held unsent (see `check`), which the editor shows in place of `shadow`.
         let heldText: string | null = null;
+        // The held texts Undo goes back to before the text last sent, and the time of the last held edit: edits closer
+        // together than the shared text's own history merges are one step here too.
+        const earlier: string[] = [];
+        let heldAt = 0;
+        // The held texts Undo took back, for Redo, each with the text last sent then and that text's replica: a change a
+        // teammate made since is merged into it.
+        const undone: { text: string; sent: string; replica: EditorReplica }[] = [];
         // A remote change that came while an edit was held: shown once the hold ends.
         let remotePending = false;
         // Counts the edits taken, so a caller can tell its editor update produced one.
@@ -698,6 +711,8 @@ export function markdownLivePlugin(input: {
         };
         const releaseHold = () => {
           setUnsent(null);
+          earlier.length = 0;
+          heldAt = 0;
           if (!remotePending) return;
           remotePending = false;
           cancelAnimationFrame(frame);
@@ -751,15 +766,18 @@ export function markdownLivePlugin(input: {
         // Cleared where a prop's text is taken back or held because its component went: undo would put back what this
         // user erased in it, as stray text where the component was.
         const undo = createLocalUndo(input.undoScope);
+        const forgetSteps = () => {
+          undo.clear();
+          undone.length = 0;
+        };
         const stopPictures = followPastedPictures(text, undo);
-        // The toolbar's Undo and Redo follow this history: the editor's own never runs here, so it never gains a redo
-        // step. A held edit is undone by showing the text last sent; never written, it adds no redo step, and the redo
-        // steps from before it stay.
+        // The toolbar's Undo and Redo follow this history and, of a held edit, never written to it, `earlier` and
+        // `undone`: the editor's own never runs here, so it never gains a redo step.
         const showHistory = () => {
           const holding = realm.getValue(unsent$) !== null;
           realm.pub(externalHistory$, {
             canUndo: holding || undo.undoStack.length > 0,
-            canRedo: !holding && undo.redoStack.length > 0,
+            canRedo: undone.length > 0 || (!holding && undo.redoStack.length > 0),
           });
         };
         showHistory();
@@ -790,7 +808,7 @@ export function markdownLivePlugin(input: {
             return !bound || componentDeleted(replica, text, children.length, i, at);
           });
           if (!gone) return;
-          undo.clear();
+          forgetSteps();
           const prop = field.closest('fieldset')?.getAttribute('data-conloca-panel-prop');
           const value =
             field instanceof HTMLInputElement ||
@@ -820,7 +838,7 @@ export function markdownLivePlugin(input: {
           const writer = (clock: number) => propWrites.find(([from, to]) => clock >= from && clock < to);
           const taken = deleteStranded(replica, text, (clock) => writer(clock) !== undefined, STRANDED_ORIGIN);
           if (taken.length === 0) return;
-          undo.clear();
+          forgetSteps();
           // The keys taken, by the prop they were typed in: one change can take keys of several.
           const byProp = new Map<string, { keys: string; fields: Set<HTMLElement> }>();
           for (const [clock, keys] of taken) {
@@ -867,10 +885,18 @@ export function markdownLivePlugin(input: {
             hold(fieldKey(removedField), typedInPlace(removedField));
             return;
           }
+          if (next !== (heldText ?? shadow)) undone.length = 0;
           const problem = check ? problemWith(next) : null;
           // Held while it fails, unless the check refused the text last sent too.
           if (problem !== null && (input.nativeDocument || realm.getValue(unsent$) !== null || !refused(shadow))) {
+            // As a sent edit does, it ends what Redo could bring back.
+            undo.clear(false, true);
+            const now = Date.now();
+            const isNewStep = heldAt === 0 || now - heldAt >= undo.captureTimeout;
+            if (heldText !== null && heldText !== next && isNewStep) earlier.push(heldText);
+            heldAt = now;
             setUnsent(`Not saved: ${problem}`, next);
+            showHistory();
             return;
           }
           if (next !== shadow) {
@@ -1123,8 +1149,14 @@ export function markdownLivePlugin(input: {
             const keys = takeHeld();
             body.update(
               () => {
-                const now = $blockTexts()[at.caret.block] ?? '';
-                $restoreCaret({ block: at.caret.block, offset: shiftedOffset(at.text, now, at.caret.offset) });
+                const blocks = $blockTexts();
+                const now = blocks[at.caret.block] ?? '';
+                $restoreCaret(
+                  (at.was && caretAfterStep(at.was, blocks)) ?? {
+                    block: at.caret.block,
+                    offset: shiftedOffset(at.text, now, at.caret.offset),
+                  },
+                );
                 const selection = $getSelection();
                 if (!$isRangeSelection(selection)) return;
                 for (const typed of keys) {
@@ -1236,25 +1268,37 @@ export function markdownLivePlugin(input: {
           source = null;
         }
 
-        /** Shows the shared text. `written`: input in the block holding focus is written, so that block may be rebuilt. */
-        function apply(afterUi: boolean, written: boolean) {
+        /**
+         * Shows the shared text, or `step`, a text of this user's history that is not in it. `written`: input in the
+         * block holding focus is written, so that block may be rebuilt.
+         */
+        function apply(afterUi: boolean, written: boolean, step?: string) {
           const root = editor.getRootElement();
           if (!root) return;
           // Fixing in the Source view, the editor shows the page from here on.
           catchUp();
           const inBlock = root.contains(document.activeElement) && document.activeElement !== root;
           const busy = busyBlock(root);
-          holdPanelIfGone(root);
-          // The caret is anchored in the replica's text, which is what the editor shows, before the remote change lands.
+          if (step === undefined) holdPanelIfGone(root);
+          const before = heldText ?? shadow;
+          // The caret is anchored in the replica's text, which is what the editor shows, before the remote change lands;
+          // a step's text is not in the replica.
           const caret = inBlock
             ? null
             : editor.getEditorState().read(() => {
                 const read = $readCaret();
-                return read && { read, anchor: anchorCaret(replica.text, read, $blockTexts()) };
+                return (
+                  read && {
+                    read,
+                    anchor: step === undefined ? anchorCaret(replica.text, read, $blockTexts()) : null,
+                    was: $blockTexts(),
+                  }
+                );
               });
-          const body = bodyOf(text.toJSON());
+          const body = step ?? bodyOf(text.toJSON());
           // setMarkdown$ drops a text equal to the editor's after trimming, and no onChange follows.
-          if (body.trim() === shadow.trim()) {
+          if (body.trim() === before.trim()) {
+            if (step !== undefined) return;
             syncEditorReplica(replica, text);
             settleImport(body);
             return;
@@ -1284,7 +1328,14 @@ export function markdownLivePlugin(input: {
                     ...(editor.getElementByKey(busy?.key ?? '')?.querySelectorAll('[data-lexical-editor="true"]') ??
                       []),
                   ].indexOf(focusedBody.getRootElement() ?? root);
-                  return read && ordinal >= 0 ? { ordinal, caret: read, text: $blockTexts()[read.block] ?? '' } : null;
+                  if (!read || ordinal < 0) return null;
+                  const shown = $blockTexts();
+                  return {
+                    ordinal,
+                    caret: read,
+                    text: shown[read.block] ?? '',
+                    was: step === undefined ? null : shown,
+                  };
                 })
               : null;
           const inFocus = realm.getValue(inFocus$);
@@ -1332,7 +1383,7 @@ export function markdownLivePlugin(input: {
                     retaken.push({ keep: was, mdast: next.getMdastNode(), next });
                     continue;
                   }
-                  if (blocks[i]?.key === typedIn) {
+                  if (blocks[i]?.key === typedIn && step === undefined) {
                     const bound = isComponentNode(was) ? getMdastAtPath(was.getMdastNode(), typedAt) : null;
                     const now = next && isComponentNode(next) ? getMdastAtPath(next.getMdastNode(), typedAt) : null;
                     // The path can name a node that is no component (one moved in): it has no attributes.
@@ -1371,8 +1422,8 @@ export function markdownLivePlugin(input: {
                 if (busy && rebuilt.has(busy.key) && (busy.ui ? !afterUi : !written)) {
                   // Rebuilding would drop the block's unwritten input, the target of a toolbar click, or the field a prop
                   // is typed in place in, whose component went: put all back.
-                  outcome = busy.ui || busy.key === typedIn ? 'wait' : 'write';
-                  if (gone) undo.clear();
+                  outcome = busy.ui || (busy.key === typedIn && step === undefined) ? 'wait' : 'write';
+                  if (gone) forgetSteps();
                   if (gone && document.activeElement instanceof HTMLElement) removedField = document.activeElement;
                   $getRoot()
                     .clear()
@@ -1405,7 +1456,7 @@ export function markdownLivePlugin(input: {
           if (inBlock) realm.pub(inFocus$, inFocus);
           if (outcome === 'write') {
             writeInput();
-            apply(afterUi, true);
+            apply(afterUi, true, step);
             return;
           }
           if (outcome === 'wait') {
@@ -1420,7 +1471,7 @@ export function markdownLivePlugin(input: {
           }
           // Held, the replica stays at the text the held block was typed against, which its writes merge into.
           if (outcome === 'hold') waitingForUi = true;
-          else {
+          else if (step === undefined) {
             // The replica follows what the editor shows; one that went ahead of a put-back editor would misplace its
             // writes.
             syncEditorReplica(replica, text);
@@ -1429,8 +1480,8 @@ export function markdownLivePlugin(input: {
               return;
             }
           }
-          const before = shadow;
-          shadow = realm.getValue(markdown$);
+          const after = realm.getValue(markdown$);
+          if (step === undefined) shadow = after;
           if (pending && rebuilt.has(pending.key)) {
             const next = rebuilt.get(pending.key);
             if (next) pending.key = next;
@@ -1457,11 +1508,13 @@ export function markdownLivePlugin(input: {
           if (!caret) return;
           editor.update(
             () => {
-              const anchored = caret.anchor && caretAtAnchor(replica.text, caret.anchor, $blockTexts());
+              const placed = caret.anchor
+                ? caretAtAnchor(replica.text, caret.anchor, $blockTexts())
+                : step !== undefined && caretAfterStep(caret.was, $blockTexts());
               const at = document.activeElement;
               const inToolbar = at instanceof HTMLElement && isPartOftheEditorUI(at, root);
               if (!inFocus && !inToolbar && withPicker.has(editor)) $addUpdateTag(SKIP_DOM_SELECTION_TAG);
-              $restoreCaret(anchored ?? caretAfterRemoteEdit(before, shadow, caret.read));
+              $restoreCaret(placed || caretAfterRemoteEdit(before, after, caret.read));
             },
             { discrete: true },
           );
@@ -1569,6 +1622,7 @@ export function markdownLivePlugin(input: {
           panelWrote = false;
           if (field !== removedField) removedField = null;
           undo.stopCapturing();
+          heldAt = 0;
           undo.captureTimeout = field ? Number.POSITIVE_INFINITY : capture;
           if (!field && waitingForUi) {
             waitingForUi = false;
@@ -1583,6 +1637,20 @@ export function markdownLivePlugin(input: {
           if (realm.getValue(notice$) === null && realm.getValue(fix$) === null && !staleFix && !removedField) step();
           showHistory();
           return true;
+        };
+        /** Runs `step`, which shows a text, once the command that asks for it is over: inside, Lexical puts that off. */
+        const afterCommand = (step: () => void) =>
+          queueMicrotask(() => {
+            if (!editor.getRootElement()) return;
+            step();
+            showHistory();
+          });
+        /** Shows `step`, which the shared text does not have, and holds it with its reason, or sends it if it passes. */
+        const showStep = (step: string) => {
+          apply(true, false, step);
+          const problem = problemWith(step);
+          if (problem === null) takeEdit(step);
+          else setUnsent(`Not saved: ${problem}`, step);
         };
         /**
          * Undo and redo write the shared text directly, so with a check a step is first worked out on a copy: one whose
@@ -1608,25 +1676,58 @@ export function markdownLivePlugin(input: {
             step();
             return;
           }
-          realm.pub(setMarkdown$, body);
-          editor.update(() => {}, { discrete: true });
-          takeEdit(body);
+          afterCommand(() => showStep(body));
         };
-        // Undo of a held edit shows the text last sent again. Never written, the held text has no redo step of its own.
+        /** Takes back the last step of a held edit; before its first one, the editor shows the text last sent again. */
         const undoHeld = () => {
-          realm.pub(setMarkdown$, shadow);
-          editor.update(() => {}, { discrete: true });
+          writeInput();
+          let step = earlier.pop();
+          // Source text that did not parse yet cannot be shown here.
+          while (step !== undefined && !parseMdx(step)) step = earlier.pop();
+          // A step of the shared text's own history that is refused stays in it, for Redo to try again.
+          if (heldText !== null && undo.redoStack.length === 0) {
+            const last = undone[undone.length - 1];
+            const base = last?.sent === shadow ? last.replica : createEditorReplica(replica.text);
+            undone.push({ text: heldText, sent: shadow, replica: base });
+          }
+          heldAt = 0;
+          if (step !== undefined) {
+            showStep(step);
+            return;
+          }
+          apply(true, false, shadow);
           shadow = realm.getValue(markdown$);
           releaseHold();
         };
+        /** Shows and holds again what `undoHeld` took back, with what a teammate changed since merged into it. */
+        const redoHeld = () => {
+          writeInput();
+          const step = undone.pop();
+          if (!step) return;
+          if (heldText !== null) earlier.push(heldText);
+          heldAt = 0;
+          if (step.sent === shadow) {
+            showStep(step.text);
+            return;
+          }
+          const mine = createEditorReplica(step.replica.text);
+          applyMarkdownEdit(mine.text, step.sent, step.text, LOCAL_ORIGIN);
+          syncEditorReplica(mine, replica.text);
+          showStep(bodyOf(mine.text.toJSON()));
+          mine.doc.destroy();
+        };
         const stopUndo = editor.registerCommand(
           UNDO_COMMAND,
-          unlessLocked(() => (realm.getValue(unsent$) === null ? checkedStep('undoStack') : undoHeld())),
+          unlessLocked(() => (realm.getValue(unsent$) === null ? checkedStep('undoStack') : afterCommand(undoHeld))),
           COMMAND_PRIORITY_CRITICAL,
         );
         const stopRedo = editor.registerCommand(
           REDO_COMMAND,
-          unlessLocked(() => realm.getValue(unsent$) === null && checkedStep('redoStack')),
+          unlessLocked(() =>
+            realm.getValue(unsent$) === null && undo.redoStack.length > 0
+              ? checkedStep('redoStack')
+              : afterCommand(redoHeld),
+          ),
           COMMAND_PRIORITY_CRITICAL,
         );
         const stopSelection = editor.registerUpdateListener(({ editorState }) => {
