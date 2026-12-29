@@ -10,8 +10,9 @@ import { setSiteRender } from '../../site-render.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 
 /**
- * Enter in the last row of a table, with real keys: what is typed next is in the text below the table, whatever follows
- * it, and undo takes it back. In the local editor and in a co-edited text.
+ * Leaving a table with real keys: after Enter in the last row or Tab in the last cell what is typed next is in the text
+ * below the table, after Shift+Enter or Shift+Tab at its start in the text above it, whatever is there, and undo takes it
+ * back. In the local editor and in a co-edited text.
  */
 
 const Callout = ({ children }: { children?: ReactNode }) => (
@@ -21,7 +22,15 @@ const Callout = ({ children }: { children?: ReactNode }) => (
 const queryClient = new QueryClient();
 let stored = '';
 
-function Editor({ initial, live }: { initial: string; live: boolean }) {
+function Editor({
+  initial,
+  live,
+  nativeDocument = false,
+}: {
+  initial: string;
+  live: boolean;
+  nativeDocument?: boolean;
+}) {
   const [plugins] = useState(() => {
     stored = initial;
     if (!live) return [];
@@ -39,7 +48,8 @@ function Editor({ initial, live }: { initial: string; live: boolean }) {
         onChange={(markdown) => {
           if (!live) stored = markdown;
         }}
-        fragment
+        fragment={!nativeDocument}
+        nativeDocument={nativeDocument}
         extraPlugins={plugins}
       />
     </QueryClientProvider>
@@ -62,20 +72,21 @@ const HEADER = '| Head |\n| ---- |\n';
 const TABLE = `${HEADER}| Last |\n`;
 const CALLOUT = '<Callout>\n\nInside\n\n</Callout>\n';
 
-/** Presses Enter in the cell that shows `cell`, types on at once, and expects `typed` stored; undo gives `initial`. */
-function typedAfterEnter(
+/** Presses `keys` in the cell that shows `cell`, types on at once, and expects `typed` stored; undo gives `initial`. */
+function typedAfter(
+  keys: string,
   live: boolean,
   initial: string,
   typed: string,
-  { cell = 'Last', undos = 1 } = {},
+  { cell = 'Last', undos = 1, nativeDocument = false } = {},
 ): StoryObj<typeof meta> {
   return {
-    args: { initial, live },
+    args: { initial, live, nativeDocument },
     play: async ({ canvasElement }) => {
       // The browser runner that sends real keys is not in the static catalog build.
       const { page, userEvent: real } = await import('vitest/browser');
       await real.click(page.getByText(cell, { exact: true }));
-      await real.keyboard('{End}{Enter}Later');
+      await real.keyboard(`{End}${keys}Later`);
       await waitFor(() => expect(stored).toBe(typed));
       await expect(canvasElement.innerText).toContain('Later');
 
@@ -89,24 +100,43 @@ function typedAfterEnter(
 const above = (next: string): [string, string] => [`${TABLE}\n${next}`, `${TABLE}\nLater\n\n${next}`];
 const inCallout = (body: string) => `<Callout>\n\n${body}\n</Callout>\n`;
 
-export const LocalAboveComponent = typedAfterEnter(false, ...above(CALLOUT));
-export const LocalAboveCodeBlock = typedAfterEnter(false, ...above('```ts\nconst a = 1;\n```\n'));
-export const LocalAboveTable = typedAfterEnter(false, ...above('| Other |\n| ----- |\n| Table |\n'));
-export const LocalHeaderOnly = typedAfterEnter(false, `${HEADER}\n${CALLOUT}`, `${HEADER}\nLater\n\n${CALLOUT}`, {
+export const LocalAboveComponent = typedAfter('{Enter}', false, ...above(CALLOUT));
+export const LocalAboveCodeBlock = typedAfter('{Enter}', false, ...above('```ts\nconst a = 1;\n```\n'));
+export const LocalAboveTable = typedAfter('{Enter}', false, ...above('| Other |\n| ----- |\n| Table |\n'));
+export const LocalHeaderOnly = typedAfter('{Enter}', false, `${HEADER}\n${CALLOUT}`, `${HEADER}\nLater\n\n${CALLOUT}`, {
   cell: 'Head',
 });
-export const LocalAtTheEnd = typedAfterEnter(false, TABLE, `${TABLE}\nLater\n`);
+export const LocalAtTheEnd = typedAfter('{Enter}', false, TABLE, `${TABLE}\nLater\n`);
 // The editor's own history keeps the first letter typed before other text as a step of its own.
-export const LocalAboveParagraph = typedAfterEnter(false, `${TABLE}\nBelow\n`, `${TABLE}\nLaterBelow\n`, { undos: 2 });
+export const LocalAboveParagraph = typedAfter('{Enter}', false, `${TABLE}\nBelow\n`, `${TABLE}\nLaterBelow\n`, {
+  undos: 2,
+});
 
-export const LiveAboveComponent = typedAfterEnter(true, ...above(CALLOUT));
-export const LiveInAComponent = typedAfterEnter(
+export const LiveAboveComponent = typedAfter('{Enter}', true, ...above(CALLOUT));
+export const LiveInAComponent = typedAfter(
+  '{Enter}',
   true,
   inCallout(`${TABLE}\n${CALLOUT}`),
   inCallout(`${TABLE}\nLater\n\n${CALLOUT}`),
 );
-export const LiveHeaderOnly = typedAfterEnter(true, `${HEADER}\n${CALLOUT}`, `${HEADER}\nLater\n\n${CALLOUT}`, {
+export const LiveHeaderOnly = typedAfter('{Enter}', true, `${HEADER}\n${CALLOUT}`, `${HEADER}\nLater\n\n${CALLOUT}`, {
   cell: 'Head',
 });
-export const LiveAtTheEnd = typedAfterEnter(true, TABLE, `${TABLE}\nLater\n`);
-export const LiveAboveParagraph = typedAfterEnter(true, `${TABLE}\nBelow\n`, `${TABLE}\nLaterBelow\n`);
+export const LiveAtTheEnd = typedAfter('{Enter}', true, TABLE, `${TABLE}\nLater\n`);
+export const LiveAboveParagraph = typedAfter('{Enter}', true, `${TABLE}\nBelow\n`, `${TABLE}\nLaterBelow\n`);
+
+const TAB = '{Tab}';
+export const LocalTabAboveComponent = typedAfter(TAB, false, ...above(CALLOUT));
+export const LocalTabAboveCodeBlock = typedAfter(TAB, false, ...above('```ts\nconst a = 1;\n```\n'));
+export const LocalTabAboveTable = typedAfter(TAB, false, ...above('| Other |\n| ----- |\n| Table |\n'));
+export const LiveTabAboveComponent = typedAfter(TAB, true, ...above(CALLOUT));
+export const LiveTabInADocument = typedAfter(TAB, true, ...above(CALLOUT), { nativeDocument: true });
+
+const SHIFT_TAB = '{Shift>}{Tab}{/Shift}';
+const below = (previous: string): [string, string] => [`${previous}\n${TABLE}`, `${previous}\nLater\n\n${TABLE}`];
+export const LocalShiftTabBelowComponent = typedAfter(SHIFT_TAB, false, ...below(CALLOUT), { cell: 'Head' });
+export const LocalShiftTabAtTheStart = typedAfter(SHIFT_TAB, false, TABLE, `Later\n\n${TABLE}`, { cell: 'Head' });
+export const LocalShiftEnterBelowComponent = typedAfter('{Shift>}{Enter}{/Shift}', false, ...below(CALLOUT), {
+  cell: 'Head',
+});
+export const LiveShiftTabBelowComponent = typedAfter(SHIFT_TAB, true, ...below(CALLOUT), { cell: 'Head' });

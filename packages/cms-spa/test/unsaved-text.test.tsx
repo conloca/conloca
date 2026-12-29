@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AssetOperations, createContentAPIRouter, FileSystemContentAPI } from '@conloca/content-api/node';
 import { ContentAPIClient } from '@conloca/content-api-client';
-import { defineFragmentComponents } from '@conloca/mdx/render';
+import { checkDocumentMdx, defineFragmentComponents } from '@conloca/mdx/render';
 import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
@@ -61,7 +61,11 @@ beforeEach(async () => {
       globalLocales: ['en'],
     }),
   );
-  files = await FileSystemContentAPI.create({ contentRoot, lockDir: join(dir, 'locks') });
+  files = await FileSystemContentAPI.create({
+    contentRoot,
+    lockDir: join(dir, 'locks'),
+    validateDocumentMdx: async (mdx) => checkDocumentMdx(mdx, new Set(['Note']))?.message,
+  });
   const page = await files.createContent({
     kind: 'page',
     site: 'default',
@@ -942,14 +946,14 @@ async function openText(mdx: string) {
   openEditor(`/fragments/${fragment.id}`);
 }
 
-/** Opens a page of the site's documentation that holds `mdx`. */
-async function openDocumentation(mdx: string) {
+/** Opens a page that holds `mdx`: one of the site's documentation, or a `native` one. */
+async function openDocumentation(mdx: string, mdxPageSource: 'external' | 'native' = 'external') {
   const page = await files.createContent({
     kind: 'page',
     site: 'default',
     collection: 'pages',
     type: 'mdx',
-    mdxPageSource: 'external',
+    mdxPageSource,
     locales: { en: { pathname: '/hours', meta: { title: 'Hours' }, content: { mdx } } },
   });
   openEditor(`/pages/${page.id}`);
@@ -1038,19 +1042,30 @@ function typeAtEnd(editor: LexicalEditor, text: string, writable = true): TextNo
   return added;
 }
 
-test('text typed after Enter in the last row of a table above a component is saved below the table', async () => {
+const NOTE = '<Note>\n\nBody\n\n</Note>';
+const openDocument = (mdx: string) => openDocumentation(mdx, 'native');
+
+test.each([
+  ['Enter in the last row of a table in a fragment', openText, 'Last', { key: 'Enter' }],
+  ['Tab in the last cell of a table in a fragment', openText, 'Last', { key: 'Tab' }],
+  ['Tab in the last cell of a table in a document', openDocument, 'Last', { key: 'Tab' }],
+  ['Shift+Tab in the first cell of a table in a fragment', openText, 'Cell', { key: 'Tab', shiftKey: true }],
+  ['Shift+Tab in the first cell of a table in a document', openDocument, 'Cell', { key: 'Tab', shiftKey: true }],
+])('text typed after %s, next to a component, is saved outside the table', async (_, open, from, keys) => {
   setSiteRender({ vocabulary: defineFragmentComponents({ components: { Note } }) });
-  await openText('| Cell |\n| ---- |\n| Last |\n\n<Note>\n\nBody\n\n</Note>\n');
-  const cell = editorOf(await screen.findByText('Last')).getRootElement();
+  const table = '| Cell |\n| ---- |\n| Last |';
+  const down = from === 'Last';
+  await open(down ? `${table}\n\n${NOTE}\n` : `${NOTE}\n\n${table}\n`);
+  const cell = editorOf(await screen.findByText(from)).getRootElement();
   if (!cell) throw new Error('the cell is not drawn');
   await inAComponent();
   act(() => cell.focus());
   act(() => {
-    fireEvent.keyDown(cell, { key: 'Enter' });
+    fireEvent.keyDown(cell, keys);
     // The next key goes to the editor that has the focus.
     editorOf(document.activeElement).update(() => $getSelection()?.insertText('Later'), { discrete: true });
   });
-  await saveTexts('| Last |\n\nLater\n\n<Note>\n\nBody\n\n</Note>');
+  await saveTexts(down ? `${table}\n\nLater\n\n${NOTE}` : `${NOTE}\n\nLater\n\n${table}`);
 
   cleanup();
   openEditor(shownPath);
