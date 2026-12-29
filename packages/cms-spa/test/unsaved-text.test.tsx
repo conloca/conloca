@@ -18,6 +18,7 @@ import {
   $createTextNode,
   $getEditor,
   $getRoot,
+  $getSelection,
   $isParagraphNode,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
@@ -1036,6 +1037,25 @@ function typeAtEnd(editor: LexicalEditor, text: string, writable = true): TextNo
   if (!added) throw new Error('nothing was typed');
   return added;
 }
+
+test('text typed after Enter in the last row of a table above a component is saved below the table', async () => {
+  setSiteRender({ vocabulary: defineFragmentComponents({ components: { Note } }) });
+  await openText('| Cell |\n| ---- |\n| Last |\n\n<Note>\n\nBody\n\n</Note>\n');
+  const cell = editorOf(await screen.findByText('Last')).getRootElement();
+  if (!cell) throw new Error('the cell is not drawn');
+  await inAComponent();
+  act(() => cell.focus());
+  act(() => {
+    fireEvent.keyDown(cell, { key: 'Enter' });
+    // The next key goes to the editor that has the focus.
+    editorOf(document.activeElement).update(() => $getSelection()?.insertText('Later'), { discrete: true });
+  });
+  await saveTexts('| Last |\n\nLater\n\n<Note>\n\nBody\n\n</Note>');
+
+  cleanup();
+  openEditor(shownPath);
+  expect((await screen.findByText('Later')).closest('table')).toBeNull();
+});
 
 describe('text typed in a field of the text editor that is not in the document yet', () => {
   test('the filename of a code block is asked about before a reload and saved without leaving it', async () => {

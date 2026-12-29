@@ -23,10 +23,23 @@ function enclosingEditors(editor: LexicalEditor): LexicalEditor[] {
  */
 const PANEL_FIELD = '.conloca-jsx-props-panel :is(input, textarea, select)';
 
+/** The text of a cell in a table's last row. */
+const LAST_ROW_CELL = 'tr:last-child > :is(td, th) > [contenteditable="true"]';
+
 /** Has `editor` hold no caret; the page's stays where it is. */
 function dropCaret(editor: LexicalEditor): void {
   if (editor.getEditorState().read(() => $getSelection() === null)) return;
   editor.update(() => $setSelection(null), { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+}
+
+/**
+ * Gives the editor around a table the focus once Enter in the last row has moved the caret below the table, which the
+ * library does in the cell before this runs.
+ */
+function focusBelowTable({ key, shiftKey, target }: KeyboardEvent): void {
+  if (key !== 'Enter' || shiftKey || !(target instanceof HTMLElement) || !target.matches(LAST_ROW_CELL)) return;
+  const outer = getNearestEditorFromDOMNode(target.parentElement);
+  if (outer?.read(() => $getSelection() !== null)) outer.getRootElement()?.focus({ preventScroll: true });
 }
 
 /** Follows the page's caret into the nested editors under `rootElement`; returns the cleanup. */
@@ -52,7 +65,9 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
   };
   doc.addEventListener('selectionchange', onSelectionChange);
   doc.addEventListener('focusin', onFocusIn);
+  rootElement.addEventListener('keydown', focusBelowTable);
   return () => {
+    rootElement.removeEventListener('keydown', focusBelowTable);
     doc.removeEventListener('selectionchange', onSelectionChange);
     doc.removeEventListener('focusin', onFocusIn);
   };
@@ -66,6 +81,9 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
  * This follows the focus and the page's own selection changes, not Lexical's selection-change command: a click into a
  * table cell sends no command at all, so the toolbar, which follows the command, kept acting on the editor around the
  * cell.
+ * Enter in a table's last row is the way out: the editor around the table takes the caret, and has to be given the focus
+ * too. When a block with an editor of its own follows (a component, a code block, another table), the browser leaves the
+ * focus in the cell, and what is typed next goes nowhere.
  * Only Lexical's caret is cleared; the page's caret is the nested editor's. Nor do the editors hold one while the user
  * types in the side panel.
  */
