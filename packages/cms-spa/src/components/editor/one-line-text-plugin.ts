@@ -31,6 +31,7 @@ import {
   type LexicalEditor,
   type LexicalNode,
   mergeRegister,
+  PASTE_COMMAND,
   PASTE_TAG,
   type ParagraphNode,
   RootNode,
@@ -40,6 +41,7 @@ import type { MdxJsxTextElement } from 'mdast-util-mdx-jsx';
 import { useLayoutEffect } from 'react';
 import { $nodesOf } from './FragmentBlockTypeSelect.js';
 import { tellNotKept } from './paste-losses.js';
+import { readWordLists } from './word-desktop-lists.js';
 
 /** The blocks that a line of text cannot hold, by node type, and what the writer calls them; any other is a component. */
 const NOT_IN_A_LINE = new Map([
@@ -162,6 +164,15 @@ function registerOneLine(realm: Realm, editor: LexicalEditor, oneLine: () => One
   transforms.add($join);
   return mergeRegister(
     () => transforms.delete($join),
+    // In a line of text Word's lists are read too: the command below takes them apart and names them.
+    editor.registerCommand(
+      PASTE_COMMAND,
+      (event, from) => {
+        if (from === editor) readWordLists(event, oneLine() !== null);
+        return false;
+      },
+      COMMAND_PRIORITY_CRITICAL,
+    ),
     // Before Lexical adds the first pasted block's text to the line of the caret, where it is no heading any more.
     editor.registerCommand(
       SELECTION_INSERT_CLIPBOARD_NODES_COMMAND,

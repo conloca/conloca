@@ -25,9 +25,9 @@ function lettersCount(shown: string, format: string | undefined): number | undef
 
 /**
  * Makes each list item of the Word desktop app a list of its own, as Word web copies it. A clause number stays in front
- * of its paragraph, as text.
+ * of its paragraph, as text; so does every marker with `keepMarkers`.
  */
-function convertDesktopItems(pasted: Document): boolean {
+function convertDesktopItems(pasted: Document, keepMarkers: boolean): boolean {
   let found = false;
   const styles = Array.from(pasted.querySelectorAll('style'), (style) => style.textContent).join('\n');
   /** By list, the last item at each level down to the item before, with its `lfo`: another one can count anew. */
@@ -63,7 +63,7 @@ function convertDesktopItems(pasted: Document): boolean {
     if (list.matches('ol')) list.setAttribute('start', String(number));
     const item = pasted.createElement('li');
     item.setAttribute('data-aria-level', level);
-    marker.remove();
+    if (!keepMarkers) marker.remove();
     item.append(...paragraph.childNodes);
     list.append(item);
     paragraph.replaceWith(list);
@@ -112,9 +112,10 @@ function convertWebClauses(pasted: Document): boolean {
  * The Word desktop app copies a list as paragraphs: the level is only in its own `mso-list` property, the number or
  * bullet is text. Makes them lists in what the handlers after this one read from the paste `event`, and the clauses of
  * both Word apps numbered paragraphs. An importer would be too late: Lexical first writes the pasted style sheet into
- * the style attributes, which drops unknown properties.
+ * the style attributes, which drops unknown properties. `keepMarkers` is for a place that holds no list: its items
+ * become lines there, each with its number or bullet still in front.
  */
-export function readWordLists(event: Event): void {
+export function readWordLists(event: Event, keepMarkers: boolean): void {
   const copied = event instanceof ClipboardEvent ? event.clipboardData : null;
   const html = copied?.getData('text/html');
   if (!copied || !html) return;
@@ -125,7 +126,7 @@ export function readWordLists(event: Event): void {
       : undefined;
   if (!convert) return;
   const pasted = new DOMParser().parseFromString(html, 'text/html');
-  if (!convert(pasted)) return;
+  if (!convert(pasted, keepMarkers)) return;
   // The browser lets nobody write to the clipboard data of a paste.
   const clipboardData = new DataTransfer();
   clipboardData.setData('text/plain', copied.getData('text/plain'));

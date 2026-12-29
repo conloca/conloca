@@ -155,11 +155,16 @@ const linesIn = (editor: LexicalEditor) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-async function paste(editor: LexicalEditor, data: Record<string, string>) {
+/** Pastes `data` where `$select` puts the caret: at the end of the text, unless told otherwise. */
+async function paste(
+  editor: LexicalEditor,
+  data: Record<string, string>,
+  $select: () => void = () => $getRoot().selectEnd(),
+) {
   const clipboardData = new DataTransfer();
   for (const [type, content] of Object.entries(data)) clipboardData.setData(type, content);
   await act(async () => {
-    editor.update(() => void $getRoot().selectEnd(), { discrete: true });
+    editor.update($select, { discrete: true });
     editor.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
   });
 }
@@ -182,6 +187,12 @@ async function reload(kind: Kind) {
 const cellWith = (text: string) => `| Head |\n| - |\n| ${text} |`;
 const notKept = (place: string, words: string) =>
   `${place} cannot hold everything you pasted. Not kept: ${words}. The text is still there.`;
+
+/** A list item as the Word desktop app copies it: a paragraph with its number as text. */
+const wordItem = (number: string, text: string) =>
+  `<p class=MsoListParagraph style='text-indent:-18.0pt;mso-list:l0 level1 lfo1'><![if !supportLists]>` +
+  `<span style='mso-list:Ignore'>${number}<span>&nbsp;&nbsp;</span></span><![endif]>${text}<o:p></o:p></p>`;
+const WORD = { 'text/html': `<h2>Uno<o:p></o:p></h2>${wordItem('1.', 'Dos')}${wordItem('2.', 'Tres')}` };
 
 const TWO = ['Uno', 'Dos'];
 const FIVE = ['Uno', 'Dos', 'Tres', 'Cuatro', 'Cinco'];
@@ -293,6 +304,28 @@ describe.each(['page', 'fragment', 'docs'] as const)('lines pasted in a text (%s
       expect(await saved()).toBe(ONE_LINE.replace('Start', `Start${lines.join('\\\n')}`));
       const words = what.startsWith('a quote') ? 'quotes, dividers, code blocks' : lost;
       expect(told).toEqual(words ? [notKept('This component', words)] : []);
+    },
+  );
+
+  test.each([
+    ['a table cell', CELL, 'Table cells'],
+    ['a one-line component', ONE_LINE, 'This component'],
+  ])(
+    'a heading and a list from Word pasted in %s keep their words and numbers, and both are named',
+    async (_, mdx, place) => {
+      const editor = await open(kind, mdx);
+      const before = linesIn(editor);
+      await paste(editor, WORD);
+      const lines = ['StartUno', '1.\u00a0\u00a0Dos', '2.\u00a0\u00a0Tres'];
+      const isCell = mdx === CELL;
+      expect(await saved()).toBe(
+        isCell ? cellWith(lines.join(isMarkdownOnly ? ' ' : '<br />')) : mdx.replace('Start', lines.join('\\\n')),
+      );
+      expect(told).toEqual([notKept(place, `headings, lists${isCell && isMarkdownOnly ? ', line breaks' : ''}`)]);
+      const shown = linesIn(editor);
+      await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined));
+      expect(linesIn(editor)).toEqual(before);
+      expect(linesIn(await reload(kind))).toEqual(shown);
     },
   );
 
@@ -465,6 +498,33 @@ describe.each(['fragment', 'docs'] as const)('a body without a name (%s)', (kind
     await paste(body, { 'text/html': '<p>Uno</p><h2>Dos</h2><ul><li>Tres</li></ul><p>Cuatro</p>' });
     expect(await saved()).toBe(mdx.replace('Start', 'Start\n\nUno\n\n## Dos\n\n- Tres\n\nCuatro'));
     expect(told).toEqual([]);
+  });
+
+  // The first line joins the line of the caret, as on the page.
+  describe.each<[string, (() => void) | undefined, string]>([
+    ['at the end of a line', undefined, 'StartUno\n\n1. Dos\n2. Tres'],
+    ['in the middle of a line', () => $getRoot().getAllTextNodes()[0]?.select(2, 2), 'StUno\n\n1. Dos\n2. Tres\n\nart'],
+    [
+      'on an empty line',
+      () => $getRoot().append($createParagraphNode()).selectEnd(),
+      'Start\n\n## Uno\n\n1. Dos\n2. Tres',
+    ],
+  ])('and a list from Word pasted %s', (_position, $select, text) => {
+    test.each([
+      ['in it', '<>\n\nStart\n\n</>'],
+      ['in a component with a name', BODY],
+    ])('is a list %s', async (_place, mdx) => {
+      const body = await open(kind, mdx);
+      const before = linesIn(body);
+      await paste(body, WORD, $select);
+      // A list pasted last has an empty line for the caret below it.
+      expect((await saved()).replace(/\n{3,}/g, '\n\n')).toBe(mdx.replace('Start', text));
+      expect(told).toEqual([]);
+      const shown = linesIn(body);
+      await act(async () => void body.dispatchCommand(UNDO_COMMAND, undefined));
+      expect(linesIn(body)).toEqual(before);
+      expect(linesIn(await reload(kind))).toEqual(shown);
+    });
   });
 
   test('keeps the lines pasted in it in one line of text as line breaks', async () => {

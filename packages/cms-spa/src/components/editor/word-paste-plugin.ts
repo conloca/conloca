@@ -156,14 +156,12 @@ class WordPasteImportNode extends ParagraphNode {
 export const wordPastePlugin = realmPlugin({
   init(realm) {
     realm.pub(addLexicalNode$, WordPasteImportNode);
-    // On the root editor alone: a paste into a component body or a table cell passes here too, before it is read.
+    // A paste into a component body or a table cell passes here too: `oneLineTextPlugin` reads it for what each holds.
     realm.pub(createRootEditorSubscription$, (editor) =>
       editor.registerCommand(
         PASTE_COMMAND,
         (event, target) => {
-          // A table cell or a one-line body cannot hold a list: there the markers stay as text.
-          if (target === editor || target.getRootElement()?.hasAttribute('data-conloca-block-body'))
-            readWordLists(event);
+          if (target === editor) readWordLists(event, false);
           return false;
         },
         COMMAND_PRIORITY_CRITICAL,
