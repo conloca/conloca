@@ -48,7 +48,7 @@ export function ErrorModal({ isOpen, onClose, title = 'Error', message, error, a
           closeLabel="Close error dialog"
         />
         <Dialog.Body className="flex flex-col gap-4 text-sm leading-5">
-          <p className="text-foreground">{message}</p>
+          <p className="whitespace-pre-line break-words text-foreground">{message}</p>
 
           {errorDetails && (
             <Disclosure summary="Show technical details">

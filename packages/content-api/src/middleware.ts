@@ -1246,6 +1246,7 @@ export function createContentAPIRouter(api: ContentAPI, options?: ContentAPIRout
     }
     return {
       contentPath,
+      mediaPath: options?.assetsPath,
       branch: process.env.GIT_BRANCH,
     };
   }
@@ -1322,7 +1323,7 @@ export function createContentAPIRouter(api: ContentAPI, options?: ContentAPIRout
     }
   });
 
-  // POST /git/pull - Pull from origin with autostash + rebase
+  // POST /git/pull - Pull from origin and put own commits on top
   app.post('/git/pull', async (c) => {
     try {
       const config = getGitConfig();

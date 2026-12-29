@@ -1,11 +1,24 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 /** Tries at lining the shared index up after a commit; ~1.5s total covers a briefly held index.lock. */
 const INDEX_SYNC_ATTEMPTS = 6;
+
+/** What an unfinished merge, rebase, cherry-pick or revert keeps in the Git directory. */
+const OPEN_OPERATION_FILES = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'];
+
+const OPERATION_OPEN =
+  'A merge or rebase is still open in this repository, so nothing was changed. Ask a developer to finish or abort it in Git, then try again.';
+const NOT_ON_A_BRANCH =
+  'This project is not on a Git branch right now, so nothing was changed. Ask a developer to check one out, then try again.';
+const NO_IDENTITY =
+  'Git has no name and email to put on the commit, so nothing was committed. In a terminal, run these two commands with your own name and email, then press Commit again:\n' +
+  'git config --global user.name "Your Name"\n' +
+  'git config --global user.email "you@example.com"';
 
 export interface GitStatus {
   isRepo: boolean;
@@ -49,6 +62,8 @@ export interface GitOperations {
 
 export interface GitConfig {
   contentPath: string;
+  /** Folder the editor uploads pictures to, committed with the content when the repository holds it */
+  mediaPath?: string;
   branch?: string;
 }
 
@@ -119,7 +134,7 @@ function parseRawDiff(raw: string): TreeChange[] {
  */
 async function syncSharedIndex(
   repoRoot: string,
-  contentPath: string,
+  folders: string[],
   changes: TreeChange[],
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (changes.length === 0) return { ok: true };
@@ -127,10 +142,10 @@ async function syncSharedIndex(
   for (let attempt = 0; attempt < INDEX_SYNC_ATTEMPTS; attempt += 1) {
     // oxlint-disable-next-line no-await-in-loop -- each retry waits for the lock holder to finish.
     if (attempt > 0) await sleep(attempt * 100);
-    // A commit only ever changes paths under contentPath, so one pathspec covers them all
+    // A commit only ever changes paths under the editor's folders, so these cover them all
     // without passing each path on the command line.
     // oxlint-disable-next-line no-await-in-loop -- each attempt must see the index as it is now.
-    const staged = await runGitCommand(repoRoot, ['ls-files', '-s', '-z', '--', contentPath]);
+    const staged = await runGitCommand(repoRoot, ['ls-files', '-s', '-z', '--', ...folders]);
     const stagedBlob = new Map<string, string>();
     for (const entry of staged.stdout.split('\0')) {
       const tab = entry.indexOf('\t');
@@ -164,6 +179,82 @@ async function resolveRepoRoot(contentPath: string): Promise<string | null> {
   return result.stdout;
 }
 
+/** The branch that is checked out, also before its first commit; undefined on a detached HEAD. */
+async function checkedOutBranch(repoRoot: string): Promise<string | undefined> {
+  const head = await runGitCommand(repoRoot, ['symbolic-ref', '--quiet', 'HEAD']);
+  return head.stdout.replace(/^refs\/heads\//, '') || undefined;
+}
+
+/** The commit that is checked out; empty before the first one. */
+async function headCommit(repoRoot: string): Promise<string> {
+  return (await runGitCommand(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD'])).stdout;
+}
+
+async function isContainedIn(repoRoot: string, commit: string, other: string): Promise<boolean> {
+  return (await runGitCommand(repoRoot, ['merge-base', '--is-ancestor', commit, other])).exitCode === 0;
+}
+
+async function hasOpenOperation(repoRoot: string): Promise<boolean> {
+  const paths = await runGitCommand(repoRoot, [
+    'rev-parse',
+    ...OPEN_OPERATION_FILES.flatMap((file) => ['--git-path', file]),
+  ]);
+  return paths.stdout.split('\n').some((path) => existsSync(resolve(repoRoot, path)));
+}
+
+const fileList = (files: Iterable<string>) => Array.from(files, (file) => `- ${file}`).join('\n');
+
+/** Why the remote could not be used, in plain words where Git's own are not. */
+function remoteFailure(stderr: string): string {
+  if (stderr.includes('Could not resolve host')) {
+    return 'Cannot reach git remote. Check your network connection.';
+  }
+  if (stderr.includes('Permission denied') || stderr.includes('Authentication failed')) {
+    return 'Git remote authentication failed. Check server SSH key or credential configuration.';
+  }
+  return stderr;
+}
+
+/**
+ * Rebase the commits of `head` onto `upstream` in a temporary checkout. The site and the editor read and write the
+ * real files all the while, so a conflict must never reach them.
+ */
+async function rebaseAside(
+  repoRoot: string,
+  head: string,
+  upstream: string,
+): Promise<{ commit: string } | { error: string }> {
+  const parent = await mkdtemp(join(tmpdir(), 'conloca-git-pull-'));
+  const checkout = join(parent, 'checkout');
+  const git = (...args: string[]) => runGitCommand(checkout, args);
+  const conflicts = async () =>
+    (await git('diff', '--name-only', '--diff-filter=U', '-z')).stdout.split('\0').filter(Boolean);
+  try {
+    // Filled by a reset, because a checkout would run the project's post-checkout hook here.
+    const added = await runGitCommand(repoRoot, ['worktree', 'add', '--detach', '--no-checkout', checkout, head]);
+    if (added.exitCode !== 0) return { error: added.stderr };
+    const filled = await git('reset', '--hard');
+    if (filled.exitCode !== 0) return { error: filled.stderr };
+
+    // `updateRefs` would move the developer's other branches along.
+    const rebase = await git('-c', 'rebase.updateRefs=false', 'rebase', upstream);
+    if (rebase.exitCode === 0) return { commit: await headCommit(checkout) };
+    const files = new Set(await conflicts());
+    if (files.size === 0) return { error: rebase.stderr };
+
+    // The rebase stopped at the first commit in conflict; merging both sides whole finds the other pages.
+    await git('rebase', '--abort');
+    await git('merge', '--no-commit', '--no-ff', upstream);
+    for (const file of await conflicts()) files.add(file);
+    return {
+      error: `Nothing was pulled and nothing here changed. You and someone else both changed:\n${fileList(files)}\nAsk a developer to bring the two versions together, or run "git pull --rebase" in a terminal and resolve the conflict in Git.`,
+    };
+  } finally {
+    await runGitCommand(repoRoot, ['worktree', 'remove', '--force', checkout]);
+    await rm(parent, { recursive: true, force: true });
+  }
+}
+
 /**
  * Commits and pulls both move HEAD; queueing them per repository keeps one request's commit
  * from landing inside another's. Module-wide and keyed by repo root because the router builds
@@ -188,7 +279,7 @@ export function createGitOperations(config: GitConfig): GitOperations {
   // Git commands run with the repo root as cwd, so a project-relative contentPath
   // (`./content`) would match nothing there when the repo root is a parent of the site.
   const contentPath = resolve(config.contentPath);
-  const { branch } = config;
+  const { branch, mediaPath } = config;
 
   let cachedRepoRoot: string | null | undefined;
 
@@ -199,16 +290,27 @@ export function createGitOperations(config: GitConfig): GitOperations {
     return cachedRepoRoot;
   }
 
+  /** The folders the editor writes to that this repository holds. */
+  async function editorFolders(repoRoot: string): Promise<string[]> {
+    if (!mediaPath) return [contentPath];
+    // Git refuses a path behind a link, and the site may serve its pictures through one.
+    const media = await realpath(mediaPath).catch(() => resolve(mediaPath));
+    const fromRoot = relative(repoRoot, media);
+    const outside = fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot);
+    return outside ? [contentPath] : [contentPath, media];
+  }
+
   async function commitContent(repoRoot: string, message: string, author?: GitAuthor): Promise<GitCommitResult> {
+    if (await hasOpenOperation(repoRoot)) return { success: false, error: OPERATION_OPEN };
+    const folders = await editorFolders(repoRoot);
     // Build the commit in a private index seeded from HEAD. The shared index may hold work
-    // someone staged outside contentPath; it must neither ride along nor lose its staging.
+    // someone staged outside the editor's folders; it must neither ride along nor lose its staging.
     // Writing the tree from the private index (not a pathspec commit, which re-reads the
     // working tree) also pins the snapshot `git add` took against content writes meanwhile.
     const indexDir = await mkdtemp(join(tmpdir(), 'conloca-git-index-'));
     const privateIndex = { ...process.env, GIT_INDEX_FILE: join(indexDir, 'index') };
     try {
-      const headResult = await runGitCommand(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD']);
-      const parent = headResult.exitCode === 0 ? headResult.stdout : null;
+      const parent = (await headCommit(repoRoot)) || null;
       const seed = await runGitCommand(
         repoRoot,
         parent ? ['read-tree', parent] : ['read-tree', '--empty'],
@@ -218,9 +320,16 @@ export function createGitOperations(config: GitConfig): GitOperations {
         return { success: false, error: seed.stderr || 'Failed to prepare commit' };
       }
 
-      const addResult = await runGitCommand(repoRoot, ['add', '-A', '--', contentPath], privateIndex);
-      if (addResult.exitCode !== 0) {
-        return { success: false, error: addResult.stderr || 'Failed to stage changes' };
+      for (const folder of folders) {
+        // `git add` fails on a folder without a file it may take: one not created yet, or ignored.
+        const listFiles = ['ls-files', '--cached', '--others', '--exclude-standard', '--', folder];
+        // oxlint-disable-next-line no-await-in-loop -- both folders are staged in the one private index.
+        if ((await runGitCommand(repoRoot, listFiles, privateIndex)).stdout === '') continue;
+        // oxlint-disable-next-line no-await-in-loop -- as above.
+        const addResult = await runGitCommand(repoRoot, ['add', '-A', '--', folder], privateIndex);
+        if (addResult.exitCode !== 0) {
+          return { success: false, error: addResult.stderr || 'Failed to stage changes' };
+        }
       }
 
       const treeResult = await runGitCommand(repoRoot, ['write-tree'], privateIndex);
@@ -244,6 +353,12 @@ export function createGitOperations(config: GitConfig): GitOperations {
         message,
       ]);
       if (commitResult.exitCode !== 0) {
+        const identities = await Promise.all(
+          ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].map((name) =>
+            runGitCommand(repoRoot, [...authorConfig, 'var', name]),
+          ),
+        );
+        if (identities.some(({ exitCode }) => exitCode !== 0)) return { success: false, error: NO_IDENTITY };
         return { success: false, error: commitResult.stderr || 'Commit failed' };
       }
       const commitSha = commitResult.stdout;
@@ -274,12 +389,12 @@ export function createGitOperations(config: GitConfig): GitOperations {
       ]);
       const changes = parseRawDiff(changesResult.stdout);
 
-      const synced = await syncSharedIndex(repoRoot, contentPath, changes);
+      const synced = await syncSharedIndex(repoRoot, folders, changes);
       if (!synced.ok) {
         return {
           success: false,
           commit: commitSha,
-          error: `Committed ${commitSha}, but the Git index could not be updated for the content folder (${synced.error}). Run \`git reset -- ${contentPath}\` before committing outside the CMS.`,
+          error: `Committed ${commitSha}, but the Git index could not be updated for the editor's folders (${synced.error}). Run \`git reset -- ${folders.map((folder) => `"${folder}"`).join(' ')}\` before committing outside the CMS.`,
         };
       }
 
@@ -291,6 +406,76 @@ export function createGitOperations(config: GitConfig): GitOperations {
     } finally {
       await rm(indexDir, { recursive: true, force: true });
     }
+  }
+
+  /**
+   * Take in the remote's commits and put own ones on top. Only the last step touches the checkout, and Git refuses it
+   * as a whole when an uncommitted edit is in the way, so a pull either succeeds or changes nothing.
+   */
+  async function pullBranch(repoRoot: string): Promise<GitPullResult> {
+    if (await hasOpenOperation(repoRoot)) return { success: false, error: OPERATION_OPEN };
+    const current = await checkedOutBranch(repoRoot);
+    const remoteBranch = branch || current;
+    if (!remoteBranch) return { success: false, error: NOT_ON_A_BRANCH };
+
+    const remoteRef = `refs/heads/${remoteBranch}`;
+    const trackingRef = `refs/remotes/origin/${remoteBranch}`;
+    const fetched = await runGitCommand(repoRoot, ['fetch', 'origin', `+${remoteRef}:${trackingRef}`]);
+    if (fetched.exitCode !== 0) {
+      // Exit code 2: the remote answered, and has no such branch.
+      const listed = await runGitCommand(repoRoot, ['ls-remote', '--exit-code', 'origin', remoteRef]);
+      if (listed.exitCode === 2) {
+        return {
+          success: false,
+          error: `The remote has no branch "${remoteBranch}" yet, so there is nothing to pull. Commit your changes and press Push to create it.`,
+        };
+      }
+      return { success: false, error: remoteFailure(fetched.stderr) || 'Pull failed' };
+    }
+
+    const head = await headCommit(repoRoot);
+    const upstream = (await runGitCommand(repoRoot, ['rev-parse', '--verify', trackingRef])).stdout;
+    // Before the first commit there is none to put on top.
+    const onlyBehind = head === '' || (await isContainedIn(repoRoot, head, upstream));
+    let target = upstream;
+    if (!onlyBehind) {
+      if (await isContainedIn(repoRoot, upstream, head)) return { success: true, summary: 'Already up to date.' };
+      const rebased = await rebaseAside(repoRoot, head, upstream);
+      if ('error' in rebased) return { success: false, error: rebased.error || 'Pull failed' };
+      target = rebased.commit;
+    }
+
+    if ((await headCommit(repoRoot)) !== head || (await checkedOutBranch(repoRoot)) !== current) {
+      return { success: false, error: 'The branch moved while pulling; nothing was pulled. Try again.' };
+    }
+    const moved = await runGitCommand(
+      repoRoot,
+      onlyBehind
+        ? // An autostash would merge uncommitted edits back into the page, conflict marks included.
+          ['-c', 'merge.autoStash=false', 'merge', '--ff-only', target]
+        : ['checkout', '--quiet', ...(current ? ['-B', current] : ['--detach']), target, '--'],
+    );
+    // Not the exit code: a hook that runs after the move can fail it too.
+    if ((await headCommit(repoRoot)) === target) {
+      return { success: true, summary: `Pulled latest changes from origin/${remoteBranch}` };
+    }
+    // Git lists the files in the way, one to a line behind a tab.
+    const inTheWay = Array.from(moved.stderr.matchAll(/^\t(.+)$/gm), ([, file]) => file);
+    if (inTheWay.length === 0) return { success: false, error: moved.stderr || 'Pull failed' };
+    // As Git names the repository root: with every link on the way resolved.
+    const folders = await Promise.all(
+      (await editorFolders(repoRoot)).map((folder) => realpath(folder).catch(() => folder)),
+    );
+    const committable = inTheWay.every((file) =>
+      folders.some((folder) => resolve(repoRoot, file).startsWith(folder + sep)),
+    );
+    const nextStep = committable
+      ? 'Press Commit, then Pull again.'
+      : 'Ask a developer to commit them or put them aside in Git, then Pull again.';
+    return {
+      success: false,
+      error: `Nothing was pulled and nothing here changed. Someone else also changed files you have not committed yet:\n${fileList(inTheWay)}\n${nextStep}`,
+    };
   }
 
   return {
@@ -308,7 +493,13 @@ export function createGitOperations(config: GitConfig): GitOperations {
         currentBranch ||= (await runGitCommand(repoRoot, ['symbolic-ref', '--short', 'HEAD'])).stdout || 'unknown';
 
         // Get changed files count
-        const statusResult = await runGitCommand(repoRoot, ['status', '--porcelain', '--', contentPath]);
+        const statusResult = await runGitCommand(repoRoot, [
+          'status',
+          '--porcelain',
+          '--untracked-files=all',
+          '--',
+          ...(await editorFolders(repoRoot)),
+        ]);
         const changedLines = statusResult.stdout ? statusResult.stdout.split('\n').filter((l) => l.trim()) : [];
         const changedFiles = changedLines.length;
         const hasChanges = changedFiles > 0;
@@ -332,6 +523,16 @@ export function createGitOperations(config: GitConfig): GitOperations {
             const [a, b] = revListResult.stdout.split('\t').map(Number);
             ahead = a || 0;
             behind = b || 0;
+          } else {
+            // The remote does not have this branch yet: a first push sends the commits none of its branches has.
+            const unpushed = await runGitCommand(repoRoot, [
+              'rev-list',
+              '--count',
+              'HEAD',
+              '--not',
+              '--remotes=origin',
+            ]);
+            ahead = Number(unpushed.stdout) || 0;
           }
         }
 
@@ -373,34 +574,20 @@ export function createGitOperations(config: GitConfig): GitOperations {
         }
 
         // Determine branch to push
-        let targetBranch = branch;
-        if (!targetBranch) {
-          const branchResult = await runGitCommand(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-          targetBranch = branchResult.stdout;
-        }
+        const targetBranch = branch || (await checkedOutBranch(repoRoot));
+        if (!targetBranch) return { success: false, error: NOT_ON_A_BRANCH };
 
         const pushResult = await runGitCommand(repoRoot, ['push', 'origin', targetBranch]);
         if (pushResult.exitCode !== 0) {
           const stderr = pushResult.stderr || '';
-          if (stderr.includes('non-fast-forward') || stderr.includes('rejected')) {
+          // Not "rejected" alone: Git says that of a push a hook refused, too.
+          if (stderr.includes('(non-fast-forward)') || stderr.includes('(fetch first)')) {
             return {
               success: false,
               error: 'Push rejected: remote has changes. Pull first, then try pushing again.',
             };
           }
-          if (stderr.includes('Could not resolve host')) {
-            return {
-              success: false,
-              error: 'Cannot reach git remote. Check your network connection.',
-            };
-          }
-          if (stderr.includes('Permission denied') || stderr.includes('Authentication failed')) {
-            return {
-              success: false,
-              error: 'Git remote authentication failed. Check server SSH key or credential configuration.',
-            };
-          }
-          return { success: false, error: stderr || 'Push failed' };
+          return { success: false, error: remoteFailure(stderr) || 'Push failed' };
         }
 
         return { success: true };
@@ -418,29 +605,7 @@ export function createGitOperations(config: GitConfig): GitOperations {
         if (!repoRoot) {
           return { success: false, error: 'Not a git repository' };
         }
-
-        // Determine branch for pull
-        let targetBranch = branch;
-        if (!targetBranch) {
-          const branchResult = await runGitCommand(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
-          targetBranch = branchResult.stdout;
-        }
-
-        const pullResult = await serializedOnRepo(repoRoot, () =>
-          runGitCommand(repoRoot, ['pull', '--autostash', '--rebase', 'origin', targetBranch]),
-        );
-
-        if (pullResult.exitCode !== 0) {
-          return {
-            success: false,
-            error: pullResult.stderr || pullResult.stdout || 'Pull failed',
-          };
-        }
-
-        return {
-          success: true,
-          summary: pullResult.stdout || `Pulled latest changes from origin/${targetBranch}`,
-        };
+        return await serializedOnRepo(repoRoot, () => pullBranch(repoRoot));
       } catch (error) {
         return {
           success: false,
