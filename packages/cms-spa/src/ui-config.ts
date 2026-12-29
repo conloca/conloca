@@ -465,3 +465,8 @@ export function getUIConfig(): UIConfig {
 export function getCmsRoute(): string {
   return (getUIConfig().basename ?? '/__cms').replace(/\/+$/, '');
 }
+
+/** The site path a fragment previews at: the bindings' route, else the build's define, else `/`. */
+export function fragmentPreviewPathname(): string {
+  return getUIConfig().dataBindings?.fragmentPreviewRoute ?? import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE ?? '/';
+}

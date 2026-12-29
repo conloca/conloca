@@ -20,7 +20,7 @@ how to override anything that auto-discovery picks wrong.
 - **The live preview** beside the fragment editor renders the fragment with the published renderer, element overrides
   included, inside an `editorFrame`: for a fragment opened from a page, the one of the first routing entry that serves
   the page's collection, with the page's `pathname`; otherwise the one of the first routing entry that declares one,
-  with `fragmentPreviewRoute` as its `pathname`. Opened from a page, it has that page's CSS and the page's elements
+  with the chosen preview path as its `pathname`. Opened from a page, it has that page's CSS and the page's elements
   around the fragment; otherwise it has the `siteStyles`.
 
 ## How discovery works
@@ -168,14 +168,21 @@ export default defineConfig({
 
 ### `fragmentPreviewRoute`
 
-A fragment opened from a page has [the look of that page](#a-fragment-opened-from-a-page). This option is for the rest:
-a fragment opened from the Fragments list or by a plain link, and a page that cannot give one. Pick a representative
-content page on your site — typically one that uses the same layout style your fragments will end up in. It is then also
-the `pathname` the live preview hands to the editor frame, so a frame that varies by path (for example one that adds an
-article wrapper under `/blog/`) shows the wrappers of that page.
+A fragment opened from a page automatically starts with [that page's look](#a-fragment-opened-from-a-page). Otherwise
+the editor uses `/` unless you give it a page path such as `'/getting-started/'` or name several pages:
+
+```ts
+fragmentPreviewRoute: { Blog: '/blog/welcome/', Docs: '/getting-started/' },
+```
+
+The first page is the default. With routing enabled and at least two names, choose **Preview as** after the title in the
+top bar, or under **More actions** on a phone. This changes only the view, never the fragment. The browser remembers the
+last choice for this site. The live preview uses the chosen page's CSS and passes its path as `pathname` to that route's
+`editorFrame`, if it declares one.
 
 Pick a page that shows a fragment: its column also sets the width of the text in the fragment editor, so lines wrap
-where they wrap on the page. The first fragment or `[data-conloca-content-root]` element on the page counts. A column of
+where they wrap on the page. The first fragment or `[data-conloca-content-root]` element on the page counts. For a named
+choice without either marker, the editor uses the detected content column unless it is `<main>` itself. A column of
 1080px or wider keeps the editor's own width, and so does a site that leaves this option unset. The column is used only
 when `routing` is enabled; without it, the editor keeps its own width.
 

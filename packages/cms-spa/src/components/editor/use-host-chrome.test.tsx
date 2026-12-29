@@ -35,6 +35,7 @@ describe('useHostChrome', () => {
     const handlers = (tag: string): HostChromeHandlers => ({
       preview: () => calls.push(`${tag} preview`),
       locale: (locale) => calls.push(`${tag} locale ${locale}`),
+      look: (look) => calls.push(`${tag} look ${look}`),
       pageSettings: () => calls.push(`${tag} pageSettings`),
       exit: () => calls.push(`${tag} exit`),
       save: () => calls.push(`${tag} save`),
@@ -48,6 +49,7 @@ describe('useHostChrome', () => {
     rerender({ tag: 'latest' });
     requestEditorChrome({ action: 'preview' });
     requestEditorChrome({ action: 'locale', locale: 'de' });
+    requestEditorChrome({ action: 'look', look: 'Docs' });
     requestEditorChrome({ action: 'pageSettings' });
     requestEditorChrome({ action: 'exit' });
     requestEditorChrome({ action: 'save' });
@@ -58,6 +60,7 @@ describe('useHostChrome', () => {
       'first save',
       'latest preview',
       'latest locale de',
+      'latest look Docs',
       'latest pageSettings',
       'latest exit',
       'latest save',

@@ -4,9 +4,15 @@ import {
   Badge,
   Button,
   Check01Icon,
+  ChevronDownIcon,
   DotsHorizontalIcon,
   IconButton,
   LinkExternalIcon,
+  MenuContent,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRoot,
+  MenuTrigger,
   Spinner,
   Tooltip,
   Type01Icon,
@@ -146,6 +152,38 @@ export function PublishedPageLink({ href }: { href: string }) {
   );
 }
 
+export type LookPicker = { current: string; available: string[]; onChange: (name: string) => void };
+
+/** In More actions the arrows move focus without switching the preview until the author activates a choice. */
+function FoldedLooks({ current, available, onChange }: LookPicker) {
+  return (
+    <fieldset className={cn('w-full min-w-0 border-b border-line pb-2', HEADER_FOLDED_ONLY)}>
+      <legend className="px-2 py-1 font-mono-eyebrow text-muted">Preview as</legend>
+      {available.map((name, index) => (
+        <Button
+          key={name}
+          variant="ghost"
+          className="w-full justify-start text-foreground"
+          title={name}
+          aria-pressed={name === current}
+          tabIndex={name === current ? 0 : -1}
+          onClick={() => onChange(name)}
+          onKeyDown={(event) => {
+            const next = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+            if (!next && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft') return;
+            event.preventDefault();
+            const buttons = event.currentTarget.parentElement?.querySelectorAll('button');
+            buttons?.[(index + (next ? 1 : -1) + available.length) % available.length]?.focus();
+          }}
+        >
+          <Check01Icon size={16} aria-hidden="true" className={cn('shrink-0', name !== current && 'invisible')} />
+          <span className="truncate">{name}</span>
+        </Button>
+      ))}
+    </fieldset>
+  );
+}
+
 /**
  * An editor's header row: back control and "Edit: …" title on the left, an optional status line under the title, and
  * the save status and actions right-aligned. It is always one row: the title truncates to make room for the actions,
@@ -155,6 +193,7 @@ export function PublishedPageLink({ href }: { href: string }) {
 export function EditorHeader({
   back,
   title,
+  looks,
   status,
   saveStatus,
   formatting,
@@ -163,6 +202,7 @@ export function EditorHeader({
   back: ReactNode;
   /** The title text; the loading skeleton passes it drawn as a skeleton shape. */
   title: ReactNode;
+  looks?: LookPicker | undefined;
   status?: ReactNode;
   /** The SaveStatusSlot, kept on the row when the actions fold. */
   saveStatus?: ReactNode;
@@ -171,9 +211,28 @@ export function EditorHeader({
   actions: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const lookTrigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const rowRef = useRef<HTMLDivElement>(null);
   const previousFormattingOpen = useRef(formatting?.open ?? false);
+  // Observe the trigger itself: the container query hides it even when only the text size changes.
+  useEffect(() => {
+    const trigger = lookTrigger.current;
+    if (!trigger || (!open && !menuOpen)) return undefined;
+    const observer = new ResizeObserver(() => {
+      if (trigger.checkVisibility()) {
+        if (!open) return;
+        setOpen(false);
+        trigger.focus();
+      } else if (menuOpen) {
+        setMenuOpen(false);
+        document.getElementById(`${panelId}-toggle`)?.focus();
+      }
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [menuOpen, open, panelId]);
   // Escape or a tap outside the row closes the open panel; Escape gives focus back to its toggle.
   useEffect(() => {
     if (!open) return undefined;
@@ -263,7 +322,7 @@ export function EditorHeader({
       >
         <div className="flex min-w-0 items-center gap-2">
           {back}
-          <div className="min-w-0">
+          <div className={cn('min-w-0', looks && '@min-[40em]:min-w-32 @min-[40em]:max-w-fit @min-[40em]:flex-1')}>
             <h1
               className="truncate text-base font-medium text-foreground"
               title={typeof title === 'string' ? title : undefined}
@@ -272,6 +331,35 @@ export function EditorHeader({
             </h1>
             {status}
           </div>
+          {looks && (
+            <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+              <MenuTrigger
+                ref={lookTrigger}
+                render={
+                  <Button variant="secondary" size="sm" className={cn('min-w-0 max-w-56 shrink', HEADER_WIDE_ONLY)} />
+                }
+                aria-label={`Preview as: ${looks.current}`}
+                title={`Preview as: ${looks.current}`}
+              >
+                <span className="truncate">Preview as: {looks.current}</span>
+                <ChevronDownIcon size={16} aria-hidden="true" className="shrink-0" />
+              </MenuTrigger>
+              <MenuContent
+                className="max-w-[min(24rem,90vw)]"
+                finalFocus={() =>
+                  lookTrigger.current?.checkVisibility() ? true : document.getElementById(`${panelId}-toggle`)
+                }
+              >
+                <MenuRadioGroup value={looks.current} onValueChange={looks.onChange} aria-label="Preview as">
+                  {looks.available.map((name) => (
+                    <MenuRadioItem key={name} value={name} title={name} closeOnClick>
+                      <span className="truncate">{name}</span>
+                    </MenuRadioItem>
+                  ))}
+                </MenuRadioGroup>
+              </MenuContent>
+            </MenuRoot>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {saveStatus}
@@ -308,11 +396,13 @@ export function EditorHeader({
             onClick={open ? closeAfterAction : undefined}
             className={cn(
               'flex min-w-0 flex-wrap items-center justify-end gap-2',
+              looks && open && '@max-[40em]:max-h-[calc(100dvh-5rem)] @max-[40em]:overflow-y-auto',
               open
                 ? '@max-[40em]:absolute @max-[40em]:inset-x-2 @max-[40em]:top-full @max-[40em]:z-30 @max-[40em]:mt-1 @max-[40em]:justify-start @max-[40em]:rounded-[12px] @max-[40em]:bg-overlay @max-[40em]:p-2 @max-[40em]:shadow-floating @max-[40em]:outline @max-[40em]:outline-1 @max-[40em]:-outline-offset-1 @max-[40em]:outline-line'
                 : '@max-[40em]:hidden',
             )}
           >
+            {looks && open && <FoldedLooks {...looks} />}
             {actions}
           </div>
         </div>

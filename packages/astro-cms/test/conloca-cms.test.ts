@@ -75,7 +75,7 @@ interface HookRunOptions {
   /** The Astro project root, as the hook's `config` reports it. Defaults to the folder the run starts in. */
   root?: URL;
   route?: string;
-  fragmentPreviewRoute?: string;
+  fragmentPreviewRoute?: ConlocaCMSOptions['fragmentPreviewRoute'];
 }
 
 /** Runs the astro:config:setup hook with stub args and collects updateConfig calls. */
@@ -924,9 +924,67 @@ describe('@conloca/astro-cms', () => {
       expect(readEditorDescriptors(process.env)?.dataBindings).toEqual(expected);
     });
 
-    it('hands the editor no data bindings when routing is off', async () => {
-      const updates = await collectConfigUpdates({ command: 'dev', fragmentPreviewRoute: '/prose-parity' });
+    it('uses the first named look by default and passes the choices in site order', async () => {
+      const updates = await collectConfigUpdates({
+        command: 'dev',
+        routing: true,
+        fragmentPreviewRoute: { Docs: '/getting-started/', Blog: '/blog/welcome/' },
+      });
+      const expected = {
+        fragmentPreviewRoute: '/getting-started/',
+        fragmentLooks: [
+          { name: 'Docs', path: '/getting-started/' },
+          { name: 'Blog', path: '/blog/welcome/' },
+        ],
+      };
+      expect(editorConfigOf(updates).dataBindings).toMatchObject(expected);
+      expect(readEditorDescriptors(process.env)?.dataBindings).toMatchObject(expected);
+      expect(updates).toContainEqual(
+        expect.objectContaining({
+          vite: expect.objectContaining({
+            define: expect.objectContaining({
+              'import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE': '"/getting-started/"',
+            }),
+          }),
+        }),
+      );
+    });
 
+    it('uses a single named page without offering a choice', async () => {
+      const updates = await collectConfigUpdates({
+        command: 'dev',
+        routing: true,
+        fragmentPreviewRoute: { Blog: '/blog/welcome/' },
+      });
+      const { dataBindings } = editorConfigOf(updates);
+      expect(dataBindings).toMatchObject({ fragmentPreviewRoute: '/blog/welcome/' });
+      expect(dataBindings).not.toHaveProperty('fragmentLooks');
+    });
+
+    it('rejects empty choices, blank names and relative paths when the site config loads', () => {
+      const invalid: NonNullable<ConlocaCMSOptions['fragmentPreviewRoute']>[] = [
+        {},
+        { ' ': '/' },
+        { Blog: '/', Docs: 'docs' },
+        'blog',
+      ];
+      for (const fragmentPreviewRoute of invalid) {
+        expect(() =>
+          conlocaCMS({ contentRoot: './test', puckConfigPath: './src/puck.config.tsx', fragmentPreviewRoute }),
+        ).toThrow(/fragmentPreviewRoute/);
+      }
+    });
+
+    it('hands the editor no data bindings when routing is off', async () => {
+      const routes: string[] = [];
+      const updates = await collectConfigUpdates({
+        command: 'dev',
+        routing: false,
+        routes,
+        fragmentPreviewRoute: { Blog: '/blog/', Docs: '/docs/' },
+      });
+
+      expect(routes).not.toContain('/[...slug]');
       expect(editorConfigOf(updates).dataBindings).toBeUndefined();
       expect(readEditorDescriptors(process.env)?.dataBindings).toBeUndefined();
     });

@@ -504,6 +504,7 @@ describe('connecting the editor to its parent frame', () => {
     const stop = onEditorChromeRequest((request) => requests.push(request));
 
     outer.emit('chrome.locale', { locale: 'de' });
+    outer.emit('chrome.look', { look: 'Docs' });
     outer.emit('chrome.preview', {});
     outer.emit('chrome.pageSettings', {});
     outer.emit('chrome.exit', {});
@@ -511,6 +512,7 @@ describe('connecting the editor to its parent frame', () => {
     outer.emit('chrome.drafts', { action: 'versions' });
     // Malformed requests reach no editor.
     outer.emit('chrome.locale', { locale: 7 });
+    outer.emit('chrome.look', { look: 7 });
     outer.emit('chrome.drafts', { action: 'delete' });
     await delivered();
     stop();
@@ -519,6 +521,7 @@ describe('connecting the editor to its parent frame', () => {
 
     expect(requests).toEqual([
       { action: 'locale', locale: 'de' },
+      { action: 'look', look: 'Docs' },
       { action: 'preview' },
       { action: 'pageSettings' },
       { action: 'exit' },
@@ -531,6 +534,7 @@ describe('connecting the editor to its parent frame', () => {
       save: { state: 'idle', dirty: true },
       preview: { pending: false },
       locale: { current: 'en', available: ['en', 'de'] },
+      looks: { current: 'Docs', available: ['Blog', 'Docs'] },
       peers: [{ name: 'Ana' }],
       drafts: true,
     };

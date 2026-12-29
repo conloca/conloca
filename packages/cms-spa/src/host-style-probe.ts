@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { type DiscoveredWrappers, findContentWrapper } from './content-wrapper.js';
+import { type DiscoveredWrappers, pageWrappers } from './content-wrapper.js';
 import { buildSiteUrl } from './lib/utils.js';
 import type { SiteStyles } from './site-styles.js';
 
@@ -152,12 +152,12 @@ export function findWrapperByClass(doc: Document, className: string | null): HTM
   const fallback = () =>
     (doc.querySelector('.conloca-prose') as HTMLElement) ?? (doc.querySelector('main') as HTMLElement) ?? null;
   if (!className) return fallback();
-  // Match an element carrying ALL the classes in the discovered name
-  // (preserves Astro scoped-hash matching: `astro-xxxx` must be on the
-  // same element). `.foo.bar` requires all listed classes.
-  const selector = `.${className.split(/\s+/).filter(Boolean).join('.')}`;
-  const found = doc.querySelector(selector);
-  return (found as HTMLElement) ?? fallback();
+  const selector = className
+    .trim()
+    .split(/\s+/)
+    .map((name) => `.${CSS.escape(name)}`)
+    .join('');
+  return doc.querySelector<HTMLElement>(selector) ?? fallback();
 }
 
 /** The text column of one fragment or marked element of the page, as `readColumn` measures it. */
@@ -171,6 +171,8 @@ export interface HostColumn {
 }
 
 const MARKED_ELEMENT = '[data-conloca-content-root]';
+const PAGE_ROOT = '[data-conloca-page-root]';
+const PROBE_WIDTH = 1440;
 
 /**
  * The element that shows fragment `id` on a published page. A page built before fragments carried their id counts only
@@ -209,6 +211,12 @@ export type ElementAttributes = [name: string, value: string][];
 
 /** What a page has around one fragment, for a preview to draw the fragment in. */
 export interface PageShell {
+  /** The route whose editor frame supplies the elements above the page root. */
+  frame?: string;
+  /** A stylesheet applied on the page but could not be copied into the preview. */
+  incompleteStyles?: boolean;
+  /** Inherited type shared by the editor and preview at the measured width. */
+  typography?: string;
   /** Of the page's own `html`, in the theme the page was read in, and `body`. */
   html: ElementAttributes;
   body: ElementAttributes;
@@ -228,9 +236,9 @@ export interface HostProbe {
   styles: SiteStyles;
   /** The page's content and code-block wrappers, by the dev wrapper endpoint's rule. */
   wrappers: DiscoveredWrappers;
-  /** Null when the page shows no fragment or marked element. */
+  /** Null when the page gives no measurable text column. */
   column: HostColumn | null;
-  /** Null unless the page was read for one fragment. */
+  /** Present for a fragment's own look and for named looks. */
   shell: PageShell | null;
 }
 
@@ -252,7 +260,7 @@ export type NoLook = 'unreadable' | 'not-shown';
 interface ProbeResult {
   probe: HostProbe;
   read: boolean;
-  /** Set only when the page was asked for one fragment's look. */
+  /** Set only for a fragment's own look or a named look. */
   noLook?: NoLook | undefined;
 }
 
@@ -269,37 +277,50 @@ export function readProbedPage(
   doc: Document,
   wrapperClass: string | null,
   discover: boolean,
-  fragment?: HTMLElement,
+  shown?: HTMLElement,
+  namedLook = false,
 ): HostProbe {
-  const column = readColumn(fragment ?? doc.querySelector<HTMLElement>(MARKED_ELEMENT));
-  if (fragment) {
-    const root = outermostMarked(fragment);
-    // Read before measuring, and in a `main` of its own: nothing else on the page is this fragment's wrapper.
-    const wrappers = findContentWrapper(`<main>${root.outerHTML}</main>`);
-    const shell = readShell(fragment);
-    const css = buildProbeStylesheet(doc, fragment, root);
-    return { css, prose: true, styles: pageStyles(doc), wrappers, column, shell };
+  const marked = shown ?? doc.querySelector<HTMLElement>(MARKED_ELEMENT);
+  const fragment = namedLook ? marked : shown;
+  if (!fragment && !discover && !namedLook) {
+    return { ...EMPTY_PROBE, ...measure(doc, wrapperClass), column: readColumn(marked) };
   }
-  if (!discover) return { ...EMPTY_PROBE, ...measure(doc, wrapperClass), column };
-  // Read before measuring: the samples are added under the wrapper.
-  const wrappers = findContentWrapper(doc.documentElement.outerHTML);
+  const root = fragment && outermostMarked(fragment);
+  const { element, wrappers } = pageWrappers(doc, root ?? marked);
+  // A layout's main can surround the route marker. Without a layout the marker may be all we have.
+  const pageRoot = namedLook && !fragment ? doc.querySelector<HTMLElement>(PAGE_ROOT) : null;
+  const discovered = pageRoot && (!element || element.contains(pageRoot)) ? pageRoot : element;
+  const content =
+    fragment ??
+    (namedLook ? discovered : null) ??
+    findWrapperByClass(doc, wrapperClass ?? wrappers.content?.className ?? null);
+  const shell = namedLook || fragment ? readShell(content ?? doc.body) : null;
+  const styles = pageStyles(doc, shell);
+  const column = readColumn(marked ?? (namedLook && element?.localName !== 'main' ? element : null));
   return {
-    ...measure(doc, wrapperClass ?? wrappers.content?.className ?? null),
-    styles: pageStyles(doc),
+    css: buildProbeStylesheet(
+      doc,
+      content,
+      root ?? (namedLook && content ? content : undefined),
+      namedLook ? shell : null,
+    ),
+    prose: content !== null,
+    styles,
     wrappers,
     column,
-    shell: null,
+    shell,
   };
 }
 
 function readShell(fragment: HTMLElement): PageShell {
   const { body, documentElement, defaultView } = fragment.ownerDocument;
   const around: PageShell['around'] = [];
-  const end = fragment.closest('[data-conloca-page-root]') ?? body;
+  const end = fragment.closest(PAGE_ROOT) ?? body;
   for (let el: Element | null = fragment; el && el !== end; el = el.parentElement) {
     around.unshift({ tagName: el.localName, attributes: readAttributes(el) });
   }
   return {
+    ...(end !== body && { frame: end.getAttribute('data-conloca-page-route') ?? '' }),
     html: readAttributes(documentElement),
     body: readAttributes(body),
     around,
@@ -386,13 +407,14 @@ export function keepUnchanged(prev: HostProbe, next: HostProbe): HostProbe {
 }
 
 /** The page's stylesheets in document order, each under its own media. Another origin's sheet is unreadable and left out. */
-function pageStyles(doc: Document): SiteStyles {
+function pageStyles(doc: Document, shell: PageShell | null): SiteStyles {
   const sheets: string[] = [];
   for (const sheet of Array.from(doc.styleSheets)) {
     let rules: string;
     try {
       rules = Array.from(sheet.cssRules, (rule) => rule.cssText).join('\n');
     } catch {
+      if (shell) shell.incompleteStyles = true;
       continue;
     }
     const media = sheet.media.mediaText;
@@ -455,7 +477,12 @@ function paperBehind(view: Window, el: HTMLElement): string | null {
  * `fragmentRoot` is given when `content` is one fragment of the page:
  * the element the editor copies around it.
  */
-function buildProbeStylesheet(doc: Document, content: HTMLElement | null, fragmentRoot?: HTMLElement): string {
+function buildProbeStylesheet(
+  doc: Document,
+  content: HTMLElement | null,
+  fragmentRoot?: HTMLElement,
+  namedShell?: PageShell | null,
+): string {
   const view = doc.defaultView;
   if (!view) return '';
   const wrapper = content ?? pageShell(view);
@@ -492,7 +519,7 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null, fragme
   // direct `:where(.conloca-prose--editor) { font: ...; color: ... }`
   // rule beats inheritance and restores the host's typography.
   if (content) {
-    const wrapperRule = probeWrapper(view, content);
+    const wrapperRule = probeWrapper(view, content, namedShell);
     if (wrapperRule) rules.push(wrapperRule);
     if (paper) rules.push(`:root { --conloca-host-body-bg: ${paper}; }`);
   } else {
@@ -576,7 +603,7 @@ function buildProbeStylesheet(doc: Document, content: HTMLElement | null, fragme
   // A paragraph is the usual predecessor. Headings also get measured
   // first in the fragment, and as the predecessor of a paragraph.
   for (const tag of BLOCK_PROBE_TAGS) {
-    const rule = probeBlockTagInSiblingContext(view, wrapper, copied, tag);
+    const rule = probeBlockTagInSiblingContext(view, wrapper, copied, tag, namedShell);
     if (rule) rules.push(rule);
   }
 
@@ -676,7 +703,13 @@ function readTokens(view: Window, el: HTMLElement): string {
  *
  * Table cells and list items follow a sibling of the same kind inside their parent.
  */
-function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, copied: HTMLElement, tag: string): string {
+function probeBlockTagInSiblingContext(
+  view: Window,
+  wrapper: HTMLElement,
+  copied: HTMLElement,
+  tag: string,
+  namedShell?: PageShell | null,
+): string {
   const doc = wrapper.ownerDocument;
 
   if (tag === 'th' || tag === 'td') {
@@ -708,13 +741,15 @@ function probeBlockTagInSiblingContext(view: Window, wrapper: HTMLElement, copie
   const twinAfter = makeProbeEl(doc, 'p');
   editable.append(makeProbeEl(doc, 'p'), twin, twinAfter);
   try {
-    const rule = generateRule(view, target, tag, view.getComputedStyle(twin));
+    const usePageTypography = tag === 'p' && !!namedShell && !namedShell.incompleteStyles;
+    const rule = generateRule(view, target, tag, view.getComputedStyle(twin), null, usePageTypography);
     if (tag === 'ul' || tag === 'ol') {
       const item = makeProbeEl(doc, 'li');
       target.replaceChildren(makeProbeEl(doc, 'li'), item);
       return `${rule}\n${generateRule(view, item, `${tag} > li`)}`;
     }
-    if (/^h[1-6]$/.test(tag) && wrapper.matches(MARKED_ELEMENT)) {
+    // A named page need not show a fragment: its own headings give the look.
+    if (/^h[1-6]$/.test(tag) && (namedShell || wrapper.matches(MARKED_ELEMENT))) {
       return `${rule}\n${headingFlow(view, wrapper, target, after, twinAfter)}`;
     }
     return rule;
@@ -835,7 +870,7 @@ const WRAPPER_PROBE_PROPS = [
  * Property names: short, namespaced under `--conloca-host-`. Map 1:1 to
  * the inheritance-eligible typography properties that drive prose look.
  */
-function probeWrapper(view: Window, wrapper: HTMLElement): string {
+function probeWrapper(view: Window, wrapper: HTMLElement, namedShell?: PageShell | null): string {
   const cs = view.getComputedStyle(wrapper);
   const propMap: Record<(typeof WRAPPER_PROBE_PROPS)[number], string> = {
     'font-family': '--conloca-host-font-family',
@@ -849,8 +884,13 @@ function probeWrapper(view: Window, wrapper: HTMLElement): string {
   const decls: string[] = [];
   for (const prop of WRAPPER_PROBE_PROPS) {
     const value = cs.getPropertyValue(prop);
-    if (value && (value !== 'normal' || prop === 'line-height') && value !== 'none') {
-      decls.push(`${propMap[prop]}: ${value}`);
+    // A named page's normal letter spacing must replace the editor's own too.
+    if (value && value !== 'none' && (namedShell || value !== 'normal' || prop === 'line-height')) {
+      // A unitless line height scales with each descendant's font in both panes.
+      const inherited =
+        namedShell && prop === 'line-height' ? wrapper.computedStyleMap?.().get(prop)?.toString() : value;
+      decls.push(`${propMap[prop]}: ${inherited ?? value}`);
+      if (namedShell && inherited) namedShell.typography = `${namedShell.typography ?? ''}${prop}: ${inherited};`;
     }
   }
   if (decls.length === 0) return '';
@@ -989,6 +1029,7 @@ function generateRule(
   tag: string,
   inEditor: CSSStyleDeclaration | null = null,
   aroundInEditor: CSSStyleDeclaration | null = null,
+  usePageTypography = false,
 ): string {
   const cs = view.getComputedStyle(sample);
   // What the sample inherits where it sits: the wrapper's values, which the contenteditable already carries.
@@ -1001,7 +1042,8 @@ function generateRule(
   for (const prop of PROBE_PROPS) {
     if (LIST_STYLE_PROPS.has(prop) && !isListContainer) continue;
     const value = cs.getPropertyValue(prop);
-    if (value && (value !== 'normal' || prop === 'line-height') && value !== 'none') {
+    const pageType = usePageTypography && INHERITED_PROPS.has(prop);
+    if (value && value !== 'none' && (pageType || value !== 'normal' || prop === 'line-height')) {
       // Spacing the site's own CSS also gives the block in the editor (a wrapper
       // flow rule like `.prose > p + p`) is only a fallback: unlayered, this
       // one sample's value would override the rule for every other pair of
@@ -1100,6 +1142,7 @@ export function probeHostStyles(
   discover: boolean,
   signal?: AbortSignal,
   fragmentId?: string,
+  namedLook = false,
 ): Promise<ProbeResult> {
   return new Promise((resolve) => {
     if (typeof document === 'undefined' || signal?.aborted) {
@@ -1108,13 +1151,10 @@ export function probeHostStyles(
     }
 
     const iframe = document.createElement('iframe');
-    // Width chosen so responsive prose styles resolve at their desktop
-    // tier (Starlight's `--sl-text-h2` etc. shift via media queries; a
-    // narrower probe captures the mobile-ish values which don't match
-    // what the editor's user actually sees). 1440px is a sane "desktop"
-    // default. The iframe is off-screen and hidden so width affects
-    // only CSS resolution, not user-visible layout.
-    iframe.style.cssText = 'position:absolute;left:-9999px;top:0;width:1440px;height:900px;visibility:hidden;border:0';
+    // A named look must measure the ancestors the editor lacks at the same breakpoint as the preview (100vw).
+    // Other pages keep their desktop typography.
+    const width = namedLook ? window.innerWidth : PROBE_WIDTH;
+    iframe.style.cssText = `position:absolute;left:-9999px;top:0;width:${width}px;height:900px;visibility:hidden;border:0`;
     iframe.setAttribute('aria-hidden', 'true');
     iframe.setAttribute('tabindex', '-1');
     iframe.setAttribute('data-conloca-probe-iframe', '');
@@ -1132,7 +1172,13 @@ export function probeHostStyles(
       signal?.removeEventListener('abort', abortHandler);
       iframe.remove();
       if (probe) resolve({ probe, read: true });
-      else resolve({ probe: EMPTY_PROBE, read: false, noLook: fragmentId === undefined ? undefined : noLook });
+      else {
+        resolve({
+          probe: EMPTY_PROBE,
+          read: false,
+          noLook: namedLook || fragmentId !== undefined ? noLook : undefined,
+        });
+      }
     };
 
     const abortHandler = () => settle();
@@ -1195,12 +1241,23 @@ export function probeHostStyles(
               settle();
               return;
             }
-            if (fragmentId === undefined) {
-              settle(readProbedPage(doc, wrapperClass, discover));
+            if ((namedLook || fragmentId !== undefined) && (!doc.defaultView || !showsPage(doc.defaultView, url))) {
+              settle();
               return;
             }
-            if (!doc.defaultView || !showsPage(doc.defaultView, url)) {
-              settle();
+            if (namedLook) {
+              for (const field of doc.querySelectorAll('form input[type="password"]')) {
+                if (
+                  !field.closest('[hidden]') &&
+                  field.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+                ) {
+                  settle();
+                  return;
+                }
+              }
+            }
+            if (fragmentId === undefined) {
+              settle(readProbedPage(doc, wrapperClass, discover, undefined, namedLook));
               return;
             }
             const shown = findFragment(doc, fragmentId);
@@ -1225,13 +1282,24 @@ export function probeHostStyles(
   });
 }
 
-const measured = new Map<string, HostProbe>();
+// Keep only the latest measurement for each look, not a copy of the page's styles for every width.
+const measured = new Map<string, { key: string; probe: HostProbe }>();
 type ProbeListener = (result: ProbeResult) => void;
 const running = new Map<string, { controller: AbortController; listeners: Set<ProbeListener> }>();
 
-function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<ProbeResult>, listener: ProbeListener) {
+function cachedProbe(look: string, key: string) {
+  const entry = measured.get(look);
+  return entry?.key === key ? entry.probe : undefined;
+}
+
+function subscribeProbe(
+  look: string,
+  key: string,
+  start: (signal: AbortSignal) => Promise<ProbeResult>,
+  listener: ProbeListener,
+) {
   // Another editor may have finished between render and effect setup.
-  const cached = measured.get(key);
+  const cached = cachedProbe(look, key);
   if (cached) {
     listener({ probe: cached, read: true });
     return undefined;
@@ -1245,7 +1313,7 @@ function subscribeProbe(key: string, start: (signal: AbortSignal) => Promise<Pro
     void start(controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       running.delete(key);
-      if (result.read) measured.set(key, result.probe);
+      if (result.read) measured.set(look, { key, probe: result.probe });
       for (const notify of listeners) notify(result);
     });
   }
@@ -1269,7 +1337,7 @@ interface ProbeSnapshot {
 }
 
 /**
- * React hook wrapper. Reuses a successful read for the life of this frame.
+ * React hook wrapper. Reuses a successful read while the look's measurement width is unchanged.
  *
  * Probes the real page at `routeUrl`: real markup means utility classes and
  * inline styles are observed.
@@ -1291,20 +1359,45 @@ interface ProbeSnapshot {
 export function useProbedHostStyles(
   routeUrl: string | null | undefined,
   wrapperClass: string | null,
-  options: { theme?: 'light' | 'dark' | null; discover?: boolean; fragmentId?: string | undefined } = {},
+  options: {
+    theme?: 'light' | 'dark' | null;
+    discover?: boolean;
+    fragmentId?: string | undefined;
+    namedLook?: boolean;
+  } = {},
 ): HostProbe & { settled: boolean; noLook: NoLook | undefined } {
   const theme = options.theme ?? null;
-  // Only an editor without the dev endpoints needs the page's styles and wrappers.
-  const discover = options.discover ?? false;
-  const { fragmentId } = options;
+  const { fragmentId, namedLook = false } = options;
+  const discover = namedLook || !!options.discover;
   // The route is a site path; the page lives under the site's base, which need not be this document's origin root.
   const pageUrl = routeUrl ? buildSiteUrl(routeUrl) : undefined;
 
-  const key = useMemo(
-    () => JSON.stringify([pageUrl, wrapperClass, theme, discover, fragmentId]),
-    [pageUrl, wrapperClass, theme, discover, fragmentId],
+  const [viewport, setViewport] = useState<number>();
+  useEffect(() => {
+    if (!namedLook) {
+      setViewport(undefined);
+      return undefined;
+    }
+    let timer: number;
+    const resize = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setViewport(window.innerWidth), 150);
+    };
+    setViewport(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      window.clearTimeout(timer);
+    };
+  }, [namedLook]);
+
+  const look = useMemo(
+    () => JSON.stringify([pageUrl, wrapperClass, theme, discover, fragmentId, namedLook]),
+    [pageUrl, wrapperClass, theme, discover, fragmentId, namedLook],
   );
-  const cached = pageUrl ? measured.get(key) : routeUrl === null ? undefined : EMPTY_PROBE;
+  const width = namedLook && typeof window !== 'undefined' ? (viewport ?? window.innerWidth) : undefined;
+  const key = width === undefined ? look : `${width}:${look}`;
+  const cached = pageUrl ? cachedProbe(look, key) : routeUrl === null ? undefined : EMPTY_PROBE;
   const [snapshot, setSnapshot] = useState<ProbeSnapshot>(() => ({
     key,
     probe: cached ?? EMPTY_PROBE,
@@ -1319,17 +1412,23 @@ export function useProbedHostStyles(
 
   useEffect(() => {
     if (!pageUrl || cached) return undefined;
+    // The window can change between render and opening the frame. Never cache that read under the old width.
+    if (namedLook && width !== window.innerWidth) {
+      setViewport(window.innerWidth);
+      return undefined;
+    }
     return subscribeProbe(
+      look,
       key,
-      (signal) => probeHostStyles(pageUrl, wrapperClass, theme, discover, signal, fragmentId),
+      (signal) => probeHostStyles(pageUrl, wrapperClass, theme, discover, signal, fragmentId, namedLook),
       ({ probe, noLook }) =>
         setSnapshot((prev) => {
           if (prev.key !== key) return prev;
-          if (noLook) return { ...prev, noLook };
-          return { key, probe: keepUnchanged(prev.probe, probe), source: probe };
+          if (noLook && !namedLook) return { ...prev, noLook };
+          return { key, probe: keepUnchanged(prev.probe, probe), source: probe, noLook };
         }),
     );
-  }, [key, pageUrl, wrapperClass, theme, discover, fragmentId, cached]);
+  }, [look, key, width, pageUrl, wrapperClass, theme, discover, fragmentId, namedLook, cached]);
 
   return {
     ...current.probe,

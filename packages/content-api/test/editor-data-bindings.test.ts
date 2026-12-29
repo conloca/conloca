@@ -97,6 +97,24 @@ describe('readEditorDataBindings', () => {
     expect(readEditorDataBindings(withEntries)).toEqual(withEntries);
   });
 
+  test('keeps named looks in order and drops a malformed list without losing the default or routes', () => {
+    const base = { siteName: 'default', locale: 'en', routes: { pages: {} }, fragmentPreviewRoute: '/docs/' };
+    const docs = { name: 'Docs', path: '/docs/' };
+    const blog = { name: 'Blog', path: '/blog/' };
+    const valid = { ...base, fragmentLooks: [docs, blog] };
+    expect(readEditorDataBindings(valid)).toEqual(valid);
+    for (const fragmentLooks of [
+      blog,
+      [docs],
+      [docs, blog, null],
+      [docs, { ...blog, name: 'Docs' }],
+      [docs, { ...blog, name: ' ' }],
+      [docs, { ...blog, path: 'blog' }],
+    ]) {
+      expect(readEditorDataBindings({ ...base, fragmentLooks })).toEqual(base);
+    }
+  });
+
   test('drops a fragment preview route that is not a site path', () => {
     const base = { siteName: 'default', locale: 'en', routes: {} };
 

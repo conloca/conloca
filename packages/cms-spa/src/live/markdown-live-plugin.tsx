@@ -32,6 +32,7 @@ import {
 } from '@mdxeditor/editor';
 import { diffChars } from 'diff';
 import {
+  $addUpdateTag,
   $createParagraphNode,
   $createTextNode,
   $getNearestNodeFromDOMNode,
@@ -221,6 +222,25 @@ function $restoreCaret({ block, offset }: Caret): void {
     rest -= node.getTextContentSize();
   }
   element.selectEnd();
+}
+
+/** Editors with a look picker, where a teammate's change must not take focus off the menu or its button. */
+const withPicker = new WeakSet<LexicalEditor>();
+
+/**
+ * The author left `target`, the text of an editor with a look picker: what shows the editor's own selection there again.
+ * Another look can detach the text, which drops the page's selection; the editor's stays, a plain caret once a teammate's
+ * change was shown.
+ */
+export function rememberSelection(target: Element) {
+  const editor = getNearestEditorFromDOMNode(target);
+  if (editor?.getRootElement() !== target) return null;
+  withPicker.add(editor);
+  // The editor can take focus itself while it draws a change, when it takes no update yet.
+  return () =>
+    queueMicrotask(() => {
+      if (editor.getEditorState().read($getSelection)) editor.focus();
+    });
 }
 
 /** Each top-level block's text as the editor shows it. */
@@ -1438,6 +1458,9 @@ export function markdownLivePlugin(input: {
           editor.update(
             () => {
               const anchored = caret.anchor && caretAtAnchor(replica.text, caret.anchor, $blockTexts());
+              const at = document.activeElement;
+              const inToolbar = at instanceof HTMLElement && isPartOftheEditorUI(at, root);
+              if (!inFocus && !inToolbar && withPicker.has(editor)) $addUpdateTag(SKIP_DOM_SELECTION_TAG);
               $restoreCaret(anchored ?? caretAfterRemoteEdit(before, shadow, caret.read));
             },
             { discrete: true },

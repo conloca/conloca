@@ -3,15 +3,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useTheme } from '../../hooks/useTheme.js';
 import { type PageShell, useProbedHostStyles } from '../../host-style-probe.js';
 import { useSiteRender } from '../../site-render.js';
-import { getUIConfig } from '../../ui-config.js';
+import { fragmentPreviewPathname, getUIConfig } from '../../ui-config.js';
 import { useFragmentRender } from '../puck/use-fragment-render.js';
 import { CanvasPageContext, EditorFrameBoundary, FramedContent } from './EditorFrame.js';
 import { InlinePreviewFrame } from './InlinePreviewFrame.js';
-
-/** The site path a fragment previews at: the bindings' route, else the build's define, else `/`. */
-export function fragmentPreviewPathname(): string {
-  return getUIConfig().dataBindings?.fragmentPreviewRoute ?? import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE ?? '/';
-}
 
 /** The page a fragment was opened from, whose look it is shown in. */
 export interface FragmentPage {
@@ -25,6 +20,8 @@ interface MDXLivePreviewProps {
   /** Preview as `fragmentId` is on this page; `'loading'` while the page is looked up. Else in the site's usual look. */
   page?: FragmentPage | 'loading' | null;
   fragmentId?: string | undefined;
+  /** A look chosen by name, not necessarily a page that shows the fragment. */
+  namedPath?: string | undefined;
   /**
    * Debounce window in ms before re-compiling the editor content into a
    * preview component. ~300ms is the sweet spot — fast enough that the
@@ -131,12 +128,19 @@ function PageElements({ around, children }: { around: PageShell['around']; child
   }, children);
 }
 
+const mismatch = (
+  <p className="px-6 pt-3 text-sm" role="status">
+    Preview may not match the selected page.
+  </p>
+);
+
 function MDXLivePreviewInner({
   markdown,
   debounceMs,
   page,
   fragmentId,
-}: Pick<MDXLivePreviewProps, 'markdown' | 'page' | 'fragmentId'> & { debounceMs: number }) {
+  namedPath,
+}: Pick<MDXLivePreviewProps, 'markdown' | 'page' | 'fragmentId' | 'namedPath'> & { debounceMs: number }) {
   const debouncedMarkdown = useDebouncedValue(markdown, debounceMs);
   const mdxContent = debouncedMarkdown.length > 0 ? debouncedMarkdown : null;
   const hasImports = mdxContent ? hasTopLevelImportsOrExports(mdxContent) : false;
@@ -145,10 +149,12 @@ function MDXLivePreviewInner({
   const { frames } = useSiteRender();
   const { resolvedTheme } = useTheme();
   // The editor's own reading of the page: with the same arguments the page is loaded once for both.
-  const { styles, column, shell } = useProbedHostStyles(page && page !== 'loading' ? page.pathname : undefined, null, {
+  const pathname = page && page !== 'loading' ? page.pathname : namedPath;
+  const { styles, column, shell, noLook } = useProbedHostStyles(pathname, null, {
     theme: resolvedTheme,
     discover: true,
     fragmentId,
+    namedLook: namedPath !== undefined,
   });
   const look = useMemo(() => shell && { styles, column, shell }, [styles, column, shell]);
 
@@ -181,7 +187,12 @@ function MDXLivePreviewInner({
     );
   }
 
-  if (rendered.status === 'pending' || !rendered.Component || page === 'loading' || (page && !look)) {
+  if (
+    rendered.status === 'pending' ||
+    !rendered.Component ||
+    page === 'loading' ||
+    (!look && (page || (namedPath && !noLook)))
+  ) {
     return (
       <SkeletonGroup label="Loading content" className="p-6">
         <Skeleton shape="block" />
@@ -190,18 +201,35 @@ function MDXLivePreviewInner({
   }
 
   const { Component } = rendered;
-  if (page && look) {
+  const bindings = getUIConfig().dataBindings;
+  if (look && (page || namedPath)) {
+    // Another page or theme starts from new elements, without the attributes the last one had.
+    const elements = (
+      <PageElements key={JSON.stringify(look.shell.around)} around={look.shell.around}>
+        <Component />
+      </PageElements>
+    );
+    const route = look.shell.frame;
+    const Frame = route && bindings?.entries?.some((entry) => entry.frame === route) ? frames[route] : undefined;
     return (
-      <InlinePreviewFrame key="page" title="Fragment preview" look={look}>
-        <CanvasPageContext.Provider value={page}>
-          <EditorFrameBoundary>
-            {/* Another page or theme starts from new elements, without the attributes the last one had. */}
-            <PageElements key={JSON.stringify(look.shell.around)} around={look.shell.around}>
-              <Component />
-            </PageElements>
-          </EditorFrameBoundary>
-        </CanvasPageContext.Provider>
-      </InlinePreviewFrame>
+      <>
+        {namedPath &&
+          (look.shell.incompleteStyles || (route !== undefined && !Frame) || (!Frame && !look.shell.around.length)) &&
+          mismatch}
+        <InlinePreviewFrame key="page" title="Fragment preview" look={look}>
+          {page ? (
+            <CanvasPageContext.Provider value={page}>
+              <EditorFrameBoundary>{elements}</EditorFrameBoundary>
+            </CanvasPageContext.Provider>
+          ) : namedPath && route && Frame ? (
+            <FramedContent route={route} Frame={Frame} pathname={namedPath}>
+              {elements}
+            </FramedContent>
+          ) : (
+            elements
+          )}
+        </InlinePreviewFrame>
+      </>
     );
   }
   const content = (
@@ -211,25 +239,28 @@ function MDXLivePreviewInner({
     </div>
   );
   // A fragment has no route of its own: it previews inside the first entry that declares a frame.
-  const route = getUIConfig().dataBindings?.entries?.find((e) => e.frame !== undefined)?.frame;
+  const route = namedPath ? undefined : bindings?.entries?.find((e) => e.frame !== undefined)?.frame;
   const Frame = route === undefined ? undefined : frames[route];
   return (
-    <InlinePreviewFrame title="Fragment preview">
-      {route === undefined || Frame === undefined ? (
-        content
-      ) : (
-        <FramedContent route={route} Frame={Frame} pathname={fragmentPreviewPathname()}>
-          {content}
-        </FramedContent>
-      )}
-    </InlinePreviewFrame>
+    <>
+      {namedPath && noLook && mismatch}
+      <InlinePreviewFrame title="Fragment preview">
+        {route === undefined || Frame === undefined ? (
+          content
+        ) : (
+          <FramedContent route={route} Frame={Frame} pathname={fragmentPreviewPathname()}>
+            {content}
+          </FramedContent>
+        )}
+      </InlinePreviewFrame>
+    </>
   );
 }
 
-export function MDXLivePreview({ markdown, debounceMs = 300, page = null, fragmentId }: MDXLivePreviewProps) {
+export function MDXLivePreview({ debounceMs = 300, page = null, ...props }: MDXLivePreviewProps) {
   return (
     <PreviewErrorBoundary>
-      <MDXLivePreviewInner markdown={markdown} debounceMs={debounceMs} page={page} fragmentId={fragmentId} />
+      <MDXLivePreviewInner {...props} debounceMs={debounceMs} page={page} />
     </PreviewErrorBoundary>
   );
 }

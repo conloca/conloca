@@ -302,6 +302,11 @@ function applyFrameConfig(name: string, payload: FrameConfigFields, config: Part
         requestEditorChrome({ action: 'locale', locale: payload.locale });
       }
       break;
+    case 'chrome.look':
+      if ('look' in payload && typeof payload.look === 'string') {
+        requestEditorChrome({ action: 'look', look: payload.look });
+      }
+      break;
     case 'chrome.pageSettings':
       requestEditorChrome({ action: 'pageSettings' });
       break;

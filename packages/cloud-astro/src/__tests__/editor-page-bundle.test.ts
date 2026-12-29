@@ -443,6 +443,11 @@ describe('bundleEditorPage — editor descriptors', () => {
       siteName: 'default',
       locale: 'en',
       routes: { pages: { pages: { prefix: '/blog/', sort: 'date-desc' as const, limit: 2 } } },
+      fragmentPreviewRoute: '/blog/welcome/',
+      fragmentLooks: [
+        { name: 'Blog', path: '/blog/welcome/' },
+        { name: 'Docs', path: '/getting-started/' },
+      ],
     };
 
     const { bundleModule } = await bundleWithDescriptors({ dataBindings });

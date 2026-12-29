@@ -178,6 +178,7 @@ function installPage(theme: 'light' | 'dark', bound = false, embedded = false) {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
     document.documentElement.classList.toggle('dark', theme === 'dark');
     return () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
       setContentAPIClient(previousApi);
       served = PAGE;
       configureUI(previousUi);
@@ -433,6 +434,37 @@ export const LiveTagStaysHalfTypedWhileATeammateTypes: Story = {
     await typeBetweenTheirKeys('s');
     await real.keyboard('{Enter}');
     await expect(shown()).toEqual({ field: '', tags: ['Remove news'], hasFocus: true });
+  },
+};
+
+/** A teammate's change keeps the caret in its list item, and brings focus back from a toolbar button to the text. */
+export const LiveCaretStaysWhileATeammateTypes: Story = {
+  beforeEach: installPage('light', true),
+  play: async ({ canvasElement }) => {
+    const { userEvent: real } = await import('vitest/browser');
+    const body = await pageBody(canvasElement);
+    const docKey = [3, 2, 1].map((n) => `mdx:web:${PAGE.id}:en#${n}`).find((key) => live?.channel.live(key)) ?? '';
+    const markdown = () => live?.parent(docKey).getText('body').toJSON();
+    const teammate = (before: string, words: string) =>
+      live?.parentEdit(docKey, (doc) => {
+        const text = doc.getText('body');
+        text.insert(text.toJSON().indexOf(before), words);
+      });
+    teammate('Keep', '- Intro\n- ');
+    await waitFor(() => expect(body.querySelectorAll('li')).toHaveLength(2));
+    await real.click(within(body).getByText('Keep sentences short.'));
+    await real.keyboard('{Home}{ArrowRight>4/}');
+    teammate('Intro', 'New ');
+    await waitFor(() => expect(body).toHaveTextContent('New Intro'));
+    await real.keyboard('X');
+    await waitFor(() => expect(markdown()).toContain('- New Intro\n- KeepX sentences short.'));
+    within(canvasElement).getByRole('button', { name: 'Page settings' }).focus();
+    await expect(body).not.toHaveFocus();
+    teammate(' short', ' very');
+    await waitFor(() => expect(body).toHaveTextContent('very short'));
+    await waitFor(() => expect(body).toHaveFocus());
+    await real.keyboard('Y');
+    await waitFor(() => expect(markdown()).toContain('- New Intro\n- KeepXY sentences very short.'));
   },
 };
 

@@ -258,8 +258,9 @@ export interface RouteConfig {
    * Module whose default export renders `({ pathname, children })` with the markup the route's layout puts around
    * page content. It may be the route's `.tsx` layout, if that layout has this signature.
    *
-   * Applies to the editor canvas only. Declaring it wraps the route's published page content in
+   * The canvas and fragment preview use the frame. Declaring it wraps the route's published page content in
    * `<div data-conloca-page-root="">`, so direct-child selectors from the layout may need adjusting.
+   * With several fragment looks that element also has `data-conloca-page-route`, the route's name.
    *
    * Resolved against the working directory, like `fragmentComponentsPath`; run Astro from the project root.
    *
@@ -537,6 +538,8 @@ export type LayoutComponent = (props: LayoutProps) => unknown;
  */
 export interface ResolvedRoutingConfig {
   enabled: boolean;
+  /** Name the route beside the page root, so a named fragment preview finds its frame without another lookup. */
+  namedFragmentLooks?: boolean;
   routes: Record<string, Required<Omit<RouteConfig, 'editorFrame'>> & Pick<RouteConfig, 'editorFrame'>>;
   fallback: '404' | 'passthrough';
   onConflict: 'warn' | 'error' | 'silent';

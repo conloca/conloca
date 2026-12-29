@@ -1,7 +1,10 @@
 import { afterAll, describe, expect, it } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import type { ConlocaCMSOptions } from '@conloca/astro-cms/node';
 import { isEditorPageInfo } from '@conloca/content-api/editor-host';
+import { DomUtils, parseDocument } from 'htmlparser2';
+import { CALLOUT_MARKUP, framedSite } from '../test-preview-hosts/fixtures.js';
 import {
   BUILD_TIMEOUT,
   createFixtureSite,
@@ -57,6 +60,79 @@ async function buildAndSnapshot(name: string, options: FixtureSiteOptions): Prom
 }
 
 afterAll(removeFixtureSites, BUILD_TIMEOUT);
+
+describe('published fragment looks', () => {
+  const route = 'Journal "A" & <guides>';
+  const looks = { Blog: '/fragment/', Docs: '/articles/a/' };
+  const marker = 'data-conloca-page-root';
+  const routeName = 'data-conloca-page-route';
+
+  async function publish(name: string, preview: ConlocaCMSOptions['fragmentPreviewRoute'], layout: boolean) {
+    const site = framedSite(true);
+    const shell = layout ? { layout: './src/layouts/Layout.astro' } : {};
+    const routing = {
+      routes: {
+        articles: { pattern: '/articles/[...slug]', collection: 'blog', ...shell },
+        [route]: { pattern: '/[...slug]', collection: 'pages', editorFrame: './src/cms/blog-frame.tsx', ...shell },
+      },
+    };
+    const dir = await createFixtureSite(`looks-${name}`, {
+      cmsOptions: `${site.cmsOptions}, routing: ${JSON.stringify(routing)}, fragmentPreviewRoute: ${JSON.stringify(preview)}`,
+      extraFiles: { ...site.files, 'src/layouts/Layout.astro': '<html><body><main><slot /></main></body></html>' },
+    });
+    const result = runAstroBuild(dir);
+    expect(result.status, result.stderr).toBe(0);
+    return {
+      framed: await readFile(join(dir, 'dist/fragment/index.html'), 'utf8'),
+      plain: await readFile(join(dir, 'dist/articles/a/index.html'), 'utf8'),
+    };
+  }
+
+  it(
+    'injects neither pages nor markers when routing is disabled',
+    async () => {
+      const site = framedSite(true);
+      const dir = await createFixtureSite('looks-disabled', {
+        cmsOptions: `${site.cmsOptions}, routing: false, fragmentPreviewRoute: ${JSON.stringify(looks)}`,
+        extraFiles: site.files,
+      });
+      const result = runAstroBuild(dir);
+      expect(result.status, result.stderr).toBe(0);
+      expect(await readFile(join(dir, 'dist/about/index.html'), 'utf8')).not.toContain(marker);
+      expect(await Bun.file(join(dir, 'dist/fragment/index.html')).exists()).toBe(false);
+    },
+    BUILD_TIMEOUT,
+  );
+
+  for (const layout of [true, false]) {
+    it(
+      `names only the matching frame ${layout ? 'with' : 'without'} a layout`,
+      async () => {
+        const original = await publish('original', undefined, layout);
+        expect(original.framed).toContain('<div data-conloca-page-root="">');
+        expect(original.plain).not.toContain(marker);
+        const named = await publish('named', looks, layout);
+        expect(named.plain).toBe(original.plain);
+        const doc = parseDocument(named.framed);
+        const roots = DomUtils.findAll((node) => marker in node.attribs, doc.children);
+        // The site's own code may match the documented empty value.
+        expect(roots.map((node) => node.attribs)).toEqual([{ [marker]: '', [routeName]: route }]);
+        const root = roots[0];
+        if (!root) throw new Error('Missing page root');
+        expect(DomUtils.getInnerHTML(root)).toContain(CALLOUT_MARKUP);
+        expect(DomUtils.getParent(root)).toMatchObject({ name: layout ? 'main' : 'body' });
+        // Nothing else, including extra elements from the name, may appear on the published page.
+        delete root.attribs[routeName];
+        expect(DomUtils.getOuterHTML(doc)).toBe(DomUtils.getOuterHTML(parseDocument(original.framed)));
+        if (layout) {
+          expect(await publish('single', { Blog: looks.Blog }, layout)).toEqual(original);
+          expect(await publish('path', looks.Blog, layout)).toEqual(original);
+        }
+      },
+      BUILD_TIMEOUT * 4,
+    );
+  }
+});
 
 describe('conlocaCloud() with no options and no key', () => {
   for (const { name, client, base, prerendered, options = {} } of CASES) {

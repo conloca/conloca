@@ -106,18 +106,19 @@ describe('the keyless migration', () => {
     expect(plan.edits).toEqual([]);
   });
 
-  test('keeps a conlocaCMS() fragmentPreviewRoute while it drops buildToken from conlocaCloud()', async () => {
-    const config = KEYED_CONFIG.replace(
-      "{ contentRoot: './content' }",
-      "{ contentRoot: './content', fragmentPreviewRoute: '/x/' }",
-    );
-    dir = await makeRepo({ 'astro.config.mjs': config }, []);
-    const plan = await keyless.plan({ projectDir: dir, repoRoot: dir });
-    expect(plan.state).toBe('changed');
-    expect(plan.edits).toHaveLength(1);
-    expect(plan.edits[0]?.after).not.toContain('buildToken');
-    expect(plan.edits[0]?.after).toContain("fragmentPreviewRoute: '/x/'");
-  });
+  test.each(["'/x/'", "{ Blog: '/blog/welcome/', Docs: '/getting-started/' }"])(
+    'keeps fragmentPreviewRoute: %s on conlocaCMS() while it drops buildToken from conlocaCloud()',
+    async (value) => {
+      const option = `fragmentPreviewRoute: ${value}`;
+      const config = KEYED_CONFIG.replace("{ contentRoot: './content' }", `{ contentRoot: './content', ${option} }`);
+      dir = await makeRepo({ 'astro.config.mjs': config }, []);
+      const plan = await keyless.plan({ projectDir: dir, repoRoot: dir });
+      expect(plan.state).toBe('changed');
+      expect(plan.edits).toHaveLength(1);
+      expect(plan.edits[0]?.after).not.toContain('buildToken');
+      expect(plan.edits[0]?.after).toContain(option);
+    },
+  );
 
   test('is done when only conlocaCMS() names fragmentPreviewRoute', async () => {
     const config = KEYLESS_CONFIG.replace(

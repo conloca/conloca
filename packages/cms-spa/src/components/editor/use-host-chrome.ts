@@ -9,6 +9,7 @@ import { RecentVersionsDialog } from '../conflicts/RecentVersionsDialog.js';
 export type HostChromeHandlers = {
   preview?: () => void;
   locale?: (locale: string) => void;
+  look?: (look: string) => void;
   pageSettings?: () => void;
   exit?: () => void;
   save?: () => void;
@@ -36,6 +37,7 @@ export function useHostChrome(state: ChromeState | null, handlers: HostChromeHan
     const stop = onEditorChromeRequest((request) => {
       const current = handlersRef.current;
       if (request.action === 'locale') current.locale?.(request.locale);
+      else if (request.action === 'look') current.look?.(request.look);
       else current[request.action]?.();
     });
     return () => {

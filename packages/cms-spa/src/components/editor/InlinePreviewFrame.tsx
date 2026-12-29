@@ -2,8 +2,8 @@ import cn from 'clsx';
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElementAttributes, HostColumn, PageShell } from '../../host-style-probe.js';
-import { PAGE_PREVIEW_L0_CSS, useSandboxPreviewStyles } from '../../sandbox-preview-styles.js';
-import type { SiteStyles } from '../../site-styles.js';
+import { joinSandboxPreviewStyles, PAGE_PREVIEW_L0_CSS } from '../../sandbox-preview-styles.js';
+import { type SiteStyles, useSiteStyles } from '../../site-styles.js';
 
 // flow-root keeps child margins inside the body, so its box is the content height and can shrink.
 const EMPTY_DOCUMENT = '<!doctype html><html><head></head><body style="margin:0;display:flow-root"></body></html>';
@@ -23,12 +23,15 @@ export interface PageLook {
 function pageLookStyles({ styles, column, shell }: PageLook): string {
   const paper = shell.paper && `background: ${shell.paper} !important;`;
   const width = column && column.width + column.margins.start + column.margins.end;
+  // Only inheritance comes from the probe. Rules on the blocks use the editor window's breakpoints in both panes.
+  const wrapper = shell.around.length ? '#__sandbox_root' : '[data-conloca-page-root]';
   return `${styles.join('\n')}
 html, body {
   width: auto !important; height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important;
   overflow: hidden !important; transition: none !important; ${paper}
 }
 body { display: flow-root !important; margin-right: auto !important; }
+${shell.typography ? `${wrapper} { ${shell.typography} }` : ''}
 ${width ? `#__sandbox_root { box-sizing: content-box; width: auto; max-width: ${width}px; margin-inline: auto; }` : ''}`;
 }
 
@@ -79,12 +82,14 @@ function readPaper(body: HTMLElement, view: Window): CSSProperties {
  * prose floor) apply to them without reaching the editor's own UI. Its height
  * follows its body.
  *
- * With `look` it is that page instead: as wide as the window, so the site's
- * breakpoints are the page's, and cut at the pane, which its body is as wide as.
+ * With `look` the frame uses the editor window's breakpoint width while its body fits the pane.
  */
 export function InlinePreviewFrame({ children, title, look }: { children: ReactNode; title: string; look?: PageLook }) {
-  const siteStyles = useSandboxPreviewStyles(PAGE_PREVIEW_L0_CSS);
-  const styles = useMemo(() => (look ? pageLookStyles(look) : siteStyles), [look, siteStyles]);
+  const siteStyles = useSiteStyles();
+  const styles = useMemo(
+    () => (look ? pageLookStyles(look) : joinSandboxPreviewStyles(siteStyles, PAGE_PREVIEW_L0_CSS)),
+    [look, siteStyles],
+  );
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number>();
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
@@ -159,7 +164,7 @@ export function InlinePreviewFrame({ children, title, look }: { children: ReactN
         title={title}
         srcDoc={EMPTY_DOCUMENT}
         className="block w-full max-w-none border-0"
-        style={{ height: height ?? '100vh', width: look ? '100vw' : undefined }}
+        style={{ height: height ?? '100vh', width: look && '100vw' }}
       />
       {body && createPortal(<style data-conloca-preview-styles="">{styles}</style>, body.ownerDocument.head)}
       {body &&

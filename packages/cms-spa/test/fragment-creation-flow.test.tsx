@@ -528,18 +528,38 @@ describe('Page fragment fields', () => {
 });
 
 const localeVersion = (locale: string) => ({ locale, etag: 'e', created: '', modified: '', meta: { title: 'T' } });
+const chooseLook = (look: string) => act(() => requestEditorChrome({ action: 'look', look }));
 
 /** A fragment as a published page shows it; without `id`, on a page built before fragments carried theirs. */
 const fragmentHtml = (id?: string) =>
   `<div data-conloca-content-root${id ? ` data-conloca-fragment="${id}"` : ''}><p>Text</p></div>`;
 
 /** Opens fragment `vx-f`, as from page `vx-post` when `search` names it. Returns the site's address. */
-function openFragment(search: string, pageFails = false, editor?: ReactNode) {
+function openFragment(search: string, pageFails = false, editor?: ReactNode, storedLook?: string) {
   const locales = ['en', 'fr', 'nl'];
   setupTestAPI('/__cms/api', { sites: { default: { locales, defaultLocale: 'en' } }, globalLocales: locales });
   // The look of a page is kept once read, so each test has a site of its own.
   const site = `https://site.example/${crypto.randomUUID()}`;
   setSiteBaseUrl(site);
+  if (storedLook) {
+    configureUI({
+      siteBaseUrl: site,
+      embeddedChrome: true,
+      dataBindings: {
+        siteName: 'default',
+        locale: 'en',
+        routes: {},
+        fragmentPreviewRoute: '/blog',
+        fragmentLooks: [
+          { name: 'Blog', path: '/blog' },
+          { name: 'Docs', path: '/docs' },
+        ],
+      },
+    });
+    const key = `conloca-fragment-look:${site}`;
+    localStorage.setItem(key, storedLook);
+    onTestFinished(() => localStorage.removeItem(key));
+  }
   if (pageFails) mockAPIError('/content/vx-post', 500, ErrorCodes.FETCH_ERROR, 'down');
   testApi.setContent({
     id: 'vx-f',
@@ -680,10 +700,10 @@ describe('FragmentEditor — from-page mode', () => {
       return null;
     }
 
-    async function openWithPage(search: string, pageFails = false) {
+    async function openWithPage(search: string, pageFails = false, storedLook?: string) {
       looks = [];
       mounts = 0;
-      openFragment(search, pageFails, <FragmentEditor EditorComponent={LookRecorder} />);
+      openFragment(search, pageFails, <FragmentEditor EditorComponent={LookRecorder} />, storedLook);
       await waitFor(() => expect(looks.at(-1)).toBeString());
     }
 
@@ -714,6 +734,41 @@ describe('FragmentEditor — from-page mode', () => {
     });
 
     const FROM_PAGE = '?from=page&pageId=vx-post&locale=en';
+    test('only an unreadable page lets the writer choose instead, starting with the remembered look', async () => {
+      await openWithPage(FROM_PAGE, false, 'Docs');
+      expect(looks.at(-1)).toBe('/blog/post vx-f');
+      expect(openEditorChrome().looks).toBeUndefined();
+      act(() => reportNoLook?.('unreadable'));
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+      expect(looks.at(-1)).toBe('/docs');
+      expect(openEditorChrome().looks).toEqual({ current: 'Docs', available: ['Blog', 'Docs'] });
+      act(() => requestEditorChrome({ action: 'look', look: 'Blog' }));
+      expect(looks.at(-1)).toBe('/blog');
+      expect(mounts).toBe(1);
+    });
+
+    test('a removed choice starts on the first look, and a failed one can be chosen again', async () => {
+      await openWithPage('?locale=en', false, 'Removed');
+      expect(looks.at(-1)).toBe('/blog');
+      chooseLook('Unknown');
+      expect(openEditorChrome().looks?.current).toBe('Blog');
+      chooseLook('Docs');
+      expect(looks.at(-1)).toBe('/docs');
+      act(() => reportNoLook?.('unreadable'));
+      const message = 'The Docs page could not be loaded. Showing the usual look.';
+      expect(screen.getByText(message)).toHaveAttribute('role', 'status');
+      expect(looks.at(-1)).toBe('/blog');
+      expect(openEditorChrome().looks?.current).toBe('Blog');
+      chooseLook('Docs');
+      expect(screen.queryByText(message)).toBeNull();
+      expect(looks.at(-1)).toBe('/docs');
+      chooseLook('Blog');
+      act(() => reportNoLook?.('unreadable'));
+      expect(looks.at(-1)).toBe('/blog');
+      expect(screen.queryByText(/could not be loaded/)).toBeNull();
+      expect(openEditorChrome().save?.dirty).toBe(false);
+      expect(mounts).toBe(1);
+    });
     test.each([
       ['a blocked page', FROM_PAGE, null, 200, 'usual', true],
       ['a 404', FROM_PAGE, fragmentHtml('vx-f'), 404, 'usual', true],

@@ -184,6 +184,8 @@ export interface ChromeState {
    */
   preview: { disabledReason?: string; pending: boolean; path?: string; pressed?: boolean } | null;
   locale: { current: string; available: string[] } | null;
+  /** Preview choices for an open fragment. Only the editor knows the corresponding paths. */
+  looks?: { current: string; available: string[] };
   peers: { name: string; image?: string }[];
   /** The page offers its draft actions: discard its changes, recent versions. */
   drafts: boolean;
@@ -230,6 +232,7 @@ export interface FrameEventPayloads {
   /** The parent's toolbar asks the open page editor for what its header buttons did. */
   'chrome.preview': Record<string, never>;
   'chrome.locale': { locale: string };
+  'chrome.look': { look: string };
   'chrome.pageSettings': Record<string, never>;
   'chrome.exit': Record<string, never>;
   'chrome.save': Record<string, never>;

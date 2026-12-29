@@ -44,7 +44,7 @@ import { holdsDrafts, saveDrafts, setSelectedBlock } from '../../selected-block.
 import { useSiteLanguages } from '../../site-languages.js';
 import { useSiteRender } from '../../site-render.js';
 import type { SaveState } from '../../types.js';
-import { getUIConfig } from '../../ui-config.js';
+import { fragmentPreviewPathname, getUIConfig } from '../../ui-config.js';
 import { isUnanswered, NOT_SAVED_UNANSWERED, SERVER_NOT_ANSWERING } from '../../utils/unanswered-save.js';
 import { DraftNoticeStrip } from '../conflicts/EditorNoticeStrip.js';
 import { PageDraftMenu } from '../conflicts/PageDraftMenu.js';
@@ -58,7 +58,7 @@ import { FrameNoticeOutlet, FrameNoticeScope, FrameNotices } from '../notices/Fr
 import type { CMSMDXEditorProps } from './CMSMDXEditor.js';
 import { EditorBodySkeleton } from './EditorBodySkeleton.js';
 import { EditorChromeToggles } from './EditorChromeToggles.js';
-import { EditorHeader } from './EditorHeader.js';
+import { EditorHeader, type LookPicker } from './EditorHeader.js';
 import { TEXT_EDITOR_PREVIEW_PANE_CLASS, TEXT_EDITOR_ROW_WITH_PREVIEW_CLASS } from './editor-layout.js';
 import { editorModules, useEditorModule } from './editor-modules.js';
 import {
@@ -79,7 +79,7 @@ import {
 } from './fragment-save-lifetime.js';
 import { LocaleSelector } from './LocaleSelector.js';
 import { loadFailureMessage } from './load-failure-message.js';
-import { type FragmentPage, fragmentPreviewPathname, MDXLivePreview } from './MDXLivePreview.js';
+import type { FragmentPage } from './MDXLivePreview.js';
 import { usePeerBlockOutlines } from './MdxPageEditor.js';
 import type { Overwrite, StoredText } from './overwrite-clashes.js';
 import { ChangedElsewhereNotice, useChangedElsewhere } from './use-changed-elsewhere.js';
@@ -298,6 +298,7 @@ function LiveFragmentEditor({
             />
           }
           title={title}
+          looks={editing ? route.look.picker : undefined}
           formatting={editing ? { open: formattingOpen, onOpenChange: setFormattingOpen } : undefined}
           actions={
             <>
@@ -349,9 +350,9 @@ function LiveFragmentEditor({
           />
           <FragmentEditorSurface
             EditorComponent={bound.mdxEditor.CMSMDXEditor}
-            propsPanel={<bound.mdxEditor.JsxPropsPanel />}
+            mdxEditor={bound.mdxEditor}
             id={id}
-            openedFrom={route.openedFrom}
+            look={route.look}
             editorKey={live.docKey}
             content={bound.value}
             // Live writes every change as made: the Diff view compares with the text opened, as the page editor's does.
@@ -858,6 +859,7 @@ function SavedFragmentEditor({
         <EditorHeader
           back={<IconButton icon={ArrowLeftIcon} label={backLabel} tooltipSide="bottom" onClick={handleBack} />}
           title={title}
+          looks={route.look.picker}
           status={
             <p
               id={FRAGMENT_STATUS_ID}
@@ -894,9 +896,9 @@ function SavedFragmentEditor({
       <SharedFragmentBanner fromPage={fromPage} />
       <FragmentEditorSurface
         EditorComponent={EditorComponent}
-        propsPanel={<mdxEditor.JsxPropsPanel />}
+        mdxEditor={mdxEditor}
         id={id}
-        openedFrom={route.openedFrom}
+        look={route.look}
         editorKey={`${id}-${currentLocale}`}
         textVersion={textVersion}
         content={content}
@@ -1185,6 +1187,7 @@ function FragmentHostChrome({
   const presence = usePresencePeers(live?.docKey ?? '');
   const draftActions = useDraftChromeActions(draftPage, title);
   const [changeLocale, localeQuestion] = useAskBeforeLocaleChange(handlers.locale);
+  const picker = previewOpen === null ? undefined : route.look.picker;
   useHostChrome(
     embedded
       ? {
@@ -1192,12 +1195,14 @@ function FragmentHostChrome({
           save,
           preview: previewOpen === null ? null : { pending: false, pressed: previewOpen },
           locale: { current: currentLocale, available: availableLocales },
+          ...(picker && { looks: { current: picker.current, available: picker.available } }),
           peers: live ? peoplePresent(presence, live.user.id).map((peer) => ({ name: peer.user.name })) : [],
           drafts: draftPage !== null,
         }
       : null,
     {
       ...handlers,
+      ...(picker && { look: picker.onChange }),
       locale: (locale) => {
         if (locale !== currentLocale && availableLocales.includes(locale)) changeLocale(locale);
       },
@@ -1235,9 +1240,10 @@ function SharedFragmentBanner({ fromPage, live = false }: { fromPage: boolean; l
 
 interface FragmentEditorSurfaceProps {
   EditorComponent: ElementType<CMSMDXEditorProps>;
-  propsPanel: ReactNode;
+  /** Loaded with the editor, not before the app shows. */
+  mdxEditor: Pick<typeof import('./mdx-editor-bundle.js'), 'JsxPropsPanel' | 'MDXLivePreview' | 'rememberSelection'>;
   id: string;
-  openedFrom: OpenedFrom;
+  look: FragmentLook;
   editorKey: string;
   content: string;
   savedContent: string;
@@ -1255,9 +1261,9 @@ interface FragmentEditorSurfaceProps {
 
 function FragmentEditorSurface({
   EditorComponent,
-  propsPanel,
+  mdxEditor,
   id,
-  openedFrom,
+  look,
   editorKey,
   content,
   savedContent,
@@ -1277,17 +1283,15 @@ function FragmentEditorSurface({
     setSelectedBlock(null);
     return () => setSelectedBlock(null);
   }, [editorKey]);
-  // The address that gave no look, and why; the page's address in another language is tried on its own.
-  const [failed, setFailed] = useState<{ pathname: string; reason: NoLook } | null>(null);
-  const known = openedFrom !== null && typeof openedFrom === 'object' ? openedFrom : null;
-  const noLook = known && failed?.pathname === known.pathname ? failed.reason : null;
-  const page = noLook ? null : known;
-  const loading = openedFrom === 'loading';
+  const { page, loading, namedPath, notice } = look;
+  // Another look's wrapper can detach the text while focus is on the menu. Its selection comes back only when the
+  // writer returns by keyboard, never over a click.
+  const resume = useRef<{ target: Element; restore: () => void } | null>(null);
   return (
     <>
-      {(openedFrom === 'unreadable' || noLook === 'unreadable') && (
-        <p role="status" className="shrink-0 px-4 py-2 text-xs text-muted">
-          The look of this page could not be loaded. Showing the usual look.
+      {(notice || look.picker || page || loading) && (
+        <p role="status" className={cn('shrink-0 text-xs text-muted', notice && 'px-4 py-2')}>
+          {notice}
         </p>
       )}
       <div
@@ -1305,6 +1309,21 @@ function FragmentEditorSurface({
         <div
           className={`flex-1 min-w-0 overflow-hidden conloca-mdx-editor-surround${resolvedTheme === 'dark' ? ' dark' : ''}`}
           data-theme={resolvedTheme}
+          onBlurCapture={
+            look.picker &&
+            (({ target }) => {
+              const restore = mdxEditor.rememberSelection(target);
+              if (restore) resume.current = { target, restore };
+            })
+          }
+          onPointerDownCapture={() => {
+            resume.current = null;
+          }}
+          onFocusCapture={({ target }) => {
+            if (target !== resume.current?.target) return;
+            resume.current.restore();
+            resume.current = null;
+          }}
         >
           <EditorComponent
             // Re-mount on locale switch so the editor re-initializes with
@@ -1317,13 +1336,11 @@ function FragmentEditorSurface({
             toolbarOpen={toolbarOpen}
             fragment
             diffMarkdown={savedContent}
-            // Opened from a page, the fragment has the look it has there. Otherwise, and when that page
-            // cannot give one, it has the look of the integration's `fragmentPreviewRoute` page (`/` by
-            // default). A look only ever arrives as styles: in the key above it would remount the editor
-            // under the author's caret.
-            previewRouteUrl={loading ? null : (page?.pathname ?? fragmentPreviewPathname())}
+            // A look changes only the styles. Putting it in the key would drop the caret and undo history.
+            previewRouteUrl={loading ? null : (page?.pathname ?? namedPath ?? fragmentPreviewPathname())}
             fragmentId={page ? id : undefined}
-            onNoLook={(reason) => page && setFailed({ pathname: page.pathname, reason })}
+            namedLook={namedPath !== undefined}
+            onNoLook={look.onNoLook}
             onChange={onChange}
             onSave={onSave}
             extraPlugins={extraPlugins}
@@ -1332,10 +1349,15 @@ function FragmentEditorSurface({
             placeholder="Start writing your fragment…"
           />
         </div>
-        {propsPanel}
+        <mdxEditor.JsxPropsPanel />
         {previewOpen && (
           <div className={cn(TEXT_EDITOR_PREVIEW_PANE_CLASS, 'overflow-auto')}>
-            <MDXLivePreview markdown={preview} page={loading ? 'loading' : page} fragmentId={id} />
+            <mdxEditor.MDXLivePreview
+              markdown={preview}
+              page={loading ? 'loading' : page}
+              fragmentId={page ? id : undefined}
+              namedPath={namedPath}
+            />
           </div>
         )}
       </div>
@@ -1364,6 +1386,64 @@ interface FragmentOpening {
  */
 type OpenedFrom = FragmentPage | 'loading' | 'unreadable' | null;
 
+interface FragmentLook {
+  picker: LookPicker | undefined;
+  namedPath: string | undefined;
+  page: FragmentPage | null;
+  loading: boolean;
+  notice: string | null;
+  onNoLook: (reason: NoLook) => void;
+}
+
+/** A page takes precedence over the browser's choice. Keep its failure separate: the chosen page can fail too. */
+function useFragmentLook(openedFrom: OpenedFrom, fromPage: boolean): FragmentLook {
+  const { dataBindings, siteBaseUrl } = getUIConfig();
+  const looks = dataBindings?.fragmentLooks;
+  const key = `conloca-fragment-look:${siteBaseUrl ?? ''}`;
+  const [chosen, setChosen] = useState(() => (looks ? localStorage.getItem(key) : null));
+  const [failedName, setFailedName] = useState<string>();
+  const [failedPage, setFailedPage] = useState<{ pathname: string; reason: NoLook } | null>(null);
+  const known = typeof openedFrom === 'object' ? openedFrom : null;
+  const noLook = known && failedPage?.pathname === known.pathname ? failedPage.reason : null;
+  const page = noLook ? null : known;
+  const unreadable = openedFrom === 'unreadable' || noLook === 'unreadable';
+  const available = useMemo(() => looks?.map(({ name }) => name), [looks]);
+  const first = looks?.[0];
+  const canChoose = !fromPage || unreadable;
+  const current = canChoose && !failedName ? (looks?.find(({ name }) => name === chosen) ?? first) : first;
+  const picker =
+    canChoose && current && available
+      ? {
+          current: current.name,
+          available,
+          onChange(name: string) {
+            if (!available.includes(name)) return;
+            setFailedName(undefined);
+            setChosen(name);
+            localStorage.setItem(key, name);
+          },
+        }
+      : undefined;
+  const loading = openedFrom === 'loading';
+  const notice =
+    canChoose && failedName
+      ? `The ${failedName} page could not be loaded. Showing the usual look.`
+      : unreadable
+        ? 'The look of this page could not be loaded. Showing the usual look.'
+        : null;
+  return {
+    page,
+    loading,
+    picker,
+    notice,
+    namedPath: page || loading ? undefined : current?.path,
+    onNoLook(reason: NoLook) {
+      if (page) setFailedPage({ pathname: page.pathname, reason });
+      else if (current && current !== first) setFailedName(current.name);
+    },
+  };
+}
+
 interface FragmentRoute {
   id: string;
   currentLocale: string;
@@ -1373,7 +1453,7 @@ interface FragmentRoute {
   retryLookup: () => void;
   failure: ReactNode;
   fromPage: boolean;
-  openedFrom: OpenedFrom;
+  look: FragmentLook;
   backTarget: string;
   backLabel: string;
 }
@@ -1457,7 +1537,7 @@ function useFragmentRoute({ id, requested, search }: FragmentOpening): FragmentR
     retryLookup,
     failure,
     fromPage,
-    openedFrom,
+    look: useFragmentLook(openedFrom, fromPage),
     backTarget,
     backLabel,
   };

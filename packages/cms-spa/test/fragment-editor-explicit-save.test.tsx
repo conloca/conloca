@@ -9,6 +9,7 @@ import { type ReactNode, useEffect } from 'react';
 import { createBrowserRouter, createMemoryRouter, RouterProvider } from 'react-router-dom';
 import type { CMSMDXEditorProps } from '../src/components/editor/CMSMDXEditor.js';
 import { FragmentEditor } from '../src/components/editor/FragmentEditor.js';
+import { openEditorChrome, requestEditorChrome } from '../src/editor-chrome.js';
 import { EDITOR_DIRTY_CHANGED_EVENT, flushOpenEditor, isOpenEditorDirty } from '../src/editor-flush.js';
 import { ThemeProvider } from '../src/hooks/useTheme.js';
 import { setMdxComponents } from '../src/mdx-components.js';
@@ -225,6 +226,39 @@ for (const order of [
     }
   });
 }
+
+test('changing preview leaves the draft alone; Save writes only the author’s text', async () => {
+  const siteBaseUrl = '/preview-site';
+  configureUI({
+    siteBaseUrl,
+    embeddedChrome: true,
+    locales: { list: ['en', 'nl'], defaultLocale: 'en' },
+    dataBindings: {
+      siteName: 'default',
+      locale: 'en',
+      routes: {},
+      fragmentPreviewRoute: '/blog',
+      fragmentLooks: [
+        { name: 'Blog', path: '/blog' },
+        { name: 'Docs', path: '/docs' },
+      ],
+    },
+  });
+  onTestFinished(() => localStorage.removeItem(`conloca-fragment-look:${siteBaseUrl}`));
+  const { id, surface } = await openFragment();
+  const etag = await fragmentEtag(id);
+  fireEvent.change(surface, { target: { value: '# A new footer' } });
+  act(() => requestEditorChrome({ action: 'look', look: 'Docs' }));
+  expect(openEditorChrome().looks?.current).toBe('Docs');
+  expect(await fragmentEtag(id)).toBe(etag);
+  expect(surface).toHaveValue('# A new footer');
+  act(() => requestEditorChrome({ action: 'save' }));
+  await waitFor(() => expect(openEditorChrome().save?.dirty).toBe(false));
+  expect((await getContentAPIClient().getLocalized(id, 'en'))?.localized.content).toEqual({ mdx: '# A new footer' });
+  act(() => requestEditorChrome({ action: 'locale', locale: 'nl' }));
+  await screen.findByDisplayValue('# Voettekst');
+  expect(openEditorChrome().looks?.current).toBe('Docs');
+});
 
 test('the real localized HTTP client and router return the requested nonnull locale', async () => {
   const { id } = await openFragment();

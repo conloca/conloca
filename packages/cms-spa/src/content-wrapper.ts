@@ -186,12 +186,13 @@ function resolveContentWrapper(
   if (explicit) return explicit;
   if (!mainEl) return null;
 
-  if (proseAncestorChains.length === 0) {
-    return { tagName: 'main', className: mainEl.className };
-  }
+  const winner = proseAncestor(proseAncestorChains) ?? mainEl;
+  return { tagName: winner.tag, className: winner.className };
+}
 
-  // Tally classed-ancestor occurrences across all prose chains.
-  const scores = new Map<OpenTag, number>();
+/** Keep the winning node itself: its class need not be unique, or even a valid CSS identifier. */
+function proseAncestor<T extends { className: string }>(proseAncestorChains: T[][]): T | null {
+  const scores = new Map<T, number>();
   for (const chain of proseAncestorChains) {
     for (const ancestor of chain) {
       if (!ancestor.className) continue;
@@ -204,20 +205,40 @@ function resolveContentWrapper(
   const threshold = proseAncestorChains.length / 2;
   const candidates = [...scores.entries()].filter(([, count]) => count > threshold);
 
-  if (candidates.length === 0) {
-    return { tagName: 'main', className: mainEl.className };
-  }
+  if (candidates.length === 0) return null;
 
   // Tie-break by depth: the candidate that appears deepest in any
   // chain is the most specific (closest to the prose tags).
-  const maxChainIndex = (el: OpenTag) => Math.max(...proseAncestorChains.map((c) => c.indexOf(el)));
+  const maxChainIndex = (el: T) => Math.max(...proseAncestorChains.map((c) => c.indexOf(el)));
   candidates.sort((a, b) => {
     if (b[1] !== a[1]) return b[1] - a[1];
     return maxChainIndex(b[0]) - maxChainIndex(a[0]);
   });
 
-  const winner = candidates[0][0];
-  return { tagName: winner.tag, className: winner.className };
+  return candidates[0][0];
+}
+
+const wrapperInfo = (el: HTMLElement) => ({ tagName: el.localName, className: el.className });
+
+/** The same discovery on an already parsed page, scoped to one marked fragment when supplied. */
+export function pageWrappers(doc: Document, marked: HTMLElement | null) {
+  const main = marked ?? doc.querySelector('main');
+  const ancestors = (node: Element) => {
+    const chain: HTMLElement[] = [];
+    for (let el = node.parentElement; el && el !== main; el = el.parentElement) {
+      if (el.className) chain.unshift(el);
+    }
+    return chain;
+  };
+  const element =
+    marked ?? (main && (proseAncestor(Array.from(main.querySelectorAll('h1,h2,h3,h4,h5,h6,p'), ancestors)) ?? main));
+  const pre = main?.querySelector('pre');
+  const chain = pre ? ancestors(pre) : [];
+  const code = element ? chain.slice(chain.indexOf(element) + 1) : chain;
+  return {
+    element,
+    wrappers: { content: element && wrapperInfo(element), codeBlock: code.length ? code.map(wrapperInfo) : null },
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
 import { ArrowLeftIcon, Button, IconButton, Settings01Icon, X01Icon } from '@conloca/ui';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { type ComponentProps, useState } from 'react';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { expectFitsTheScreen, largeText, smallViewport } from '../../../.storybook/reachable.js';
 import '../../main.css';
@@ -7,7 +8,9 @@ import type { SaveState } from '../../types.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { Toaster, toast } from '../toast.js';
 import { DocsPreviewButton } from './DocsPreviewButton.js';
+import { EditorChromeToggles } from './EditorChromeToggles.js';
 import { EditorHeader, SaveButton, SaveStatusSlot } from './EditorHeader.js';
+import { LocaleSelector } from './LocaleSelector.js';
 import { DOCS_PREVIEW_UNAVAILABLE } from './preview-availability.js';
 
 /** The editors' shared header: back and "Edit: …" title left, save badge and actions right-aligned. */
@@ -55,6 +58,124 @@ export const KeyboardReachable: Story = {
     await expect(focused()).toBe('Page settings');
     await userEvent.tab();
     await expect(focused()).toBe('Exit editor');
+  },
+};
+
+const longLook = 'Magazine'.repeat(25);
+const longTitle = 'Edit: fragments/'.padEnd(200, 'a');
+
+function HeaderWithLooks(args: ComponentProps<typeof EditorHeader>) {
+  const [current, onChange] = useState('Blog');
+  return (
+    <EditorHeader
+      {...args}
+      title={longTitle}
+      looks={{ current, available: ['Blog', longLook], onChange }}
+      formatting={{ open: false, onOpenChange: fn() }}
+      actions={
+        <>
+          <LocaleSelector currentLocale="en" availableLocales={['en', 'fr']} onChange={fn()} />
+          <EditorChromeToggles previewOpen onTogglePreview={fn()} />
+          <SaveButton saveState="error" isDirty onSave={fn()} label="Save edits" />
+        </>
+      }
+    />
+  );
+}
+
+/** The trigger and title share the remaining width, even just above the fold. */
+export const PreviewAsBesideTheTitle: Story = {
+  render: HeaderWithLooks,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const trigger = canvas.getByRole('button', { name: 'Preview as: Blog' });
+    trigger.focus();
+    await userEvent.keyboard('{Enter}');
+    const blog = await screen.findByRole('menuitemradio', { name: 'Blog', checked: true });
+    await waitFor(() => expect(blog).toHaveFocus());
+    await userEvent.keyboard('{ArrowDown}');
+    await waitFor(() => expect(screen.getByRole('menuitemradio', { name: longLook })).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await expect(trigger).toHaveAccessibleName(`Preview as: ${longLook}`);
+    await expect(trigger).toHaveAttribute('title', `Preview as: ${longLook}`);
+    const header = canvas.getByRole('banner');
+    header.style.width = '40em';
+    await document.fonts.ready;
+    const heading = canvas.getByRole('heading', { name: longTitle });
+    await expect(heading).toHaveAttribute('title', longTitle);
+    await expect(heading.clientWidth).toBeGreaterThanOrEqual(128);
+    const labels = [heading, within(trigger).getByText(`Preview as: ${longLook}`)];
+    await expect(labels.map((text) => text.scrollWidth > text.clientWidth)).toEqual([true, true]);
+    await expect(labels.map((text) => getComputedStyle(text).textOverflow)).toEqual(['ellipsis', 'ellipsis']);
+    await expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeVisible();
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('menuitemradio', { name: longLook, checked: true });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(trigger).toHaveFocus());
+    header.style.removeProperty('width');
+    await userEvent.click(trigger);
+    await screen.findByRole('menuitemradio', { name: longLook, checked: true });
+  },
+};
+
+/** The choices are part of More actions, not a second popup. Leave the selected look visible. */
+export const PreviewAsInsideMoreActions: Story = {
+  ...smallViewport('phone320'),
+  render: HeaderWithLooks,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const header = canvas.getByRole('banner');
+    header.style.maxWidth = '320px';
+    await expect(canvas.queryByRole('button', { name: /^Preview as:/ })).toBeNull();
+    await expect(canvas.getByRole('button', { name: 'Show formatting tools' })).toBeVisible();
+    const more = canvas.getByRole('button', { name: 'More actions' });
+    more.focus();
+    await userEvent.keyboard('{Enter}');
+    await userEvent.tab();
+    const group = () => within(canvas.getByRole('group', { name: 'Preview as' }));
+    await expect(group().getByRole('button', { name: 'Blog', pressed: true })).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    await expect(group().getByRole('button', { name: longLook, pressed: false })).toHaveFocus();
+    await userEvent.keyboard(' ');
+    await waitFor(() => expect(more).toHaveFocus());
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.keyboard('{Enter}');
+    await userEvent.tab();
+    await expect(group().getByRole('button', { name: longLook, pressed: true })).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}{Escape}');
+    await expect(more).toHaveFocus();
+    await userEvent.click(more);
+    await expect(group().getByRole('button', { name: longLook, pressed: true })).toHaveAttribute('title', longLook);
+    await expect(canvas.getByRole('combobox', { name: 'Locale' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Hide live preview' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Save edits' })).toBeVisible();
+    await expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+  },
+};
+
+export const CrossingTheFoldClosesPreviewAs: Story = {
+  render: HeaderWithLooks,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const header = canvas.getByRole('banner');
+    const trigger = canvas.getByRole('button', { name: 'Preview as: Blog' });
+    await userEvent.click(trigger);
+    await within(document.body).findByRole('menu');
+    header.style.width = '39em';
+    const more = canvas.getByRole('button', { name: 'More actions' });
+    await waitFor(() => expect(within(document.body).queryByRole('menu')).toBeNull());
+    await waitFor(() => expect(more).toHaveFocus());
+    await userEvent.keyboard('{Enter}');
+    await userEvent.tab();
+    await expect(canvas.getByRole('button', { name: 'Blog' })).toHaveFocus();
+    header.style.removeProperty('width');
+    await waitFor(() => expect(trigger).toHaveFocus());
+    header.style.width = '39em';
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    header.style.removeProperty('width');
   },
 };
 

@@ -51,7 +51,7 @@ const SITE = 'https://site.example';
 const FRAGMENT = '<div class="post" data-conloca-content-root data-conloca-fragment="vx-post"></div>';
 
 /** The preview of `vx-post` opened from `page`, whose published page answers with `body`. */
-async function renderFromPage(page: FragmentPage, body: string) {
+async function renderFromPage(page: FragmentPage, body: string, named = false, root = '#__sandbox_root') {
   setSiteBaseUrl(SITE);
   // Held off-document, so the page is not asked for over the network.
   const frames: HTMLIFrameElement[] = [];
@@ -66,7 +66,11 @@ async function renderFromPage(page: FragmentPage, body: string) {
     setSiteBaseUrl('');
   });
   const { findByTestId, queryByTestId, getByText } = render(
-    <MDXLivePreview markdown="## Hello" debounceMs={0} page={page} fragmentId="vx-post" />,
+    <MDXLivePreview
+      markdown="## Hello"
+      debounceMs={0}
+      {...(named ? { namedPath: page.pathname } : { page, fragmentId: 'vx-post' })}
+    />,
   );
   await waitFor(() => expect(frames).toHaveLength(1));
   // Until the page answers there is no look to show, not another one first.
@@ -78,6 +82,7 @@ async function renderFromPage(page: FragmentPage, body: string) {
   const style = Object.assign([], { getPropertyValue: () => '' });
   Object.defineProperty(answer, 'defaultView', {
     value: {
+      document: answer,
       location: new URL(page.pathname, SITE),
       performance: { getEntriesByType: () => [] },
       getComputedStyle: () => style,
@@ -88,7 +93,7 @@ async function renderFromPage(page: FragmentPage, body: string) {
     frames[0].dispatchEvent(new Event('load'));
   });
   const preview = await findByTestId('preview');
-  expect(preview.querySelector('#__sandbox_root > h2')?.textContent).toBe('Hello');
+  expect(preview.querySelector(`${root} > h2`)?.textContent).toBe('Hello');
   return preview;
 }
 
@@ -135,6 +140,36 @@ describe('the fragment live preview in the editor frame', () => {
     expect(doc.querySelector('[data-conloca-page-root]')).toBeNull();
     // Closed on the page, it would hide the text here too.
     expect(doc.querySelector('main.site > details[open] > .post > h2')).toBeTruthy();
+  });
+
+  test.each([
+    [
+      '/blog/first',
+      `<div data-conloca-page-root="" data-conloca-page-route="blog">${FRAGMENT}</div>`,
+      true,
+      '#__sandbox_root',
+    ],
+    [
+      '/blog/layout',
+      '<main><div data-conloca-page-root="" data-conloca-page-route="blog"><p>Text</p></div></main>',
+      true,
+      '[data-conloca-page-root]',
+    ],
+    [
+      '/blog/bare',
+      '<div data-conloca-page-root="" data-conloca-page-route="blog"><p>Text</p></div>',
+      true,
+      '[data-conloca-page-root]',
+    ],
+    ['/docs/', '<main><article class="docs"><p>Text</p></article></main>', false, '#__sandbox_root'],
+  ] as const)('a named page uses only its own frame: %s', async (pathname, body, framed, root) => {
+    const entries = [{ name: 'guides', collection: 'pages', frame: 'guides' }, ...ENTRIES];
+    setDataBindings({ siteName: 'default', locale: 'en', routes: {}, entries });
+    setSiteRender({ evaluate: evaluateMDXToComponent, frames: { guides: DocsFrame, blog: BlogFrame } });
+    const doc = await renderFromPage({ pathname, collection: 'pages' }, body, true, root);
+    expect(doc.querySelector('.docs > [data-conloca-page-root]')).toBeNull();
+    expect(doc.querySelector('[data-conloca-page-root]') !== null).toBe(framed);
+    expect(doc.querySelector('.page-shell')?.getAttribute('data-pathname')).toBe(framed ? pathname : undefined);
   });
 
   test('shows element overrides from the vocabulary', async () => {

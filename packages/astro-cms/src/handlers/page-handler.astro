@@ -220,6 +220,7 @@ try {
 
 // A route with an editor frame marks where page content starts, which the canvas drift check stops at.
 const framed = page !== undefined && config.routes[routeName]?.editorFrame !== undefined;
+const namedRoute = config.namedFragmentLooks ? routeName : undefined;
 
 const dataContext = await buildDataContext(source, config.routes[routeName], config, matchedPage);
 
@@ -289,7 +290,7 @@ const needsHydration =
 
 {Layout && page ? (
   <Layout title={page.title ?? 'Page'} description={page.description} page={dataContext.page}>
-    <PageRoot framed={framed}>
+    <PageRoot framed={framed} route={namedRoute}>
     {PageRenderer ? (
       <PageRenderer />
     ) : hasPuckData && resolvedPuckData ? (
@@ -315,7 +316,7 @@ const needsHydration =
       {needsHydration && <script>import 'virtual:conloca-hydration-entry'</script>}
     </head>
     <body>
-      <PageRoot framed={framed}>
+      <PageRoot framed={framed} route={namedRoute}>
       {PageRenderer ? (
         <PageRenderer />
       ) : hasPuckData && resolvedPuckData ? (

@@ -4,6 +4,7 @@ import type { ChromeState } from './frame/protocol.js';
 export type EditorChromeRequest =
   | { action: 'preview' }
   | { action: 'locale'; locale: string }
+  | { action: 'look'; look: string }
   | { action: 'pageSettings' }
   | { action: 'exit' }
   | { action: 'save' }

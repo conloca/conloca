@@ -308,7 +308,7 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
   editorStyles?: string | string[];
 
   /**
-   * Route URL whose look a FRAGMENT gets in the fragment editor when no
+   * Page path whose look a fragment gets in the fragment editor when no
    * page gives it one. A fragment opened from a page is shown in the look
    * it has on that page: its fonts, sizes, colours and text width. This
    * route is used for a fragment opened from the Fragments list or by a
@@ -317,10 +317,10 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
    * content-root wrapper (via `/api/content-wrapper?url=…`) the same
    * way it does for pages, then renders the fragment inside that frame.
    *
-   * Pick a representative content page on your site — typically the
-   * site root or a docs landing page. Hosts that ship rich typography
-   * benefit most; for hosts whose body bg matches the editor chrome,
-   * the value barely matters. Defaults to `/` (site root).
+   * Give one path (default `/`) or name pages in display order. The first
+   * is the default. With routing and two or more names, use **Preview as**
+   * after the title in the top bar (on phones, under **More actions**).
+   * Switching looks changes only the view, never the fragment.
    *
    * Pick a page that shows a fragment: its column also sets the width of
    * the editor's text. The first fragment or marked element
@@ -329,9 +329,9 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
    * The column is used only when `routing` is enabled; without it, the
    * editor keeps its own width.
    *
-   * @example '/getting-started/'
+   * @example { Blog: '/blog/welcome/', Docs: '/getting-started/' }
    */
-  fragmentPreviewRoute?: string;
+  fragmentPreviewRoute?: string | Record<string, string>;
 
   /**
    * Inline CSS to inject into the editor's `conloca-host-preview`
@@ -692,7 +692,28 @@ interface SpaConfig {
   pageConversion?: UIConfig['pageConversion'];
 }
 
+function fragmentPreview(
+  option: ConlocaCMSOptions['fragmentPreviewRoute'],
+): Pick<EditorDataBindings, 'fragmentPreviewRoute' | 'fragmentLooks'> {
+  if (option === undefined) return {};
+  const message =
+    'Set fragmentPreviewRoute to a path or a nonempty map of nonblank names to paths, all starting with /.';
+  if (typeof option === 'string') {
+    if (!option.startsWith('/')) throw new Error(message);
+    return { fragmentPreviewRoute: option };
+  }
+  if (!option || Array.isArray(option)) throw new Error(message);
+  const fragmentLooks = Object.entries(option).map(([name, path]) => {
+    if (!name.trim() || typeof path !== 'string' || !path.startsWith('/')) throw new Error(message);
+    return { name, path };
+  });
+  const first = fragmentLooks[0];
+  if (!first) throw new Error(message);
+  return { fragmentPreviewRoute: first.path, ...(fragmentLooks.length > 1 ? { fragmentLooks } : {}) };
+}
+
 export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
+  const preview = fragmentPreview(options.fragmentPreviewRoute);
   const cmsRoute = options.route || '/__cms';
 
   // Resolve @conloca/cms-spa package directory for absolute imports in virtual
@@ -744,6 +765,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
     resolvedRoutingConfig = {
       enabled: routingConfig.enabled ?? true,
       routes: resolvedRoutes,
+      ...(preview.fragmentLooks && { namedFragmentLooks: true }),
       fallback: routingConfig.fallback ?? '404',
       onConflict: routingConfig.onConflict ?? 'warn',
       // Both provisional. sites.json cannot be read here — integration
@@ -875,7 +897,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
         spaConfig.dataBindings = resolvedRoutingConfig?.enabled
           ? {
               ...toEditorDataBindings(resolvedRoutingConfig),
-              ...(options.fragmentPreviewRoute ? { fragmentPreviewRoute: options.fragmentPreviewRoute } : {}),
+              ...preview,
             }
           : undefined;
         // The editor's prompt for making existing Astro pages editable runs the
@@ -1220,7 +1242,7 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
               // Default route URL the fragment editor uses for style /
               // wrapper discovery. See `fragmentPreviewRoute` option doc
               // above. `/` is a sane fallback for most layouts.
-              'import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE': JSON.stringify(options.fragmentPreviewRoute || '/'),
+              'import.meta.env.CONLOCA_FRAGMENT_PREVIEW_ROUTE': JSON.stringify(preview.fragmentPreviewRoute ?? '/'),
               // Raw CSS the host wants injected into the editor's
               // `conloca-host-preview` layer for visual overrides.
               // See `editorCSS` option doc above for use cases.

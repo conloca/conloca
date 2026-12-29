@@ -156,6 +156,12 @@ export default defineConfig({});
     expect(wire(WIRED, 'other/repo')).toMatchObject({ state: 'differs', edits: [] });
   });
 
+  test('preserves named fragment looks on conlocaCMS when connecting the site', () => {
+    const cms = "conlocaCMS({ fragmentPreviewRoute: { Blog: '/blog/welcome/', Docs: '/getting-started/' } })";
+    const text = WIRED.replace('conlocaCMS({})', cms).replace("conlocaCloud({ repoUri: 'o/r' })", 'conlocaCloud()');
+    expect(output(text)).toContain(cms);
+  });
+
   test('writes repoUri into a bare conlocaCloud()', () => {
     const after = output(WIRED.replace("conlocaCloud({ repoUri: 'o/r' })", 'conlocaCloud()'));
     expect(after).toContain("conlocaCloud({ repoUri: 'o/r' })");

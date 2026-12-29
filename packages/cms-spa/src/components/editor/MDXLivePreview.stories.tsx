@@ -277,7 +277,7 @@ const BAND_PAGE = `<!doctype html><html class="site"><head><style>${BAND_CSS}</s
 <h2>Title</h2><p>Text with a <a href="/x">link</a> and <code>code</code></p><ul><li>Item</li></ul>
 <h3>Smaller title</h3></div></details></section></main></body></html>`;
 
-function OpenedFromAPage({ markdown = SAMPLE }: { markdown?: string }) {
+function OpenedFromAPage({ markdown = SAMPLE, named = false }: { markdown?: string; named?: boolean }) {
   const [pathname, setPathname] = useState<string>();
   const { setTheme } = useTheme();
   useEffect(() => {
@@ -295,8 +295,9 @@ function OpenedFromAPage({ markdown = SAMPLE }: { markdown?: string }) {
           <MDXLivePreview
             markdown={markdown}
             debounceMs={0}
-            page={{ pathname, collection: 'pages' }}
-            fragmentId="vx-post"
+            page={named ? null : { pathname, collection: 'pages' }}
+            fragmentId={named ? undefined : 'vx-post'}
+            namedPath={named ? pathname : undefined}
           />
         )}
       </div>
@@ -404,6 +405,15 @@ export const LookOfThePageItWasOpenedFrom: Story = {
     await userEvent.click(canvas.getByText('Use dark theme'));
     await expectThePage('dark', 'rgb(60, 10, 30)');
   },
+};
+
+export const NamedPageLook: Story = {
+  ...LookOfThePageItWasOpenedFrom,
+  render: () => (
+    <ThemeProvider>
+      <OpenedFromAPage named />
+    </ThemeProvider>
+  ),
 };
 
 const ArticleFrame = ({ pathname, children }: { pathname: string; children: ReactNode }) => (

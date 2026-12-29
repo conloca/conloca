@@ -226,11 +226,12 @@ A route may also name an `editorFrame`: a module whose default export is a React
 `({ pathname, children }) => ReactNode` that renders the markup the route's layout puts around page content, for example
 `<div className="page-shell">{children}</div>`. The editor canvas shows each page of that route inside it, so blocks
 look as they do on the site. Publish ignores the frame apart from one thing: every published page of that route wraps
-its content in `<div data-conloca-page-root="">`, which marks where page content starts. Routes without a frame are
-unchanged, byte for byte. Selectors in the layout's CSS that target page content as a direct child (`main > section`)
-may need adjusting on framed routes. Fragments render inline inside the frame with the site's own components, so prose
-in the canvas sits in the same wrappers as on the page; `conloca doctor --live` (CC30) warns when a published page's
-wrappers drift from its frame.
+its content in `<div data-conloca-page-root="">`, which marks where page content starts. On sites with several fragment
+looks, that element also has `data-conloca-page-route` with the route's name, so the live preview can use its frame.
+Routes without a frame are unchanged, byte for byte. Selectors in the layout's CSS that target page content as a direct
+child (`main > section`) may need adjusting on framed routes. Fragments render inline inside the frame with the site's
+own components, so prose in the canvas sits in the same wrappers as on the page; `conloca doctor --live` (CC30) warns
+when a published page's wrappers drift from its frame.
 
 With those four files in place, run the Astro dev server and open `/__cms`.
 
@@ -255,7 +256,7 @@ Passed to `conlocaCMS({ ... })`. Only two are required.
 | `siteStyles`             | no       | CSS injected into the Puck preview iframe so components render with site styling.                                                                                                                                      |
 | `editorStyles`           | no       | CSS injected into the MDX editor's admin document. Host-component selectors only — see the file's own notes on what does not belong.                                                                                   |
 | `editorCSS`              | no       | Raw CSS applied after auto-discovered host styles in the editor's host-preview layer.                                                                                                                                  |
-| `fragmentPreviewRoute`   | no       | Route whose look a fragment gets in the fragment editor when it is not opened from a page, and the `pathname` its live preview's editor frame then receives, in dev and in the built editor. Defaults to `/`.          |
+| `fragmentPreviewRoute`   | no       | One page path (default `/`) or [named pages](./THEMING.md#fragmentpreviewroute) to preview a fragment against. The first is the default when no page gives the fragment its look.                                      |
 | `fragmentComponentsPath` | no       | Module exporting `fragmentComponents = defineFragmentComponents(...)`: the components and element overrides fragments may use. See [Fragment components](#fragment-components).                                        |
 | `locales`                | no       | The site's locales and default locale. Without it: the site's `locales` and `defaultLocale` in `sites.json`, else `globalLocales`.                                                                                     |
 
@@ -473,19 +474,23 @@ In the fragment editor:
   it no longer shows the fragment, and when it cannot be read (never published, behind a login or moved); only in the
   last case does the editor say so. That page also gives the look of a fragment opened from the Fragments list or by a
   plain link. Nothing about the look is saved.
+- **Preview as.** With routing enabled, set
+  `fragmentPreviewRoute: { Blog: '/blog/welcome/', Docs: '/getting-started/' }` to offer both looks, Blog first by
+  default. Choose **Preview as** after the title in the top bar, or under **More actions** on a phone. This changes only
+  the view, not the fragment. The browser remembers the last choice for this site. One page gives no picker.
 - **The live preview** of a fragment opened from a page looks as that page shows it: the page's own CSS at the window's
   width, inside the page's elements around the fragment, on the background behind it and in its column. The theme is the
   editor's, when the site has both. The part of the layout outside the page content comes from the `editorFrame` of the
   first routing entry that serves the page's collection, with the page's `pathname`. What your own block draws or
   changes in the text (a heading's label or number style) is not in the preview, and a block wider than the pane is cut
-  at its edge. Otherwise the preview has the site's `siteStyles` and renders in the editor frame of the first routing
-  entry, in declaration order, that declares one, with `fragmentPreviewRoute` as its `pathname`; with no framed route
-  there is no frame. To use another frame there, reorder the routes or point `fragmentPreviewRoute` at a path the frame
-  recognizes.
+  at its edge. With several named looks the preview uses the chosen page's CSS and only that route's `editorFrame`, if
+  it has one. With a single preview page or no setting it uses `siteStyles` and the first route that declares a frame,
+  with the preview page path as its `pathname`.
 - **The text column** is as wide as the fragment is on the page it was opened from. Otherwise it is as wide as a
   fragment is on the `fragmentPreviewRoute` page, so pick a page that shows one: the first fragment or
-  `[data-conloca-content-root]` element on it counts, and the column is used only when `routing` is enabled. A column of
-  1080px or wider keeps the editor's own width, and so does having neither page.
+  `[data-conloca-content-root]` element on it counts. For a named choice without either marker, the editor uses the
+  detected content column unless it is `<main>` itself. Without routing, with no preview page or with a column of 1080px
+  or wider, the editor keeps its own width.
 - **Outline.** The page outline comes from the fragment's Markdown headings, including those written between a
   component's tags; a heading the component itself renders is not in the outline.
 - **Component outline.** Components the render module declares as contents entries, with

@@ -596,6 +596,7 @@ function installLiveFrame(mdx: string) {
     configureUI({ ...getUIConfig(), docChannel: live.channel });
     setSiteRender({ vocabulary: defineFragmentComponents({ components: { Callout: SiteCallout } }) });
     return () => {
+      localStorage.removeItem('conloca.mdxeditor.previewOpen');
       setSiteRender({});
       restore();
     };
@@ -779,14 +780,11 @@ export const BackThenSaveAndGoBackSavesThenLeaves: Story = {
 };
 
 /** A live fragment in a frame whose embedding shell's toolbar carries its header, with the draft tools. */
-function installEmbeddedLiveFragment() {
+function installEmbeddedLiveFragment(mdx = '# Shared footer') {
   return () => {
-    const restore = installLiveFrame('# Shared footer')();
+    const restore = installLiveFrame(mdx)();
     configureUI({ ...getUIConfig(), embeddedChrome: true, draftTools: DRAFT_TOOLS, siteId: FRAGMENT.site });
-    return () => {
-      localStorage.removeItem('conloca.mdxeditor.previewOpen');
-      restore();
-    };
+    return restore;
   };
 }
 
@@ -834,6 +832,327 @@ export const EmbeddedFragmentReportsItsHeader: Story = {
     requestEditorChrome({ action: 'exit' });
     await expect(await canvas.findByTestId('dest-fragments')).toBeVisible();
     await waitFor(() => expect(openEditorChrome().page).toBeNull());
+  },
+};
+
+const pageUrl = (html: string) => URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+const lookPage = (size: number, tag: string) =>
+  `<!doctype html><style>h1 { font-size: ${size}px; }</style><main><${tag} data-conloca-content-root><h1>Title</h1></${tag}></main>`;
+
+/** Both pages are local documents, so the real probe can measure them in the editor's frame. */
+function installLiveLooks(install: () => () => void, docsPage = lookPage(23, 'article')) {
+  return () => {
+    const restore = install();
+    const blog = pageUrl(lookPage(31, 'div'));
+    const docs = pageUrl(docsPage);
+    const key = 'conloca-fragment-look:';
+    const previous = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    configureUI({
+      ...getUIConfig(),
+      siteBaseUrl: '',
+      dataBindings: {
+        siteName: 'default',
+        locale: 'en',
+        routes: {},
+        fragmentPreviewRoute: blog,
+        fragmentLooks: [
+          { name: 'Blog', path: blog },
+          { name: 'Docs', path: docs },
+        ],
+      },
+    });
+    return () => {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+      URL.revokeObjectURL(blog);
+      URL.revokeObjectURL(docs);
+      restore();
+    };
+  };
+}
+
+function nextFrame(): Promise<number> {
+  const frame = Promise.withResolvers<number>();
+  requestAnimationFrame(frame.resolve);
+  return frame.promise;
+}
+
+/** The last place the text shows `words`, before their first or after their last character. */
+function edgeOf(root: HTMLElement, words: string, after: boolean): [Node, number] {
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let edge: [Node, number] | undefined;
+  while (texts.nextNode()) {
+    const at = texts.currentNode.nodeValue?.lastIndexOf(words) ?? -1;
+    if (at >= 0) edge = [texts.currentNode, at + (after ? words.length : 0)];
+  }
+  if (!edge) throw new Error(`The text does not show ${words}.`);
+  return edge;
+}
+
+const teammate = (change: (text: string) => [at: number, words: string]) =>
+  live.parentEdit(`mdx:web:${FRAGMENT.id}:en#1`, (doc) => {
+    const body = doc.getText('body');
+    body.insert(...change(body.toJSON()));
+  });
+
+interface LookSwitch {
+  /** The first and last selected words. */
+  select: [from: string, to: string];
+  /** What a teammate writes while the menu is open, and before which words. */
+  theirs?: [words: string, before: string];
+  /** The selected words stay selected, for typing to replace; otherwise the author gets a plain caret beside them. */
+  kept?: string;
+}
+
+/** Selects both ways, switches looks by the menu while a teammate writes, tabs back, types a letter and undoes it. */
+function switchingLooks(mdx: string, switches: LookSwitch[]): Story {
+  return {
+    beforeEach: installLiveLooks(installLiveFrame(mdx)),
+    render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+    play: async ({ canvasElement }) => {
+      const { root, canvas } = await openLiveEditor(canvasElement);
+      // The native keyboard is only available in the browser runner, not standalone Storybook.
+      const { userEvent: real } = await import('vitest/browser');
+      const size = () => getComputedStyle(within(root).getByRole('heading')).fontSize;
+      await waitFor(() => expect(size()).toBe('31px'));
+      const picker = canvas.getByRole('button', { name: 'Preview as: Blog' });
+      await real.click(within(root).getByRole('heading'));
+      const seen: object[] = [];
+      const wanted: object[] = [];
+      let look = 'Blog';
+      /* oxlint-disable no-await-in-loop -- one author's journeys, each on the text the last one left. */
+      for (const { select, theirs, kept } of switches) {
+        for (const backward of [false, true]) {
+          const [from, to] = [edgeOf(root, select[0], false), edgeOf(root, select[1], true)];
+          const selection = document.getSelection();
+          selection?.setBaseAndExtent(...(backward ? to : from), ...(backward ? from : to));
+          await nextFrame();
+          await real.click(picker);
+          look = look === 'Blog' ? 'Docs' : 'Blog';
+          const choice = await screen.findByRole('menuitemradio', { name: look });
+          const before = liveBody();
+          if (theirs) {
+            teammate((text) => [text.lastIndexOf(theirs[1]), theirs[0]]);
+            await waitFor(() => expect(root).toHaveTextContent(theirs[0].trim()));
+          }
+          const remote = liveBody();
+          await real.click(choice);
+          await waitFor(() => expect(size()).toBe(look === 'Blog' ? '31px' : '23px'));
+          await expect(picker).toHaveFocus();
+          for (let i = 0; i < 30 && document.activeElement !== root; i++) await real.keyboard('{Tab}');
+          await expect(root).toHaveFocus();
+          await nextFrame();
+          const shown = selection?.toString() ?? '';
+          await real.keyboard('X');
+          await waitFor(() => expect(liveBody()).toContain('X'));
+          const written = liveBody();
+          await real.keyboard('{Control>}z{/Control}');
+          await waitFor(() => expect(liveBody()).not.toContain('X'));
+          const name = `${theirs?.join('|') ?? 'nobody'} ${backward ? 'backward' : 'forward'}`;
+          // Without a selection, taking the letter out again must leave every word of both authors.
+          const rest = kept === undefined ? written.replace('X', '') : written;
+          const line = written.split('\n').find((text) => text.includes('X')) ?? '';
+          const beside = kept !== undefined || select.some((words) => line.includes(words));
+          seen.push({ name, shown, rest, beside, undone: liveBody() });
+          const left = kept === undefined ? remote : remote.replace(kept, 'X');
+          wanted.push({ name, shown: kept ?? '', rest: left, beside: true, undone: remote });
+          if (theirs) {
+            const at = remote.lastIndexOf(theirs[0] + theirs[1]);
+            live.parentEdit(`mdx:web:${FRAGMENT.id}:en#1`, (doc) => doc.getText('body').delete(at, theirs[0].length));
+            await waitFor(() => expect(root).not.toHaveTextContent(theirs[0].trim()));
+            await expect(liveBody()).toBe(before);
+          }
+        }
+      }
+      /* oxlint-enable no-await-in-loop */
+      await expect(seen).toEqual(wanted);
+    },
+  };
+}
+
+/** A teammate writes at the start, at the end and inside the selected words, and in another paragraph. */
+const besideAndInside: LookSwitch[] = [
+  { select: ['footer', 'footer'], theirs: ['new ', 'footer'] },
+  { select: ['footer', 'footer'], theirs: [' new', ' today'] },
+  { select: ['footer', 'today'], theirs: ['new ', 'today'] },
+  { select: ['footer', 'footer'], theirs: ['New ', 'Title'] },
+];
+
+export const LiveLookInAParagraph = switchingLooks('# Title\n\nShared footer today', [
+  { select: ['footer', 'footer'], kept: 'footer' },
+  ...besideAndInside,
+]);
+export const LiveLookAfterAHardBreak = switchingLooks('# Title\n\nIntro  \nShared footer today', besideAndInside);
+export const LiveLookInASecondListItem = switchingLooks('# Title\n\n- Intro\n- Shared footer today', besideAndInside);
+export const LiveLookInASecondQuoteParagraph = switchingLooks(
+  '# Title\n\n> Intro\n>\n> Shared footer today',
+  besideAndInside,
+);
+export const LiveLookAfterAnInlineComponent = switchingLooks(
+  '# Title\n\nHello <Callout>footer</Callout> Shared footer today',
+  besideAndInside,
+);
+/** Both selected ends sit in paragraphs nobody changed; what changed is between them. */
+export const LiveLookAcrossParagraphs = switchingLooks('# Title\n\nFirst\n\nMiddle\n\nLast', [
+  { select: ['First', 'Last'], theirs: ['new ', 'Middle'] },
+  { select: ['First', 'Last'], theirs: ['new\n\n', 'Middle'] },
+]);
+
+/** With looks to choose, the toolbar still works on the author's words: they stay selected, and Undo goes back to the text. */
+export const LiveLooksLeaveTheToolbarAlone: Story = {
+  beforeEach: installLiveLooks(installLiveFrame('# Title\n\nShared footer today')),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { root, canvas } = await openLiveEditor(canvasElement);
+    const { userEvent: real } = await import('vitest/browser');
+    await real.click(within(root).getByText('Shared footer today'));
+    document.getSelection()?.setBaseAndExtent(...edgeOf(root, 'footer', false), ...edgeOf(root, 'footer', true));
+    await nextFrame();
+    const toolbar = within(canvas.getByRole('toolbar'));
+    await real.click(toolbar.getByRole('radio', { name: 'Bold' }));
+    await waitFor(() => expect(liveBody()).toContain('Shared **footer** today'));
+    await expect(document.getSelection()?.toString()).toBe('footer');
+    await real.click(toolbar.getByRole('radio', { name: 'Italic' }));
+    await waitFor(() => expect(liveBody()).toContain('Shared _**footer**_ today'));
+    await real.click(toolbar.getByRole('radio', { name: /^Undo/ }));
+    await waitFor(() => expect(liveBody()).toContain('Shared footer today'));
+    await waitFor(() => expect(root).toHaveFocus());
+    await real.keyboard('X');
+    await waitFor(() => expect(liveBody()).toContain('X'));
+  },
+};
+
+const colour = (el: Element | null | undefined) => el && el.ownerDocument.defaultView?.getComputedStyle(el).color;
+
+/**
+ * A paragraph with a colour of its own inside a section of another colour. The section is above the elements the editor
+ * copies, so its text would take the section's colour. The page itself, at the same width, says what is right.
+ */
+function colouredSection(rule: string, colours: Record<number, string>): Story {
+  const docsPage = `<!doctype html><style>body { color: blue; } section.reader { color: red; } ${rule}</style>
+    <main><section class="reader"><article class="docs"><p>First</p><p>Second</p></article></section></main>`;
+  return {
+    beforeEach: installLiveLooks(installLiveFrame('First text\n\nSecond text'), docsPage),
+    render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+    play: async ({ canvasElement }) => {
+      const { root, canvas } = await openLiveEditor(canvasElement);
+      const { userEvent: real, page } = await import('vitest/browser');
+      const published = document.createElement('iframe');
+      published.style.cssText = 'position:absolute;top:0;left:0;width:100vw;height:900px;border:0;visibility:hidden';
+      published.srcdoc = docsPage;
+      canvasElement.append(published);
+      try {
+        await page.viewport(1024, 900);
+        await real.click(canvas.getByRole('button', { name: 'Preview as: Blog' }));
+        await real.click(await screen.findByRole('menuitemradio', { name: 'Docs' }));
+        await real.click(canvas.getByRole('button', { name: 'Show live preview' }));
+        for (const width of [1024, 1200, 1440, 1600, 1024]) {
+          // oxlint-disable-next-line no-await-in-loop -- one window, resized in turn.
+          await page.viewport(width, 900);
+          // oxlint-disable-next-line no-await-in-loop -- as above.
+          await waitFor(
+            () => {
+              const pane = canvasElement.querySelector<HTMLIFrameElement>('iframe[title="Fragment preview"]');
+              return expect({
+                width: window.innerWidth,
+                page: colour(published.contentDocument?.querySelector('p')),
+                editor: colour(root.querySelector('p')),
+                preview: colour(pane?.contentDocument?.querySelector('p')),
+                notice: canvas.queryByText('Preview may not match the selected page.'),
+              }).toEqual({
+                width,
+                page: colours[width],
+                editor: colours[width],
+                preview: colours[width],
+                notice: null,
+              });
+            },
+            { timeout: 5_000 },
+          );
+        }
+      } finally {
+        await page.viewport(1200, 900);
+      }
+    },
+  };
+}
+
+const [RED, BLUE] = ['rgb(255, 0, 0)', 'rgb(0, 0, 255)'];
+export const NamedLookInAColouredSection = colouredSection('section.reader .docs p { color: blue; }', {
+  1024: BLUE,
+  1200: BLUE,
+  1440: BLUE,
+  1600: BLUE,
+});
+export const NamedLookInAColouredSectionByWidth = colouredSection(
+  '@media (min-width: 1200px) { section.reader .docs p { color: blue; } }',
+  { 1024: RED, 1200: BLUE, 1440: BLUE, 1600: BLUE },
+);
+
+/** With no looks to choose, a teammate's change treats the caret and focus as the page editor does. */
+export const LiveCaretWithoutLooks: Story = {
+  beforeEach: installLiveFrame('# Title\n\n- Intro\n- Shared footer today'),
+  render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+  play: async ({ canvasElement }) => {
+    const { root, canvas } = await openLiveEditor(canvasElement);
+    const { userEvent: real } = await import('vitest/browser');
+    await expect(canvas.queryByRole('button', { name: /^Preview as/ })).toBeNull();
+    await real.click(within(root).getByText('Shared footer today'));
+    document.getSelection()?.collapse(...edgeOf(root, 'footer', false));
+    await nextFrame();
+    teammate((text) => [text.indexOf('Intro'), 'New ']);
+    await waitFor(() => expect(root).toHaveTextContent('New Intro'));
+    await real.keyboard('X');
+    await waitFor(() => expect(liveBody()).toBe('# Title\n\n- New Intro\n- Shared Xfooter today'));
+    await real.click(canvas.getByRole('button', { name: 'Show live preview' }));
+    teammate((text) => [text.indexOf(' today'), ' new']);
+    await waitFor(() => expect(root).toHaveTextContent('footer new today'));
+    await waitFor(() => expect(root).toHaveFocus());
+    await real.keyboard('Y');
+    await waitFor(() => expect(liveBody()).toBe('# Title\n\n- New Intro\n- Shared XYfooter new today'));
+  },
+};
+
+export const LiveFragmentLooks: Story = {
+  beforeEach: installLiveLooks(installEmbeddedLiveFragment('# Title\n\nShared footer')),
+  render: () => (
+    <>
+      <button type="button" onClick={() => requestEditorChrome({ action: 'look', look: 'Docs' })}>
+        Choose Docs
+      </button>
+      <FragmentEditorRoute entry={FROM_LIST} />
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    const { root, canvas } = await openLiveEditor(canvasElement);
+    const size = () => getComputedStyle(within(root).getByRole('heading')).fontSize;
+    await waitFor(() => expect(size()).toBe('31px'));
+    // Native key events are available only in the browser test runner, not the standalone story.
+    const { userEvent: real } = await import('vitest/browser');
+    const choose = canvas.getByRole('button', { name: 'Choose Docs' });
+    await real.click(within(root).getByText('Shared footer'));
+    await real.keyboard('{End}{Shift>}{ArrowLeft>6/}{/Shift}');
+    await expect(document.getSelection()?.toString()).toBe('footer');
+    const updates = live.updates().length;
+    await real.click(choose);
+    await waitFor(() => expect(size()).toBe('23px'));
+    await expect(choose).toHaveFocus();
+    await real.keyboard('{Tab}');
+    const toolbar = canvas.getByRole('toolbar');
+    await expect(toolbar.contains(document.activeElement)).toBe(true);
+    for (let i = 0; i < 30 && toolbar.contains(document.activeElement); i++) {
+      // oxlint-disable-next-line no-await-in-loop -- follow the browser's tab order until it leaves the toolbar.
+      await real.keyboard('{Tab}');
+    }
+    await expect(root).toHaveFocus();
+    await expect(document.getSelection()?.toString()).toBe('footer');
+    await expect(openEditorChrome().looks).toEqual({ current: 'Docs', available: ['Blog', 'Docs'] });
+    await expect(localStorage.getItem('conloca-fragment-look:')).toBe('Docs');
+    await expect(live.updates()).toHaveLength(updates);
+    requestEditorChrome({ action: 'exit' });
+    await expect(await canvas.findByTestId('dest-fragments')).toBeVisible();
+    await waitFor(() => expect(openEditorChrome().looks).toBeUndefined());
   },
 };
 

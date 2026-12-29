@@ -110,7 +110,9 @@ export interface CMSMDXEditorProps
   fragment?: boolean;
   /** Take the look this fragment has on the `previewRouteUrl` page, instead of the look of that page's first one. */
   fragmentId?: string | undefined;
-  /** The page cannot give `fragmentId` its look, and why. */
+  /** Use the chosen page's first content element, whether or not it shows this fragment. */
+  namedLook?: boolean;
+  /** The requested look is unavailable, and why. */
   onNoLook?: (reason: NoLook) => void;
   /** Native pages share the fragment vocabulary, never the documentation renderer's imports. */
   nativeDocument?: boolean;
@@ -123,7 +125,16 @@ export interface CMSMDXEditorProps
 
 export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
   (
-    { previewRouteUrl, fragment = false, fragmentId, onNoLook, nativeDocument = false, textVersion = 0, ...props },
+    {
+      previewRouteUrl,
+      fragment = false,
+      fragmentId,
+      namedLook = false,
+      onNoLook,
+      nativeDocument = false,
+      textVersion = 0,
+      ...props
+    },
     ref,
   ) => {
     const siteComponents = fragment || nativeDocument;
@@ -151,7 +162,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // probe's load of the real page stands in for them (see `routeStyles`).
     // It does for one fragment's look too: the endpoints answer for the whole
     // page, whether or not it shows the fragment.
-    const fromProbe = inEditorFrame() || fragmentId !== undefined;
+    const fromProbe = inEditorFrame() || fragmentId !== undefined || namedLook;
     const devServerRouteUrl = fromProbe ? undefined : (previewRouteUrl ?? undefined);
     const fetchedStyles = useFetchedSiteStyles(devServerRouteUrl);
     const staticEditorStyles = useEditorStyles();
@@ -182,11 +193,16 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // the user toggles theme inside the editor, the hook's dep on
     // `theme` re-runs the probe and the new computed values land.
     const { resolvedTheme } = useTheme();
-    const probe = useProbedHostStyles(previewRouteUrl, fetchedWrappers.content?.className ?? null, {
-      theme: resolvedTheme,
-      discover: fromProbe,
-      fragmentId,
-    });
+    const probe = useProbedHostStyles(
+      previewRouteUrl,
+      fromProbe ? null : (fetchedWrappers.content?.className ?? null),
+      {
+        theme: resolvedTheme,
+        discover: fromProbe,
+        fragmentId,
+        namedLook,
+      },
+    );
     const { css: probedStyles, prose: probedProse, settled: probeSettled, noLook } = probe;
     useEffect(() => {
       if (noLook) onNoLook?.(noLook);
@@ -207,7 +223,7 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     const hostWrappers = fromProbe ? probe.wrappers : fetchedWrappers;
     // First tier with content wins: live discovery, then the manually-configured
     // path.
-    const activeStyles = routeStyles.length > 0 ? routeStyles : staticEditorStyles;
+    const activeStyles = routeStyles.length > 0 || (namedLook && !noLook) ? routeStyles : staticEditorStyles;
     // The editor mounts directly in the parent SPA's React tree, so the broad
     // stylesheet is confined to `.conloca-mdx-editor-surround` below. The
     // content still receives the site's complete cascade while adjacent admin
@@ -226,7 +242,9 @@ export const CMSMDXEditor = forwardRef<MDXEditorMethods, CMSMDXEditorProps>(
     // Only the page the fragment was opened from, or a preview page the site chose, has a say in the column; the
     // build's `/` default does not.
     const column =
-      fragment && (fragmentId !== undefined || getUIConfig().dataBindings?.fragmentPreviewRoute) ? probe.column : null;
+      fragment && (namedLook || fragmentId !== undefined || getUIConfig().dataBindings?.fragmentPreviewRoute)
+        ? probe.column
+        : null;
     const probedStack = useMemo<SiteStyles>(() => {
       const stack = probedStyles ? [probedStyles] : [];
       if (probeSettled && !probedProse) stack.push(BROWSER_LISTS_AND_LINKS_CSS);

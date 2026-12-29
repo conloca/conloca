@@ -518,6 +518,89 @@ describe('probe cache', () => {
     const UNNAMED = '<div data-conloca-content-root></div>';
 
     test.each([
+      ['missing', '/named', '<main>Missing</main>', 404],
+      ['redirect', '/login', FRAGMENT, 200],
+      ['other origin', 'https://other.example/named', FRAGMENT, 200],
+      ['login', '/named', '<main><form><input type="password"></form></main>', 200],
+    ] as const)('a named look retries a %s page instead of keeping it', async (name, path, html, status) => {
+      const frames = captureFrames();
+      const url = `${SITE}/named?${name}`;
+      const first = editor(url, null, { namedLook: true });
+      await load(frames[0], answer(html, path, status));
+      expect(first.result.current).toMatchObject({ noLook: 'unreadable', settled: true, shell: null });
+      first.unmount();
+      editor(url, null, { namedLook: true });
+      expect(frames).toHaveLength(2);
+    });
+
+    test('switching back ignores both superseded reads, even when the first answers last', async () => {
+      const frames = captureFrames();
+      const { result, rerender } = renderHook(
+        (path: string) => useProbedHostStyles(`${SITE}${path}`, null, { namedLook: true }),
+        { initialProps: '/blog' },
+      );
+      rerender('/docs');
+      rerender('/blog');
+      await load(
+        frames[2],
+        answer(`<div data-conloca-page-root="" data-conloca-page-route="posts">${FRAGMENT}</div>`, '/blog'),
+      );
+      await load(frames[1], answer(FRAGMENT, '/docs', 404));
+      await load(frames[0], answer(FRAGMENT, '/blog', 404));
+      expect(result.current.shell?.frame).toBe('posts');
+      expect(result.current.noLook).toBeUndefined();
+    });
+
+    test('a failed named page clears the previous page rather than showing the wrong look', async () => {
+      const frames = captureFrames();
+      const { result, rerender } = renderHook(
+        (path: string) => useProbedHostStyles(`${SITE}${path}`, null, { namedLook: true }),
+        { initialProps: '/previous' },
+      );
+      await load(frames[0], answer(FRAGMENT, '/previous', 200));
+      expect(result.current.shell).not.toBeNull();
+      rerender('/unavailable');
+      await load(frames[1], answer(FRAGMENT, '/unavailable', 404));
+      expect(result.current).toMatchObject({ noLook: 'unreadable', settled: true, shell: null, styles: [], css: '' });
+    });
+
+    test.each([
+      ['marked', `<main>${marked(480)}${marked(740)}</main>`, 'div', 480],
+      ['discovered', '<main><article class="prose" data-width="560"><p>A</p><p>B</p></article></main>', 'article', 560],
+      ['utility', '<main><article class="md:prose-lg" data-width="560"><p>A</p></article></main>', 'article', 560],
+      [
+        'shared class',
+        '<aside class="prose" data-width="320"></aside><main><article class="prose" data-width="560"><p>A</p></article></main>',
+        'article',
+        560,
+      ],
+      [
+        'public article',
+        '<form hidden><input type="password"></form><main><article class="prose" data-width="560"><p>A</p></article></main>',
+        'article',
+        560,
+      ],
+      ['main', '<main data-width="900"><p>A</p></main>', 'main', null],
+    ] as const)(
+      'a named look shares the %s element and its column with the preview',
+      async (name, html, tag, width) => {
+        spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+          return new DOMRect(0, 0, Number(this.parentElement?.dataset.width ?? 0), 0);
+        });
+        const frames = captureFrames();
+        const url = `${SITE}/sample?${name}`;
+        const first = editor(url, null, { namedLook: true });
+        const preview = editor(url, null, { namedLook: true, discover: true });
+        await load(frames[0], answer(html, '/sample', 200));
+        expect(frames).toHaveLength(1);
+        expect(first.result.current.column?.width ?? null).toBe(width);
+        expect(preview.result.current.shell?.around.at(-1)?.tagName).toBe(tag);
+        editor(url, null, { discover: true });
+        expect(frames).toHaveLength(2);
+      },
+    );
+
+    test.each([
       ['answers with an error', '/look', FRAGMENT, 404, 'unreadable'],
       ['sent the frame on to a login', '/login', FRAGMENT, 200, 'unreadable'],
       ['ended at another origin', 'https://other.example/look', FRAGMENT, 200, 'unreadable'],
@@ -551,12 +634,12 @@ describe('probe cache', () => {
       expect(frames).toHaveLength(3);
     });
 
-    test('a page that never answers is unreadable after 10 s', async () => {
+    test.each([{ namedLook: true }, { fragmentId: 'vx-b' }])('a silent page times out for %j', async (options) => {
       jest.useFakeTimers();
       captureFrames();
-      const { result } = editor('/silent', null, { discover: true, fragmentId: 'vx-b' });
+      const { result } = editor('/silent', null, { discover: true, ...options });
       await act(async () => jest.advanceTimersByTime(10_000));
-      expect(result.current).toMatchObject({ noLook: 'unreadable', settled: false });
+      expect(result.current).toMatchObject({ noLook: 'unreadable', settled: 'namedLook' in options });
     });
 
     test('nothing is read or settled while the page is still being looked up', () => {

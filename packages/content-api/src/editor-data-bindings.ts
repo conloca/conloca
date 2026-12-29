@@ -31,6 +31,22 @@ function readPageFeed(raw: unknown): PageFeed | undefined {
   };
 }
 
+/** Keep the choices together: dropping only the first one would change the default. */
+function readFragmentLooks(raw: unknown): EditorDataBindings['fragmentLooks'] {
+  if (!Array.isArray(raw) || raw.length < 2) return undefined;
+  const looks: { name: string; path: string }[] = [];
+  const names = new Set<string>();
+  for (const look of raw) {
+    if (!isRecord(look)) return undefined;
+    const { name, path } = look;
+    if (!isString(name) || !name.trim() || names.has(name) || !isString(path) || !path.startsWith('/'))
+      return undefined;
+    names.add(name);
+    looks.push({ name, path });
+  }
+  return looks;
+}
+
 /** One route's bindings with only the fields a binding declares, or undefined when any of them is malformed. */
 function readRouteBindings(raw: unknown): DataBindingConfig | undefined {
   if (!isRecord(raw)) return undefined;
@@ -62,8 +78,11 @@ export function readEditorDataBindings(raw: unknown): EditorDataBindings | undef
     const bindings = readRouteBindings(route);
     if (bindings !== undefined) readRoutes[collection] = bindings;
   }
-  const preview =
-    isString(fragmentPreviewRoute) && fragmentPreviewRoute.startsWith('/') ? { fragmentPreviewRoute } : {};
+  const fragmentLooks = readFragmentLooks(raw.fragmentLooks);
+  const preview = {
+    ...(isString(fragmentPreviewRoute) && fragmentPreviewRoute.startsWith('/') ? { fragmentPreviewRoute } : {}),
+    ...(fragmentLooks ? { fragmentLooks } : {}),
+  };
   if (!Array.isArray(entries)) return { siteName, locale, routes: readRoutes, ...preview };
   const readEntries: EditorRouteEntry[] = [];
   for (const entry of entries) {

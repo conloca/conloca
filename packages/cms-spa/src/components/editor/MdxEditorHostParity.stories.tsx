@@ -1226,6 +1226,7 @@ const COLUMN_SURFACES = [
   'fragment without a preview page',
   'framed fragment from a page',
   'local fragment from a page',
+  'framed named look',
   'MDX page',
 ] as const;
 type ColumnSurface = (typeof COLUMN_SURFACES)[number];
@@ -1277,6 +1278,7 @@ function ColumnEditor({ page, surface }: { page: ColumnPage; surface: ColumnSurf
           previewRouteUrl={pageUrl}
           fragment={surface !== 'MDX page'}
           fragmentId={fromPage ? 'vx-post' : undefined}
+          namedLook={surface === 'framed named look'}
           className={resolvedTheme === 'dark' ? 'dark-theme' : undefined}
         />
       )}
@@ -1604,6 +1606,30 @@ export const HeadingsLookAlikeWhileEditing: Story = {
     };
   },
 };
+
+/** Chosen in Preview as: a page that shows a fragment, and one, such as a docs page, whose text is its own. */
+function namedLookStory(marked: boolean): Story {
+  const blocks =
+    '<h2 id="first">First</h2><p>Text</p><p>More</p><h2 id="second">Second</h2><p>Last</p><h3 id="detail">Detail</h3><p>After</p>';
+  const marker = 'data-conloca-content-root';
+  return columnStory(
+    {
+      markdown: '## First\n\nText\n\nMore\n\n## Second\n\nLast\n\n### Detail\n\nAfter',
+      body: `<main><article class="article" data-number><div class="post conloca-prose" ${marked ? marker : ''}>${blocks}</div></article></main>`,
+      css: marked ? ARTICLE_CSS : ARTICLE_CSS.replaceAll(`[${marker}]`, '.post'),
+    },
+    async (canvas) => {
+      const { parentElement: text } = await openColumnSurface(canvas, 'framed named look');
+      const published = canvas.querySelector<HTMLIFrameElement>('iframe[title="published"]')?.contentDocument;
+      const article = published?.querySelector('.post');
+      if (!article || !text) throw new Error('Missing article');
+      await expect(articleBlocks(text)).toEqual(articleBlocks(article));
+    },
+  );
+}
+
+export const NamedLookKeepsTheArticlesHeadings: Story = namedLookStory(true);
+export const NamedLookWithoutAFragmentKeepsThePagesHeadings: Story = namedLookStory(false);
 
 export const SectionsKeepDividersWhenQuotesHideNumbers = articleStory(
   '> ## Example\n\n## First\n\nText',

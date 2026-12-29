@@ -835,6 +835,8 @@ export interface EditorDataBindings {
   entries?: readonly EditorRouteEntry[];
   /** The site path the fragment editor previews at; its frame and the site's styles come from that page. */
   fragmentPreviewRoute?: string;
+  /** Named preview pages in display order, only when there is a choice. The first is the usual route. */
+  fragmentLooks?: readonly { name: string; path: string }[];
 }
 
 /** One routing entry as the editor sees it. */
