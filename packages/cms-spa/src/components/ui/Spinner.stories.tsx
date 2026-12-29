@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, userEvent } from 'storybook/test';
+import { flushSync } from 'react-dom';
+import { expect } from 'storybook/test';
 import '../../main.css';
 import { Spinner } from './index.js';
 
@@ -27,8 +28,6 @@ export const Decorative: Story = {
   },
 };
 
-const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** The status region holds both its "Loading…" text and the icon. */
 export const IconSitsInsideItsStatus: Story = {
   play: async ({ canvas }) => {
@@ -38,7 +37,7 @@ export const IconSitsInsideItsStatus: Story = {
   },
 };
 
-/** A button that mounts a spinner when clicked, so play times the delay from the spinner's own mount. */
+/** A button that mounts a spinner when clicked, so play can hold the fade-in from the spinner's own mount. */
 function StartWait() {
   const [waiting, setWaiting] = useState(false);
   return (
@@ -51,16 +50,25 @@ function StartWait() {
   );
 }
 
-/** The icon stays invisible for the first 300 ms of a wait, then shows. */
+/**
+ * The icon stays invisible for the first 300 ms of a wait, then shows. Play moves the fade-in itself instead of
+ * waiting, and pauses it before the browser can draw a frame, so a busy machine cannot run past the delay.
+ */
 export const HiddenBeforeTheDelay: Story = {
   render: () => <StartWait />,
   play: async ({ canvas, canvasElement }) => {
-    await userEvent.click(canvas.getByRole('button', { name: 'Start' }));
-    const icon = canvasElement.querySelector<SVGElement>('[data-slot="spinner"]');
-    if (!icon) throw new Error('No spinner.');
-    await after(200);
+    flushSync(() => canvas.getByRole('button', { name: 'Start' }).click());
+    const icon = canvasElement.querySelector('[data-slot="spinner"]');
+    const fade = icon
+      ?.getAnimations()
+      .find((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'opacity');
+    if (!icon || !fade) throw new Error('No spinner fading in.');
+    fade.pause();
+    fade.currentTime = 299;
     await expect(getComputedStyle(icon).opacity).toBe('0');
-    await after(300);
+    fade.currentTime = 301;
+    await expect(Number(getComputedStyle(icon).opacity)).toBeGreaterThan(0);
+    fade.finish();
     await expect(getComputedStyle(icon).opacity).toBe('1');
   },
 };
