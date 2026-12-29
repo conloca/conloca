@@ -1,4 +1,4 @@
-import { $isListItemNode } from '@lexical/list';
+import { $isListItemNode, type ListItemNode } from '@lexical/list';
 import type { LexicalExportVisitor, MdastImportVisitor } from '@mdxeditor/editor';
 import {
   $createLineBreakNode,
@@ -63,9 +63,17 @@ export const MdastHardBreakVisitor: MdastImportVisitor<Mdast.Break> = {
 };
 
 /**
- * The stock paragraph visitor flattens a list item's paragraphs, joined by two line breaks. Mark those
- * breaks as plain line endings so they write back as the blank line between the paragraphs.
+ * Ends the text `item` ends with, for another paragraph: an item holds its paragraphs as one text, with two line breaks
+ * between them. Marked as plain line endings, those write back as the blank line between the paragraphs.
  */
+export function $startItemParagraph(item: ListItemNode): void {
+  if (!item.getLastChild()?.isInline()) return;
+  const breaks = [$createLineBreakNode(), $createLineBreakNode()];
+  for (const lineBreak of breaks) $setState(lineBreak, breakSourceState, '\n');
+  item.append(...breaks);
+}
+
+/** The stock paragraph visitor flattens a list item's paragraphs too, but its line breaks write back as hard ones. */
 export const MdastListItemParagraphVisitor: MdastImportVisitor<Mdast.Paragraph> = {
   testNode: 'paragraph',
   priority: 10,
@@ -74,11 +82,7 @@ export const MdastListItemParagraphVisitor: MdastImportVisitor<Mdast.Paragraph> 
       actions.nextVisitor();
       return;
     }
-    if (lexicalParent.getLastChild()?.isInline()) {
-      const breaks = [$createLineBreakNode(), $createLineBreakNode()];
-      for (const lineBreak of breaks) $setState(lineBreak, breakSourceState, '\n');
-      lexicalParent.append(...breaks);
-    }
+    $startItemParagraph(lexicalParent);
     actions.visitChildren(mdastNode, lexicalParent);
   },
 };

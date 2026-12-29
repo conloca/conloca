@@ -9,6 +9,7 @@ import {
   realmPlugin,
   rootEditor$,
 } from '@mdxeditor/editor';
+import { mergeRegister } from 'lexical';
 import { bareAddressFromMarkdown, bareAddressHandler, strongHandler } from './bare-address.js';
 import {
   hardBreakFromMarkdown,
@@ -33,6 +34,7 @@ import {
   markedListHandler,
   registerContinuationClass,
 } from './list-markers.js';
+import { registerListPaste } from './list-paste.js';
 import { LexicalSourceRuleVisitor, MdastSourceRuleVisitor, thematicBreakFromMarkdown } from './thematic-break.js';
 
 /**
@@ -41,11 +43,11 @@ import { LexicalSourceRuleVisitor, MdastSourceRuleVisitor, thematicBreakFromMark
  */
 export const markdownFidelityPlugin = realmPlugin({
   init(realm) {
-    // The editor a key reaches is the active one: the page's or a component body's, each with its own indent handler.
-    let unregisterIndent: (() => void) | undefined;
+    // The editor a key or a paste reaches is the active one: the page's or a component body's, each with its own handlers.
+    let unregister: (() => void) | undefined;
     realm.sub(activeEditor$, (editor) => {
-      unregisterIndent?.();
-      unregisterIndent = editor ? registerMarkdownIndent(editor) : undefined;
+      unregister?.();
+      unregister = editor ? mergeRegister(registerMarkdownIndent(editor), registerListPaste(editor)) : undefined;
       // Added to the set itself: `registerNodeTransform` would mark a body's lists as edited on the first click in it.
       editor?.getRegisteredNode(ListNode).transforms.add($startCopiedListAtOne);
     });

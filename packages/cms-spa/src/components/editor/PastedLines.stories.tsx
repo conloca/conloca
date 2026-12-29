@@ -12,8 +12,8 @@ import { Toaster, toast } from '../toast.js';
 import { CMSMDXEditor } from './CMSMDXEditor.js';
 
 /**
- * Several lines pasted into a table cell or a component of a co-edited text: the second writer gets every line, and one
- * undo takes them back, with the caret where it was.
+ * Several lines pasted into a table cell, a component or a list of a co-edited text: the second writer gets every line
+ * in its place, and one undo takes them back, with the caret where it was.
  */
 
 const Callout = ({ children }: { children?: ReactNode }) => (
@@ -40,10 +40,10 @@ const queryClient = new QueryClient();
 let texts: Y.Text[] = [];
 
 /** Two writers, each with an editor and a copy of the text of their own. */
-function TwoWriters() {
+function TwoWriters({ initial = INITIAL }: { initial?: string }) {
   const [plugins] = useState(() => {
     const seed = new Y.Doc();
-    seed.getText('body').insert(0, INITIAL);
+    seed.getText('body').insert(0, initial);
     const docs = [new Y.Doc(), new Y.Doc()];
     for (const doc of docs) {
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed), PEER);
@@ -60,7 +60,7 @@ function TwoWriters() {
       {plugins.map((extraPlugins, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the writers never change.
         <div key={index} data-writer={index} style={{ height: 440 }}>
-          <CMSMDXEditor value={INITIAL} onChange={() => {}} fragment extraPlugins={extraPlugins} />
+          <CMSMDXEditor value={initial} onChange={() => {}} fragment extraPlugins={extraPlugins} />
         </div>
       ))}
     </QueryClientProvider>
@@ -167,3 +167,67 @@ export const UndoInMiddleLineOfCell: StoryObj<typeof meta> = {
     );
   },
 };
+
+const LIST = '- alpha\n  - beta\n    - deep\n  - gamma\n- delta\n';
+const [UNO, DOS, TRES] = LINES.map((line) => `<p>${line}</p>`);
+const TABLE = '<table><tr><td>Head</td></tr><tr><td>Cell</td></tr></table>';
+
+/** Every line of `writer`'s text with the number of lists around it, a line break as `/`. */
+const listOf = (canvasElement: HTMLElement, writer: number) =>
+  [
+    ...canvasElement.querySelectorAll<HTMLElement>(
+      `[data-writer="${writer}"] :is(li:not(:has(> ul, > ol)), th p, td p)`,
+    ),
+  ].map((line) => {
+    let depth = 0;
+    for (let list = line.closest('ul, ol'); list; list = list.parentElement?.closest('ul, ol') ?? null) depth++;
+    const words = line.matches('li') ? line.innerHTML.replace(/<table.*<\/table>/s, '') : line.innerHTML;
+    return `${depth} ${words.replace(/<br[^>]*>/g, '/').replace(/<[^>]*>/g, '')}`;
+  });
+
+/** Pastes `html` at the end of `point`: both writers see `lines` right away, the text is `stored`, and one undo is enough. */
+function pastedAt(point: string, html: string, lines: string[], stored: string): StoryObj<typeof meta> {
+  return {
+    render: () => <TwoWriters initial={LIST} />,
+    play: async ({ canvasElement }) => {
+      const { userEvent: real } = await import('vitest/browser');
+      const before = ['1 alpha', '2 beta', '3 deep', '2 gamma', '1 delta'];
+      const bothShow = (expected: string[]) =>
+        waitFor(() => expect([0, 1].map((writer) => listOf(canvasElement, writer))).toEqual([expected, expected]));
+      await bothShow(before);
+      const words = [...canvasElement.querySelectorAll('[data-writer="0"] li span')].find(
+        (span) => span.textContent === point,
+      );
+      const field = words?.closest('[contenteditable="true"]');
+      if (!words || !field) throw new Error(`no point ${point}`);
+      await real.click(words);
+      await real.keyboard('{End}');
+      pasteInto(field, { 'text/html': html });
+      await bothShow(lines);
+      await expect(texts.map((text) => text.toJSON().trim())).toEqual([stored, stored]);
+
+      await real.keyboard(UNDO);
+      await waitFor(() => expect(texts.map((text) => text.toJSON())).toEqual([LIST, LIST]));
+      await bothShow(before);
+    },
+  };
+}
+
+export const ParagraphsAtNestedPoint = pastedAt(
+  'deep',
+  `${UNO}${DOS}${TRES}`,
+  ['1 alpha', '2 beta', '3 deepUno', '2 Dos//Tres', '2 gamma', '1 delta'],
+  '- alpha\n  - beta\n\n    - deepUno\n\n    Dos\n\n    Tres\n  - gamma\n- delta',
+);
+export const ParagraphsAbovePointsUnderIt = pastedAt(
+  'beta',
+  `${UNO}${DOS}${TRES}`,
+  ['1 alpha', '2 betaUno//Dos//Tres', '3 deep', '2 gamma', '1 delta'],
+  '- alpha\n  - betaUno\n\n    Dos\n\n    Tres\n\n    - deep\n  - gamma\n- delta',
+);
+export const TableAtNestedPoint = pastedAt(
+  'gamma',
+  `${UNO}${TABLE}${DOS}`,
+  ['1 alpha', '2 beta', '3 deep', '2 gammaUno', '1 Dos', '1 Head', '1 Cell', '1 delta'],
+  '- alpha\n\n  - beta\n    - deep\n  - gammaUno\n\n  | Head |\n  | ---- |\n  | Cell |\n\n  Dos\n- delta',
+);

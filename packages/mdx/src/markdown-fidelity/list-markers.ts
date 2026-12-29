@@ -172,7 +172,7 @@ function itemGaps(children: Mdast.ListItem['children']): boolean[] | null {
 }
 
 /** An item stored after an item to hold its nested list, or its paragraphs after a nested list. */
-const isItemFollower = (node: LexicalNode | null): node is ListItemNode =>
+export const isItemFollower = (node: LexicalNode | null): node is ListItemNode =>
   $isListItemNode(node) &&
   ($isContinuation(node) || (node.getChildrenSize() === 1 && $isListNode(node.getFirstChild())));
 

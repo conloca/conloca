@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /**
- * Several lines pasted into a table cell or a component of a text. The whole app runs here over the real client, router
+ * Several lines pasted into a table cell, a component or a list of a text. The whole app runs here over the real client, router
  * and files: what is saved is read from the file, and what a reload shows from the app opened again.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -149,6 +149,16 @@ async function open(kind: Kind, mdx: string, renderEndpoint?: boolean) {
   file = join(dir, FILES[kind]);
   return show(kind, renderEndpoint);
 }
+
+/** The list items `editor` shows: the lists around each, and its lines. */
+const itemsIn = (editor: LexicalEditor) =>
+  [...(editor.getRootElement()?.querySelectorAll('li') ?? [])]
+    .filter((item) => !item.querySelector('ul, ol'))
+    .map((item) => {
+      let depth = 0;
+      for (let list = item.closest('ul, ol'); list; list = list.parentElement?.closest('ul, ol') ?? null) depth++;
+      return `${depth} ${item.innerHTML.replace(/<br[^>]*>/g, '/').replace(/<[^>]*>/g, '')}`;
+    });
 
 /** What a field shows, line by line. The test DOM's `innerText` leaves line breaks out. */
 const linesIn = (editor: LexicalEditor) =>
@@ -429,6 +439,35 @@ describe.each(['page', 'fragment', 'docs'] as const)('lines pasted in a text (%s
     // Something to save: the text is as it was.
     act(() => editor.update(() => $getRoot().selectEnd().insertText('!'), { discrete: true }));
     expect(await saved()).toBe(mdx === CELL ? cellWith('Start!') : mdx.replace('Start', 'Start!'));
+  });
+
+  const LIST = '- alpha\n  - beta\n  - gamma\n- delta';
+
+  test.each([
+    ['the text', `${LIST}\n\n${ONE_LINE}`],
+    ['a component', BODY.replace('Start', LIST)],
+  ])('paragraphs pasted at a nested point of a list in %s are saved as they are shown', async (place, mdx) => {
+    const inText = place === 'the text';
+    const shownIn = (inside: LexicalEditor) => {
+      const editor = inText ? getNearestEditorFromDOMNode(document.querySelector('[contenteditable="true"]')) : inside;
+      if (!editor) throw new Error('the text is not open');
+      return editor;
+    };
+    const editor = shownIn(await open(kind, mdx));
+    const before = itemsIn(editor);
+    await paste(editor, { 'text/html': FIVE.map((line) => `<p>${line}</p>`).join('') }, () => {
+      const beta = $getRoot()
+        .getAllTextNodes()
+        .find((node) => node.getTextContent() === 'beta');
+      beta?.selectEnd();
+    });
+    const lines = ['1 alpha', '2 betaUno', '1 Dos//Tres//Cuatro//Cinco', '2 gamma', '1 delta'];
+    expect(itemsIn(editor)).toEqual(lines);
+    const pasted = '- alpha\n\n  - betaUno\n\n  Dos\n\n  Tres\n\n  Cuatro\n\n  Cinco\n\n  - gamma\n- delta';
+    expect(await saved()).toBe(mdx.replace(LIST, pasted).replace(/ +/g, ' '));
+    await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined));
+    expect(itemsIn(editor)).toEqual(before);
+    expect(itemsIn(shownIn(await reload(kind)))).toEqual(lines);
   });
 
   test('Enter in a one-line component starts a line that is saved', async () => {
