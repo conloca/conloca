@@ -30,7 +30,9 @@ export const breakSourceState = createState('mdBreak', {
 /** Records each hard break's marker. Replaces the stock exit handler, so it repeats what that does. */
 function exitHardBreak(this: CompileContext, token: Token) {
   const node = this.stack[this.stack.length - 1];
-  if (node?.type === 'break') node.data = { ...node.data, marker: this.sliceSerialize(token) };
+  // Spaces are counted, not sliced: micromark misplaces the slice when nothing but them follows inline markup.
+  const marker = token.type === 'hardBreakEscape' ? '\\' : ' '.repeat(token.end.offset - token.start.offset);
+  if (node?.type === 'break') node.data = { ...node.data, marker };
   this.data.atHardBreak = true;
   this.exit(token);
 }

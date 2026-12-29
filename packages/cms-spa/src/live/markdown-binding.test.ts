@@ -127,6 +127,15 @@ describe('editedMarkdown', () => {
     expect(text.toJSON()).toBe(expected);
   });
 
+  it('keeps an address in a paragraph nobody edited as the file has it', () => {
+    const stored = 'Open http://x.io/\\_\\_a now.\n\nOr http://x.io/__a now.\n\nLast.\n';
+    const link = '[http://x.io/\\_\\_a](http://x.io/__a)';
+    const shown = `Open ${link} now.\n\nOr ${link} now.\n\nLast.`;
+    expect(editedMarkdown(stored, shown, shown)).toBe(stored);
+    const next = shown.replace('Last.', `Last, ${link}.\n\nNew.`);
+    expect(editedMarkdown(stored, shown, next)).toBe(stored.replace('Last.', `Last, ${link}.\n\nNew.`));
+  });
+
   it('takes the blank lines typed in the source of a text the editor writes the same way', () => {
     expect(editedMarkdown('A\n\nB\n', 'A\n\nB\n', 'A\n\n\nB\n')).toBe('A\n\n\nB\n');
   });
@@ -560,6 +569,16 @@ describe('anchorCaret and caretAtAnchor', () => {
   // [case, markdown, shown before, caret, teammate insert at, insert, shown after, caret after]
   const SYNTAX: [string, string, string, number, number, string, string, number][] = [
     ['an escaped brace', 'a \\{b\\} c d\n', 'a {b} c d', 7, 0, 'X ', 'X a {b} c d', 9],
+    [
+      'an address written as a link',
+      'open [http://x.io/\\_a](http://x.io/_a) now ok\n',
+      'open http://x.io/_a now ok',
+      23,
+      0,
+      'X ',
+      'X open http://x.io/_a now ok',
+      25,
+    ],
     ['an escaped angle bracket', 'a \\< b c d\n', 'a < b c d', 7, 0, 'X ', 'X a < b c d', 9],
     ['an entity', 'a &lt; b c d\n', 'a < b c d', 7, 0, 'X ', 'X a < b c d', 9],
     [

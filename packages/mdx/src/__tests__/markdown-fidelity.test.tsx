@@ -49,6 +49,10 @@ describe('hard line breaks (D22 loss 3)', () => {
     const input = 'Line one  \nline two';
     expect(await editorRoundTrip(input)).toBe(input);
   });
+  test('keeps a two-space hard break right after bold text', async () => {
+    const input = '**Line one**  \nline two';
+    expect(await editorRoundTrip(input)).toBe(input);
+  });
   test('keeps a backslash hard break', async () => {
     const input = 'Line one\\\nline two';
     expect(await editorRoundTrip(input)).toBe(input);

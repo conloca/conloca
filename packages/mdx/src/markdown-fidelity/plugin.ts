@@ -9,6 +9,7 @@ import {
   realmPlugin,
   rootEditor$,
 } from '@mdxeditor/editor';
+import { bareAddressFromMarkdown, bareAddressHandler, strongHandler } from './bare-address.js';
 import {
   hardBreakFromMarkdown,
   hardBreakHandler,
@@ -69,6 +70,7 @@ export const markdownFidelityPlugin = realmPlugin({
       ],
       [addLexicalNode$]: [LinkDefinitionNode, MarkedListImportNode],
       [addMdastExtension$]: [
+        bareAddressFromMarkdown,
         hardBreakFromMarkdown,
         linkWrappersFromMarkdown,
         listMarkerFromMarkdown,
@@ -76,7 +78,15 @@ export const markdownFidelityPlugin = realmPlugin({
         thematicBreakFromMarkdown,
       ],
       [addToMarkdownExtension$]: [
-        { handlers: { break: hardBreakHandler, list: markedListHandler }, join: [listItemGapJoin] },
+        {
+          handlers: {
+            break: hardBreakHandler,
+            list: markedListHandler,
+            strong: strongHandler,
+            text: bareAddressHandler,
+          },
+          join: [listItemGapJoin],
+        },
       ],
     });
   },

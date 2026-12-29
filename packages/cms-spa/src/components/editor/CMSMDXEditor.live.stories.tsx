@@ -1498,6 +1498,48 @@ export const LiveRemoteTrailingBlankLine: Story = {
   },
 };
 
+/** A web address typed or pasted is saved as a link to all of it, also when a teammate's edit lands while it is typed. */
+export const LiveAddressKeepsItsUnderscores: Story = {
+  render: () => <SoloEditor initial={'Open\n\nOld http://localhost:4321/\\_\\_old\n\nEnd\n'} />,
+  play: async () => {
+    // The browser runner that sends real keys is not in the static catalog build.
+    const { userEvent: real } = await import('vitest/browser');
+    const address = 'http://localhost:4321/__cms';
+    const old = 'http://localhost:4321/__old';
+    await soloSettled(`OpenOld ${old}End`);
+    await soloCaretAtEnd();
+    await real.keyboard(` ${address}`);
+    await waitFor(() =>
+      expect(solo.text.toJSON()).toContain('End [http://localhost:4321/\\_\\_cms](http://localhost:4321/__cms)\n'),
+    );
+    // The editor reads the whole text again, with the caret at the end of the address.
+    Y.applyUpdate(solo.remote, Y.encodeStateAsUpdate(solo.doc));
+    soloTeammateEdit((text) => text.insert(0, 'Hi. '));
+    await soloSettled(`Hi. OpenOld ${old}End ${address}`);
+    await real.keyboard('/a_b or ');
+    document.addEventListener(
+      'copy',
+      (event) => {
+        event.preventDefault();
+        event.clipboardData?.setData('text/plain', `${address}?c=1&d=*`);
+      },
+      { once: true },
+    );
+    await real.copy();
+    await real.paste();
+    await real.keyboard('2 now.');
+    await soloSettled(`Hi. OpenOld ${old}End ${address}/a_b or ${address}?c=1&d=*2 now.`);
+    // The paragraph nobody edited keeps its bytes.
+    await waitFor(() =>
+      expect(solo.text.toJSON()).toBe(
+        'Hi. Open\n\nOld http://localhost:4321/\\_\\_old\n\n' +
+          'End [http://localhost:4321/\\_\\_cms/a\\_b](http://localhost:4321/__cms/a_b) or ' +
+          '[http://localhost:4321/\\_\\_cms?c\\=1\\&d\\=\\*2](http://localhost:4321/__cms?c=1\\&d=*2) now.\n',
+      ),
+    );
+  },
+};
+
 /** Typing at the end of a body that ends in a blank line keeps the blank line. */
 export const LiveTypeAtEndKeepsBlankLine: Story = {
   render: () => <SoloEditor initial={'a\n\n'} />,
