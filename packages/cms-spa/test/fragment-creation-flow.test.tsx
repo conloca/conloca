@@ -705,6 +705,8 @@ describe('FragmentEditor — from-page mode', () => {
       mounts = 0;
       openFragment(search, pageFails, <FragmentEditor EditorComponent={LookRecorder} />, storedLook);
       await waitFor(() => expect(looks.at(-1)).toBeString());
+      // The editor reports to the toolbar, and takes its requests, only in an effect after it shows a look.
+      if (storedLook) await waitFor(() => expect(openEditorChrome().page).not.toBeNull());
     }
 
     test.each([
