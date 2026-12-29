@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { $isTableNode, type MDXEditorMethods } from '@mdxeditor/editor';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import {
   $getRoot,
+  $getSelection,
   $isTextNode,
   getNearestEditorFromDOMNode,
   type LexicalEditor,
   PASTE_COMMAND,
   type TextFormatType,
+  UNDO_COMMAND,
 } from 'lexical';
 import type { Nodes } from 'mdast';
 import { createRef } from 'react';
@@ -43,6 +45,36 @@ async function savedAfterTyping(text: string, markdown = 'X'): Promise<string> {
   );
   return saved();
 }
+
+/** Types `text` key by key in place of the placeholder `X`, as the shortcuts only watch single keys. */
+async function type(editor: LexicalEditor, text: string) {
+  await act(async () =>
+    editor.update(
+      () => {
+        const placeholder = $getRoot()
+          .getAllTextNodes()
+          .find((node) => node.getTextContent().includes('X'));
+        const at = placeholder?.getTextContent().indexOf('X') ?? 0;
+        placeholder?.select(at, at + 1).removeText();
+      },
+      { discrete: true },
+    ),
+  );
+  for (const key of text) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one key after the other.
+    await act(async () => editor.update(() => $getSelection()?.insertText(key), { discrete: true }));
+  }
+}
+
+/** The texts in `editor` with the formats of each. */
+const formatted = (editor: LexicalEditor) =>
+  editor.read(() =>
+    $getRoot()
+      .getAllTextNodes()
+      .map((node) =>
+        [node.getTextContent()].concat((['bold', 'italic', 'code'] as const).filter((f) => node.hasFormat(f))),
+      ),
+  );
 
 function toText(node: Nodes): string {
   if ('children' in node) return node.children.map(toText).join('');
@@ -413,6 +445,197 @@ describe('an address keeps every character in each place, whatever is beside it'
         return { typed, page: text, formats, linked: true, shown: text, again: text };
       }),
     );
+  });
+});
+
+describe('a mark typed in an address stays in it', () => {
+  const marks = ['_a_', '__a__', '___a___', '*a*', '**a**', '***a***', '~~a~~', '`a`'];
+  const addresses = marks.flatMap((mark) => [
+    ...['http://', 'https://', 'www.'].flatMap((opening) => [
+      `${opening}${mark}.example.com/b`,
+      `${opening}example.com/${mark}/b`,
+      `${opening}example.com/b${mark}c`,
+      `${opening}example.com/${mark}`,
+    ]),
+    `john@${mark}.example.com`,
+    `john@example.com${mark}`,
+  ]);
+  test.each(addresses)('%s', async (address) => {
+    const { editor } = await openEditor('X');
+    await type(editor, `see ${address} now`);
+    expect(formatted(editor)).toEqual([[`see ${address} now`]]);
+  });
+
+  // Before the `@` is typed a name is ordinary text, so these are typed into an address that is already there.
+  test.each(
+    marks.flatMap((mark) => [
+      ['X@example.com', mark],
+      ['joXhn@example.com', mark],
+      ['johnX@example.com', mark],
+      ['write to joXhn@example.com', mark],
+      ['X_@example.com', mark],
+      ['https://example.com/X/b', mark],
+      ['www.example.com/bXc', mark],
+    ]),
+  )('%s: %s typed into it', async (before, mark) => {
+    const { editor } = await openEditor(before);
+    await type(editor, mark);
+    expect(formatted(editor)).toEqual([[before.replace('X', mark)]]);
+  });
+
+  test.each([
+    'http://localhost:4321/__cms and http://localhost:4321/__cms',
+    'http://localhost:4321/_cms has my_ or your_',
+    'www.example.com/*a and john@example.com/b*',
+    '(www.example.com/_a_), "john@_a_.example.com".',
+  ])('nor pairs with a mark elsewhere: %s', async (text) => {
+    const { editor } = await openEditor('X');
+    await type(editor, text);
+    expect(formatted(editor)).toEqual([[text]]);
+  });
+
+  test('nor with one in an address before formatted text', async () => {
+    const { editor } = await openEditor('X');
+    await type(editor, 'www.example.com/__a **b** www.example.com/__a');
+    expect(formatted(editor)).toEqual([['www.example.com/__a '], ['b', 'bold'], [' www.example.com/__a']]);
+  });
+
+  test('is saved, and reopened, as it was typed', async () => {
+    const address = 'www.example.com/__init__/a';
+    const { editor, saved } = await openEditor('X');
+    await type(editor, `Open ${address} now`);
+    const markdown = saved();
+    expect(markdown).toBe('Open [www.example.com/\\_\\_init\\_\\_/a](http://www.example.com/__init__/a) now');
+    expect(published(markdown)).toEqual({ text: `Open ${address} now`, links: [`http://${address}`], formats: [] });
+    cleanup();
+    const reopened = await openEditor(`${markdown} X`);
+    await type(reopened.editor, `and ${address}`);
+    expect(formatted(reopened.editor)).toEqual([[`Open ${address} now and ${address}`]]);
+  });
+});
+
+describe('a shortcut works everywhere else', () => {
+  const formats = [
+    ['_', 'italic'],
+    ['*', 'italic'],
+    ['__', 'bold'],
+    ['**', 'bold'],
+    ['***', 'bold', 'italic'],
+    ['`', 'code'],
+  ];
+  const addresses = ['http://example.com/a', 'https://example.com/a', 'www.example.com/a', 'john@example.com'];
+
+  test.each(formats)('%s in ordinary text', async (mark, ...format) => {
+    const { editor } = await openEditor('X');
+    await type(editor, `see ${mark}a b${mark}, now`);
+    expect(formatted(editor)).toEqual([['see '], ['a b', ...format], [', now']]);
+  });
+
+  test.each(formats.flatMap((format) => addresses.map((address) => [address].concat(format))))(
+    'beside %s: %s',
+    async (address, mark, ...format) => {
+      const after = await openEditor('X');
+      await type(after.editor, `${address} ${mark}a${mark} b`);
+      expect(formatted(after.editor)).toEqual([[`${address} `], ['a', ...format], [' b']]);
+
+      const around = await openEditor('X');
+      await type(around.editor, `see ${mark}${address}${mark}, b`);
+      expect(formatted(around.editor)).toEqual([['see '], [address, ...format], [', b']]);
+
+      const before = await openEditor(`X ${address}`);
+      await type(before.editor, `${mark}a${mark}`);
+      expect(formatted(before.editor)).toEqual([['a', ...format], [` ${address}`]]);
+
+      // Underscores never open or close right beside a letter.
+      if (mark.startsWith('_')) return;
+      const touching = await openEditor(`X${address}`);
+      await type(touching.editor, `${mark}a${mark}`);
+      expect(formatted(touching.editor)).toEqual([['a', ...format], [address]]);
+    },
+  );
+
+  // Underscores never close right before a letter.
+  const labels = [
+    'a b',
+    'Sales: the (EU) team',
+    '1 < 2',
+    'ask @sales team',
+    'see www.example.com/b',
+    'or amy@example.com',
+  ];
+  test.each(
+    formats
+      .filter(([mark]) => !mark.startsWith('_'))
+      .flatMap((format) =>
+        [...addresses, '_doc@example.com'].flatMap((address) => labels.map((label) => [label, address].concat(format))),
+      ),
+  )('"%s" right before %s: %s', async (label, address, mark, ...format) => {
+    const { editor } = await openEditor(`X${address}`);
+    await type(editor, `${mark}${label}${mark}`);
+    expect(formatted(editor)).toEqual([[label, ...format], [address]]);
+  });
+
+  test('right before an address, with formatted text inside', async () => {
+    const { editor } = await openEditor('Xjohn@example.com');
+    await type(editor, '**a *b* c**');
+    expect(formatted(editor)).toEqual([['a ', 'bold'], ['b', 'bold', 'italic'], [' c', 'bold'], ['john@example.com']]);
+  });
+
+  test('right before an address it is saved, reopened and undone', async () => {
+    const { editor, saved } = await openEditor('Xjohn@example.com');
+    await type(editor, '**Sales team** ');
+    const markdown = saved();
+    expect(markdown).toBe('**Sales team** john@example.com');
+    expect(published(markdown)).toEqual({
+      text: 'Sales team john@example.com',
+      links: ['mailto:john@example.com'],
+      formats: ['strong'],
+    });
+    const touching = await openEditor('Xjohn@example.com');
+    await type(touching.editor, '**Sales team**');
+    await act(async () => touching.editor.dispatchCommand(UNDO_COMMAND, undefined));
+    expect(formatted(touching.editor)).toEqual([['**Sales team**john@example.com']]);
+    cleanup();
+    const reopened = await openEditor(markdown);
+    expect(formatted(reopened.editor)).toEqual([['Sales team', 'bold'], [' john@example.com']]);
+  });
+
+  test('undo right after one brings its marks back', async () => {
+    const { editor } = await openEditor('X');
+    await type(editor, 'www.example.com/__a__ **b**');
+    expect(formatted(editor)).toEqual([['www.example.com/__a__ '], ['b', 'bold']]);
+    await act(async () => editor.dispatchCommand(UNDO_COMMAND, undefined));
+    expect(formatted(editor)).toEqual([['www.example.com/__a__ **b**']]);
+  });
+
+  test('a list item and a heading start as before', async () => {
+    const { editor, saved } = await openEditor('X');
+    await type(editor, '- www.example.com/a**b**');
+    expect(formatted(editor)).toEqual([['www.example.com/a**b**']]);
+    expect(saved()).toStartWith('- ');
+    const heading = await openEditor('X');
+    await type(heading.editor, '## **b**');
+    expect(heading.saved()).toBe('## **b**');
+  });
+});
+
+describe('typed in an editor of its own', () => {
+  test.each([
+    ['a table cell', '| a |\n| - |\n| X |', 'td'],
+    ['a component', '<Callout>\n  X\n</Callout>', '[contenteditable] [contenteditable="true"]'],
+  ])('%s', async (_name, markdown, place) => {
+    const { container } = await openEditor(markdown);
+    const nested = await waitFor(() => {
+      const found = Array.from(container.querySelectorAll(place)).find((node) => node.textContent?.includes('X'));
+      const editor = getNearestEditorFromDOMNode(
+        found?.querySelector('[data-lexical-editor]') ?? found?.closest('[data-lexical-editor]') ?? null,
+      );
+      if (!found || !editor) throw new Error('no nested editor');
+      fireEvent.click(found);
+      return editor;
+    });
+    await type(nested, 'www.example.com/__a__ **b**');
+    expect(formatted(nested)).toEqual([['www.example.com/__a__ '], ['b', 'bold']]);
   });
 });
 

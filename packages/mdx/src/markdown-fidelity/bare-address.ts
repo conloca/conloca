@@ -10,19 +10,36 @@ const OPENING = new Map([
   ['}', '{'],
 ]);
 
-/** The bare web addresses in `text` as `[start, end]`, without the punctuation of the sentence around them. */
-function webAddresses(text: string): [start: number, end: number][] {
-  return Array.from(text.matchAll(ADDRESS), ({ 0: run, index }) => {
-    let address = run;
-    for (;;) {
-      const last = address.slice(-1);
-      const opening = OPENING.get(last);
-      if (opening ? address.split(opening).length >= address.split(last).length : !/[!"',.:;?]/.test(last)) break;
-      address = address.slice(0, -1);
-    }
-    return [index, index + address.length];
-  });
+/** The end of the address at `start` in `text` that `run` is, without the punctuation of the sentence around it. */
+function addressEnd(run: string, start: number): number {
+  let address = run;
+  for (;;) {
+    const last = address.slice(-1);
+    const opening = OPENING.get(last);
+    if (opening ? address.split(opening).length >= address.split(last).length : !/[!"',.:;?]/.test(last)) break;
+    address = address.slice(0, -1);
+  }
+  return start + address.length;
 }
+
+/** The bare web addresses in `text` as `[start, end]`. */
+function webAddresses(text: string): [start: number, end: number][] {
+  return Array.from(text.matchAll(ADDRESS), ({ 0: run, index }) => [index, addressEnd(run, index)]);
+}
+
+/** A web or email address while it is typed, so with a mark right after `https://` too. */
+const TYPED_ADDRESS = /(?:https?:\/\/|(?<![\p{L}\p{M}\p{N}])(?:www\.|[\p{L}\p{N}][^\s<@/:()[\]]*@))[^\s<]+/giu;
+
+/** Whether one address in `text`, typed or being typed, holds the characters at `from` and `to`. */
+export function inTypedAddress(text: string, from: number, to = from): boolean {
+  for (const { 0: run, index } of text.matchAll(TYPED_ADDRESS)) {
+    if (index <= from && to < addressEnd(run, index)) return true;
+  }
+  return false;
+}
+
+/** Whether `text` starts with an address. The name of an email may start with underscores. */
+export const startsWithAddress = (text: string) => text.replace(/^_+/, '').search(TYPED_ADDRESS) === 0;
 
 /** The addresses in `text` that hold a character markdown would escape. */
 const escapedAddresses = (text: string, state: State) =>

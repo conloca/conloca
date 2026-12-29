@@ -1517,15 +1517,15 @@ export const LiveAddressKeepsItsUnderscores: Story = {
     Y.applyUpdate(solo.remote, Y.encodeStateAsUpdate(solo.doc));
     soloTeammateEdit((text) => text.insert(0, 'Hi. '));
     await soloSettled(`Hi. OpenOld ${old}End ${address}`);
-    await real.keyboard('/a_b or ');
+    await real.keyboard('/__init__/a_b or ');
     pasteInto(canvasElement.ownerDocument.activeElement ?? canvasElement, { 'text/plain': `${address}?c=1&d=*` });
     await real.keyboard('2 now.');
-    await soloSettled(`Hi. OpenOld ${old}End ${address}/a_b or ${address}?c=1&d=*2 now.`);
+    await soloSettled(`Hi. OpenOld ${old}End ${address}/__init__/a_b or ${address}?c=1&d=*2 now.`);
     // The paragraph nobody edited keeps its bytes.
     await waitFor(() =>
       expect(solo.text.toJSON()).toBe(
         'Hi. Open\n\nOld http://localhost:4321/\\_\\_old\n\n' +
-          'End [http://localhost:4321/\\_\\_cms/a\\_b](http://localhost:4321/__cms/a_b) or ' +
+          'End [http://localhost:4321/\\_\\_cms/\\_\\_init\\_\\_/a\\_b](http://localhost:4321/__cms/__init__/a_b) or ' +
           '[http://localhost:4321/\\_\\_cms?c\\=1\\&d\\=\\*2](http://localhost:4321/__cms?c=1\\&d=*2) now.\n',
       ),
     );

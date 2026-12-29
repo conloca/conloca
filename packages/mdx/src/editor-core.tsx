@@ -26,7 +26,6 @@ import {
   listsPlugin,
   MDXEditor as MDXEditorLib,
   type MDXEditorMethods,
-  markdownShortcutPlugin,
   quotePlugin,
   type RealmPlugin,
   Separator,
@@ -43,6 +42,7 @@ import { iconComponentFor } from './editor-icons.js';
 import { joinEsm, type PreservedEsm, splitEsm } from './esm-passthrough.js';
 import { markdownFidelityPlugin } from './markdown-fidelity/plugin.js';
 import { TO_MARKDOWN_OPTIONS } from './markdown-options.js';
+import { typingShortcutPlugin } from './typing-shortcuts.js';
 import { UndoRedo, undoHistoryPlugin } from './undo-history.js';
 
 const FOCUS_MODE_STORAGE_KEY = 'conloca.mdxeditor.focusMode';
@@ -380,7 +380,7 @@ export const BaseMDXEditor = React.forwardRef<MDXEditorMethods, BaseMDXEditorPro
               : splitEsm(diffMarkdown).body
             ).trim(),
           }),
-          markdownShortcutPlugin(),
+          typingShortcutPlugin(),
           jsxPlugin({
             jsxComponentDescriptors: [...(jsxComponentDescriptors ?? []), ...wildcardJsxDescriptors],
           }),
