@@ -49,7 +49,7 @@ export const LongFragmentTitles: Story = {
     const [value, setValue] = useState(args.value);
     return <ContentFragmentSelectorField {...args} value={value} onChange={setValue} />;
   },
-  play: async ({ canvasElement, args }) => {
+  play: async ({ canvasElement }) => {
     const input = within(canvasElement).getByRole('combobox', { name: 'Reusable Content Fragment' });
     await userEvent.click(input);
     const list = within(await within(document.body).findByRole('listbox'));
@@ -82,11 +82,15 @@ export const LongFragmentTitles: Story = {
 
     await userEvent.click(input);
     const reopened = within(await within(document.body).findByRole('listbox'));
-    const last = reopened.getByRole('option', { name: 'Post 9' });
-    for (let i = 0; i < args.options.length && !last.hasAttribute('data-highlighted'); i++) {
-      // oxlint-disable-next-line no-await-in-loop -- each key moves the highlight before we decide whether to press again.
+    const [chosen, ...below] = reopened.getAllByRole('option');
+    await waitFor(() => expect(chosen).toHaveAttribute('data-highlighted'));
+    for (const option of below) {
+      // oxlint-disable-next-line no-await-in-loop -- one key at a time, each after the last one moved the highlight.
       await userEvent.keyboard('{ArrowDown}');
+      // oxlint-disable-next-line no-await-in-loop -- as above.
+      await waitFor(() => expect(option).toHaveAttribute('data-highlighted'));
     }
+    const last = reopened.getByRole('option', { name: 'Post 9' });
     await waitFor(async () => {
       await expect(last).toHaveAttribute('data-highlighted');
       const box = last.getBoundingClientRect();

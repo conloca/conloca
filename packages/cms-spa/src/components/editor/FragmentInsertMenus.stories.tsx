@@ -378,6 +378,21 @@ async function highlighted(name: string): Promise<HTMLElement> {
   return row;
 }
 
+/** Presses the down arrow once for each of `rows`, and only when the open menu is ready for it; returns the last row. */
+async function arrowDownThrough(...rows: string[]): Promise<HTMLElement> {
+  const { userEvent: real } = await import('vitest/browser');
+  let row = await within(document.body).findByRole('menu');
+  // The menu takes focus a frame after it opens; a key pressed before that goes to the Insert button.
+  await waitFor(() => expect(row.contains(document.activeElement)).toBe(true));
+  for (const name of rows) {
+    // oxlint-disable-next-line no-await-in-loop -- one key at a time, each after the last one moved the highlight.
+    await real.keyboard('{ArrowDown}');
+    // oxlint-disable-next-line no-await-in-loop -- as above.
+    row = await highlighted(name);
+  }
+  return row;
+}
+
 /**
  * Only the keyboard: in a table cell the arrow keys reach the Table row, which is disabled, and Enter on it inserts
  * nothing; Escape then puts focus back in the cell, where typing goes on. In a line of text the same keys reach Divider
@@ -397,8 +412,7 @@ export const InsertKeyboardSkipsDisabledRows: Story = {
     await waitFor(() => expect(document.activeElement?.closest('td')).not.toBeNull());
     const before = markdown();
     await real.click(insert);
-    await real.keyboard('{ArrowDown}{ArrowDown}');
-    await expect(await highlighted('Table')).toHaveAttribute('aria-disabled', 'true');
+    await expect(await arrowDownThrough('Picture', 'Table')).toHaveAttribute('aria-disabled', 'true');
     await real.keyboard('{Enter}');
     await new Promise((resolve) => setTimeout(resolve, 100));
     await expect(markdown()).toBe(before);
@@ -418,8 +432,7 @@ export const InsertKeyboardSkipsDisabledRows: Story = {
     await real.click(after);
     await real.keyboard('{End}');
     await real.click(insert);
-    await real.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
-    await highlighted('Divider line');
+    await arrowDownThrough('Picture', 'Table', 'Divider line');
     await real.keyboard('{Enter}');
     await waitFor(() => expect(markdown()).toMatch(/\nAfter\n\n---\n$/));
     // Focus is decided as the menu goes, so look once it has.

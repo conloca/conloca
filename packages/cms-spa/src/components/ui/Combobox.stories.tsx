@@ -1,7 +1,7 @@
 import { Combobox } from '@conloca/ui';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
 import '../../main.css';
 
 const options = [
@@ -64,6 +64,31 @@ export const FiltersAndPicksByKeyboard: Story = {
     await userEvent.clear(input);
     await userEvent.keyboard('zzz');
     await expect(await within(document.body).findByText('No matches')).toBeVisible();
+  },
+};
+
+/** A key pressed right after a pick reopens the list still moves the highlight, however late the browser draws. */
+export const ReopenedListTakesKeysBeforeItIsDrawn: Story = {
+  args: { initial: 'heart' },
+  play: async ({ canvasElement, args }) => {
+    const input = within(canvasElement).getByRole('combobox', { name: 'Icon' });
+    const page = within(document.body);
+    await userEvent.click(input);
+    const star = await page.findByRole('option', { name: 'Star' });
+    const held: FrameRequestCallback[] = [];
+    const frames = spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => held.push(callback));
+    try {
+      await userEvent.click(star);
+      await userEvent.click(input);
+      const sun = await page.findByRole('option', { name: 'Sun' });
+      await userEvent.keyboard('{ArrowDown}');
+      await waitFor(() => expect(sun).toHaveAttribute('data-highlighted'));
+      await userEvent.keyboard('{Enter}');
+      await expect(args.onValueChange).toHaveBeenLastCalledWith('sun');
+    } finally {
+      frames.mockRestore();
+      for (const callback of held) requestAnimationFrame(callback);
+    }
   },
 };
 

@@ -1,5 +1,5 @@
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox';
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check01Icon } from '../icons/check-01.js';
 import { cn } from './cn.js';
 import { fieldClasses, fieldSizes } from './input.js';
@@ -73,8 +73,18 @@ export function Combobox({
     () => (value ? (options.find((option) => option.value === value) ?? { value, label: value }) : null),
     [options, value],
   );
+  // The list has no exit animation, so it goes with the render that closes it. Base UI would keep it until the next
+  // frame, and a list reopened before that frame ignores the arrow keys: Enter then picks the old option again.
+  const [open, setOpen] = useState(false);
+  const actions = useRef<ComboboxPrimitive.Root.Actions>(null);
+  useLayoutEffect(() => {
+    if (!open) actions.current?.unmount();
+  }, [open]);
   return (
     <ComboboxPrimitive.Root
+      open={open}
+      onOpenChange={setOpen}
+      actionsRef={actions}
       items={grouped ?? options}
       // A value outside the list (hand-edited, or set before its option existed) still shows as typed.
       value={selected}
