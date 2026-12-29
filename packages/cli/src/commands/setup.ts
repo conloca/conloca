@@ -833,7 +833,7 @@ export function printSetupNextSteps(): void {
   console.log('   fails the build instead of silently not building. The generated schemas file');
   console.log('   already declares its data collections, so they are covered before the first');
   console.log('   entry is saved.');
-  console.log('\n4. Start your dev server and visit /__cms to edit pages');
+  console.log("\n4. Start your dev server and visit /__cms, below Astro's base if you set one, to edit pages");
   console.log('5. Add more Puck components in src/components/puck/');
   console.log('6. Working with a coding agent? .claude/skills/conloca/SKILL.md teaches it Conloca');
 }

@@ -233,7 +233,8 @@ child (`main > section`) may need adjusting on framed routes. Fragments render i
 own components, so prose in the canvas sits in the same wrappers as on the page; `conloca doctor --live` (CC30) warns
 when a published page's wrappers drift from its frame.
 
-With those four files in place, run the Astro dev server and open `/__cms`.
+With those four files in place, run the Astro dev server and open `/__cms`, below the site's `base` if it has one; the
+terminal prints the address.
 
 ### Options
 
@@ -244,7 +245,7 @@ Passed to `conlocaCMS({ ... })`. Only two are required.
 | `contentRoot`            | yes      | Directory holding `sites.json` and the content files. Also handed to the collection factories, so the content config needs no copy of it.                                                                              |
 | `puckConfigPath`         | yes      | Module whose default export is the Puck `Config`. Supplies the visual editor's component palette and seeds component auto-discovery.                                                                                   |
 | `canvasDir`              | no       | Directory for canvas documents.                                                                                                                                                                                        |
-| `route`                  | no       | Where the CMS mounts. Defaults to `/__cms`.                                                                                                                                                                            |
+| `route`                  | no       | Where the CMS mounts, below the site's `base`. Defaults to `/__cms`.                                                                                                                                                   |
 | `layout`                 | no       | Default layout for content pages. On its own it enables routing with a catch-all pattern.                                                                                                                              |
 | `routing`                | no       | Full routing configuration, for sites with more than one content route.                                                                                                                                                |
 | `templates`              | no       | Page templates offered in the create-page dialog.                                                                                                                                                                      |
@@ -260,9 +261,9 @@ Passed to `conlocaCMS({ ... })`. Only two are required.
 | `fragmentComponentsPath` | no       | Module exporting `fragmentComponents = defineFragmentComponents(...)`: the components and element overrides fragments may use. See [Fragment components](#fragment-components).                                        |
 | `locales`                | no       | The site's locales and default locale. Without it: the site's `locales` and `defaultLocale` in `sites.json`, else `globalLocales`.                                                                                     |
 
-`ConlocaCMSOptions` also extends the editor's `UIConfig` (minus `basename`), so fields such as `apiBaseUrl`,
-`siteBaseUrl`, `enableDevtools`, `queryClientOptions`, `projectRoot` and `hosted` are accepted as well. Those exist for
-hosts that embed the editor in their own shell; an ordinary Astro site leaves them alone.
+`ConlocaCMSOptions` also extends the editor's `UIConfig` (minus what follows the site's own settings), so fields such as
+`apiBaseUrl`, `siteBaseUrl`, `enableDevtools`, `queryClientOptions`, `projectRoot` and `hosted` are accepted as well.
+Those exist for hosts that embed the editor in their own shell; an ordinary Astro site leaves them alone.
 
 **`puckConfigPath` and `schemasPath` are unrelated options.** They resolve different files, feed different parts of the
 CMS, and neither falls back to the other. `puckConfigPath` is required and supplies the visual page editor's component

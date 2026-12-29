@@ -75,6 +75,7 @@ interface HookRunOptions {
   /** The Astro project root, as the hook's `config` reports it. Defaults to the folder the run starts in. */
   root?: URL;
   route?: string;
+  siteBaseUrl?: string;
   fragmentPreviewRoute?: ConlocaCMSOptions['fragmentPreviewRoute'];
 }
 
@@ -97,6 +98,7 @@ async function collectConfigUpdates({
   base = '/',
   root = pathToFileURL(`${process.cwd()}/`),
   route,
+  siteBaseUrl,
   fragmentPreviewRoute,
 }: HookRunOptions = {}): Promise<Record<string, unknown>[]> {
   const updates: Record<string, unknown>[] = [];
@@ -112,6 +114,7 @@ async function collectConfigUpdates({
     ...(editorCSS ? { editorCSS } : {}),
     ...(assetsPath ? { assetsPath } : {}),
     ...(route ? { route } : {}),
+    ...(siteBaseUrl ? { siteBaseUrl } : {}),
     ...(fragmentPreviewRoute ? { fragmentPreviewRoute } : {}),
   });
   const noop = () => {};
@@ -133,6 +136,7 @@ function editorConfigOf(updates: Record<string, unknown>[]): {
   contentSite?: string;
   assetRefBase?: string;
   assetsBasePath?: string;
+  siteBaseUrl?: string;
   dataBindings?: unknown;
   locales?: unknown;
 } {
@@ -888,6 +892,15 @@ describe('@conloca/astro-cms', () => {
       const updates = await collectConfigUpdates({ command: 'dev', route: '/admin' });
 
       expect(editorConfigOf(updates).assetsBasePath).toBe('/admin/api/assets/serve');
+    });
+
+    it('opens site pages below the base, or at the address the site names for them', async () => {
+      const own = await collectConfigUpdates({ command: 'dev', base: '/docs/' });
+      expect(editorConfigOf(own).siteBaseUrl).toBe('/docs');
+
+      const siteBaseUrl = 'https://example.com/docs';
+      const named = await collectConfigUpdates({ command: 'dev', base: '/docs/', siteBaseUrl });
+      expect(editorConfigOf(named).siteBaseUrl).toBe(siteBaseUrl);
     });
   });
 

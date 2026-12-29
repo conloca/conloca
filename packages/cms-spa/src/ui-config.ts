@@ -78,6 +78,8 @@ export interface UIConfig {
   /** Whether the site serves the CMS component render endpoint. Defaults to true. */
   renderEndpoint?: boolean;
   siteBaseUrl?: string; // Base URL for the site (e.g., '/docs' or 'https://example.com/docs')
+  /** How the site's page addresses must end where its server refuses the other form, as Astro's dev server does. */
+  siteTrailingSlash?: 'always' | 'never';
   enableDevtools?: boolean;
   queryClientOptions?: QueryClientConfig;
   /**

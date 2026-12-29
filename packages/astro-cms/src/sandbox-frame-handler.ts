@@ -6,11 +6,10 @@ import type { APIRoute } from 'astro';
  * ContentSandbox loads for MDX fragment previews (canvas chips, fragment
  * editor live preview).
  *
- * The path is root-absolute by contract: `SANDBOX_FRAME_PATH` in
- * `@conloca/mdx` is what the editor requests wherever it runs, so anything
- * that serves the editor must serve this path too. astro-cms routes otherwise
- * live under the cmsRoute prefix, so without this route the frame 404s and
- * chips render the site's 404 page. Response headers are the frame's contract
+ * The path is `SANDBOX_FRAME_PATH` of `@conloca/mdx` below the site's `base`,
+ * which the integration hands the editor as `sandboxFramePath`. astro-cms
+ * routes otherwise live under the cmsRoute prefix, so without this route the
+ * frame 404s and chips render the site's 404 page. Response headers are the frame's contract
  * (`MDX_SANDBOX_FRAME_POLICY`); any other server of the frame must match them,
  * including the 403 for anything but an iframe load.
  *

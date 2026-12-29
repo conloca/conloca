@@ -36,6 +36,26 @@ describe('Site Base URL', () => {
       configureUI({ siteBaseUrl: 'docs' });
       expect(buildSiteUrl('/about')).toBe('/docs/about');
     });
+
+    test('ends an address the way the site asks for', () => {
+      configureUI({ siteBaseUrl: '/docs', siteTrailingSlash: 'always' });
+      expect(['/', '/about', '/v1.2', '/about/', '/about?a=b'].map(buildSiteUrl)).toEqual([
+        '/docs/',
+        '/docs/about/',
+        '/docs/v1.2/',
+        '/docs/about/',
+        '/docs/about?a=b',
+      ]);
+      configureUI({ siteBaseUrl: '', siteTrailingSlash: 'always' });
+      expect(buildSiteUrl('/about')).toBe('/about/');
+
+      configureUI({ siteBaseUrl: '/docs', siteTrailingSlash: 'never' });
+      expect(['/', '/about'].map(buildSiteUrl)).toEqual(['/docs', '/docs/about']);
+      configureUI({ siteBaseUrl: 'https://example.com/docs/', siteTrailingSlash: 'never' });
+      expect(buildSiteUrl('/')).toBe('https://example.com/docs');
+      configureUI({ siteBaseUrl: '/', siteTrailingSlash: 'never' });
+      expect(buildSiteUrl('/')).toBe('/');
+    });
   });
 
   describe('setSiteBaseUrl (post-configure override — the preview target)', () => {

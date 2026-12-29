@@ -1,11 +1,14 @@
 import { existsSync } from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UIConfig } from '@conloca/cms-spa';
 import { readSitesConfig } from '@conloca/content-api/node';
+import { SANDBOX_FRAME_PATH } from '@conloca/mdx/sandbox-frame';
 import viteReact from '@vitejs/plugin-react';
 import type { AstroConfig, AstroIntegration } from 'astro';
 import {
+  type Connect,
   type HotPayload,
   type InferCustomEventPayload,
   type NormalizedHotChannel,
@@ -190,7 +193,7 @@ async function loadContentApiNode() {
   return import('@conloca/content-api/node');
 }
 
-export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
+export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename' | 'siteTrailingSlash'> {
   /**
    * Path to the content root directory. The single source of truth: the
    * integration publishes it (via process.env.CONLOCA_CONTENT_ROOT) to
@@ -198,7 +201,7 @@ export interface ConlocaCMSOptions extends Omit<UIConfig, 'basename'> {
    */
   contentRoot: string;
   canvasDir?: string;
-  route?: string; // Default: /__cms
+  route?: string; // Default: /__cms, below the site's `base`
   puckConfigPath: string; // Path to the puck config module (should be .tsx file with React components)
   schemasPath?: string; // Path to the schemas module (exports { dataSchemas, pageSchemas, mdxComponents })
 
@@ -679,6 +682,8 @@ interface SpaConfig {
   basename: string;
   apiBaseUrl: string;
   siteBaseUrl?: string;
+  siteTrailingSlash?: UIConfig['siteTrailingSlash'];
+  sandboxFramePath: string;
   enableDevtools: boolean;
   queryClientOptions: unknown;
   schemasPath?: string;
@@ -777,14 +782,20 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
     };
   }
 
+  /** Where the editor's requests go on a site below `prefix`, which only `astro:config:setup` learns. */
+  const editorAddresses = (prefix: string) => ({
+    basename: `${prefix}${cmsRoute}`,
+    apiBaseUrl: `${prefix}${cmsRoute}/api`,
+    // The media surfaces' thumbnails, served by the content API under the
+    // same route; the editor's own default only covers a CMS at /__cms.
+    assetsBasePath: `${prefix}${cmsRoute}/api/assets/serve`,
+    sandboxFramePath: `${prefix}${SANDBOX_FRAME_PATH}`,
+  });
+
   // SPA config passed to route handler via virtual module
   // This is only served in dev mode (CMS admin is dev-only), so enableDevtools defaults to true
   const spaConfig: SpaConfig = {
-    basename: cmsRoute,
-    apiBaseUrl: `${cmsRoute}/api`,
-    // The media surfaces' thumbnails, served by the content API under the
-    // same route; the editor's own default only covers a CMS at /__cms.
-    assetsBasePath: `${cmsRoute}/api/assets/serve`,
+    ...editorAddresses(''),
     siteBaseUrl: options.siteBaseUrl,
     enableDevtools: options.enableDevtools ?? true,
     queryClientOptions: options.queryClientOptions,
@@ -892,6 +903,11 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
           } else docsRoots.set(root, site);
         }
         spaConfig.contentSite = siteName;
+        const sitePrefix = config.base.replace(/\/+$/, '');
+        Object.assign(spaConfig, editorAddresses(sitePrefix));
+        // The editor opens and measures the site's pages there too, unless the site names another address for them.
+        if (sitePrefix) spaConfig.siteBaseUrl ||= sitePrefix;
+        if (config.trailingSlash !== 'ignore') spaConfig.siteTrailingSlash = config.trailingSlash;
         // The editor builds each page's data context in the browser from
         // these, the same bindings the published page resolves with.
         spaConfig.dataBindings = resolvedRoutingConfig?.enabled
@@ -1194,13 +1210,12 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
         }
 
         // The sandbox frame document ContentSandbox loads for MDX previews in
-        // the dev editor. Root-absolute by contract (SANDBOX_FRAME_PATH in
-        // @conloca/mdx). On-demand by necessity — the response carries the
+        // the dev editor. On-demand by necessity — the response carries the
         // sandbox CSP, which a prerendered file cannot. A built site never
         // gets it: its editor page ships the frame as a static file.
         if (command === 'dev') {
           injectRoute({
-            pattern: '/api/v1/mdx/sandbox-frame',
+            pattern: SANDBOX_FRAME_PATH,
             entrypoint: SANDBOX_FRAME_HANDLER_PATH,
             prerender: false,
           });
@@ -1226,6 +1241,13 @@ export function conlocaCMS(options: ConlocaCMSOptions): AstroIntegration {
           const linkedSrcMainPath = join(astroRoot, 'node_modules', '@conloca', 'cms-spa', 'src', 'main.tsx');
           cmsSpaEntry = existsSync(linkedSrcMainPath) ? linkedSrcMainPath : join(cmsSpaDir, 'src', 'main.tsx');
         }
+
+        /** Where the dev server answers a site route. It refuses an address that does not end as `trailingSlash` says. */
+        const addressOf = (route: string) => {
+          if (config.trailingSlash === 'never' && route === '/' && sitePrefix) return sitePrefix;
+          const missesSlash = config.trailingSlash === 'always' && !/\/$|[?#]/.test(route);
+          return `${sitePrefix}${route}${missesSlash ? '/' : ''}`;
+        };
 
         // Pass options via Vite define for API routes
         updateConfig({
@@ -1452,6 +1474,33 @@ if (import.meta.hot) {
                 },
               },
               {
+                // With `trailingSlash: 'always'` Astro refuses every address without the slash, so the editor's own
+                // requests and deep links get one on their way in. Vite knows its modules by their plain names.
+                name: 'conloca-editor-trailing-slash',
+                apply: 'serve' as const,
+                // After Astro's own server plugin, whose check of the slash has to come second.
+                enforce: 'post' as const,
+                configureServer(server) {
+                  if (config.trailingSlash !== 'always') return undefined;
+                  const { basename, sandboxFramePath } = spaConfig;
+                  return () => {
+                    server.middlewares.stack.unshift({
+                      route: '',
+                      handle(req: Connect.IncomingMessage, _res: ServerResponse, next: Connect.NextFunction) {
+                        const url = req.url ?? '';
+                        const path = url.split('?', 1)[0];
+                        const inEditor = path === basename || path.startsWith(`${basename}/`);
+                        const isModule = inEditor && /^\/[\w-]+\.js$/.test(path.slice(basename.length));
+                        if ((inEditor || path === sandboxFramePath) && !isModule && !path.endsWith('/')) {
+                          req.url = `${path}/${url.slice(path.length)}`;
+                        }
+                        next();
+                      },
+                    });
+                  };
+                },
+              },
+              {
                 // Per-page styles endpoint. Fetches the live HTML for the
                 // route and returns every `<style>` block and `<link
                 // rel="stylesheet">` it lists — the same set of stylesheets
@@ -1459,7 +1508,7 @@ if (import.meta.hot) {
                 name: 'conloca-styles-endpoint',
                 apply: 'serve' as const,
                 configureServer(server) {
-                  server.middlewares.use(`${cmsRoute}/api/styles`, createStylesEndpoint());
+                  server.middlewares.use(`${cmsRoute}/api/styles`, createStylesEndpoint(addressOf));
                 },
               },
               {
@@ -1473,7 +1522,7 @@ if (import.meta.hot) {
                 name: 'conloca-content-wrapper-endpoint',
                 apply: 'serve' as const,
                 configureServer(server) {
-                  server.middlewares.use(`${cmsRoute}/api/content-wrapper`, createContentWrapperEndpoint());
+                  server.middlewares.use(`${cmsRoute}/api/content-wrapper`, createContentWrapperEndpoint(addressOf));
                 },
               },
               {
@@ -1791,7 +1840,7 @@ if (import.meta.hot) {
       },
 
       'astro:server:setup': ({ logger, refreshContent }) => {
-        logger.info(`Conloca CMS available at ${cmsRoute}`);
+        logger.info(`Conloca CMS available at ${spaConfig.basename}`);
 
         let refreshChain = Promise.resolve();
         let savedAt = 0;

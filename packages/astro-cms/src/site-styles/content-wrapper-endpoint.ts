@@ -12,7 +12,7 @@ import type { Connect } from 'vite';
  * returns them as JSON. An editor page without this endpoint runs the
  * same function on the page its style probe loads.
  */
-export function createContentWrapperEndpoint(): Connect.NextHandleFunction {
+export function createContentWrapperEndpoint(addressOf: (route: string) => string): Connect.NextHandleFunction {
   return async (req, res, _next) => {
     try {
       const parsed = new URL(req.url ?? '', 'http://localhost');
@@ -26,7 +26,7 @@ export function createContentWrapperEndpoint(): Connect.NextHandleFunction {
 
       const host = req.headers.host ?? 'localhost:4321';
       const protocol = (req.headers['x-forwarded-proto'] as string) ?? 'http';
-      const liveUrl = `${protocol}://${host}${routeUrl}`;
+      const liveUrl = `${protocol}://${host}${addressOf(routeUrl)}`;
       const html = await fetch(liveUrl, {
         headers: req.headers.cookie ? { cookie: req.headers.cookie } : undefined,
       }).then((r) => r.text());

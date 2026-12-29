@@ -9,8 +9,8 @@ import type { Connect } from 'vite';
  *
  * Mechanism (host-agnostic):
  *
- *   1. HTTP-fetch the live HTML at the route URL from the running dev
- *      server. This is the same HTML a browser would receive — it lists
+ *   1. HTTP-fetch the live HTML from the running dev server, at the address
+ *      `addressOf` gives the route URL below the site's `base`. This is the same HTML a browser would receive — it lists
  *      every stylesheet the page actually loads.
  *   2. Pull the content of every `<style>...</style>` block (where dev-
  *      mode Astro inlines its component / Tailwind / user CSS).
@@ -40,7 +40,7 @@ import type { Connect } from 'vite';
  *   - Cross-origin stylesheets the dev server can't reach get logged
  *     and skipped (graceful degradation, not silent failure).
  */
-export function createStylesEndpoint(): Connect.NextHandleFunction {
+export function createStylesEndpoint(addressOf: (route: string) => string): Connect.NextHandleFunction {
   return async (req, res, _next) => {
     try {
       const parsed = new URL(req.url ?? '', 'http://localhost');
@@ -58,7 +58,7 @@ export function createStylesEndpoint(): Connect.NextHandleFunction {
       const origin = `${protocol}://${host}`;
       const cookie = req.headers.cookie;
 
-      const liveResponse = await fetch(`${origin}${routeUrl}`, {
+      const liveResponse = await fetch(`${origin}${addressOf(routeUrl)}`, {
         headers: cookie ? { cookie } : undefined,
       });
 

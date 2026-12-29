@@ -8,21 +8,23 @@ import { getUIConfig } from '../ui-config.js';
 export function buildSiteUrl(path: string): string {
   const config = getUIConfig();
   const siteBaseUrl = config.siteBaseUrl || '';
+  const page = config.siteTrailingSlash === 'always' && !/\/$|[?#]/.test(path) ? `${path}/` : path;
 
-  if (!siteBaseUrl) return path;
+  if (!siteBaseUrl) return page;
 
   // Handle absolute URLs (with protocol)
   if (siteBaseUrl.includes('://')) {
     const base = siteBaseUrl.endsWith('/') ? siteBaseUrl.slice(0, -1) : siteBaseUrl;
-    const cleanPath = path.startsWith('/') ? path : `/${path}`;
-    return `${base}${cleanPath}`;
+    const cleanPath = page.startsWith('/') ? page : `/${page}`;
+    return config.siteTrailingSlash === 'never' && cleanPath === '/' ? base : `${base}${cleanPath}`;
   }
 
   // Handle relative paths
   const prefix = siteBaseUrl.startsWith('/') ? siteBaseUrl : `/${siteBaseUrl}`;
   const cleanPrefix = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const cleanPath = page.startsWith('/') ? page : `/${page}`;
 
+  if (config.siteTrailingSlash === 'never' && cleanPath === '/' && cleanPrefix) return cleanPrefix;
   return `${cleanPrefix}${cleanPath}`;
 }
 

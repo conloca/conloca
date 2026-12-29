@@ -290,13 +290,14 @@ async function handleContentApi(request: Request, cfResult: CFAccessResult): Pro
 
   // Extract the path after the API base
   const url = new URL(request.url);
-  // Find where /api/ appears in the pathname
-  const apiIndex = url.pathname.indexOf('/api/');
+  // Find where /api/ appears in the pathname, past a site base that may hold one of its own
+  const apiIndex = url.pathname.indexOf('/api/', spaConfig.basename?.length);
   if (apiIndex === -1) {
     return new Response('Invalid API path', { status: 400 });
   }
   const basePath = url.pathname.substring(0, apiIndex + 4); // Include '/api'
-  const path = url.pathname.substring(basePath.length) || '/';
+  // No API path ends in the slash that a site with `trailingSlash: 'always'` needs.
+  const path = url.pathname.substring(basePath.length).replace(/\/$/, '') || '/';
 
   // Pass user to Hono via headers for downstream use (needed for git commit attribution)
   const headers = new Headers(request.headers);
