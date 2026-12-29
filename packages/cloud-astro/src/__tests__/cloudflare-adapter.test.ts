@@ -57,10 +57,11 @@ describe('cloudflareAdapter', () => {
     });
   });
 
-  it('compiles images at build time for the D3 child, which has no images binding', () => {
+  it('compiles images at build time for the D3 child, which has no images binding, and opens no debugger port', () => {
     expect(childAdapterOptions('d3', '/site/.conloca/wrangler.child.json')).toEqual({
       configPath: '/site/.conloca/wrangler.child.json',
       imageService: { build: 'compile', runtime: 'passthrough' },
+      inspectorPort: false,
     });
     expect(childAdapterOptions('d4', undefined)).toEqual({});
   });

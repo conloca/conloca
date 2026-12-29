@@ -37,6 +37,7 @@ export function resolveCloudflareAdapter(root: string): string {
 interface ChildAdapterOptions {
   configPath?: string;
   imageService?: { build: 'compile'; runtime: 'passthrough' };
+  inspectorPort?: false;
 }
 
 // Returns `object`, not `unknown`: anti-slop's no-unknown-returns reads function types too; `isIntegration` narrows the result.
@@ -52,6 +53,8 @@ function isIntegration(value: unknown): value is AstroIntegration {
  * The adapter options per mode. Under D3 the child reads its config copy, and compiles images at build time: on-demand
  * draft pages then emit `/_image` URLs the passthrough endpoint answers from the static files, with no `IMAGES` binding,
  * which the dispatcher's config doesn't declare (the real-build round trip serves a fixture image through it).
+ * No debugger either: the server that prerenders takes the first free port from 9229 a moment after looking for it, so
+ * of two sites building at once on one machine one can fail with EADDRINUSE.
  * Under D4 the preview deploy is a Cloudflare Worker of its own and keeps the adapter's defaults.
  */
 export function childAdapterOptions(mode: 'd3' | 'd4', configPath: string | undefined): ChildAdapterOptions {
@@ -59,6 +62,7 @@ export function childAdapterOptions(mode: 'd3' | 'd4', configPath: string | unde
   return {
     ...(configPath === undefined ? {} : { configPath }),
     imageService: { build: 'compile', runtime: 'passthrough' },
+    inspectorPort: false,
   };
 }
 
