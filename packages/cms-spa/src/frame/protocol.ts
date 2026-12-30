@@ -301,6 +301,8 @@ export const FRAME_HOST_METHODS = [
   'snapshots.list',
   /** Takes `{ snapshotId }`, answers a `RestoreVersionOutcome`. */
   'snapshots.restore',
+  /** Takes `{ snapshotId }`, answers the version's file as text; an older parent refuses it. */
+  'snapshots.read',
   /** Takes nothing, answers `PageNote[]`; an older parent refuses it, and the page then shows no notes. */
   'listPageNotes',
   /**
@@ -368,6 +370,7 @@ export const FRAME_METHOD_MAX_ARGS = {
   'pages.discard': 1,
   'snapshots.list': 1,
   'snapshots.restore': 1,
+  'snapshots.read': 1,
   listPageNotes: 0,
   'pageSettings.publishDateNote': 0,
 } as const satisfies Readonly<Record<FrameMethod, number>>;

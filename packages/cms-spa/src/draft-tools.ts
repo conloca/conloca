@@ -72,6 +72,8 @@ export interface DraftToolsHost {
   discardPage(page: PageRef): Promise<DiscardOutcome>;
   listVersions(page: PageRef): Promise<EarlierVersion[]>;
   restoreVersion(input: { snapshotId: string }): Promise<RestoreVersionOutcome>;
+  /** A version's file as it was kept, to read and copy from; rejects when it cannot be read. Absent, none is offered. */
+  readVersion?(input: { snapshotId: string }): Promise<string>;
   /** The host's note for each page that has one; pages without a note are left out. */
   listPageNotes(): Promise<PageNote[]>;
 }

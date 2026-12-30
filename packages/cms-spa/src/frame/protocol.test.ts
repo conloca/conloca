@@ -137,6 +137,7 @@ describe('the editor frame contract', () => {
       'pages.discard',
       'snapshots.list',
       'snapshots.restore',
+      'snapshots.read',
       'listPageNotes',
       'pageSettings.publishDateNote',
     ]);

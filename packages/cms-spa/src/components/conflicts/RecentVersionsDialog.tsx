@@ -2,8 +2,8 @@ import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 're
 import type { EarlierVersion, PageRef, RestoreVersionOutcome } from '../../draft-tools.js';
 import { getUIConfig } from '../../ui-config.js';
 import * as Dialog from '../dialog.js';
-import { Button, List, ListRow, Skeleton, SkeletonGroup } from '../ui/index.js';
-import { restoredMessage, versionDay, versionReasonLabel } from './version-copy.js';
+import { Button, CopyField, List, ListRow, Skeleton, SkeletonGroup } from '../ui/index.js';
+import { restoredMessage, versionDay, versionReasonLabel, versionText } from './version-copy.js';
 
 interface RecentVersionsDialogProps {
   page: PageRef;
@@ -37,7 +37,7 @@ function refusalCopy(outcome: Refusal): string {
 /** Up and down arrows step between the Restore buttons, as Tab does. */
 function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')];
+  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-restore]')];
   if (buttons.length === 0) return;
   event.preventDefault();
   const at = buttons.findIndex((button) => button === document.activeElement);
@@ -47,13 +47,16 @@ function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
 
 /**
  * A page's versions set aside in the last 30 days, newest first. A restorable one restores over the page; fields that
- * changed since keep their newer value. Renders nothing without the host's draft tools.
+ * changed since keep their newer value, so any version's text can also be read and copied. Renders nothing without the
+ * host's draft tools.
  */
 export function RecentVersionsDialog({ page, label, open, onOpenChange }: RecentVersionsDialogProps) {
   const tools = getUIConfig().draftTools;
   const [versions, setVersions] = useState<EarlierVersion[] | 'loading' | 'failed'>('loading');
   const [note, setNote] = useState<Note | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The version whose text is shown. */
+  const [shown, setShown] = useState<{ snapshotId: string; text: string } | null>(null);
 
   const { site, id, locale } = page;
   // Only the latest read lands: a list asked for before a reopen or a restore is stale.
@@ -73,6 +76,7 @@ export function RecentVersionsDialog({ page, label, open, onOpenChange }: Recent
     if (!open) return;
     setVersions('loading');
     setNote(null);
+    setShown(null);
     load();
   }, [open, load]);
 
@@ -96,6 +100,17 @@ export function RecentVersionsDialog({ page, label, open, onOpenChange }: Recent
       load();
     } else {
       setNote({ kind: 'alert', text: refusalCopy(outcome) });
+    }
+  };
+
+  const show = async ({ snapshotId }: EarlierVersion) => {
+    setNote(null);
+    setShown(null);
+    try {
+      const file = await tools.readVersion?.({ snapshotId });
+      if (file !== undefined) setShown({ snapshotId, text: versionText(file) });
+    } catch {
+      setNote({ kind: 'alert', text: "This version's text couldn't be loaded. Try again." });
     }
   };
 
@@ -125,21 +140,34 @@ export function RecentVersionsDialog({ page, label, open, onOpenChange }: Recent
                     .join(' · ')}
                   meta={version.restorable ? `Restorable until ${versionDay(version.expiresAt)}` : 'Kept for reference'}
                   trailing={
-                    version.restorable && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy}
-                        focusableWhenDisabled={busy}
-                        onClick={() => void restore(version)}
-                      >
-                        Restore
-                      </Button>
-                    )
+                    <span className="flex gap-2">
+                      {tools.readVersion !== undefined && (
+                        <Button size="sm" variant="ghost" onClick={() => void show(version)}>
+                          Show text
+                        </Button>
+                      )}
+                      {version.restorable && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-restore=""
+                          disabled={busy}
+                          focusableWhenDisabled={busy}
+                          onClick={() => void restore(version)}
+                        >
+                          Restore
+                        </Button>
+                      )}
+                    </span>
                   }
                 />
               ))}
             </List>
+          )}
+          {shown && (
+            <div className="mt-4">
+              <CopyField key={shown.snapshotId} label="Text of this version" value={shown.text} />
+            </div>
           )}
           {note && (
             <p role={note.kind} className="mt-4">

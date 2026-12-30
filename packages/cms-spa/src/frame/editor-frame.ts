@@ -350,6 +350,7 @@ function draftTools(channel: FrameChannel): DraftToolsHost {
     discardPage: (page) => draftWrite(channel, 'pages.discard', page, isDiscardOutcome),
     listVersions: (page) => checkedCall(channel, 'snapshots.list', page, listOf(isEarlierVersion)),
     restoreVersion: (input) => draftWrite(channel, 'snapshots.restore', input, isRestoreOutcome),
+    readVersion: (input) => checkedCall(channel, 'snapshots.read', input, (value) => typeof value === 'string'),
     // An older parent refuses the method; its pages simply carry no notes.
     listPageNotes: async () => {
       const answer = await channel.call('listPageNotes', []).catch(() => []);

@@ -30,6 +30,10 @@ const version = (over: Partial<EarlierVersion>): EarlierVersion => ({
 const OLDER = version({ snapshotId: 's-older', reason: 'overwrite', authors: ['Ben'], at: Date.UTC(2026, 10, 3, 12) });
 const NEWER = version({ snapshotId: 's-newer', reason: 'discard', authors: ['Maria', 'Ben'] });
 
+/** What an author typed on a page that was replaced since: a document, kept as its file. */
+const TYPED = 'Typed offline: 3 € “each” – naïve & <new>';
+const FILE = `---\nid: pricing\ntitle: Pricing\n---\n${TYPED}\n`;
+
 let listed: EarlierVersion[] = [];
 let outcome: RestoreVersionOutcome = { ok: true, kept: [] };
 
@@ -39,6 +43,7 @@ const tools = {
   discardPage: fn(async (_page: PageRef): Promise<DiscardOutcome> => ({ ok: true })),
   listVersions: fn(async (_page: PageRef): Promise<EarlierVersion[]> => listed),
   restoreVersion: fn(async (_input: { snapshotId: string }): Promise<RestoreVersionOutcome> => outcome),
+  readVersion: fn(async (_input: { snapshotId: string }) => FILE),
   listPageNotes: fn(async () => []),
 } satisfies DraftToolsHost;
 
@@ -72,8 +77,8 @@ export const ListsNewestFirst: Story = {
     const view = await dialog(canvasElement);
     const items = await view.findAllByRole('listitem');
     await expect(items.map((item) => item.textContent)).toEqual([
-      'Discarded · Maria, Ben · 5 Nov 2026Restorable until 5 Dec 2026Restore',
-      'Overwritten while editing · Ben · 3 Nov 2026Restorable until 5 Dec 2026Restore',
+      'Discarded · Maria, Ben · 5 Nov 2026Restorable until 5 Dec 2026Show textRestore',
+      'Overwritten while editing · Ben · 3 Nov 2026Restorable until 5 Dec 2026Show textRestore',
     ]);
     const [first, second] = view.getAllByRole('button', { name: 'Restore' });
     first?.focus();
@@ -81,6 +86,7 @@ export const ListsNewestFirst: Story = {
     await expect(second).toHaveFocus();
     await userEvent.keyboard('{ArrowUp}');
     await expect(first).toHaveFocus();
+    await userEvent.tab();
     await userEvent.tab();
     await expect(second).toHaveFocus();
   },
@@ -156,7 +162,26 @@ export const RestoreKeepsNewer: Story = {
   play: async ({ canvasElement }) => {
     const view = await dialog(canvasElement);
     await userEvent.click(await view.findByRole('button', { name: 'Restore' }));
-    await expect(await view.findByRole('status')).toHaveTextContent('Restored Pricing. 1 field kept its newer value.');
+    await expect(await view.findByRole('status')).toHaveTextContent(
+      'Restored Pricing. 1 field kept its newer value. The version stays in this list.',
+    );
+    // What the restore left out is still there to read and copy.
+    await userEvent.click(view.getByRole('button', { name: 'Show text' }));
+    await expect(await view.findByRole('textbox', { name: 'Text of this version' })).toHaveValue(
+      `title: Pricing\n\n${TYPED}`,
+    );
+  },
+};
+
+export const ReadRefused: Story = {
+  beforeEach: setUp([NEWER]),
+  play: async ({ canvasElement }) => {
+    tools.readVersion.mockRejectedValueOnce(new Error('expired'));
+    const view = await dialog(canvasElement);
+    await userEvent.click(await view.findByRole('button', { name: 'Show text' }));
+    await expect(await view.findByRole('alert')).toHaveTextContent(
+      "This version's text couldn't be loaded. Try again.",
+    );
   },
 };
 

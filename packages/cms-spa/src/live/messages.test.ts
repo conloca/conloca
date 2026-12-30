@@ -57,6 +57,7 @@ describe('live messages', () => {
     expect<unknown>(readLiveMessage(discarded)).toEqual(discarded);
     const named = { ...discarded, byName: 'Maria', byUserId: 'u2', staleSnapshotId: 's1' };
     expect<unknown>(readLiveMessage(named)).toEqual(named);
+    expect<unknown>(readLiveMessage({ ...discarded, remade: true })).toEqual({ ...discarded, remade: true });
     expect(readLiveMessage({ ...discarded, byName: 7 })).toBeUndefined();
     expect(readLiveMessage({ ...discarded, generation: '4' })).toBeUndefined();
     expect(readLiveMessage({ ...discarded, site: undefined })).toBeUndefined();

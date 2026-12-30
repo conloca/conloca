@@ -43,6 +43,8 @@ export type LiveMessage = PageRef &
         /** Who discarded; absent for a tab refused later as stale, which is told only that. */
         byName?: string;
         byUserId?: string;
+        /** Nobody discarded the page: the branch this tab had open was deleted, and one of the same name made since. */
+        remade?: true;
         staleSnapshotId?: string;
         /** The state vector (base64) of the page kept from before the bump: owed work posts its diff against it. */
         sv?: string;
@@ -235,6 +237,7 @@ function readDiscarded(page: PageRef, data: Fields): LiveMessage | undefined {
     ...page,
     type: 'conloca:discarded',
     generation,
+    ...(data.remade === true ? { remade: true } : {}),
     ...(byName === undefined ? {} : { byName }),
     ...(byUserId === undefined ? {} : { byUserId }),
     ...(staleSnapshotId === undefined ? {} : { staleSnapshotId }),
