@@ -10,10 +10,8 @@ import type { LexicalExportVisitor, MdastImportVisitor } from '@mdxeditor/editor
 import {
   $getNodeByKey,
   $getState,
-  $isDecoratorNode,
+  $hasUpdateTag,
   $isElementNode,
-  $isLineBreakNode,
-  $isTextNode,
   $setState,
   createState,
   type DOMConversionMap,
@@ -24,6 +22,7 @@ import {
 import type * as Mdast from 'mdast';
 import type { Extension as FromMarkdownExtension } from 'mdast-util-from-markdown';
 import { defaultHandlers, type Handle, type Join, type Options } from 'mdast-util-to-markdown';
+import { $visitBlockChildren } from './block-children.js';
 
 declare module 'mdast' {
   interface ListData {
@@ -101,6 +100,22 @@ export function $startCopiedListAtOne(list: LexicalNode): void {
   const owner = $getState(list, listStartOwnerState);
   if (owner === null) $setState(list, listStartOwnerState, list.getKey());
   else if (owner !== list.getKey()) list.setStart(1);
+}
+
+/** The tag of an update that splits a list for an insert: the parts join again as they were when nothing is inserted. */
+export const LIST_SPLIT_TAG = 'conloca-list-split';
+
+/**
+ * A node transform. Markdown nests a list only under an item; without one above it, as after that item was deleted, a
+ * nested list was shown indented but saved one level up. It moves up at once, so that the editor shows what is saved.
+ */
+export function $liftOrphanItems(list: LexicalNode): void {
+  if (!$isListNode(list) || $hasUpdateTag(LIST_SPLIT_TAG)) return;
+  const first = list.getFirstChild();
+  const nested = $isListItemNode(first) && first.getChildrenSize() === 1 ? first.getFirstChild() : null;
+  if (!$isListNode(nested)) return;
+  if (list.getChildrenSize() === 1) list.replace(nested);
+  else list.splice(0, 1, nested.getChildren());
 }
 
 /** On a ListItemNode: the mdast `listItem.spread` at import. */
@@ -343,23 +358,7 @@ export const LexicalSpreadListItemVisitor: LexicalExportVisitor<ListItemNode, Md
             ...(blankBefore === null && gaps === null ? {} : { data }),
           });
     if (listItem.type !== 'listItem') throw new Error(`a list item was appended as ${listItem.type}`);
-    let surroundingParagraph: Mdast.Paragraph | null = null;
-    for (const child of children) {
-      const isInline =
-        $isTextNode(child) ||
-        $isLineBreakNode(child) ||
-        (child.isInline() && ($isElementNode(child) || $isDecoratorNode(child)));
-      if (isInline) {
-        if (surroundingParagraph === null) {
-          surroundingParagraph = { type: 'paragraph', children: [] };
-          listItem.children.push(surroundingParagraph);
-        }
-        actions.visit(child, surroundingParagraph);
-      } else {
-        surroundingParagraph = null;
-        actions.visit(child, listItem);
-      }
-    }
+    $visitBlockChildren(children, listItem, actions);
   },
 };
 
@@ -375,8 +374,11 @@ export const listItemGapJoin: Join = (left, right, parent) => {
   if (parent.type !== 'listItem') return undefined;
   // A rule made in the editor is written `---`, which right under a paragraph turns it into a heading.
   if (left.type === 'paragraph' && right.type === 'thematicBreak' && right.data?.source === undefined) return 1;
-  // Right under a paragraph, only a list that starts at 1 is a list; any other number reads as more text.
-  if (left.type === 'paragraph' && right.type === 'list' && right.ordered && (right.start ?? 1) !== 1) return 1;
+  // Right under a paragraph, a list that starts at another number than 1, or with an empty item, reads as more text.
+  if (left.type === 'paragraph' && right.type === 'list') {
+    if (right.ordered && (right.start ?? 1) !== 1) return 1;
+    if (right.children[0]?.children.length === 0) return 1;
+  }
   const gaps = parent.data?.gaps;
   // Two paragraphs always need their blank line; the default join writes it.
   if (gaps?.length !== parent.children.length - 1 || (left.type === 'paragraph' && right.type === 'paragraph'))

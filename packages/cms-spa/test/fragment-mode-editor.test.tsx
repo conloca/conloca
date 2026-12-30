@@ -1567,6 +1567,19 @@ describe('where an insert lands', () => {
     await waitFor(() => expect(ref.current?.getMarkdown()).toBe('- one\n- two\n\nA note\n\n- three'));
   });
 
+  test('a snippet in a nested list leaves the items after it where they are saved', async () => {
+    setMdxComponents(withNote);
+    const { container, ref } = renderEditor('- one\n  - a\n  - b\n- two');
+    const main = await editorIn(container);
+    place(main, caretIn(1, 'end'));
+    await insertFromMenu('Note');
+    const saved = '- one\n  - a\n\nA note\n\n- b\n- two';
+    await waitFor(() => expect(ref.current?.getMarkdown()).toBe(saved));
+    const shown = shapeOf(main);
+    cleanup();
+    expect(shapeOf(await editorIn(renderEditor(saved).container))).toEqual(shown);
+  });
+
   test('a one-line text style in a component body keeps its line; the insert lands after it in that body', async () => {
     const { container, ref } = renderEditor('<Section id="s" label="S">\n\n<Kicker>t</Kicker>\n\n</Section>');
     const body = await editorIn(container, 'section.site-section [data-mdx-block="Kicker"]');

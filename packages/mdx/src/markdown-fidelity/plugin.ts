@@ -10,7 +10,9 @@ import {
   rootEditor$,
 } from '@mdxeditor/editor';
 import { mergeRegister } from 'lexical';
-import { bareAddressFromMarkdown, bareAddressHandler, strongHandler } from './bare-address.js';
+import { bareAddressFromMarkdown, bareAddressHandler } from './bare-address.js';
+import { LexicalTextQuoteVisitor } from './block-children.js';
+import { deleteHandler, emphasisHandler, highlightHandler, strongHandler } from './format-spaces.js';
 import {
   hardBreakFromMarkdown,
   hardBreakHandler,
@@ -23,6 +25,7 @@ import { LexicalLinkDefinitionVisitor, LinkDefinitionNode } from './LinkDefiniti
 import { LexicalFormattedLinkVisitor, linkWrappersFromMarkdown, MdastFormattedLinkVisitor } from './link-format.js';
 import { MdastDefinitionVisitor, MdastLinkReferenceVisitor, resolveDefinitionsFromMarkdown } from './link-reference.js';
 import {
+  $liftOrphanItems,
   $startCopiedListAtOne,
   LexicalMarkedListVisitor,
   LexicalSpreadListItemVisitor,
@@ -49,7 +52,7 @@ export const markdownFidelityPlugin = realmPlugin({
       unregister?.();
       unregister = editor ? mergeRegister(registerMarkdownIndent(editor), registerListPaste(editor)) : undefined;
       // Added to the set itself: `registerNodeTransform` would mark a body's lists as edited on the first click in it.
-      editor?.getRegisteredNode(ListNode).transforms.add($startCopiedListAtOne);
+      editor?.getRegisteredNode(ListNode).transforms.add($startCopiedListAtOne).add($liftOrphanItems);
     });
     realm.pubIn({
       [addImportVisitor$]: [
@@ -67,6 +70,7 @@ export const markdownFidelityPlugin = realmPlugin({
         LexicalFormattedLinkVisitor,
         LexicalMarkedListVisitor,
         LexicalSpreadListItemVisitor,
+        LexicalTextQuoteVisitor,
         LexicalLinkDefinitionVisitor,
         LexicalSourceRuleVisitor,
       ],
@@ -83,6 +87,9 @@ export const markdownFidelityPlugin = realmPlugin({
         {
           handlers: {
             break: hardBreakHandler,
+            delete: deleteHandler,
+            emphasis: emphasisHandler,
+            highlight: highlightHandler,
             list: markedListHandler,
             strong: strongHandler,
             text: bareAddressHandler,

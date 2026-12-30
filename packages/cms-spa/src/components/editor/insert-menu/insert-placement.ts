@@ -1,3 +1,4 @@
+import { LIST_SPLIT_TAG } from '@conloca/mdx';
 import type { FragmentVocabulary } from '@conloca/mdx/render';
 import type { HistoryState } from '@lexical/react/LexicalHistoryPlugin';
 // Import gurx hooks from @mdxeditor/editor, not @mdxeditor/gurx: its re-export is the module instance the editor's
@@ -373,6 +374,7 @@ export function placeForInsert(realm: Realm, target: InsertTarget | null, kind: 
       } else {
         // Inside a list or quote: split it here, with a line between the parts for the insert to take (a snippet is
         // pasted into a line). An edit, with an undo step of its own that `oneUndoStep` makes the insert's.
+        $addUpdateTag(LIST_SPLIT_TAG);
         let levels = 0;
         for (let node: ElementNode | null = parent; node && !$isRootOrShadowRoot(node); node = node.getParent())
           levels++;

@@ -107,8 +107,11 @@ export function FragmentComponentBlock({ mdastNode }: JsxEditorProps) {
   const bindings = useRef({ node, updater });
   bindings.current = { node, updater };
   // A component with no descriptor is inserted without a body: inventing children would crash a void component.
-  // Sites declare a descriptor with `hasChildren` to get an editable body.
-  const hasChildren = descriptor?.hasChildren === true && (registered || node.children.length > 0);
+  // Sites declare a descriptor with `hasChildren` to get an editable body. A body that is there stays once its text is
+  // deleted, or the caret would go with it.
+  const hadChildren = useRef(false);
+  hadChildren.current ||= node.children.length > 0;
+  const hasChildren = descriptor?.hasChildren === true && (registered || hadChildren.current);
   // On the published page the body's blocks are the site component's own children, which the site spaces with rules
   // like `.section > * + *`; here they are the nested editor's children. The nested editor carries the component's
   // classes so those rules reach them (main.css keeps the component's box off it), as the root contenteditable

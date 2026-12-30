@@ -386,12 +386,10 @@ describe('an address keeps every character in each place, whatever is beside it'
       .flatMap((address) =>
         around.map(([before, after]) => ({ address, before, after, typed: before + address + after })),
       )
-      // Strikethrough with a space at its edge is none, nor with a full stop there beside a letter, whatever it holds.
+      // Strikethrough with a full stop at its edge beside a letter is none, whatever it holds.
       .filter(({ before, after }) => {
         const edges = [before[0], after[after.length - 1]];
-        // Bold italic that takes in a space before other punctuation than a link's is written wrong, whatever it holds.
-        if (kind === 'email' && place.includes('***') && edges[0] === ' ') return false;
-        return !place.includes('~~') || !(edges.includes(' ') || (place === 'a~~X~~b' && edges.includes('.')));
+        return place !== 'a~~X~~b' || !edges.includes('.');
       });
     const { editor, saved } = await openEditor(cases.map(() => place).join(RULE));
     editor.update(

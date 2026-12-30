@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { ListItemNode } from '@lexical/list';
+import { $isListNode, ListItemNode } from '@lexical/list';
+import { $createQuoteNode } from '@lexical/rich-text';
 import { type MDXEditorMethods, type RealmPlugin, realmPlugin, rootEditor$ } from '@mdxeditor/editor';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import {
@@ -15,6 +16,7 @@ import {
   KEY_TAB_COMMAND,
   type LexicalEditor,
   type LexicalNode,
+  type TextFormatType,
 } from 'lexical';
 import { createRef } from 'react';
 import { MDXEditor } from '../index.js';
@@ -331,6 +333,147 @@ describe('the end of the body', () => {
   });
 });
 
+type Piece = [text: string, ...formats: TextFormatType[]];
+const FORMATS = ['bold', 'italic', 'strikethrough', 'highlight'] as const;
+/** Each word with its formats: which piece a space belongs to does not show. */
+const formattedWords = (line: string[][]) =>
+  line.flatMap(([piece, ...formats]) => (piece.match(/\S+/g) ?? []).map((word) => `${word}: ${formats.join(' ')}`));
+
+describe('formatting with a space at its end', () => {
+  /** The markdown saved for a line of `pieces`, and the text and formats that reopening it shows. */
+  async function savedLine(pieces: Piece[]) {
+    const saved = await markdownAfterEdit('X', () => {
+      const line = $getRoot().getFirstChild();
+      if (!$isElementNode(line)) throw new Error('no line');
+      const texts = pieces.map(([text, ...formats]) =>
+        formats.reduce((node, format) => node.toggleFormat(format), $createTextNode(text)),
+      );
+      line.clear().append(...texts);
+    });
+    cleanup();
+    let shown: string[][] = [];
+    await markdownAfterEdit(saved ?? '', () => {
+      shown = $getRoot()
+        .getAllTextNodes()
+        .map((node) => [node.getTextContent()].concat(FORMATS.filter((format) => node.hasFormat(format))));
+    });
+    return { saved, shown };
+  }
+
+  test.each<[string, Piece[], string, string]>([
+    [
+      'bold past the end of the italic',
+      [
+        ['a b', 'bold', 'italic'],
+        [' ', 'bold'],
+      ],
+      '_**a b**_&#x20;',
+      'a b ',
+    ],
+    [
+      'bold before the italic',
+      [
+        [' ', 'bold'],
+        ['a b', 'bold', 'italic'],
+      ],
+      '&#x20;**_a b_**',
+      ' a b',
+    ],
+    ['bold past the italic, then plain text', [['a', 'bold', 'italic'], [' ', 'bold'], ['b']], '_**a**_ b', 'a b'],
+    ['a bold italic space', [['a'], [' ', 'bold', 'italic'], ['b']], 'a b', 'a b'],
+    [
+      'a bold space at the start of italic text',
+      [
+        [' ', 'bold', 'italic'],
+        ['b', 'italic'],
+      ],
+      '&#x20;_b_',
+      ' b',
+    ],
+    ['italic past the end of the bold', [['a', 'bold', 'italic'], [' ', 'italic'], ['b']], '_**a**_ b', 'a b'],
+    ['struck text', [['a b ', 'strikethrough']], '~~a b~~&#x20;', 'a b '],
+    ['struck text before plain text', [['a '], ['b ', 'strikethrough'], ['c']], 'a ~~b~~ c', 'a b c'],
+    ['struck text after plain text', [['a'], [' b', 'strikethrough'], [' c']], 'a ~~b~~ c', 'a b c'],
+    ['a struck space', [['a'], [' ', 'strikethrough'], ['b']], 'a b', 'a b'],
+    ['bold struck text', [['a ', 'bold', 'strikethrough'], ['b']], '**~~a~~** b', 'a b'],
+    ['highlighted text', [['a ', 'highlight'], ['b']], '==a== b', 'a b'],
+    [
+      'no space at the end',
+      [['a b', 'bold', 'italic'], [' c '], ['d', 'strikethrough']],
+      '_**a b**_ c ~~d~~',
+      'a b c d',
+    ],
+  ])('%s', async (_name, pieces, markdown, text) => {
+    const { saved, shown } = await savedLine(pieces);
+    expect(saved).toBe(markdown);
+    expect(shown.map(([piece]) => piece).join('')).toBe(text);
+    expect(formattedWords(shown)).toEqual(formattedWords(pieces));
+  });
+  test.each(['_**a b**_&#x20;', '&#x20;_b_', '~~a b~~&#x20;', 'a ~~b~~ c', '**~~a~~** b', '==a== b'])(
+    'stays as it is in a file: %s',
+    async (input) => {
+      expect(await editorRoundTrip(input)).toBe(input);
+    },
+  );
+});
+
+const $quoteFirstLine = () => {
+  const line = $getRoot().getFirstChild();
+  if ($isElementNode(line)) line.replace($createQuoteNode().append(...line.getChildren()));
+};
+
+describe('a quote made in the editor', () => {
+  test.each([
+    ['plain text', 'See here.', '> See here.'],
+    ['bold text and a link', 'See **bold** and [a link](/a) here.', '> See **bold** and [a link](/a) here.'],
+    ['a line break', 'One\\\ntwo', '> One\\\n> two'],
+    ['text that reads as a list', '\\- one', '> \\- one'],
+  ])('keeps %s in one paragraph', async (_name, input, output) => {
+    expect(await markdownAfterEdit(input, $quoteFirstLine)).toBe(output);
+    expect(await editorRoundTrip(output)).toBe(output);
+  });
+});
+
+/** The list items with text or a caret of their own, not those that only hold a nested list. */
+const $items = () => $nodesOfType(ListItemNode).filter((node) => !$isListNode(node.getFirstChild()));
+const $item = (text: string) => {
+  const item = $items().find((node) => node.getTextContent() === text);
+  if (!item) throw new Error(`no list item reads ${text}`);
+  return item;
+};
+
+describe('list items deleted or emptied in the editor', () => {
+  test.each([
+    ['the last item', '* a\n* b\n  * c', 'b', '* a\n\nb\n\n* c'],
+    ['the first item', '* a\n  * b\n* c', 'a', 'a\n\n* b\n* c'],
+    ['an item with a numbered list', '* a\n  1. b\n  2. c', 'a', 'a\n\n1. b\n2. c'],
+    ['an item with two levels below it', '* a\n  * b\n    * c', 'a', 'a\n\n* b\n  * c'],
+    ['an item without nested items', '* a\n* b\n* c', 'b', '* a\n\nb\n\n* c'],
+  ])('shows what is nested under %s where it is saved', async (_name, input, item, output) => {
+    let shown: string[] = [];
+    const $levels = () => {
+      shown = $items().map((node) => `${node.getIndent()} ${node.getTextContent()}`);
+    };
+    // What Backspace does with the caret at the start of the item.
+    const $unlist = () => $item(item).collapseAtStart($item(item).selectStart());
+    expect(await markdownAfterEdit(input, $unlist)).toBe(output);
+    getNearestEditorFromDOMNode(document.querySelector('[contenteditable="true"]'))?.read($levels);
+    const edited = shown;
+    cleanup();
+    expect(await markdownAfterEdit(output, $levels)).toBe(output);
+    expect(shown).toEqual(edited);
+  });
+  test.each([
+    ['* a\n* b\n  * c', '* a\n* b\n\n  *'],
+    ['- a\n- b\n  - c', '- a\n- b\n\n  -'],
+    ['1. a\n   1. c', '1. a\n\n   1.'],
+    ['* a\n  * c\n  * d', '* a\n\n  *\n  * d'],
+  ])('keeps an emptied nested item an item: %j', async (input, output) => {
+    expect(await markdownAfterEdit(input, () => $item('c').clear())).toBe(output);
+    expect(await editorRoundTrip(output)).toBe(output);
+  });
+});
+
 /** How many blocks in `node`, itself included, are indented. */
 const $indented = (node: LexicalNode): number =>
   $isElementNode(node)
@@ -362,6 +505,14 @@ async function tab(markdown: string, $place: () => void, which = 0) {
   await Bun.sleep(0);
   return { indented: $count() - before, markdown: ref.current?.getMarkdown() };
 }
+
+describe('Tab beside a divider', () => {
+  test.each(['***\n\nAfter', '***', '***\n\n___'])('is left to the page and changes nothing: %j', async (input) => {
+    expect(await tab(input, () => $getRoot().select(0, 0))).toEqual({ indented: 0, markdown: input });
+    cleanup();
+    expect(await tab(input, () => $getRoot().select(0, 1))).toEqual({ indented: 0, markdown: input });
+  });
+});
 
 describe('Tab at the start of a block', () => {
   // Markdown has no indented paragraph: the editor would show one that is never saved, so undo has no step for it.

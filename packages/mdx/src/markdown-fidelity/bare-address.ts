@@ -1,6 +1,6 @@
 import type * as Mdast from 'mdast';
 import type { Extension as FromMarkdownExtension } from 'mdast-util-from-markdown';
-import { defaultHandlers, type Handle, type Info, type State } from 'mdast-util-to-markdown';
+import type { Handle, State } from 'mdast-util-to-markdown';
 
 /** A bare web address, up to a space, `<` or the end of a link's text. One that starts with `www.` can be an email's. */
 const ADDRESS = /(?:https?:\/\/(?=[\p{L}\p{N}])|(?<![\p{L}\p{M}\p{N}])www\.(?![\w.+-]*@))(?:(?!\][([])[^\s<])+/giu;
@@ -93,20 +93,6 @@ export const bareAddressHandler: Handle = (node: Mdast.Text, parent: Mdast.Paren
   if (linkInsideMarker(siblings[index + 1], 'start', state)) written = written.replace(LAST_LETTER, encoded);
   return written;
 };
-
-/**
- * The stock bold handler writes `&#xNaN;` beside an empty text when punctuation, here a link, is right inside its marker.
- * The editor leaves such a text where it moves a space out of bold italic; the italic marker is what is really there.
- */
-export const strongHandler: Handle = Object.assign(
-  (node: Mdast.Strong, parent: Mdast.Parents | undefined, state: State, info: Info) =>
-    defaultHandlers.strong(node, parent, state, {
-      ...info,
-      before: info.before || (linkInsideMarker(node, 'start', state) ? '_' : ''),
-      after: info.after || (linkInsideMarker(node, 'end', state) ? '_' : ''),
-    }),
-  { peek: defaultHandlers.strong.peek },
-);
 
 /** The address a link was written for by `bareAddressHandler`: its text is its target, with a character escaped. */
 function writtenAddress(node: Mdast.Nodes): string | undefined {
