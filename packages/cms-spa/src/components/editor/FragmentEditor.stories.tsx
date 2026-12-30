@@ -890,6 +890,22 @@ function edgeOf(root: HTMLElement, words: string, after: boolean): [Node, number
   return edge;
 }
 
+/**
+ * Waits until the editor whose text is `root` knows the selection the page shows. The browser tells it of a move only a
+ * while later, on a slow machine after the next frame.
+ */
+async function selectionKnown(root: HTMLElement) {
+  const editor = getNearestEditorFromDOMNode(root);
+  await waitFor(() => {
+    const known = editor?.getEditorState().read($getSelection);
+    const shown = document.getSelection();
+    return expect($isRangeSelection(known) && [known.anchor.offset, known.focus.offset]).toEqual([
+      shown?.anchorOffset,
+      shown?.focusOffset,
+    ]);
+  });
+}
+
 const teammate = (change: (text: string) => [at: number, words: string]) =>
   live.parentEdit(`mdx:web:${FRAGMENT.id}:en#1`, (doc) => {
     const body = doc.getText('body');
@@ -927,7 +943,7 @@ function switchingLooks(mdx: string, switches: LookSwitch[]): Story {
           const [from, to] = [edgeOf(root, select[0], false), edgeOf(root, select[1], true)];
           const selection = document.getSelection();
           selection?.setBaseAndExtent(...(backward ? to : from), ...(backward ? from : to));
-          await nextFrame();
+          await selectionKnown(root);
           await real.click(picker);
           look = look === 'Blog' ? 'Docs' : 'Blog';
           const choice = await screen.findByRole('menuitemradio', { name: look });
@@ -939,7 +955,8 @@ function switchingLooks(mdx: string, switches: LookSwitch[]): Story {
           const remote = liveBody();
           await real.click(choice);
           await waitFor(() => expect(size()).toBe(look === 'Blog' ? '31px' : '23px'));
-          await expect(picker).toHaveFocus();
+          // The menu gives the focus back a frame after it closes.
+          await waitFor(() => expect(picker).toHaveFocus());
           for (let i = 0; i < 30 && document.activeElement !== root; i++) await real.keyboard('{Tab}');
           await expect(root).toHaveFocus();
           await nextFrame();
@@ -949,6 +966,8 @@ function switchingLooks(mdx: string, switches: LookSwitch[]): Story {
           const written = liveBody();
           await real.keyboard('{Control>}z{/Control}');
           await waitFor(() => expect(liveBody()).not.toContain('X'));
+          // The text on screen follows the shared one a frame later, and the next words are selected on screen.
+          await waitFor(() => expect(root).not.toHaveTextContent('X'));
           const name = `${theirs?.join('|') ?? 'nobody'} ${backward ? 'backward' : 'forward'}`;
           // Without a selection, taking the letter out again must leave every word of both authors.
           const rest = kept === undefined ? written.replace('X', '') : written;
@@ -1008,7 +1027,7 @@ export const LiveLooksLeaveTheToolbarAlone: Story = {
     const { userEvent: real } = await import('vitest/browser');
     await real.click(within(root).getByText('Shared footer today'));
     document.getSelection()?.setBaseAndExtent(...edgeOf(root, 'footer', false), ...edgeOf(root, 'footer', true));
-    await nextFrame();
+    await selectionKnown(root);
     const toolbar = within(canvas.getByRole('toolbar'));
     await real.click(toolbar.getByRole('radio', { name: 'Bold' }));
     await waitFor(() => expect(liveBody()).toContain('Shared **footer** today'));
@@ -1048,9 +1067,14 @@ function undoThenType(beforeEach: Story['beforeEach']): Story {
       disabled.observe(toolbar, { subtree: true, attributes: true, attributeFilter: ['disabled'] });
       try {
         await real.click(within(root).getByText('Shared footer today'));
+        // A step shows a frame after the shared text has it, with the caret and the focus in the text again: the author
+        // selects in the text, or leaves it for a button, only then.
+        const stepShown = () =>
+          waitFor(() => expect(liveBody()).toBe(`# Title\n\n${root.querySelector('p')?.textContent}`));
         /* oxlint-disable no-await-in-loop -- one author's steps, each on the text the last one left. */
         for (const by of ['mouse', 'keyboard']) {
           const press = async (name: RegExp, line: string) => {
+            await stepShown();
             const button = within(toolbar).getByRole('radio', { name });
             await waitFor(() => expect(button).toBeEnabled());
             if (by === 'mouse') await real.click(button);
@@ -1061,6 +1085,7 @@ function undoThenType(beforeEach: Story['beforeEach']): Story {
             await footerReads(line);
             await waitFor(() => expect(root).toHaveFocus());
           };
+          await stepShown();
           document.getSelection()?.collapse(...edgeOf(root, 'footer', true));
           await nextFrame();
           await real.keyboard('A');
@@ -1268,6 +1293,48 @@ export const LiveCaretWithoutLooks: Story = {
     await waitFor(() => expect(liveBody()).toBe('# Title\n\n- New Intro\n- Shared XYfooter new today'));
   },
 };
+
+const untold = (event: Event) => event.stopImmediatePropagation();
+
+/**
+ * The next key lands where the author just clicked, though a teammate's change shows before the browser tells the editor
+ * of the new caret. Browsers differ in how soon they tell; here it is never before the change shows.
+ */
+function typingWhereJustClicked(mdx: string): Story {
+  return {
+    beforeEach: installLiveFrame(mdx),
+    render: () => <FragmentEditorRoute entry={FROM_LIST} />,
+    play: async ({ canvasElement }) => {
+      const { root } = await openLiveEditor(canvasElement);
+      // The native keyboard is only available in the browser runner, not standalone Storybook.
+      const { userEvent: real } = await import('vitest/browser');
+      const line = await within(root).findByText('Shared footer today');
+      const typedIn = line.closest<HTMLElement>('[contenteditable="true"]');
+      if (!typedIn) throw new Error('The line is not in a text.');
+      await real.click(line);
+      await real.keyboard('{End}');
+      await selectionKnown(typedIn);
+      const caret = document.createRange();
+      caret.setStart(...edgeOf(root, 'footer', false));
+      const [at, box] = [caret.getBoundingClientRect(), line.getBoundingClientRect()];
+      window.addEventListener('selectionchange', untold, true);
+      try {
+        await real.click(line, { position: { x: at.left - box.left, y: at.top + at.height / 2 - box.top } });
+        await expect(document.getSelection()?.anchorOffset).toBe('Shared '.length);
+        teammate((text) => [text.indexOf('Shared'), 'New ']);
+        await waitFor(() => expect(root).toHaveTextContent('New Shared footer today'));
+      } finally {
+        window.removeEventListener('selectionchange', untold, true);
+      }
+      await real.keyboard('X');
+      await waitFor(() => expect(liveBody()).toBe(mdx.replace('Shared footer', 'New Shared Xfooter')));
+    },
+  };
+}
+export const LiveTypingWhereJustClicked = typingWhereJustClicked('Intro\n\nShared footer today');
+export const LiveTypingWhereJustClickedInAComponentBody = typingWhereJustClicked(
+  'Intro\n\n<Callout>\n  Shared footer today\n</Callout>',
+);
 
 export const LiveFragmentLooks: Story = {
   beforeEach: installLiveLooks(installEmbeddedLiveFragment('# Title\n\nShared footer')),

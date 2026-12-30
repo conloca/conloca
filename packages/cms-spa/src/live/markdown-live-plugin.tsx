@@ -1294,6 +1294,10 @@ export function markdownLivePlugin(input: {
           if (!root) return;
           // Fixing in the Source view, the editor shows the page from here on.
           catchUp();
+          // The browser tells of a moved caret only a while later, and the change can show before: the text typed in
+          // takes the page's caret now (an update reads it), or the caret and the next keys go back to where it was.
+          const typing = getNearestEditorFromDOMNode(document.activeElement);
+          if (typing?.getRootElement() === document.activeElement) typing?.update(() => {}, { discrete: true });
           const inBlock = root.contains(document.activeElement) && document.activeElement !== root;
           const busy = busyBlock(root);
           if (step === undefined) holdPanelIfGone(root);
