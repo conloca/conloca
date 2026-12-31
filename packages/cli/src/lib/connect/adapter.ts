@@ -149,7 +149,7 @@ export function addAdapterStep(input: {
     (security.value.type === 'ObjectExpression' && property(security.value, 'allowedDomains') === undefined);
   if (host === 'node' && needsDomains && input.siteDomains.length === 0) {
     return needs(
-      "sites.json names no domain for security.allowedDomains, and without it every preview entry fails behind a TLS proxy: add the site's domains to sites.json, then run again",
+      "Add the site's domains to sites.json and run again so Conloca can set security.allowedDomains. Without it, previews fail on Astro 7.3.6 or later even without a proxy, and on older versions behind a TLS proxy.",
     );
   }
   if (host === 'node') {

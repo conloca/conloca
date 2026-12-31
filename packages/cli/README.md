@@ -270,14 +270,14 @@ code is 1 when any error is found; warnings alone exit 0. `--json` prints a sing
 carrying `check`, `level`, `message`, and usually `path`. Pointing doctor at a directory already named `content` uses
 that directory as the content root, unless it holds a `content/` directory of its own.
 
-Example:
+Run this in your Astro project folder:
 
 ```bash
-npx conloca doctor ./my-astro-project
+npx @conloca/cli doctor
 ```
 
 ```plain
-Checking /path/to/my-astro-project/content
+Checking /path/to/your-site/content
 ✓ C3 sites.json is present and complete
 ✓ C4 site directories match sites.json
 ✗ C12 content files index cleanly (3 files)

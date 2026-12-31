@@ -62,17 +62,20 @@ describe('addAdapterStep', () => {
     expect(text).toMatch(/allowedDomains: \[\{ hostname: ['"]www\.example\.com['"], protocol: ['"]https['"] \}\]/);
   });
 
-  it('needs the site domains before it writes allowedDomains for node()', () => {
+  it.each(['7.3.1', '7.3.6'])('explains when Node previews need the site domains on Astro %s', (astroVersion) => {
     const result = addAdapterStep({
       path: '/site/astro.config.mjs',
       text: CONFIG,
       host: 'node',
       siteDomains: [],
-      astroVersion: '7.3.1',
+      astroVersion,
       yes: true,
     });
     expect(result).toMatchObject({ state: 'needs-you', edits: [] });
     expect(result.message).toContain('sites.json');
+    expect(result.message).toContain('security.allowedDomains');
+    expect(result.message).toMatch(/7\.3\.6.*without a proxy/);
+    expect(result.message).toMatch(/older.*TLS proxy/);
   });
 
   it('adds cloudflare()', () => {
