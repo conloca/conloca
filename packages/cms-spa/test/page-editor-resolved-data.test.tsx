@@ -328,6 +328,15 @@ const asks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable:
 
 const readBoundData = () => queries.refetchQueries({ queryKey: ['data', 'context'] });
 
+/** The refetch can finish before Puck starts resolving the new feed. */
+async function refreshFeed(expected: string): Promise<void> {
+  await readBoundData();
+  await waitFor(async () => {
+    await answer();
+    expect(feed()).toBe(expected);
+  });
+}
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'resolved-data-'));
   const sites = { sites: { default: { locales: ['en', 'fr'], defaultLocale: 'en' } }, globalLocales: ['en', 'fr'] };
@@ -382,14 +391,10 @@ for (const timing of ['at once', 'later'] as const) {
 
       await createPage('second');
       hold();
-      await readBoundData();
-      await answer();
-      expect(feed()).toBe('2 pages, 0 people');
+      await refreshFeed('2 pages, 0 people');
 
       await createPerson('ann');
-      await readBoundData();
-      await answer();
-      expect(feed()).toBe('2 pages, 1 people');
+      await refreshFeed('2 pages, 1 people');
       expect(isOpenEditorDirty()).toBe(false);
     });
 
@@ -404,10 +409,8 @@ for (const timing of ['at once', 'later'] as const) {
 
       await createPerson('ann');
       hold();
-      await readBoundData();
-      await answer();
+      await refreshFeed('1 pages, 1 people');
 
-      expect(feed()).toBe('1 pages, 1 people');
       expect(field()).toBe(input);
       expect(document.activeElement).toBe(input);
       expect(input.value).toBe('edited');
@@ -439,9 +442,7 @@ for (const timing of ['at once', 'later'] as const) {
         await settle();
         await createPerson('ann');
         hold();
-        await readBoundData();
-        await answer();
-        expect(feed()).toBe('1 pages, 1 people');
+        await refreshFeed('1 pages, 1 people');
         sending.resolve();
         expect(await saved).toEqual({ ok: true });
       } finally {
@@ -464,9 +465,7 @@ for (const timing of ['at once', 'later'] as const) {
         expect(await flushOpenEditor()).toEqual({ ok: true });
         await createPerson('ann');
         hold();
-        await readBoundData();
-        await answer();
-        expect(feed()).toBe('1 pages, 1 people');
+        await refreshFeed('1 pages, 1 people');
 
         await createPerson('bob');
         boundDataStatus = status;
@@ -476,10 +475,8 @@ for (const timing of ['at once', 'later'] as const) {
         expect(screen.queryByLabelText<HTMLInputElement>('Text')?.value).toBe(status === 403 ? undefined : 'saved');
         if (typedAfter) type(typedAfter);
         boundDataStatus = null;
-        await readBoundData();
-        await answer();
+        await refreshFeed('1 pages, 2 people');
 
-        expect(feed()).toBe('1 pages, 2 people');
         expect(field().value).toBe(typedAfter ?? 'saved');
         expect(isOpenEditorDirty()).toBe(typedAfter !== undefined);
         if (!typedAfter) type(`${field().value}, and more`);
@@ -504,9 +501,7 @@ for (const timing of ['at once', 'later'] as const) {
 
       await createPerson('ann');
       hold();
-      await readBoundData();
-      await answer();
-      expect(feed()).toBe('1 pages, 1 people');
+      await refreshFeed('1 pages, 1 people');
       expect(field().value).toBe('saved');
       type('saved again');
       expect(await flushOpenEditor()).toEqual({ ok: true });
@@ -823,10 +818,8 @@ for (const timing of ['at once', 'later'] as const) {
 
       await createPerson('ann');
       hold();
-      await readBoundData();
-      await answer();
+      await refreshFeed('1 pages, 1 people');
 
-      expect(feed()).toBe('1 pages, 1 people');
       expect(field().value).toBe('typed live');
       expect(fake.updates()).toHaveLength(written);
       const doc = readPuckData(fake.parent(docKey));
@@ -906,9 +899,7 @@ for (const timing of ['at once', 'later'] as const) {
 
         hold();
         await createPerson('ann');
-        await readBoundData();
-        await answer();
-        expect(feed()).toBe('1 pages, 1 people');
+        await refreshFeed('1 pages, 1 people');
         expect(screen.getByPlaceholderText('Image URL or path')).toBe(image);
         expect(document.activeElement).toBe(image);
         expect(image.value).toBe('/typed.png');
@@ -920,9 +911,7 @@ for (const timing of ['at once', 'later'] as const) {
         fireEvent.change(title, { target: { value: 'Typed title' } });
 
         await createPerson('bob');
-        await readBoundData();
-        await answer();
-        expect(feed()).toBe('1 pages, 2 people');
+        await refreshFeed('1 pages, 2 people');
         expect(screen.getByTestId('fragment-title-input')).toBe(title);
         expect(document.activeElement).toBe(title);
         expect(title.value).toBe('Typed title');
