@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test';
 import { QueryClient } from '@tanstack/react-query';
-import { renderHook } from '@testing-library/react';
+import { fireEvent, render, renderHook, within } from '@testing-library/react';
+import { createElement } from 'react';
 import { createFakeDocChannel } from '../../test/fake-doc-channel.js';
 import { type FakePort, fakePortPair } from '../../test/fake-ports.js';
+import { PageMetadataDialog } from '../components/dialogs/PageMetadataDialog.js';
+import { SaveStatusSlot } from '../components/editor/EditorHeader.js';
 import type { PageConflict } from '../draft-tools.js';
 import { type EditorChromeRequest, onEditorChromeRequest, reportEditorChrome, reportNoPage } from '../editor-chrome.js';
 import { notifyEditorDirtyChanged, registerEditorFlushHandler } from '../editor-flush.js';
@@ -340,6 +343,45 @@ describe('connecting the editor to its parent frame', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(other.defaultPrevented).toBe(false);
     expect(events).toEqual([['shortcut.save', null]]);
+  });
+
+  test('a shortcut in edited Page settings stays in the dialog and a saved body does not label the draft saved', async () => {
+    const frame = await connected();
+    const header = render(createElement(SaveStatusSlot, { saveState: 'saved' }));
+    const badge = header.getByRole('status', { name: 'Save status' });
+    const settings = render(
+      createElement(PageMetadataDialog, {
+        open: true,
+        page: {
+          title: 'Article',
+          pathname: '/article',
+          description: 'Before',
+          customMeta: {},
+          publishDate: null,
+          unpublishDate: null,
+          collection: 'pages',
+          type: 'mdx',
+        },
+      }),
+    );
+    try {
+      const dialog = within(await settings.findByRole('dialog'));
+      const field = dialog.getByLabelText(/^Description/);
+      expect(badge.textContent).toBe('Saved');
+      fireEvent.change(field, { target: { value: 'New description' } });
+      expect(fireEvent.keyDown(field, { key: 's', metaKey: true })).toBe(false);
+      await delivered();
+      expect(events.some(([name]) => name === 'shortcut.save')).toBe(false);
+      expect(badge.textContent).not.toContain('Saved');
+      expect(dialog.getByRole('status').textContent).toContain('Press Save');
+      fireEvent.change(field, { target: { value: 'Before' } });
+      expect(dialog.queryByRole('status') === null).toBe(true);
+      expect(badge.textContent).toBe('Saved');
+    } finally {
+      settings.unmount();
+      header.unmount();
+      frame.close();
+    }
   });
 
   test('Cmd+S has a field write its text first, so the parent has it before it saves', async () => {

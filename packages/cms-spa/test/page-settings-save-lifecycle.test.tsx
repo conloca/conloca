@@ -169,6 +169,8 @@ describe('a setting changed on both sides is asked about under the name the form
       'This page changed while you were editing (last edited by Maria), and nothing was saved. Choose which value to keep, then press Save.',
     );
     expect(titleField().value).toBe('Mine');
+    fireEvent.keyDown(titleField(), { key: 's', ctrlKey: true });
+    expect(screen.getByRole('alert').textContent).toContain('Choose which value to keep');
     await pick('Title, changed elsewhere', /^The other version/);
     expect(titleField().value).toBe('Pricing for teams');
     expect(screen.getByRole('status').textContent).toContain('Nothing is saved yet');

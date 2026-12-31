@@ -1,6 +1,11 @@
 import { useEffect } from 'react';
 import { inEditorFrame } from '../ui-config.js';
 
+/** Page settings has its own Save, separate from the page editor and its parent frame. */
+export function inPageSettings(event: KeyboardEvent): boolean {
+  return event.target instanceof Element && event.target.closest('[data-page-settings]') !== null;
+}
+
 /** Whether a key press is Cmd/Ctrl+S. */
 export function isSaveCombo(event: KeyboardEvent): boolean {
   return (event.metaKey || event.ctrlKey) && (event.key === 's' || event.key === 'S');

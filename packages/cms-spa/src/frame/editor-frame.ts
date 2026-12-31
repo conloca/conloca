@@ -36,7 +36,7 @@ import {
   type PreviewOpenResult,
 } from './protocol.js';
 import { RpcContentClient } from './rpc-content-client.js';
-import { isSaveCombo } from './save-shortcut.js';
+import { inPageSettings, isSaveCombo } from './save-shortcut.js';
 
 /** The editor page's side of its connection to the parent frame, once the parent's settings arrived. */
 export interface EditorFrame {
@@ -434,7 +434,7 @@ function start(
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!isSaveCombo(event)) return;
+      if (!isSaveCombo(event) || inPageSettings(event)) return;
       event.preventDefault();
       // Ahead of the shortcut on the port, so the parent's save has what the field with the caret holds.
       saveDrafts();

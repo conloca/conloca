@@ -5,6 +5,7 @@ import type React from 'react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { pathnameOnlyFields, publishWindowFields, seoPublishingFields } from '../../content-form-fields.js';
+import { inPageSettings, isSaveCombo } from '../../frame/save-shortcut.js';
 import {
   getPageSchemas,
   type PageSchemaDescriptor,
@@ -239,6 +240,8 @@ function keepLaterEdits(
   return values;
 }
 
+const shortcutNotice = { variant: 'info', text: 'Page settings are not saved. Press Save in this dialog.' } as const;
+
 /** Edits a copy of the page's settings taken when the form mounts; unmounting it discards unsaved edits. */
 function PageMetadataForm({
   formRef,
@@ -275,15 +278,14 @@ function PageMetadataForm({
   // The values of that page, to tell which fields the person changed.
   const opening = useRef(shown.current);
   const drafts = useHoldsDrafts();
-  useUnsavedWork(
+  const unsaved =
     drafts ||
-      changedFields(coreValues, opening.current.core).length +
-        changedFields(customValues, opening.current.custom).length >
-        0,
-    true,
-  );
+    changedFields(coreValues, opening.current.core).length > 0 ||
+    changedFields(customValues, opening.current.custom).length > 0;
+  useUnsavedWork(unsaved, true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ variant: 'danger' | 'info'; text: string } | null>(null);
+  if (!unsaved && notice === shortcutNotice) setNotice(null);
   const [clashes, setClashes] = useState<Clash[]>([]);
   // The path the refused page is at now, when Page settings has other fields there than this form.
   const [movedTo, setMovedTo] = useState<string | null>(null);
@@ -298,6 +300,19 @@ function PageMetadataForm({
     setCustomValues(values);
   };
   const pending = useRef(false);
+
+  useEffect(() => {
+    if (!unsaved) return undefined;
+    // Before the text editor's document capture listener can save just the body.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isSaveCombo(event) || !inPageSettings(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!pending.current) setNotice((current) => current ?? shortcutNotice);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [unsaved]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -441,6 +456,7 @@ function PageMetadataForm({
       <Dialog.Header title={descriptor?.label ?? 'Page Metadata'} />
       <form
         ref={formRef}
+        data-page-settings={unsaved || undefined}
         onSubmit={handleSubmit}
         // Typed text counts as an edit at once: an image field reports its text only on Enter or when it loses focus.
         onInput={() => {

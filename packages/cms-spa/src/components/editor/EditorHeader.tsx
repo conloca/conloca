@@ -20,6 +20,7 @@ import {
 import cn from 'clsx';
 import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import type { SaveState } from '../../types.js';
+import { useHoldsWindowText } from '../../unsaved-work.js';
 
 /**
  * The header folds its actions behind More actions under 40em of its own width. Controls that differ folded and wide
@@ -77,9 +78,10 @@ function SaveStatusBadge({ saveState }: { saveState: SaveState }) {
  * region and is always there: a region inserted together with its text is often not announced.
  */
 export function SaveStatusSlot({ saveState }: { saveState: SaveState }) {
+  const windowText = useHoldsWindowText();
   return (
     <span role="status" aria-label="Save status" className="inline-flex w-24 shrink-0 justify-end @max-[12em]:w-auto">
-      <SaveStatusBadge saveState={saveState} />
+      <SaveStatusBadge saveState={windowText && saveState === 'saved' ? 'idle' : saveState} />
     </span>
   );
 }
