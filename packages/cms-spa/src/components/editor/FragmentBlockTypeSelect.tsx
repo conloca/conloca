@@ -16,6 +16,7 @@ import {
   jsxComponentDescriptors$,
   jsxIsAvailable$,
   jsxKindMismatchPolicy$,
+  type LexicalVisitor,
   type MdastJsx,
   NESTED_EDITOR_UPDATED_COMMAND,
   type Realm,
@@ -38,6 +39,7 @@ import {
   $isDecoratorNode,
   $isElementNode,
   $isRangeSelection,
+  $isRootNode,
   $isRootOrShadowRoot,
   $setSelection,
   COMMAND_PRIORITY_BEFORE_EDITOR,
@@ -47,7 +49,6 @@ import {
   type LexicalEditor,
   type LexicalNode,
   type PointType,
-  type RootNode,
 } from 'lexical';
 import type * as Mdast from 'mdast';
 import { useEffect } from 'react';
@@ -124,10 +125,24 @@ function blockOf(value: string, phrasing: Mdast.PhrasingContent[]): Mdast.RootCo
   return depth ? { type: 'heading', depth, children: phrasing } : paragraph;
 }
 
-function exportOf(realm: Realm, root: RootNode): Mdast.Root {
+/** Read a selected block itself: an empty caret line before it has no counterpart in the exported document. */
+function exportOf(realm: Realm, block?: LexicalNode): Mdast.Root {
+  let visitors = realm.getValue(exportVisitors$);
+  if (block) {
+    const onlyBlock: LexicalVisitor = {
+      testLexicalNode: $isRootNode,
+      priority: Number.POSITIVE_INFINITY,
+      visitLexicalNode({ actions }) {
+        const root: Mdast.Root = { type: 'root', children: [] };
+        actions.addAndStepInto('root', { children: root.children }, false);
+        actions.visit(block, root);
+      },
+    };
+    visitors = [onlyBlock, ...visitors];
+  }
   return exportLexicalTreeToMdast({
-    root,
-    visitors: realm.getValue(exportVisitors$),
+    root: $getRoot(),
+    visitors,
     jsxComponentDescriptors: realm.getValue(jsxComponentDescriptors$),
     jsxIsAvailable: realm.getValue(jsxIsAvailable$),
     addImportStatements: false,
@@ -298,7 +313,7 @@ export function FragmentBlockTypeSelect({ components }: { components: ReadonlyAr
     if (next === value) return;
     if (host) {
       // The body is read from its own editor: the copy in the parent is only written back when the body loses focus.
-      const body = host.body.getEditorState().read(() => exportOf(realm, $getRoot()).children);
+      const body = host.body.getEditorState().read(() => exportOf(realm).children);
       // Each line of the body becomes the chosen block: a one-line component, a paragraph or a heading.
       const blocks = body.map((block) => {
         const phrasing = phrasingOf(block);
@@ -328,11 +343,8 @@ export function FragmentBlockTypeSelect({ components }: { components: ReadonlyAr
     const editor = realm.getValue(activeEditor$);
     editor?.update(
       () => {
-        // shortcut: assumes one exported block per top-level node, true unless an exporter joins siblings (none of
-        // the text blocks converted here do); export each block alone if one ever does.
-        const exported = exportOf(realm, $getRoot()).children;
         for (const block of $selectedBlocks()) {
-          const source = exported[block.getIndexWithinParent()];
+          const [source] = exportOf(realm, block).children;
           const phrasing = source ? phrasingOf(source) : null;
           if (phrasing) $replaceWith(block, $nodesOf(realm, [blockOf(next, phrasing)]));
         }

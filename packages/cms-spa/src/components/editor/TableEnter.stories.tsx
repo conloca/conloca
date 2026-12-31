@@ -71,6 +71,7 @@ export default meta;
 const HEADER = '| Head |\n| ---- |\n';
 const TABLE = `${HEADER}| Last |\n`;
 const CALLOUT = '<Callout>\n\nInside\n\n</Callout>\n';
+const ONE_LINE = '<Callout>Inside</Callout>\n';
 
 /** Presses `keys` in the cell that shows `cell`, types on at once, and expects `typed` stored; undo gives `initial`. */
 function typedAfter(
@@ -140,3 +141,69 @@ export const LocalShiftEnterBelowComponent = typedAfter('{Shift>}{Enter}{/Shift}
   cell: 'Head',
 });
 export const LiveShiftTabBelowComponent = typedAfter(SHIFT_TAB, true, ...below(CALLOUT), { cell: 'Head' });
+
+/** Click the space between the blocks, not either block's own editor. */
+function clickGap(
+  before: string,
+  after: string,
+  live = false,
+  typed = [before, 'Later\n', after].filter(Boolean).join('\n'),
+): StoryObj<typeof meta> {
+  const initial = [before, after].filter(Boolean).join('\n');
+  return {
+    args: { initial, live },
+    play: async ({ canvasElement }) => {
+      // Real input is available only in the browser runner, not the static catalog.
+      const { userEvent: real } = await import('vitest/browser');
+      const editor = canvasElement.querySelector<HTMLElement>('[contenteditable="true"]');
+      if (!editor) throw new Error('No text editor');
+      const bounds = editor.getBoundingClientRect();
+      const first = editor.children[0].getBoundingClientRect();
+      const top = before ? first.bottom : bounds.top;
+      const bottom = !before ? first.top : (editor.children[1]?.getBoundingClientRect().top ?? bounds.bottom);
+      const position = { x: bounds.width / 2, y: (top + bottom) / 2 - bounds.top };
+      const count = editor.querySelectorAll(':scope > p').length;
+      await real.click(editor, { position });
+      await expect(stored).toBe(initial);
+      await real.keyboard('Later');
+      await waitFor(() => expect(stored).toBe(typed));
+      const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control';
+      await real.keyboard(`{${mod}>}z{/${mod}}`);
+      await waitFor(() => expect(stored).toBe(initial));
+      await expect(editor.querySelectorAll(':scope > p')).toHaveLength(count);
+    },
+  };
+}
+
+export const ClickBetweenTableAndComponent = clickGap(TABLE, CALLOUT);
+export const ClickBetweenComponents = clickGap(CALLOUT, CALLOUT, true);
+export const ClickBeforeOneLineComponent = clickGap(TABLE, ONE_LINE);
+export const ClickBetweenOneLineComponents = clickGap(ONE_LINE, ONE_LINE, true);
+export const ClickAfterOneLineComponent = clickGap(ONE_LINE, TABLE);
+export const ClickBetweenCodeAndTable = clickGap('```ts\nconst a = 1;\n```\n', TABLE);
+export const ClickAboveTable = clickGap('', TABLE);
+export const ClickBelowTable = clickGap(TABLE, '');
+export const ClickNextToText = clickGap(TABLE, 'Below\n', false, `${TABLE}\nBelowLater\n`);
+
+export const LeaveWithoutTyping: StoryObj<typeof meta> = {
+  args: { initial: `${TABLE}\n${CALLOUT}`, live: false },
+  play: async ({ canvasElement, args }) => {
+    // The static catalog has no browser runner.
+    const { page, userEvent: real } = await import('vitest/browser');
+    const editor = canvasElement.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error('No text editor');
+    // A site with space between the blocks rather than a shared edge.
+    const component = editor.children[1];
+    if (!(component instanceof HTMLElement)) throw new Error('No Callout');
+    component.style.marginTop = '24px';
+    const bounds = editor.getBoundingClientRect();
+    const y = component.getBoundingClientRect().top - bounds.top - 12;
+    await real.click(editor, { position: { x: bounds.width / 2, y } });
+    await expect(editor).toHaveFocus();
+    const line = editor.children[1];
+    await expect(line.tagName).toBe('P');
+    await expect(line.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    await real.click(page.getByText('Inside', { exact: true }));
+    await expect(stored).toBe(args.initial);
+  },
+};

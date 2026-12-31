@@ -1,9 +1,26 @@
-import { activeEditor$, createRootEditorSubscription$, type Realm, realmPlugin } from '@mdxeditor/editor';
 import {
+  activeEditor$,
+  addExportVisitor$,
+  createRootEditorSubscription$,
+  type Realm,
+  realmPlugin,
+} from '@mdxeditor/editor';
+import {
+  $createParagraphNode,
+  $getNearestNodeFromDOMNode,
   $getSelection,
+  $getState,
+  $isParagraphNode,
+  $isRangeSelection,
   $setSelection,
+  $setState,
+  createState,
   getNearestEditorFromDOMNode,
+  HISTORIC_TAG,
+  HISTORY_MERGE_TAG,
   type LexicalEditor,
+  type LexicalNode,
+  type ParagraphNode,
   SKIP_DOM_SELECTION_TAG,
 } from 'lexical';
 
@@ -42,6 +59,67 @@ function focusAroundTable({ key, target }: KeyboardEvent): void {
   if (outer?.read(() => $getSelection() !== null)) outer.getRootElement()?.focus({ preventScroll: true });
 }
 
+const BLOCK = '[data-lexical-decorator]';
+const gapLine = createState('gapLine', { parse: Boolean, resetOnCopyNode: true });
+
+function $isEmptyGap(node: LexicalNode): node is ParagraphNode {
+  return $isParagraphNode(node) && node.isEmpty() && $getState(node, gapLine);
+}
+
+/** Two blocks with editors of their own leave the browser no text position between them. */
+function clickGap(event: MouseEvent): void {
+  const { target, clientY: y } = event;
+  // Keyboard activation has no pointer position. Modified clicks belong to the browser's selection gestures.
+  if (event.detail !== 1 || event.button || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!(target instanceof Element)) return;
+  if (target.closest('button, a, input, textarea, select, [contenteditable="plaintext-only"]')) return;
+
+  // A margin belongs to the editor. Where the blocks touch, the pixel on the edge belongs to one of them.
+  const decorator = target.closest(BLOCK);
+  // One-line JSX sits inside a paragraph. Its outer edge, not the inline span's, borders the gap.
+  const block = decorator?.parentElement?.matches('p') ? decorator.parentElement : (decorator ?? target.closest('p'));
+  const root = target.matches('[contenteditable="true"]') ? target : block?.parentElement;
+  if (!root) return;
+  const editor = getNearestEditorFromDOMNode(root);
+  if (!editor?.isEditable() || editor.getRootElement() !== root) return;
+
+  let next = root.firstElementChild;
+  if (block && target !== root) {
+    const { top, bottom } = block.getBoundingClientRect();
+    if (Math.abs(y - top) <= 1) next = block;
+    else if (Math.abs(y - bottom) <= 1) next = block.nextElementSibling;
+    else return;
+  } else {
+    const { top, bottom } = root.getBoundingClientRect();
+    if (y < top || y >= bottom) return;
+    while (next && next.getBoundingClientRect().bottom <= y) next = next.nextElementSibling;
+    if (next && next.getBoundingClientRect().top < y) return;
+  }
+  const previous = next ? next.previousElementSibling : root.lastElementChild;
+  const beside = next ?? previous;
+  if (!beside) return;
+  const isBlock = (element: Element) => {
+    if (element.matches(BLOCK)) return true;
+    const node = $getNearestNodeFromDOMNode(element);
+    return $isParagraphNode(node) && node.getChildrenSize() === 1 && node.getFirstChild()?.getType() === 'jsx';
+  };
+  if (!editor.read(() => (!previous || isBlock(previous)) && (!next || isBlock(next)))) return;
+
+  event.stopPropagation();
+  editor.update(
+    () => {
+      const anchor = $getNearestNodeFromDOMNode(beside);
+      if (!anchor) return;
+      // A root selection can leave focus inside the adjacent component. Give the caret a real text line.
+      const line = $setState($createParagraphNode(), gapLine, true);
+      if (next) anchor.insertBefore(line);
+      else anchor.insertAfter(line);
+      line.select();
+    },
+    { discrete: true, tag: HISTORY_MERGE_TAG },
+  );
+}
+
 /** Follows the page's caret into the nested editors under `rootElement`; returns the cleanup. */
 function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: HTMLElement): () => void {
   const doc = rootElement.ownerDocument;
@@ -66,7 +144,9 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
   doc.addEventListener('selectionchange', onSelectionChange);
   doc.addEventListener('focusin', onFocusIn);
   rootElement.addEventListener('keydown', focusAroundTable);
+  rootElement.addEventListener('click', clickGap, true);
   return () => {
+    rootElement.removeEventListener('click', clickGap, true);
     rootElement.removeEventListener('keydown', focusAroundTable);
     doc.removeEventListener('selectionchange', onSelectionChange);
     doc.removeEventListener('focusin', onFocusIn);
@@ -90,6 +170,21 @@ function followPageCaret(realm: Realm, rootEditor: LexicalEditor, rootElement: H
  */
 export const nestedCaretPlugin = realmPlugin({
   init(realm) {
+    // Skip only the empty caret line. An ordinary empty paragraph still writes the author's blank lines.
+    realm.pub(addExportVisitor$, { priority: 30, testLexicalNode: $isEmptyGap });
+    // Local Undo restores the caret from just before typing. Take its temporary line back out too.
+    realm.pub(createRootEditorSubscription$, (editor) =>
+      editor.registerUpdateListener(({ tags, editorState }) => {
+        if (!tags.has(HISTORIC_TAG)) return;
+        const line = editorState.read(() => {
+          const selection = $getSelection();
+          if (!$isRangeSelection(selection) || !selection.isCollapsed()) return null;
+          const node = selection.anchor.getNode();
+          return $isEmptyGap(node) ? node : null;
+        });
+        if (line) editor.update(() => line.remove(), { discrete: true, tag: HISTORY_MERGE_TAG });
+      }),
+    );
     realm.pub(createRootEditorSubscription$, (rootEditor) =>
       rootEditor.registerRootListener((rootElement) =>
         rootElement ? followPageCaret(realm, rootEditor, rootElement) : undefined,

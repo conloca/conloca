@@ -110,6 +110,28 @@ export const ParagraphToComponentAndBack: Story = {
   },
 };
 
+export const ConvertAfterEmptyGap: Story = {
+  args: { value: '| Head |\n| ---- |\n| Last |\n\n<Group>\n\nInside\n\n</Group>\n\nOpening line\n\nClosing line\n' },
+  play: async ({ args, canvasElement, mount }) => {
+    await mount();
+    // Only the browser runner supplies pointer coordinates.
+    const { userEvent: real } = await import('vitest/browser');
+    const root = await find(canvasElement, '[contenteditable="true"]');
+    const bounds = root.getBoundingClientRect();
+    const y = root.children[0].getBoundingClientRect().bottom - bounds.top;
+    await real.click(root, { position: { x: bounds.width / 2, y } });
+    await expect(root.children[1].tagName).toBe('P');
+    await real.click(within(root).getByText('Opening line'));
+    await chooseBlockType(canvasElement, 'Eyebrow');
+    await waitFor(() => expect(markdown()).toContain('<Eyebrow>Opening line</Eyebrow>\n\nClosing line'));
+    const saved = markdown();
+    await mount(<div key={saved}>{meta.render({ ...args, value: saved })}</div>);
+    await expect(await find(canvasElement, '.site-eyebrow')).toHaveTextContent(/^Opening line$/);
+    const reopened = await find(canvasElement, '[contenteditable="true"]');
+    await expect(reopened.lastElementChild).toHaveTextContent(/^Closing line$/);
+  },
+};
+
 export const ComponentToComponent: Story = {
   args: { value: '<Eyebrow>\n  Kicker\n</Eyebrow>\n' },
   play: async ({ canvasElement }) => {
