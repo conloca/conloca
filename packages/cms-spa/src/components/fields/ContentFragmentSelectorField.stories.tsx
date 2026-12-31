@@ -102,6 +102,32 @@ export const LongFragmentTitles: Story = {
   },
 };
 
+export const EscapeTwiceKeepsTheFragment: Story = {
+  play: async ({ canvasElement, args }) => {
+    const input = within(canvasElement).getByRole('combobox', { name: 'Reusable Content Fragment' });
+    await userEvent.click(input);
+    await within(document.body).findByRole('listbox');
+    await userEvent.keyboard('{Escape}{Escape}');
+    await expect(input).toHaveAttribute('aria-expanded', 'false');
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await expect(input).toHaveValue('Hero');
+  },
+};
+
+export const CancellingSearchRestoresTheFragment: Story = {
+  play: async ({ canvasElement, args }) => {
+    const input = within(canvasElement).getByRole('combobox', { name: 'Reusable Content Fragment' });
+    await userEvent.click(input);
+    await userEvent.clear(input);
+    await userEvent.keyboard('Bottom');
+    await waitFor(() => expect(listedNames(input)).toEqual(['Footer']));
+    await userEvent.keyboard('{Escape}');
+    await expect(input).toHaveAttribute('aria-expanded', 'false');
+    await expect(input).toHaveValue('Hero');
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
 /** Erasing the search text and pressing Escape keeps the fragment; Clear selection is the way to empty the field. */
 export const ErasingTheSearchKeepsTheFragment: Story = {
   play: async ({ canvasElement, args }) => {

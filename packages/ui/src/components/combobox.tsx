@@ -102,6 +102,10 @@ export function Combobox({
       isItemEqualToValue={(a: ComboboxOption, b: ComboboxOption) => a.value === b.value}
     >
       <ComboboxPrimitive.Input
+        onKeyDown={(event) => {
+          // With the list closed, Base UI clears both the label and the choice and swallows the dialog's Escape.
+          if (!open && event.key === 'Escape') event.preventBaseUIHandler();
+        }}
         placeholder={placeholder}
         aria-label={ariaLabel}
         className={cn(fieldClasses, fieldSizes.sm)}

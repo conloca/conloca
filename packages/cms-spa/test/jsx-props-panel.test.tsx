@@ -166,6 +166,17 @@ test('scalar fields keep their controls', () => {
   expect(screen.getByRole('checkbox', { name: 'open' })).toBeTruthy();
 });
 
+test('Escape in a closed searchable field leaves the block property alone', () => {
+  const options = Array.from({ length: 25 }, (_, i) => ({ value: `icon-${i}`, label: `Icon ${i}` }));
+  const { onPropChange } = select([{ name: 'icon', type: 'string', options }], { icon: 'icon-3' });
+  const input = screen.getByRole('combobox', { name: 'icon' });
+  input.focus();
+  expect(input.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(onPropChange).not.toHaveBeenCalled();
+  expect(input).toHaveValue('Icon 3');
+});
+
 /** A text prop's side-panel field, focused. */
 function focusedTitle(): HTMLInputElement {
   const field = screen.getByLabelText('title');

@@ -1,4 +1,4 @@
-import { Combobox } from '@conloca/ui';
+import { Combobox, DialogContent, DialogRoot, DialogTitle } from '@conloca/ui';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test';
@@ -103,6 +103,31 @@ export const ErasingTheTextKeepsTheValue: Story = {
     await userEvent.keyboard('{Escape}');
     await userEvent.click(canvasElement);
     await waitFor(() => expect(input).toHaveValue('Sun'));
+    await expect(args.onValueChange).not.toHaveBeenCalled();
+  },
+};
+
+export const EscapeClosesTheListThenTheDialog: Story = {
+  args: { initial: 'sun' },
+  render: (args) => (
+    <DialogRoot defaultOpen>
+      <DialogContent>
+        <DialogTitle>Choose an icon</DialogTitle>
+        <Example {...args} />
+      </DialogContent>
+    </DialogRoot>
+  ),
+  play: async ({ args }) => {
+    const page = within(document.body);
+    const input = await page.findByRole('combobox', { name: 'Icon' });
+    await userEvent.click(input);
+    await page.findByRole('listbox');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(page.queryByRole('listbox')).toBeNull());
+    await expect(input).toHaveFocus();
+    await expect(input).toHaveValue('Sun');
+    await userEvent.keyboard('{Escape}', { delay: 250 });
+    await waitFor(() => expect(page.queryByRole('dialog')).toBeNull());
     await expect(args.onValueChange).not.toHaveBeenCalled();
   },
 };
