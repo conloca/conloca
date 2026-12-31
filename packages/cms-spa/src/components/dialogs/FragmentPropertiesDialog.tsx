@@ -90,7 +90,9 @@ export function FragmentPropertiesDialog({
       <Dialog.Content size="sm" data-testid="properties-dialog">
         <Dialog.Header title="Edit Fragment Properties" closeDisabled={isSaving} />
         <Dialog.Body className="flex flex-col gap-4">
-          <SchemaForm fields={fragmentEditableFields} values={formValues} onChange={setFormValues} />
+          <fieldset disabled={isSaving}>
+            <SchemaForm fields={fragmentEditableFields} values={formValues} onChange={setFormValues} />
+          </fieldset>
           {saveError && <DialogFailureBanner failure={saveError} />}
         </Dialog.Body>
         <Dialog.Footer>

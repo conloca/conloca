@@ -356,22 +356,16 @@ export function FragmentList() {
     try {
       let result = await write({ id, locale, data: patch, etag });
 
-      const clash = result.success ? undefined : result.conflictDetails?.conflicts;
-      if (clash && clash.length > 0) {
-        // The dialog stays open with the other values loaded; the next Save sends against the page as it is now.
-        if (result.currentEtag) openPropertiesDialog({ ...propertiesDialog, etag: result.currentEtag });
-        throw new ApplyClashError(clash, result.conflictDetails?.changedBy);
-      }
       if (isStaleWrite(result)) {
-        // Refused without saying what changed. A reload would drop the typed text, so look: only a property changed
-        // there is asked about, and anything else, such as a new file name, stays as it is.
+        // Save sends every property. The server may name only the ones both authors edited, so read all of them
+        // before taking the new version or a retry could put back an old value.
         const latest = await getContentAPIClient().getLocalized(id, locale);
         if (!latest) return resultFailure({ reason: 'not_found' }, 'Failed to save properties');
         const theirs = editableEntryMeta(latest.localized.meta, fragmentTitle) ?? { title: fragmentTitle };
         const changed = entryMetaClashes(seenMeta, theirs, meta);
         if (changed.length > 0) {
           openPropertiesDialog({ ...propertiesDialog, etag: latest.localized.etag, seenMeta: theirs });
-          throw new ApplyClashError(changed);
+          throw new ApplyClashError(changed, result.conflictDetails?.changedBy);
         }
         result = await write({ id, locale, data: patch, etag: latest.localized.etag });
         // Changed once more in between: the next Save looks again.

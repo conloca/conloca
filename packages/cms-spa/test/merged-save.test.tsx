@@ -52,7 +52,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function mountApp(path: string, inHost = false) {
+function mountApp(path: string, inHost = false, update?: ContentAPIClient['updateLocalized']) {
   const routes = createContentAPIRouter(files);
   const transport = async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, search } = new URL(input instanceof Request ? input.url : input, 'http://localhost');
@@ -62,12 +62,14 @@ function mountApp(path: string, inHost = false) {
     if (write) writes.push(response.status);
     return response;
   };
+  const contentClient = new ContentAPIClient({
+    baseUrl: '/__cms/api',
+    fetch: Object.assign(transport, { preconnect() {} }),
+  });
+  if (update) contentClient.updateLocalized = update;
   configureUI({
     hosted: inHost,
-    contentClient: new ContentAPIClient({
-      baseUrl: '/__cms/api',
-      fetch: Object.assign(transport, { preconnect() {} }),
-    }),
+    contentClient,
     apiBaseUrl: '/__cms/api',
     locales: { list: ['en'], defaultLocale: 'en' },
     memoryRouter: { initialPath: path, onNavigate: () => {}, subscribe: () => () => {} },
@@ -94,6 +96,91 @@ async function teammateSaves(id: string, change: (now: LocalizedEntry['localized
   const saved = await files.updateLocalized({ id, locale: 'en', etag: now.etag, data: change(now) });
   expect(saved.success).toBe(true);
 }
+
+const fragmentTitle = () => screen.getByRole('textbox', { name: /^Title/ });
+const typeTitle = (value: string) => fireEvent.change(fragmentTitle(), { target: { value } });
+const saveProperties = () => fireEvent.click(screen.getByTestId('save-properties-submit'));
+
+async function openProperties(id: string) {
+  await screen.findByTestId(`fragment-title-${id}`);
+  fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Properties' }));
+}
+
+describe.each(['field clashes', 'a plain refusal'])('fragment properties with %s', (reply) => {
+  async function properties() {
+    const id = await create(
+      { kind: 'fragment', collection: 'fragments', type: 'mdx', name: 'footer' },
+      { mdx: 'Body' },
+    );
+    // A host forwards the server's field clashes; the local router sends only a 412.
+    const inHost = reply === 'field clashes';
+    mountApp('/fragments', inHost, inHost ? (input) => files.updateLocalized(input) : undefined);
+    await openProperties(id);
+    return id;
+  }
+
+  test('properties are locked during Save but can be edited again after a clash', async () => {
+    const id = await properties();
+    typeTitle('Mine');
+    await teammateSaves(id, () => ({ meta: { title: 'Theirs', description: 'Their description' } }));
+
+    saveProperties();
+    const description = screen.getByRole('textbox', { name: 'Description' });
+    expect(description).toBeDisabled();
+    expect(fragmentTitle()).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Category' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Tags' })).toBeDisabled();
+
+    await screen.findByRole('alert');
+    expect(description).toHaveValue('Their description');
+    expect(description).toBeEnabled();
+    fireEvent.change(description, { target: { value: 'My choice' } });
+    saveProperties();
+    expect(description).toBeDisabled();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect((await stored(id)).meta).toMatchObject({ title: 'Theirs', description: 'My choice' });
+    await screen.findByRole('heading', { name: 'Theirs' });
+    await openProperties(id);
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('My choice');
+  });
+
+  test('a second title clash never puts back the previous description on retry', async () => {
+    const id = await properties();
+    typeTitle('Mine');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Mine too' } });
+    await teammateSaves(id, () => ({ meta: { title: 'First', description: 'First description' } }));
+    saveProperties();
+    await screen.findByRole('alert');
+    expect(fragmentTitle()).toHaveValue('First');
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('First description');
+
+    typeTitle('Mine again');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Category' }), { target: { value: 'Notes' } });
+    const latest = { title: 'Second', description: 'Latest description' };
+    await teammateSaves(id, () => ({ meta: latest }));
+    saveProperties();
+    await waitFor(() => expect(fragmentTitle()).toHaveValue('Second'));
+    expect(screen.getByRole('alert').textContent).toContain('Title and Description');
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue(latest.description);
+    expect((await stored(id)).meta).toMatchObject(latest);
+    saveProperties();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect((await stored(id)).meta).toMatchObject({ ...latest, category: 'Notes' });
+  });
+
+  test("a title change keeps a teammate's rename and description", async () => {
+    const id = await properties();
+    typeTitle('Mine');
+    await teammateSaves(id, () => ({ name: 'renamed', meta: { description: 'New description' } }));
+    saveProperties();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await stored(id)).toMatchObject({
+      name: 'renamed',
+      meta: { title: 'Mine', description: 'New description' },
+    });
+  });
+});
 
 interface Surface {
   id: string;
