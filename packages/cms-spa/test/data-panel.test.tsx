@@ -70,7 +70,7 @@ function openData(dataSchemas: DataSchemas, path: string) {
 /** The panel, once its form has loaded. */
 async function openPanel() {
   const panel = await screen.findByTestId('edit-data-dialog');
-  await within(panel).findByLabelText(/^Name/);
+  await waitFor(() => expect(nameField(panel).value).not.toBe(''));
   // The panel starts listening for clicks outside it a tick after it opens.
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   return panel;
@@ -322,7 +322,7 @@ describe('the entry panel', () => {
     openData({ settings }, `/data?entry=${id}`);
 
     const panel = await screen.findByTestId('edit-data-dialog');
-    expect((await within(panel).findByLabelText<HTMLInputElement>(/^Site Name/)).value).toBe('Acme');
+    await waitFor(() => expect(within(panel).getByLabelText<HTMLInputElement>(/^Site Name/).value).toBe('Acme'));
     expect(panel.getAttribute('aria-label')).toBe('Edit Site settings: Acme');
     expect(within(panel).queryByText(/^ID:/)).toBeNull();
     expect(within(panel).queryByRole('button', { name: 'Entry actions' })).toBeNull();
@@ -507,7 +507,7 @@ describe('a single-entry form', () => {
       siteId: 'web',
     });
     openData({ owner }, '/data/owner');
-    await screen.findByLabelText(/^Name/);
+    await screen.findByDisplayValue('Bo');
 
     fireEvent.click(screen.getByRole('button', { name: 'Entry actions' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Discard changes' }));
@@ -548,7 +548,7 @@ describe('a single-entry form', () => {
   test('says when its entry was deleted elsewhere, keeping what was typed to read instead of offering Set up', async () => {
     await seed('owner', 'owner', { name: 'Bo' }, 'Site owner');
     const { queryClient } = openData({ owner }, '/data/owner');
-    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'Ann' } });
+    fireEvent.change(await screen.findByDisplayValue('Bo'), { target: { value: 'Ann' } });
 
     testApi.clear();
     await act(() => queryClient.invalidateQueries({ queryKey: ['data'] }));

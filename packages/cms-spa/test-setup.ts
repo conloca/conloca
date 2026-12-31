@@ -70,6 +70,8 @@ setDefaultTimeout(0);
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  // Clipboard doubles shadow the browser's getter on Navigator.prototype.
+  Reflect.deleteProperty(navigator, 'clipboard');
   globalThis.fetch = ownFetch;
   setContentAPIClient(new ContentAPIClient({ fetch: currentFetch }));
 });

@@ -260,7 +260,7 @@ describe('a single-entry collection page', () => {
     openPage({ settings: settings() }, '/data/settings');
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Site settings' })).toBeTruthy();
-    expect((await screen.findByLabelText<HTMLInputElement>(/^Site Name/)).value).toBe('Acme');
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Site Name/).value).toBe('Acme'));
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
     expect(screen.queryByText(/^ID:/)).toBeNull();
@@ -296,7 +296,7 @@ describe('a single-entry collection page', () => {
     expect(await testApi.getLocalized(created?.id ?? '', 'nl')).toBeNull();
     // The form stays, now the created entry's: nothing is left to save, and saving again creates nothing.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true));
-    expect((await screen.findByLabelText<HTMLInputElement>(/^Name/)).value).toBe('Ann');
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann'));
   });
 
   test('opens the Set up form from its address, and Cancel goes back to Not set up yet', async () => {
@@ -356,7 +356,7 @@ describe('a single-entry collection page', () => {
     const headerId = await seed('header', 'header', { siteName: 'Header Co' }, 'Header');
     const header = defineDataSchema({ ...siteSettingsFields, label: 'Header', single: true });
     const { router } = openPage({ settings: settings(), header }, '/data/settings');
-    expect((await screen.findByLabelText<HTMLInputElement>(/^Site Name/)).value).toBe('Acme');
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Site Name/).value).toBe('Acme'));
 
     await act(() => router.navigate('/data/header'));
 
@@ -385,7 +385,7 @@ describe('a single-entry collection page', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: /^(Save|Create)$/ })).toBeNull());
     const [created] = Array.from(testApi.listAllContent({ kind: 'data', collection: 'owner' }));
     expect(opens).toEqual([`${created?.id}:en`]);
-    expect((await screen.findByLabelText<HTMLInputElement>(/^Name/)).value).toBe('Ann');
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(/^Name/).value).toBe('Ann'));
   });
 
   test('with two entries is a table with a warning, keeping Delete', async () => {
@@ -413,6 +413,6 @@ describe('a single-entry collection page', () => {
 
     await seed('settings', 'settings', { siteName: 'Acme' }, 'Site settings');
     openPage({ settings: settings() }, '/data/settings');
-    expect(await screen.findByLabelText(/^Site Name/)).toBeDisabled();
+    expect(await screen.findByDisplayValue('Acme')).toBeDisabled();
   });
 });

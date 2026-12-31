@@ -111,7 +111,13 @@ async function openPanel(text?: string) {
   return panel;
 }
 
-const nameField = (panel: HTMLElement) => within(panel).findByLabelText<HTMLInputElement>(/^Name/);
+function nameField(panel: HTMLElement, value = 'Anna') {
+  return waitFor(() => {
+    const name = within(panel).getByLabelText<HTMLInputElement>(/^Name/);
+    expect(name.value).toBe(value);
+    return name;
+  });
+}
 
 /** Writes into a shared draft, as a live editor does; records each doc the editor opens. */
 function editLive(data: JsonObject, options: FakeDocChannelOptions = {}, more: Partial<UIConfig> = {}) {
@@ -173,7 +179,6 @@ describe('a Data page in a language an entry has no version in', () => {
     await choose(panel, 'en');
 
     const name = await nameField(panel);
-    expect(name.value).toBe('Anna');
     expect(name.readOnly).toBe(false);
     expect(params(router).get('locale')).toBe('en');
     expect(within(panel).queryByText('No Georgian version yet')).toBeNull();
@@ -250,15 +255,16 @@ describe('changing the language in the panel', () => {
     const id = await seed('anna', { en: { name: 'Anna' }, ka: { name: 'ანა' } });
     openData(`/data/authors?entry=${id}&locale=ka`);
     const panel = await openPanel();
+    const name = await nameField(panel, 'ანა');
     const etag = (await testApi.getLocalized(id, 'ka'))?.localized.etag ?? '';
     await testApi.deleteLocalized({ id, locale: 'ka', etag });
-    fireEvent.change(await nameField(panel), { target: { value: 'ანი' } });
+    fireEvent.change(name, { target: { value: 'ანი' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
     expect(await within(panel).findByText('This entry was deleted or renamed outside the editor')).toBeDefined();
 
     await choose(panel, 'en');
 
-    await waitFor(async () => expect((await nameField(panel)).value).toBe('Anna'));
+    await nameField(panel);
     expect(await within(panel).findByText('Saved')).toBeDefined();
     fireEvent.click(within(panel).getByRole('button', { name: 'Entry actions' }));
     expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeDefined();
@@ -277,7 +283,7 @@ describe('changing the language in the panel', () => {
     await choose(panel, 'ka');
     fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
 
-    await waitFor(async () => expect((await nameField(panel)).value).toBe('ანა'));
+    await nameField(panel, 'ანა');
     expect(within(panel).queryByText('Enter an email address, like name@example.com')).toBeNull();
     expect(within(panel).queryByText('Not saved: fix Email')).toBeNull();
   });
@@ -287,7 +293,8 @@ describe('changing the language in the panel', () => {
     const { fake, opens } = editLive({ name: 'Anna' });
     const router = openData(`/data/authors?entry=${id}`);
     const panel = await openPanel();
-    fireEvent.change(await within(panel).findByLabelText(/^Email/), { target: { value: 'not-an-email' } });
+    await nameField(panel);
+    fireEvent.change(within(panel).getByLabelText(/^Email/), { target: { value: 'not-an-email' } });
     // Named as the form labels it, here and in what the host says when asked to sync.
     const held = "Email isn't valid yet, so it hasn't been saved.";
     expect(fake.channel.held()).toBe(held);
@@ -317,7 +324,8 @@ describe('changing the language in the panel', () => {
     const router = openData(`/data/authors?entry=${id}`);
     const panel = await openPanel();
     await act(async () => fake.releaseOpens());
-    fireEvent.change(await within(panel).findByLabelText(/^Email/), { target: { value: 'not-an-email' } });
+    await nameField(panel);
+    fireEvent.change(within(panel).getByLabelText(/^Email/), { target: { value: 'not-an-email' } });
     expect(await within(panel).findByText('Not saved: fix Email')).toBeDefined();
 
     // Georgian's doc does not open yet, so its form says nothing of its own.
@@ -353,7 +361,7 @@ describe('changing the language in the panel', () => {
     openData(`/data/authors?locale=ka&entry=${id}`);
     const panel = await openPanel();
     await act(async () => fake.releaseOpens());
-    fireEvent.change(await nameField(panel), { target: { value: 'ბობი' } });
+    fireEvent.change(await nameField(panel, 'ბობ'), { target: { value: 'ბობი' } });
     expect(await row('ბობი')).toBeDefined();
 
     // English's doc does not open yet, so its form reports nothing while the row reads English.
@@ -379,9 +387,11 @@ describe("a single-entry collection's page", () => {
 
     pressOption(screen.getByTestId('locale-option-en'));
 
-    const siteName = await screen.findByLabelText<HTMLInputElement>(/^Site Name/);
-    expect(siteName.readOnly).toBe(false);
-    expect(siteName.value).toBe('Acme');
+    await waitFor(() => {
+      const siteName = screen.getByLabelText<HTMLInputElement>(/^Site Name/);
+      expect(siteName.readOnly).toBe(false);
+      expect(siteName.value).toBe('Acme');
+    });
     expect(params(router).get('locale')).toBe('en');
   });
 });
@@ -441,7 +451,7 @@ describe('a new entry', () => {
     openData('/data/authors?locale=ka');
     fireEvent.click(await screen.findByRole('button', { name: 'New entry in Authors' }));
     const panel = await openPanel();
-    fireEvent.change(await nameField(panel), { target: { value: 'ნინო' } });
+    fireEvent.change(await nameField(panel, ''), { target: { value: 'ნინო' } });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
 
@@ -460,7 +470,7 @@ describe('a site of one language', () => {
     openData('/data/authors?locale=ka');
     fireEvent.click(await screen.findByRole('button', { name: 'New entry in Authors' }));
     const panel = await openPanel();
-    fireEvent.change(await nameField(panel), { target: { value: 'Nino' } });
+    fireEvent.change(await nameField(panel, ''), { target: { value: 'Nino' } });
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Create' }));
 
