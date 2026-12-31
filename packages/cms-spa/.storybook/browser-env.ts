@@ -1,6 +1,7 @@
 import { execSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { chromiumEnv } from './chromium-env.js';
 
 /**
  * The test browser's environment, with TMPDIR on disk.
@@ -11,7 +12,8 @@ import { basename } from 'node:path';
  * (FHS), so it is disk-backed, and its path is short: Chromium also creates its singleton socket under
  * TMPDIR, and a socket path longer than 107 bytes aborts it, which rules out a directory in a checkout.
  */
-export const browserEnv = { ...process.env, TMPDIR: '/var/tmp' };
+export const browserEnv = chromiumEnv();
+browserEnv.TMPDIR = '/var/tmp';
 
 // Free space the browser's shared memory can take, and the RAM-backed /tmp it moved off. Nx hides a passing
 // task's output, so it also goes into the trace artifact CI uploads (packages/*/.cache/lmao/trace-results.db*).
