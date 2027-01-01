@@ -1,4 +1,11 @@
-import { type ContentManifest, localesOf, pageStatusOf } from '@conloca/content-api-client';
+import {
+  APIClientError,
+  type ContentManifest,
+  ErrorCodes,
+  isRetryableReadFailure,
+  localesOf,
+  pageStatusOf,
+} from '@conloca/content-api-client';
 import type { PageNote } from '../../draft-tools.js';
 import type { Page } from '../../types.js';
 
@@ -66,6 +73,16 @@ export function filterableLocales(pages: ListedPage[]): string[] {
   const listedLocales = Array.from(locales);
   listedLocales.sort((a, b) => a.localeCompare(b));
   return ['all', ...listedLocales];
+}
+
+/** Whether a page list failed for want of an answer, so the pages it last held may stay on screen. */
+export function isListOutage(error: Error): boolean {
+  // Local listings surface a dropped fetch as TypeError and a server failure as INTERNAL_ERROR.
+  return (
+    error instanceof TypeError ||
+    (error instanceof APIClientError && error.code === ErrorCodes.INTERNAL_ERROR && error.details?.status >= 500) ||
+    isRetryableReadFailure(error)
+  );
 }
 
 export type StatusFilter = 'all' | Page['status'];

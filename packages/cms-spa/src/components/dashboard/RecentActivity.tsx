@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { useHref, useLinkClickHandler } from 'react-router-dom';
 import { getUIConfig, pageStatusLabel } from '../../ui-config.js';
 import { relativeTime } from '../../utils/format-date.js';
+import { isListOutage } from '../pages/page-list-model.js';
 
 interface RecentPage {
   id: string;
@@ -14,7 +15,7 @@ interface RecentPage {
 }
 
 export function RecentActivity() {
-  const { data, isLoading, error } = useSitePages(getUIConfig().contentSite ?? 'default');
+  const { data, isLoading, isPaused, error } = useSitePages(getUIConfig().contentSite ?? 'default');
 
   const recentPages = useMemo<RecentPage[]>(() => {
     if (!data?.items) return [];
@@ -64,14 +65,13 @@ export function RecentActivity() {
     );
   }
 
-  if (error) {
-    return (
-      <div className="text-center py-8">
-        <Alert01Icon className="h-8 w-8 text-red-04 dark:text-red-08 mx-auto mb-2" />
-        <p className="text-sm text-muted">Failed to load recent activity</p>
-      </div>
-    );
-  }
+  const failure = (error || isPaused) && (
+    <div role="status" className="text-center py-8">
+      <Alert01Icon className="h-8 w-8 text-red-04 dark:text-red-08 mx-auto mb-2" />
+      <p className="text-sm text-muted">Failed to load recent activity</p>
+    </div>
+  );
+  if (failure && ((error && !isListOutage(error)) || recentPages.length === 0)) return failure;
 
   if (recentPages.length === 0) {
     return (
@@ -83,11 +83,14 @@ export function RecentActivity() {
   }
 
   return (
-    <List aria-label="Recent activity">
-      {recentPages.map((page) => (
-        <RecentRow key={page.id} page={page} />
-      ))}
-    </List>
+    <>
+      {failure}
+      <List aria-label="Recent activity">
+        {recentPages.map((page) => (
+          <RecentRow key={page.id} page={page} />
+        ))}
+      </List>
+    </>
   );
 }
 

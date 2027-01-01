@@ -18,6 +18,7 @@ import {
   filterAndSortPages,
   filterableLocales,
   groupPagesById,
+  isListOutage,
   type ListedPage,
   notesOfPage,
   type SortField,
@@ -105,11 +106,15 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   const {
     data,
     isLoading,
+    isPaused,
     error: listError,
     refetch,
   } = useSitePages(currentSite, selectedLocale === 'all' ? undefined : selectedLocale);
-  // A failed refresh keeps the pages already shown.
-  const loadFailure = data ? null : listError;
+  // Pages already listed stay through an outage. A paused first read has neither pages nor an error, but isn't empty.
+  const loadFailure =
+    data && (!listError || isListOutage(listError))
+      ? null
+      : (listError?.message ?? (isPaused ? 'You are offline. Reconnect to load the pages.' : null));
   const conversion = usePageConversion(data?.items ?? []);
   const offerInHeader = useSyncExternalStore(subscribeToHeaderWidth, headerHoldsOffer);
   const pageNotes = usePageNotes();
@@ -117,24 +122,26 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
   // Transform entries into Page objects
   const pages = useMemo<ListedPage[]>(() => groupPagesById(data?.items ?? [], selectedLocale), [data, selectedLocale]);
 
-  // Get all unique locales. A locale switch loads a new listing; the filter keeps the last known locales meanwhile,
-  // so the control the author just used stays mounted and keeps focus. Before the first listing (and after a failed
-  // one) the site's configured locales stand in, so the filter and the Locales column are in place while it loads.
-  const listedLocales = useMemo(() => filterableLocales(pages), [pages]);
-  const [knownLocales, setKnownLocales] = useState(() => ['all', ...(getUIConfig().locales?.list ?? [])]);
-  const noListing = isLoading || Boolean(loadFailure);
-  if (!noListing && knownLocales !== listedLocales) setKnownLocales(listedLocales);
-  const availableLocales = noListing ? knownLocales : listedLocales;
-
-  // Single-locale sites don't need the locale filter or column. availableLocales
-  // always contains the synthetic 'all' entry, so >2 means more than one real locale.
-  const isMultiLocale = availableLocales.length > 2;
-  const emptyStateShows = !noListing && pages.length === 0;
+  // Only an unfiltered answer tells us which other languages the site has. Keep the same selector through a switch.
+  const [known, setKnown] = useState<{ site: string; locales: string[] }>();
+  const siteLocales = known?.site === currentSite ? known.locales : undefined;
+  const listedLocales = useMemo(
+    () => (data && selectedLocale === 'all' ? filterableLocales(pages) : undefined),
+    [data, pages, selectedLocale],
+  );
+  if (listedLocales && siteLocales !== listedLocales) setKnown({ site: currentSite, locales: listedLocales });
+  const offeredLocales = listedLocales ?? siteLocales ?? ['all', ...(getUIConfig().locales?.list ?? [])];
+  const availableLocales = offeredLocales.includes(selectedLocale)
+    ? offeredLocales
+    : [...offeredLocales, selectedLocale];
+  const isMultiLocale = selectedLocale !== 'all' || availableLocales.length > 2;
+  const emptyStateShows = !loadFailure && data !== undefined && selectedLocale === 'all' && pages.length === 0;
 
   // Filter pages by locale, search, status, and sort
+  const search = searchQuery.trim();
   const filteredPages = useMemo(
-    () => filterAndSortPages(pages, selectedLocale, searchQuery, statusFilter, sortBy, sortOrder),
-    [pages, selectedLocale, searchQuery, statusFilter, sortBy, sortOrder],
+    () => filterAndSortPages(pages, selectedLocale, search, statusFilter, sortBy, sortOrder),
+    [pages, selectedLocale, search, statusFilter, sortBy, sortOrder],
   );
 
   const handleNewPage = () => {
@@ -315,13 +322,13 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
           <div className="max-w-md text-center">
             <Alert01Icon className="mx-auto mb-4 h-12 w-12 text-red-04 dark:text-red-08" />
             <h2 className="mb-2 text-xl font-semibold text-grey-01 dark:text-grey-12">Failed to load pages</h2>
-            <p className="mb-4 text-grey-04 dark:text-grey-07">{loadFailure.message}</p>
+            <p className="mb-4 text-grey-04 dark:text-grey-07">{loadFailure}</p>
             <Button onClick={() => refetch()}>Try again</Button>
           </div>
         </div>
       ) : isLoading ? (
         <PageTableSkeleton locales={availableLocales.filter((locale) => locale !== 'all')} />
-      ) : pages.length === 0 ? (
+      ) : emptyStateShows ? (
         <div className="flex items-center justify-center min-h-[50vh]">
           <NoPagesYet onCreatePage={handleNewPage} />
         </div>
@@ -338,7 +345,7 @@ export function PageList({ selectedSite, selectedLocale: initialLocale }: PageLi
             notesOf={(page) => notesOfPage(pageNotes, getUIConfig().siteId, page)}
           />
           {filteredPages.length === 0 && (
-            <NoPagesShown selectedLocale={selectedLocale} search={searchQuery} status={statusFilter} />
+            <NoPagesShown selectedLocale={selectedLocale} search={search} status={statusFilter} />
           )}
         </>
       )}

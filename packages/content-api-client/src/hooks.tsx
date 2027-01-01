@@ -27,7 +27,7 @@ import { type Query, type QueryClient, useMutation, useQuery, useQueryClient } f
 import { useCallback } from 'react';
 import { APIClientError, ContentAPIClient, StaleWriteError } from './client.js';
 import { buildRouteData, type RouteData } from './data-bindings.js';
-import { keepRefusal } from './keep-refusal.js';
+import { isAccessRefusal, keepRefusal } from './keep-refusal.js';
 
 // Global client instance
 let globalClient: ContentAPIClient | null = null;
@@ -515,12 +515,33 @@ export function useDeleteLocalized() {
 
 // ===== Site Hooks =====
 
+/**
+ * Takes the pages out of every cached list of a site whose access was refused, whatever locale it is filtered to, so
+ * that only a good read brings them back: an outage, another screen or a save that updates the lists cannot.
+ */
+function dropSitePages(queryClient: QueryClient, site: string, locale: string | undefined, error: APIClientError) {
+  const lists = queryClient.getQueryCache();
+  const refused = lists.find({ queryKey: queryKeys.sitePages(site, locale) });
+  for (const list of lists.findAll({ queryKey: queryKeys.sitePagesOfSite(site) })) {
+    // Ends a read on its way for another list: it may have been answered before the refusal.
+    if (list !== refused) list.reset();
+    list.setState({ data: undefined, error, status: 'error' });
+  }
+}
+
 export function useSitePages(site: string, locale?: string) {
   const client = getContentAPIClient();
 
   return useQuery<ContentListResult>({
     queryKey: queryKeys.sitePages(site, locale),
-    queryFn: () => client.getSitePages(site, locale),
+    queryFn: async ({ client: queryClient }) => {
+      try {
+        return await client.getSitePages(site, locale);
+      } catch (error) {
+        if (isAccessRefusal(error)) dropSitePages(queryClient, site, locale, error);
+        throw error;
+      }
+    },
   });
 }
 

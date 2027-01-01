@@ -54,6 +54,13 @@ function unpublishedOfFresh(data: ContentListResult | undefined) {
 
 /** A list read that failed with HTTP `status`. */
 const failed = (status: number) => new APIClientError(`list ${status}`, 'FETCH_ERROR', { status });
+/** What a page list shows, read while rendering: a query re-renders its hook only for what that render used. */
+const shown = ({ data, isError, isFetching, refetch }: ReturnType<typeof useSitePages>) => ({
+  data,
+  isError,
+  isFetching,
+  refetch,
+});
 /** A good list read. */
 const answered = async (): Promise<ContentListResult> => ({ items: [], total: 0 });
 
@@ -1628,6 +1635,79 @@ describe('Content API Hooks', () => {
 
       await waitFor(() => expect(unpublishedOfFresh(result.current.all.data)).toBe(true));
       await waitFor(() => expect(unpublishedOfFresh(result.current.english.data)).toBe(true));
+    });
+
+    const listing = async (): Promise<ContentListResult> => ({ items: [freshPage()], total: 1 });
+
+    async function renderLists() {
+      const read = mock<ContentAPIClient['getSitePages']>(listing);
+      mockClient.getSitePages = read;
+      mockClient.getLocalized = mock(() => Promise.resolve(savedLocalized()));
+      queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: 1 } });
+      const { result } = renderHook(
+        () => ({
+          all: shown(useSitePages('test-site')),
+          english: shown(useSitePages('test-site', 'en')),
+          other: shown(useSitePages('other-site')),
+          save: useUpdateLocalized(),
+        }),
+        { wrapper },
+      );
+      await waitFor(() => {
+        const { all, english, other } = result.current;
+        expect([all, english, other].map((list) => list.data?.items.length)).toEqual([1, 1, 1]);
+      });
+      return { read, result };
+    }
+
+    describe('a refused page list', () => {
+      it.each([401, 403])(
+        'gives up every list of its site after a %i, through an outage and a save',
+        async (status) => {
+          const { read, result } = await renderLists();
+          read.mockRejectedValueOnce(failed(status)).mockRejectedValueOnce(failed(503));
+          await act(() => result.current.all.refetch());
+          await act(() =>
+            result.current.save.mutateAsync({
+              id: 'fresh',
+              locale: 'en',
+              etag: 'etag-1',
+              data: { meta: { title: 'x' } },
+            }),
+          );
+          for (const list of [result.current.all, result.current.english]) {
+            expect(list.isError).toBe(true);
+            expect(list.data).toBeUndefined();
+          }
+          expect(result.current.other.data?.items).toHaveLength(1);
+
+          await act(() => result.current.all.refetch());
+          await waitFor(() => expect(result.current.all.data?.items).toHaveLength(1));
+        },
+      );
+
+      it('is not undone by an answer another list was still waiting for', async () => {
+        const { read, result } = await renderLists();
+        const late = Promise.withResolvers<ContentListResult>();
+        read.mockReturnValueOnce(late.promise);
+        act(() => void result.current.english.refetch());
+        read.mockRejectedValueOnce(failed(403)).mockRejectedValueOnce(failed(403));
+        await act(() => result.current.all.refetch());
+        await act(async () => late.resolve(await listing()));
+        await waitFor(() => expect(result.current.english.isFetching).toBe(false));
+        expect(result.current.english.data).toBeUndefined();
+        await act(() => result.current.english.refetch());
+        await waitFor(() => expect(result.current.english.data?.items).toHaveLength(1));
+      });
+
+      it('keeps every list through an outage', async () => {
+        const { read, result } = await renderLists();
+        read.mockRejectedValueOnce(failed(503)).mockRejectedValueOnce(failed(503));
+        await act(() => result.current.all.refetch());
+        await waitFor(() => expect(result.current.all.isError).toBe(true));
+        expect(result.current.all.data?.items).toHaveLength(1);
+        expect(result.current.english.data?.items).toHaveLength(1);
+      });
     });
 
     describe('a locale the listed page does not have yet', () => {
