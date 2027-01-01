@@ -24,6 +24,7 @@ import { getMdxComponents, setMdxComponents } from '../../mdx-components.js';
 import { setSelectedBlock } from '../../selected-block.js';
 import { configureUI, getUIConfig } from '../../ui-config.js';
 import { Toaster } from '../toast.js';
+import { editorModules } from './editor-modules.js';
 import { dragTo, drawerItem, pointOn } from './PageEditorDrop.stories.js';
 import { PageEditorWrapper } from './PageEditorWrapper.js';
 
@@ -392,7 +393,9 @@ function navigationStory(
   let bodyGate: ReturnType<typeof Promise.withResolvers<void>>;
   let reads: string[];
   return {
-    beforeEach: () => {
+    beforeEach: async () => {
+      // The first MDX story loads the editor bundle. Its download is not part of the offline switch.
+      if (type === 'mdx') await editorModules.mdxEditor();
       const previous = getContentAPIClient();
       const wasOnline = onlineManager.isOnline();
       const config = getUIConfig();
@@ -2367,6 +2370,32 @@ function prepareOfflineManifestRecovery(locale: 'en' | 'fr') {
     onlineManager.setOnline(wasOnline);
   };
 }
+
+export const OfflinePageWithoutItsLinkedData: Story = {
+  beforeEach: () => {
+    const config = getUIConfig();
+    configureUI({
+      ...config,
+      dataBindings: { siteName: 'default', locale: 'en', routes: { pages: { collections: ['posts'] } } },
+    });
+    const cleanup = prepareOfflineManifestRecovery('en');
+    manifestRecoveryApi.getData = async () => ({ items: [], total: 0 });
+    return () => {
+      cleanup();
+      configureUI(config);
+    };
+  },
+  render: () => <RecoveringManifestEditor />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText('Reconnect to load the pages and data this page shows.')).toBeVisible();
+    await expect(canvas.queryByRole('textbox', { name: 'title' })).not.toBeInTheDocument();
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(manifestRecoveryApi.manifestReads).toBe(1));
+    manifestRecoveryApi.releaseManifest(1);
+    await expect(await canvas.findByRole('textbox', { name: 'title' })).toHaveValue('Page');
+  },
+};
 
 /** A paused refresh must not strand an already cached page in a loading screen. */
 export const OpensCachedLocaleWhileOffline: Story = {

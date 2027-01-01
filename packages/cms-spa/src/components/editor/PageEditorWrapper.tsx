@@ -690,7 +690,7 @@ function getPuckPageLoadScreen(
     timedOut,
     retry,
   }: ReturnType<typeof usePageBody>,
-  { error: dataContextError, isLoading: isLoadingDataContext }: { error: Error | null; isLoading: boolean },
+  { failure, isLoading: isLoadingDataContext }: { failure: string | undefined; isLoading: boolean },
   isResolving: boolean,
 ) {
   if (timedOut) return <PageLoadFailure message="The page took too long to load." onRetry={retry} />;
@@ -709,9 +709,7 @@ function getPuckPageLoadScreen(
 
   // Blocks resolved without the data their route binds would show a page
   // that differs from the published one without saying so.
-  if (dataContextError) {
-    return <PageLoadFailure message={dataContextError.message} />;
-  }
+  if (failure !== undefined) return <PageLoadFailure message={failure} />;
 
   // Show loading while fetching or resolving.
   if (isLoadingContent || isLoadingDataContext || isResolving) {
@@ -783,7 +781,9 @@ function PuckPageEditorInner({
   // Build the data context blocks resolve and render against (the page, and
   // what its route binds, e.g. BlogPostGrid's feed) from the site's routing
   // bindings, as the published page does.
-  const dataContextQuery = useDataContext(page, getUIConfig().dataBindings);
+  const bindings = getUIConfig().dataBindings;
+  const route = page && bindings?.routes[page.collection];
+  const dataContextQuery = useDataContext(page, bindings);
   const { data: dataContext, error: dataContextError, isLoading: dataContextLoading } = dataContextQuery;
   // Once read, the bound data outlasts a later read that fails, and so does the open editor. Only a refusal ends both.
   const dataContextRefused =
@@ -793,7 +793,11 @@ function PuckPageEditorInner({
     contentQuery.error ? contentQuery.retry : () => void dataContextQuery.refetch(),
     contentQuery.isRetrying || dataContextQuery.isFetching,
   );
-  const dataContextFailure = dataContext && (!dataContextRefused || closed) ? null : dataContextError;
+  const dataContextFailure = dataContext && (!dataContextRefused || closed) ? undefined : dataContextError?.message;
+  // A paused first read is not loading, but the cached page alone cannot supply its feed.
+  const missingLinks =
+    dataContextQuery.isPending && dataContextQuery.isPaused && (route?.collections?.length || route?.pages?.prefix);
+  const failure = missingLinks ? 'Reconnect to load the pages and data this page shows.' : dataContextFailure;
 
   // Store current ETag for optimistic locking
   const [currentEtag, setCurrentEtag] = useState<string>('');
@@ -891,7 +895,7 @@ function PuckPageEditorInner({
   const dataContextRef = useRef(dataContext);
   dataContextRef.current = dataContext;
   // Blocks resolved before their route's data lands would resolve again once it does, mounting the editor twice.
-  const dataContextReady = !dataContextLoading && !dataContextFailure;
+  const dataContextReady = !dataContextLoading && failure === undefined;
 
   // Pre-resolve component data using resolveAllData.
   // This runs each component's resolveData with the data context as its
@@ -951,7 +955,7 @@ function PuckPageEditorInner({
 
   const loadScreen = getPuckPageLoadScreen(
     contentQuery,
-    { error: dataContextFailure, isLoading: dataContextLoading },
+    { failure, isLoading: dataContextLoading },
     isResolving || replaced,
   );
   if (loadScreen && !closed) return loadScreen;
