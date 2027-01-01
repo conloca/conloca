@@ -332,6 +332,12 @@ class Reader {
     this.lists = doc.getMap<string>('lists');
   }
 
+  /** Drops cached item/list indexes after a write mutates items or lists within the same transaction. */
+  invalidate(): void {
+    this.byRef = undefined;
+    this.owned = undefined;
+  }
+
   /** The items whose place names `ref`, in list order (`key`, then id). */
   itemsOf(ref: string): { id: string; key: string; item: YMap }[] {
     if (!this.byRef) {
@@ -440,6 +446,7 @@ function deleteItem(sync: Sync, id: string, only?: Set<string>): void {
     if (array) deleteEntries(array, only);
   }
   sync.items.delete(id);
+  sync.reader.invalidate();
 }
 
 function deleteEntries(array: Y.Array<JsonValue>, only?: Set<string>): void {
@@ -543,6 +550,7 @@ function createItem(sync: Sync, id: string, ref: string, key: string, value: Jso
   const item: YMap = new Y.Map();
   sync.items.set(id, item);
   item.set('p', [ref, key]);
+  sync.reader.invalidate();
   writeItemValue(item, id, value, sync, at);
 }
 
@@ -572,7 +580,10 @@ const tieAt = (sync: Sync, name: string) => (low: string, high: string, index: n
 /** Interns list `name` (always writing its entry when it starts, so a concurrent prune never drops it). */
 function internList(sync: Sync, name: string, announce: boolean): string {
   const ref = refOf(sync.lists, name, true) ?? '';
-  if (announce || sync.lists.get(ref) !== name) sync.lists.set(ref, name);
+  if (announce || sync.lists.get(ref) !== name) {
+    sync.lists.set(ref, name);
+    sync.reader.invalidate();
+  }
   return ref;
 }
 
@@ -641,7 +652,10 @@ function syncItems(name: string, values: JsonValue[], sync: Sync, at: (string | 
       createItem(sync, spot.id, ref, spot.key, value, [...at, j]);
       continue;
     }
-    if (spot.moved) existing.item.set('p', [ref, spot.key]);
+    if (spot.moved) {
+      existing.item.set('p', [ref, spot.key]);
+      sync.reader.invalidate();
+    }
     if (!deepEqual(from[i ?? 0], value)) writeItemValue(existing.item, existing.id, value, sync, [...at, j]);
   }
   if (sync.out) sync.out[name] = placed.map(({ id }) => id);
@@ -1262,7 +1276,10 @@ function writeListChange(
       createItem(sync, spot.id, ref, spot.key, value, [...at, j]);
       continue;
     }
-    if (spot.moved) entry.item.set('p', [ref, spot.key]);
+    if (spot.moved) {
+      entry.item.set('p', [ref, spot.key]);
+      sync.reader.invalidate();
+    }
     if (changed(j)) writeItemDiff(sync, ids, entry.item, entry.id, shown[order[j] ?? 0] ?? null, value, [...at, j]);
   }
   if (sync.out) sync.out[name] = next.map((_, j) => placedIds[j] ?? shownId(order[j]));
@@ -2170,6 +2187,7 @@ export function layOntoItem(
     for (const write of writes) {
       if (write.place) {
         item.set('p', write.place);
+        sync.reader.invalidate();
         continue;
       }
       let holder: YMap = item;
