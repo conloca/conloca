@@ -13,6 +13,7 @@ import { checkDocumentMdx } from '@conloca/mdx/render';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   $getRoot,
+  $getSelection,
   $selectAll,
   getNearestEditorFromDOMNode,
   KEY_DOWN_COMMAND,
@@ -28,6 +29,7 @@ import {
   FORMATTED_AGREEMENT,
   FORMATTED_FRAGMENT,
   FORMATTED_PAGE,
+  wordClause,
   wordDocument,
   wordLine,
 } from './word-agreement.js';
@@ -134,6 +136,126 @@ function pasteOver(editor: LexicalEditor, copied: string | DataTransfer): void {
       ?.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   });
 }
+
+test.each(['page', 'fragment'] as const)(
+  'a %s keeps Word labels and restarts when a sub-item is added',
+  async (kind) => {
+    const save = await store(kind, 'Old\n');
+    const editor = await open('Old');
+    pasteOver(
+      editor,
+      wordDocument(
+        wordClause(1, 'ARTICLE I', 'Terms'),
+        wordClause(1, 'Article I.', 'Scope'),
+        wordClause(1, 'Schedule 2 (a)', 'Prices'),
+        wordClause(1, '§ 5', 'Fees'),
+        wordClause(3, 'a)', 'First'),
+        wordClause(4, '(iv)', 'Fourth'),
+        wordClause(1, '·', 'Point'),
+        wordClause(1, '1.', 'Start'),
+        wordClause(1, '2.', 'Next'),
+        wordClause(1, '1.', 'Restart').replace('lfo1', 'lfo2'),
+        wordLine('Between'),
+        wordClause(1, '2.', 'Continue').replace('lfo1', 'lfo2'),
+        wordClause(2, '1.1', 'Clause'),
+        wordClause(2, '2.3(a)', 'Duties'),
+        wordClause(3, '(a)', 'Pay'),
+        wordClause(3, '(b)', 'Deliver'),
+        wordClause(1, '3.', 'End'),
+      ),
+    );
+    act(() => {
+      editor.update(
+        () => {
+          const second = $getRoot()
+            .getAllTextNodes()
+            .find((node) => node.getTextContent().endsWith('Deliver'));
+          second?.selectEnd().insertParagraph();
+          $getSelection()?.insertText('(c) Check');
+        },
+        { discrete: true },
+      );
+    });
+    expect(await save()).toBe(`ARTICLE I Terms
+
+Article I. Scope
+
+Schedule 2 (a) Prices
+
+§ 5 Fees
+
+a) First
+
+(iv) Fourth
+
+- Point
+
+1. Start
+2. Next
+
+1) Restart
+
+Between
+
+2. Continue
+
+1.1 Clause
+
+2.3(a) Duties
+
+(a) Pay
+
+(b) Deliver
+
+(c) Check
+
+3. End`);
+  },
+);
+
+const item = (level: number, marker: string, text: string, font = 'Aptos') =>
+  wordClause(level, marker, text).replace('mso-fareast-font-family:Aptos', `font-family:${font}`);
+
+test.each(['page', 'fragment'] as const)('a %s distinguishes Word letters from custom bullets', async (kind) => {
+  const save = await store(kind, 'Old\n');
+  pasteOver(
+    await open('Old'),
+    `<style><!--
+@list l0:level1 {mso-level-number-format:alpha-lower;}
+@list l0:level2 {font-family:Webdings; mso-level-number-format: bullet;}
+@list l1:level1 {mso-level-number-format:bullet;}
+--></style>` +
+      item(1, 'n', 'Notice') +
+      item(1, 'o', 'Offer') +
+      item(1, 'p', 'Payment') +
+      item(2, 'g', 'Point', 'Webdings') +
+      wordLine('Other lists') +
+      item(1, 'q', 'Custom').replace('l0 level1', 'l1 level1') +
+      item(3, '·', 'Solid', 'Symbol') +
+      item(4, 'o', 'Hollow', 'Courier New') +
+      item(5, 'v', 'Diamond', 'Wingdings') +
+      wordLine('End'),
+  );
+  const markdown = `n Notice
+
+o Offer
+
+p Payment
+
+- Point
+
+Other lists
+
+- Custom
+  - Solid
+    - Hollow
+      - Diamond
+
+End`;
+  expect(await save()).toBe(markdown);
+  typeLast(await open('End'), 'Changed');
+  expect(await save()).toBe(markdown.replace('End', 'Changed'));
+});
 
 test.each(['page', 'fragment'] as const)('a %s keeps the clause numbers of an agreement', async (kind) => {
   const save = await store(kind, 'Old\n');

@@ -133,15 +133,36 @@ export const Numbered = pasted(
   ),
   `1. Step one
 2. Step two
-   1. Part of step two
-   2. Other part
-      - Point in it
+
+a) Part of step two
+
+b) Other part
+
+- Point in it
 
 Between.
 
 3. Step three
 
 - A list of its own`,
+);
+
+/** Even within one Word list, a restart or a return from a detached sub-list starts a separate Markdown list. */
+export const Restarts = pasted(
+  wordDocument(
+    wordClause(2, '1.', 'First'),
+    wordClause(2, '2.', 'Second'),
+    wordClause(2, '1.', 'Again'),
+    wordClause(2, '2.', 'Once more'),
+    wordClause(1, '3.', 'Next section'),
+  ),
+  `1. First
+2. Second
+
+1) Again
+2) Once more
+
+3. Next section`,
 );
 
 /** Markdown cannot number a list 1.1: such a number stays in front of its paragraph, and the lists around it are lists. */
@@ -176,7 +197,7 @@ Section 9.12 A word before it.
 9.13 Below a bullet.`,
 );
 
-/** A list that a clause or a line interrupts goes on with its own letter: Word's style sheet tells (i) from (i). */
+/** A letter stays as written, whether Word uses it as a letter or as a Roman numeral. */
 export const ListsBetweenClauses = pasted(
   wordDocument(
     wordClause(2, '4.1', 'Letters:'),
@@ -192,18 +213,19 @@ export const ListsBetweenClauses = pasted(
   ),
   `4.1 Letters:
 
-8. eighth;
+(h) eighth;
 
 A line.
 
-9. ninth.
-10. tenth.
+(i) ninth.
+
+(j) tenth.
 
 4.2 Numerals:
 
-4. fourth;
+(iv) fourth;
 
-28) twenty-eighth.
+(bb) twenty-eighth.
 
 5. The next section
 6. The one after it`,
@@ -218,7 +240,22 @@ const formatted = (formats: Record<string, string>, ...lines: string[]) =>
       .join('\n')}\n-->`,
   );
 
-/** A word before or after the letters of a number is no part of it, even when it has letters of a numeral. */
+/** A level's format decides even when the letter looks like a bullet, or the bullet looks like a letter. */
+export const LettersAndBullets = pasted(
+  formatted(
+    { 'l1:level1': 'alpha-lower', 'l1:level2': 'bullet' },
+    item(1, marker('o', 'Courier New'), 'Offer', 1),
+    item(2, marker('g', 'Webdings'), 'Point', 1),
+    item(1, marker('o'), 'Without a list definition', 2),
+  ),
+  `o Offer
+
+- Point
+
+o Without a list definition`,
+);
+
+/** Words before or after the number are part of the label. */
 export const NumbersWithWords = pasted(
   formatted(
     {
@@ -248,45 +285,46 @@ export const NumbersWithWords = pasted(
     line('Digits.'),
     item(1, marker('Chapter 7.'), 'Seventh', 5),
   ),
-  `1. Definitions
+  `Article I. Definitions
 
 Section 1.01 The service.
 
-2. Services
+ARTICLE II. Services
 
 Section 2.01 We must:
 
-1. answer;
-2. fix errors.
+Item (a) answer;
 
-14) Closing terms
+Item (b) fix errors.
+
+Article XIV. Closing terms
 
 Exhibits.
 
-1. Prices
+Exhibit A. Prices
 
 A line.
 
-2. Places
+Exhibit B. Places
 
 A line.
 
-29. People
+Exhibit No. CC. People
 
 The word comes after.
 
-4. Fourth
+IV. Teil Fourth
 
 A line.
 
-3. Third
+C. Teil Third
 
 Digits.
 
-7. Seventh`,
+Chapter 7. Seventh`,
 );
 
-/** A number in words or in signs that are no digits is the next one of its list, which starts anew below a new section. */
+/** Numbers in words and letters of another alphabet keep their spelling. */
 export const NumbersInWords = pasted(
   formatted(
     { 'l1:level1': 'cardinal-text', 'l2:level3': 'russian-lower' },
@@ -307,37 +345,37 @@ export const NumbersInWords = pasted(
     line('A list that counts anew.'),
     item(3, marker('а)'), 'in full.', 2).replace('lfo3', 'lfo4'),
   ),
-  `1. Definitions
+  `Article One. Definitions
 
 1.01 The service.
 
-2. Services
+Article Two. Services
 
 2.01 You pay.
 
-3. Closing terms
+Article Three. Closing terms
 
 Letters of another alphabet.
 
 3.1 We must:
 
-1. answer;
+а) answer;
 
 A line.
 
-2. fix errors.
+б) fix errors.
 
 3.2 You must:
 
-1. pay.
+а) pay.
 
 ## 4.\u00a0\u00a0\u00a0Payment
 
-1. on time.
+а) on time.
 
 A list that counts anew.
 
-1. in full.`,
+а) in full.`,
 );
 
 /** What Word marks for its contents list and cross-references is text, and so is a link to it; other links stay. */

@@ -53,13 +53,13 @@ function listAfter(list: Element): Element | null {
   return next instanceof Element && next.matches('ol, ul') ? next : null;
 }
 
-/** Whether `next` starts at another number than an item added to `list` would show. */
-function countsAnew(list: Element, next: Element): boolean {
-  return (
-    list instanceof HTMLOListElement &&
-    next instanceof HTMLOListElement &&
-    next.start !== list.start + list.childElementCount
-  );
+/** Word web can give every item start=1. Desktop numbers are the actual markers the author saw. */
+function startsNewList({ list, depth }: OpenList, next: Element, nextDepth: number): boolean {
+  if (!(list instanceof HTMLOListElement && next instanceof HTMLOListElement)) return false;
+  const countsAnew = next.start !== list.start + list.childElementCount;
+  const desktop = next.getAttribute('data-word-list');
+  if (!desktop) return nextDepth < depth && countsAnew;
+  return nextDepth < depth || desktop !== list.getAttribute('data-word-list') || countsAnew;
 }
 
 interface OpenList {
@@ -83,14 +83,11 @@ function joinWordLists(first: Element): void {
     if (!next || nextDepth === null) return;
     while (open.parent && open.parent.depth >= nextDepth) open = open.parent;
     const parent = nextDepth > open.depth ? open : open.parent;
-    const continues = parent !== open && next.tagName === open.list.tagName;
-    // A list of the other kind at the top is a list of its own.
+    const separate = parent !== open && startsNewList(open, next, nextDepth);
+    // Markdown tells adjacent ordered lists apart by `.` and `)`.
+    if (separate) next.setAttribute('data-md-marker', open.list.getAttribute('data-md-marker') === ')' ? '.' : ')');
+    const continues = !separate && parent !== open && next.tagName === open.list.tagName;
     if (!continues && !parent) return;
-    // So is "5." right after the (a) and (b) of a clause. Markdown tells two such lists apart by `.` and `)`.
-    if (!parent && nextDepth < open.depth && countsAnew(open.list, next)) {
-      next.setAttribute('data-md-marker', first.getAttribute('data-md-marker') === ')' ? '.' : ')');
-      return;
-    }
     const wrapper = wrapperOf(next);
     if (continues) {
       for (let item = contentFrom(next.firstChild); item; item = contentFrom(next.firstChild)) open.list.append(item);

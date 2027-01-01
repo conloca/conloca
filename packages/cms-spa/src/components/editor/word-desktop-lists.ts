@@ -1,26 +1,26 @@
-/** The marker of a numbered item: a digit, or letters with punctuation. A bullet can be a bare letter in a symbol font. */
-const NUMBERED = /\p{N}|\p{L}\p{P}/u;
+/** Only a plain decimal marker can be numbered by Markdown without changing what the reader sees. */
+const DECIMAL = /^(0|[1-9]\d{0,8})[.)]$/;
 
-/** A number of several parts, such as 1.1 or 2.3(a). Markdown cannot number a list that way. */
-const CLAUSE = /[\p{L}\p{N}]\p{P}+[\p{L}\p{N}]/u;
+/** Word can use the same letter as a number and as a bullet on different levels of one list. */
+function bulletLevels(pasted: Document): Map<string, boolean> {
+  const levels = new Map<string, boolean>();
+  for (const style of pasted.querySelectorAll('style')) {
+    for (const [, key, declarations] of style.textContent.matchAll(/@list\s+(l\d+:level\d+)\s*\{([^{}]*)\}/gi)) {
+      const format = declarations?.match(/(?:^|;)\s*mso-level-number-format\s*:\s*([\w-]+)/i)?.[1];
+      if (key && format) levels.set(key.toLowerCase(), format.toLowerCase() === 'bullet');
+    }
+  }
+  return levels;
+}
 
-const ROMAN = new Map(Object.entries({ i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 }));
-const ROMAN_NUMERAL = /^m*(c[md]|d?c{0,3})(x[cl]|l?x{0,3})(i[xv]|v?i{0,3})$/;
-
-/**
- * What the letters of a marker count to, in Word's number `format` of their level: (c) is 3, (bb) 28 and (iv) 4. The
- * words around them, as in "Article I." or "I. Teil", are no number.
- */
-function lettersCount(shown: string, format: string | undefined): number | undefined {
-  if (format !== 'alpha' && format !== 'roman') return undefined;
-  const number = format === 'alpha' ? /^([a-z])\1*$/ : ROMAN_NUMERAL;
-  // The last word that can be one: "Cl. IV." is 4, not 150.
-  let letters = '';
-  for (const [word] of shown.toLowerCase().matchAll(/\p{L}+/gu)) if (number.test(word)) letters = word;
-  if (!letters) return undefined;
-  if (format === 'alpha') return (letters.length - 1) * 26 + letters.charCodeAt(0) - 96;
-  const values = Array.from(letters, (letter) => ROMAN.get(letter) ?? 0);
-  return values.reduce((sum, value, at) => sum + (value < (values[at + 1] ?? 0) ? -value : value), 0);
+/** Without a level definition, Word's symbol fonts and the hollow bullet in Courier identify letter-shaped bullets. */
+function looksLikeBullet(marker: Element, shown: string): boolean {
+  if (!/[\p{L}\p{N}]/u.test(shown)) return true;
+  if (!/^\p{L}$/u.test(shown)) return false;
+  return (
+    marker.closest('[style*="Wingdings" i], [style*="Webdings" i], [style*="Symbol" i]') !== null ||
+    (shown === 'o' && marker.closest('[style*="Courier" i]') !== null)
+  );
 }
 
 /**
@@ -28,39 +28,27 @@ function lettersCount(shown: string, format: string | undefined): number | undef
  * of its paragraph, as text; so does every marker unless the place `holdsLists`.
  */
 function convertDesktopItems(pasted: Document, holdsLists: boolean): boolean {
+  const levels = bulletLevels(pasted);
   let found = false;
-  const styles = Array.from(pasted.querySelectorAll('style'), (style) => style.textContent).join('\n');
-  /** By list, the last item at each level down to the item before, with its `lfo`: another one can count anew. */
-  const counts = new Map<string, ({ lfo?: string; number: number } | undefined)[]>();
-  for (const paragraph of pasted.querySelectorAll(':is(p, h1, h2, h3, h4, h5, h6)[style*="mso-list"]')) {
+  for (const paragraph of pasted.querySelectorAll('p[style*="mso-list"]')) {
+    if (paragraph.closest('table')) continue;
     const [, id, level, lfo] =
       /mso-list:\s*(l\d+)\s+level(\d+)(?:\s+(lfo\d+))?/.exec(paragraph.getAttribute('style') ?? '') ?? [];
     const marker = paragraph.querySelector('[style*="mso-list:Ignore"]');
     if (!id || !level || !marker) continue;
-    const shown = marker.textContent.trim();
-    // "3." goes on at 3, and so does "(c)": the style sheet tells the letter i from the numeral. "Article Three." is
-    // the one after "Article Two.".
-    const format = new RegExp(`@list ${id}:level${level}\\s*\\{[^}]*mso-level-number-format:\\s*(alpha|roman)-`).exec(
-      styles,
-    );
-    const items = counts.get(id)?.slice(0, Number(level)) ?? [];
-    const before = items[Number(level) - 1];
-    const number = Number(
-      /(\d+)\D*$/.exec(shown)?.[1] ??
-        lettersCount(shown, format?.[1]) ??
-        (before && before.lfo === lfo ? before.number + 1 : 1),
-    );
-    items[Number(level) - 1] = { lfo, number };
-    counts.set(id, items);
-    // A heading keeps its marker as text, and so does a table cell, which cannot hold a list.
-    if (!paragraph.matches('p') || paragraph.closest('table')) continue;
     found = true;
-    if (CLAUSE.test(shown)) {
+    const shown = marker.textContent.trim();
+    const bullet = levels.get(`${id}:level${level}`) ?? looksLikeBullet(marker, shown);
+    const number = bullet ? undefined : DECIMAL.exec(shown)?.[1];
+    if (!number && !bullet) {
       marker.textContent = `${shown} `;
       continue;
     }
-    const list = pasted.createElement(NUMBERED.test(shown) ? 'ol' : 'ul');
-    if (list.matches('ol')) list.setAttribute('start', String(number));
+    const list = pasted.createElement(number ? 'ol' : 'ul');
+    if (number) {
+      list.setAttribute('start', number);
+      list.setAttribute('data-word-list', `${id}:${lfo ?? ''}`);
+    }
     const item = pasted.createElement('li');
     item.setAttribute('data-aria-level', level);
     if (holdsLists) marker.remove();

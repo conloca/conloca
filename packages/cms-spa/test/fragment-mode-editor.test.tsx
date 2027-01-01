@@ -48,6 +48,7 @@ import { markdownLivePlugin } from '../src/live/markdown-live-plugin.js';
 import { type MdxComponents, setMdxComponents } from '../src/mdx-components.js';
 import { getSelectedBlock, setSelectedBlock } from '../src/selected-block.js';
 import { setSiteRender } from '../src/site-render.js';
+import { wordClause, wordDocument } from './word-agreement.js';
 
 /** The typed `/query` before the caret, split off as Lexical's menu does when an entry is picked. Call inside an update. */
 function $splitQuery(): TextNode | null {
@@ -1696,12 +1697,21 @@ describe('the Insert menu', () => {
     const clipboardData = new DataTransfer();
     clipboardData.setData(
       'text/html',
-      "<p style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>1. </span>One</p>",
+      wordDocument(
+        wordClause(1, '1.', 'One'),
+        wordClause(2, 'a)', 'Part'),
+        wordClause(3, 'o', 'Offer'),
+        wordClause(1, '2.', 'Two'),
+      ),
     );
     act(() => {
       body.dispatchCommand(PASTE_COMMAND, new ClipboardEvent('paste', { clipboardData }));
     });
-    await waitFor(() => expect(ref.current?.getMarkdown()).toContain('<LinkOut>\n  Hi\n\n  1. One\n'));
+    await waitFor(() =>
+      expect(ref.current?.getMarkdown()).toContain(
+        '<LinkOut>\n  Hi\n\n  1. One\n\n  a) Part\n\n  o Offer\n\n  2. Two\n',
+      ),
+    );
   });
 
   test('in a table cell only Picture and text components are enabled', async () => {

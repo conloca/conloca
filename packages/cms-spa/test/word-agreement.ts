@@ -66,7 +66,7 @@ export const AGREEMENT = wordDocument(
   wordLine('1.5 million people live here.'),
 );
 
-/** Two lists right after each other differ in `.` and `)`: Markdown would make them one otherwise. */
+/** Word's lettered and Roman markers stay as text, like the compound clause numbers. */
 export const AGREEMENT_MARKDOWN = `Terms of the service
 
 1.\u00a0\u00a0\u00a0 Definitions.....1
@@ -86,21 +86,25 @@ and your team.
 
 2.1. We must:
 
-1. answer questions;
-2. fix errors:
-   1. large ones;
-   2. small ones.
+(a) answer questions;
+
+(b) fix errors:
+
+(i) large ones;
+
+(ii) small ones.
 
 2.2. You must:
 
-1. pay on time;
-2. keep your password;
+(a) pay on time;
+
+(b) keep your password;
 
 and also
 
-3. tell us of errors.
+(c) tell us of errors.
 
-10) Closing terms
+10. Closing terms
 
 10.12 The last clause.
 
