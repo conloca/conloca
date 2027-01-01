@@ -654,14 +654,16 @@ export async function setup(
   const dataSchemas = options.dataSchemas !== false;
   const dryRun = options.dryRun === true;
   const folder = options.folder ?? 'src';
+  const absolutePath = resolve(projectPath);
+  const contentDir = join(absolutePath, 'content');
+  // Before the first write: a sites.json that cannot be used refuses the whole setup.
+  await ensureSiteInSitesConfig(contentDir, siteName, true);
   try {
-    const absolutePath = resolve(projectPath);
     const srcDir = join(absolutePath, folder);
 
     if (!dryRun) console.log('Setting up Conloca for Astro...\n');
 
     // Create directories (routes are handled by the integration's routing option)
-    const contentDir = join(absolutePath, 'content');
     const dirs = [
       contentDir,
       // The site is registered in sites.json below, and doctor's C4

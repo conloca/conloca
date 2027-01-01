@@ -6,6 +6,7 @@ import { fail, withStdoutRedirected } from '../lib/cli-output.js';
 import { detectPackageManager, type PackageManager, packageManagerCommands } from '../lib/package-manager.js';
 import { writePage } from '../lib/page-write.js';
 import { packageNameOf, readCliManifest, renderPackageJson, renderWorkflow } from '../lib/project-template.js';
+import { readExistingSites } from '../lib/sites-config.js';
 import { newerVersionNotice } from '../lib/versions.js';
 import {
   CONTENT_CONFIG_TEMPLATE,
@@ -50,7 +51,12 @@ async function assertEmptyDirectory(directory: string): Promise<void> {
     throw error;
   });
   if (entries.some((entry) => entry !== '.git')) {
-    throw new Error(`${directory} is not empty — for an existing Astro site run 'conloca connect' instead`);
+    const refusal = `${directory} is not empty — for an existing Astro site run 'conloca connect' instead`;
+    // connect refuses a sites.json it cannot use, so that is named here too.
+    await readExistingSites(join(directory, 'content')).catch((error: Error) => {
+      throw new Error(`${refusal}\n${error.message}`);
+    });
+    throw new Error(refusal);
   }
 }
 

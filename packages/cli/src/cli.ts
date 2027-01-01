@@ -490,7 +490,7 @@ prints the astro.config options that load them.`,
         `${SRC_DIR_UNREADABLE}, so the folder for the starter files is unknown: nothing was written; write it like srcDir: './app', then run it again`,
       );
     }
-    await setup(path, DEFAULT_SITE_NAME, { folder });
+    await setup(path, DEFAULT_SITE_NAME, { folder }).catch((error: Error) => fail(false, error.message));
     printSetupNextSteps(folder);
   });
 

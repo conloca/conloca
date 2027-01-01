@@ -38,6 +38,18 @@ describe('writeSiteAddress', () => {
     expect(writtenSite(sitesText({}), 'https://www.example.com/', '/')).not.toHaveProperty('base');
   });
 
+  test.each([
+    ['the same host', 'www.example.com'],
+    ['another host', 'old.example.com'],
+  ])('moves the older format under "sites", the one the CMS reads, and keeps a domain that is %s', (_, host) => {
+    const bakery = { locales: ['de'], defaultLocale: 'de', domains: { de: host } };
+    const text = JSON.stringify({ bakery, globalLocales: ['de'] });
+    const result = writeSiteAddress({ path: PATH, text, site: 'https://www.example.com', base: null });
+    expect(result.state).toBe('changed');
+    expect(result.edits[0]?.before).toBe(text);
+    expect(JSON.parse(result.edits[0]?.after ?? '')).toEqual({ sites: { bakery }, globalLocales: ['de'] });
+  });
+
   test('uses the only inner site when there is no default', () => {
     const text = `${JSON.stringify({ sites: { main: { locales: ['de'], defaultLocale: 'de' } } }, null, 2)}\n`;
     const result = writeSiteAddress({ path: PATH, text, site: 'https://www.example.com', base: null });

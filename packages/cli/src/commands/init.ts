@@ -1,12 +1,14 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { contentRootOf } from '../lib/content-root.js';
-import { ensureSiteInSitesConfig } from '../lib/sites-config.js';
+import { ensureSiteInSitesConfig, readExistingSites } from '../lib/sites-config.js';
 
 export async function init(directory: string, siteName: string): Promise<void> {
   const contentPath = contentRootOf(directory);
 
   try {
+    await readExistingSites(contentPath);
+
     // Create the directory structure
     const contentDirs = [contentPath, join(contentPath, siteName, 'pages'), join(contentPath, 'fragments', 'shared')];
 

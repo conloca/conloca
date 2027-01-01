@@ -58,7 +58,7 @@ import {
   readCliManifest,
   THIRD_PARTY_VERSIONS,
 } from '../lib/project-template.js';
-import { newSitesConfig, siteDomainsOf } from '../lib/sites-config.js';
+import { newSitesConfig, readExistingSites, siteDomainsOf, withSite } from '../lib/sites-config.js';
 import { sourceFolderOf } from '../lib/source-folder.js';
 import { compareVersions, conlocaDependencies, D8_SINCE, installedVersion, versionFloor } from '../lib/versions.js';
 import { DEFAULT_SITE_NAME, hasStarterComponents, setup } from './setup.js';
@@ -739,10 +739,9 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   if (starter) config.result.message += '; writes the starter components and Puck config (conloca astro setup)';
 
   const rootOption = cmsOptions.state === 'literal' ? stringLiteral(cmsOptions.entries.get('contentRoot') ?? '') : null;
-  const sitesPath = join(
-    rootOption === null ? contentRootOf(projectDir) : resolve(projectDir, rootOption),
-    'sites.json',
-  );
+  const contentRoot = rootOption === null ? contentRootOf(projectDir) : resolve(projectDir, rootOption);
+  const sitesPath = join(contentRoot, 'sites.json');
+  const existing = await readExistingSites(contentRoot);
   const astroSite = readAstroSite(configText);
 
   const found = previewSetupOf(
@@ -751,7 +750,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     astroSite === 'computed' ? null : astroSite.base,
     code,
   );
-  const sitesText = (await readText(sitesPath)) ?? '';
+  const sitesText = existing ?? '';
   const manifestPath = join(projectDir, 'package.json');
   const manifestText = await readText(manifestPath);
   // The adapter goes into astro.config as the config step leaves it, and is written after it.
@@ -805,11 +804,12 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
       },
     };
   } else {
-    const existing = await readText(sitesPath);
     const text = existing ?? `${JSON.stringify(newSitesConfig(DEFAULT_SITE_NAME), null, 2)}\n`;
     const base = astroSite === 'computed' ? null : astroSite.base;
     const result = writeSiteAddress({ path: sitesPath, text, site, base });
     if (existing === null) for (const edit of result.edits) edit.before = null;
+    // Written beside a sites.json that cannot take the address, every other file would belong to an unfinished site.
+    if (result.state === 'failed' && !options.update) throw new Error(result.message);
     address = { id: 'address', result };
   }
 
@@ -987,16 +987,21 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   if (accepted) {
     if (starter) {
       await setup(projectDir, DEFAULT_SITE_NAME, starterOptions);
-      // It may have added its site to sites.json, which is no save of the owner.
-      const [replaces] = address.result.replacement ?? [];
-      if (replaces !== undefined) replaces.before = await readText(sitesPath);
+      // It may have added its site to sites.json, which is no save of the owner. Any other text is one.
+      const now = await readText(sitesPath);
+      if (now === withSite(existing, DEFAULT_SITE_NAME, sitesPath)) {
+        for (const edit of [...address.result.edits, ...(address.result.replacement ?? [])]) edit.before = now;
+      }
     }
     // The package manager writes package.json itself; its edit above is only the preview.
     await writeEdits(
       steps.flatMap((step) =>
-        step === packages || step === adapter ? [] : step.result.edits.filter((edit) => edit !== planEdit),
+        step === packages || step === adapter || step === address
+          ? []
+          : step.result.edits.filter((edit) => edit !== planEdit),
       ),
     );
+    if (steps.includes(address)) address.result = (await writeLater(address.result.edits)) ?? address.result;
     // On top of the config step's astro.config, so after it; never an import of a package that did not install.
     const uninstalled =
       (adapterPlan?.extra.length ?? 0) > 0 &&
@@ -1015,7 +1020,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
       const fresh = cfPlanEdit(manifestPath, (await readText(manifestPath)) ?? '', plan);
       if (fresh !== null) await writeEdits([fresh]);
     }
-    if (asks) {
+    if (asks && saved === undefined) {
       for (const step of steps) {
         const replacement = step.result.replacement ?? [];
         if (step.result.state !== 'differs' || replacement.length === 0) continue;

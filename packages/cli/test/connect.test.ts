@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
@@ -992,6 +992,23 @@ packages:
     expect(await readFile(join(dir, 'content/sites.json'), 'utf8')).toBe(
       sites.replace('old.example.com', 'www.example.com'),
     );
+  });
+
+  test.each([
+    ['there was none', {}],
+    ['it names another address', { 'content/sites.json': sitesJson({ domains: { en: 'old.example.com' } }) }],
+  ])('keeps a save of sites.json made while the starter files are written, when %s', async (_, files) => {
+    const dir = await makeRepo({ ...FRESH_NPM, ...files });
+    const saved = sitesJson({ domains: { en: 'new.example.com' } });
+    spyOn(console, 'log').mockImplementation((...line: string[]) => {
+      if (line.join(' ').includes('Astro setup complete')) writeFileSync(join(dir, 'content/sites.json'), saved);
+    });
+    const { io, calls } = laterIo(LATER[0][1]);
+    const report = await runConnect(dir, options({ yes: false }), io);
+    expect(messageOf(report, 'address')).toStartWith('content/sites.json changed since connect read it (kept yours)');
+    expect(exitCodeOf(report)).toBe(1);
+    expect(await readFile(join(dir, 'content/sites.json'), 'utf8')).toBe(saved);
+    expect(calls.filter((call) => call.cmd.endsWith(' build'))).toEqual([]);
   });
 
   test('installs and writes nothing when both configs need a manual edit, and prints the lines for both', async () => {
