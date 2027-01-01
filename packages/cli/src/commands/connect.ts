@@ -22,6 +22,7 @@ import { wireContentConfig } from '../lib/connect/content-config.js';
 import { framingStep } from '../lib/connect/framing.js';
 import { detectHost, type HostAnswer, type PreviewHost } from '../lib/connect/host.js';
 import { leftoversStep } from '../lib/connect/leftovers.js';
+import { pnpmFolders, undoWorkspaceFile } from '../lib/connect/pnpm-workspace.js';
 import {
   type PreviewSetup,
   previewDeployStep,
@@ -60,7 +61,7 @@ import {
 import { newSitesConfig, siteDomainsOf } from '../lib/sites-config.js';
 import { sourceFolderOf } from '../lib/source-folder.js';
 import { compareVersions, conlocaDependencies, D8_SINCE, installedVersion, versionFloor } from '../lib/versions.js';
-import { DEFAULT_SITE_NAME, setup } from './setup.js';
+import { DEFAULT_SITE_NAME, hasStarterComponents, setup } from './setup.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -130,6 +131,8 @@ const NEXT = [
 /** The packages the editor page needs: the CMS, the integration that serves the page, and the CMS's React peers. */
 const CONLOCA_PACKAGES = ['@conloca/astro-cms', '@conloca/cloud-astro'] as const;
 const PEER_PACKAGES = ['@astrojs/react', '@vitejs/plugin-react'] as const;
+// pnpm hides transitive packages from the site's own starter components.
+const PNPM_STARTER_PACKAGES = [...PEER_PACKAGES, 'react', 'react-dom', '@puckeditor/core'] as const;
 
 const GITHUB_REMOTE =
   /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
@@ -243,6 +246,7 @@ export async function pickProject(
 async function packagesStep(
   projectDir: string,
   commands: PackageManagerCommands,
+  pnpmStarter: boolean,
   extra: [string, string][] = [],
   reinstall: [string, string][] = [],
 ): Promise<Step> {
@@ -262,12 +266,13 @@ async function packagesStep(
   const dependencies = isRecord(manifest.dependencies) ? manifest.dependencies : {};
   const devDependencies = isRecord(manifest.devDependencies) ? manifest.devDependencies : {};
   const cli = await readCliManifest();
+  const peers = pnpmStarter ? PNPM_STARTER_PACKAGES : PEER_PACKAGES;
   const wanted: [string, string][] = [
     ...CONLOCA_PACKAGES.flatMap((name): [string, string][] => {
       const range = conlocaRange(cli, name);
       return range === undefined ? [] : [[name, range]];
     }),
-    ...PEER_PACKAGES.map((name): [string, string] => [name, THIRD_PARTY_VERSIONS[name]]),
+    ...peers.map((name): [string, string] => [name, THIRD_PARTY_VERSIONS[name]]),
     ...extra,
   ];
   const missing = wanted.filter(([name]) => !(name in dependencies) && !(name in devDependencies));
@@ -536,12 +541,47 @@ function integrationSkillPage(projectDir: string, repoRoot: string | null, start
   }
 }
 
-/** Put package.json and the lockfile back as `journal` holds them; says how that went, for the end of a message. */
-async function undoInstall(journal: Map<string, Buffer | null>, projectDir: string): Promise<string> {
-  const unrestored = await restoreJournal(journal);
-  return unrestored.length === 0
-    ? 'your files are as they were'
-    : `could not restore ${unrestored.map((path) => relative(projectDir, path)).join(', ')}`;
+/** The files as a journal keeps them, by path. */
+async function journalOf(files: string[]): Promise<Map<string, Buffer | null>> {
+  return new Map(await Promise.all(files.map(async (file) => [file, await readSaved(file)] as const)));
+}
+
+/**
+ * Put back package.json and the lockfiles of `journal`, and take pnpm's own entries out of the `workspaces` files, which
+ * the site owner also writes. Says how that went, for a message.
+ */
+async function undoInstall(
+  journal: Map<string, Buffer | null>,
+  workspaces: Map<string, Buffer | null>,
+  projectDir: string,
+): Promise<string> {
+  // Read before the lockfiles are put back: they tell which releases this install brought in.
+  const locks =
+    workspaces.size === 0
+      ? []
+      : await Promise.all(
+          [...journal].map(async ([path, saved]) => ({ before: saved?.toString(), now: await readText(path) })),
+        );
+  const installed = (release: string) =>
+    [`\n  ${release}:`, `\n  '${release}':`].some((key) =>
+      locks.some(({ before, now }) => now?.includes(key) && !before?.includes(key)),
+    );
+  const kept: string[] = [];
+  const unrestored: string[] = [];
+  await Promise.all(
+    [...workspaces].map(async ([path, saved]) => {
+      try {
+        if (!(await undoWorkspaceFile(path, saved, installed))) kept.push(path);
+      } catch {
+        unrestored.push(path);
+      }
+    }),
+  );
+  unrestored.push(...(await restoreJournal(journal)));
+  const names = (paths: string[]) => paths.map((path) => relative(projectDir, path)).join(', ');
+  const keeps = kept.length === 0 ? '' : `kept the other changes in ${names(kept)}; `;
+  if (unrestored.length > 0) return `${keeps}could not restore ${names(unrestored)}`;
+  return `${keeps}your ${kept.length === 0 ? '' : 'other '}files are as they were`;
 }
 
 /** Run the project's own build, then check the editor page it wrote. */
@@ -773,7 +813,14 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
     address = { id: 'address', result };
   }
 
-  const packages = await packagesStep(projectDir, commands, adapterPlan?.extra, adapterPlan?.reinstall);
+  const packages = await packagesStep(
+    projectDir,
+    commands,
+    // A run whose build failed leaves the starter in a wired site, which still needs what it imports.
+    packageManager === 'pnpm' && (starter || (folder !== null && (await hasStarterComponents(projectDir, folder)))),
+    adapterPlan?.extra,
+    adapterPlan?.reinstall,
+  );
   if (!options.install && packages.command !== undefined) {
     packages.result = { state: 'skipped', message: `not installed (--no-install): run ${packages.command}`, edits: [] };
     packages.command = undefined;
@@ -873,12 +920,18 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
   if (accepted) {
     const { command } = packages;
     const lockfile = install?.lockfile ?? join(projectDir, 'package-lock.json');
-    const installs = command === undefined ? [] : [manifestPath, lockfile];
-    const journal = new Map(await Promise.all(installs.map(async (file) => [file, await readSaved(file)] as const)));
+    const folders = command !== undefined && packageManager === 'pnpm' ? pnpmFolders(projectDir) : [];
+    const lockfiles = [lockfile, ...folders.map((dir) => join(dir, 'pnpm-lock.yaml'))];
+    const journal = await journalOf(command === undefined ? [] : [manifestPath, ...lockfiles]);
+    const workspaces = await journalOf(folders.map((dir) => join(dir, 'pnpm-workspace.yaml')));
     // First of all, so a failed install leaves nothing else to undo.
     if (command !== undefined && !(await io.run(command, projectDir))) {
-      const files = await undoInstall(journal, projectDir);
-      packages.result = { state: 'failed', message: `${command} failed; ${files}`, edits: [] };
+      const files = await undoInstall(journal, workspaces, projectDir);
+      const hint =
+        packageManager === 'pnpm'
+          ? ". If pnpm ignored the build script for @parcel/watcher, run pnpm approve-builds '!@parcel/watcher' in the site folder to skip its build, then run connect again"
+          : '';
+      packages.result = { state: 'failed', message: `${command} failed; ${files}${hint}`, edits: [] };
       accepted = false;
       why = 'the install failed';
     } else {
@@ -894,7 +947,7 @@ export async function runConnect(path: string, options: ConnectOptions, io: Conn
         }));
       const changed = await changedSince(planned.flatMap(({ edits }) => edits));
       if (changed.length > 0) {
-        const files = await undoInstall(journal, projectDir);
+        const files = await undoInstall(journal, workspaces, projectDir);
         for (const { step, edits } of planned) {
           const names = changed.filter((file) => edits.some((edit) => edit.path === file));
           if (names.length === 0) continue;

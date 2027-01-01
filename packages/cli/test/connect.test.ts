@@ -14,6 +14,7 @@ import {
   olderPackages,
   runConnect,
 } from '../src/commands/connect.js';
+import { setup } from '../src/commands/setup.js';
 import { wireDataSchemas } from '../src/lib/connect/data-schemas.js';
 import * as projectModule from '../src/lib/project-module.js';
 import { readCliManifest } from '../src/lib/project-template.js';
@@ -72,6 +73,13 @@ const APP_SITE = {
   'package.json': FRESH_NPM['package.json'],
   'astro.config.mjs': inApp(STATIC_CONFIG),
   'app/pages/index.astro': '<h1>Hello</h1>\n',
+};
+
+const FRESH_PNPM = {
+  'package.json': FRESH_NPM['package.json'],
+  'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  'astro.config.mjs': STATIC_CONFIG,
+  'src/pages/index.astro': FRESH_NPM['src/pages/index.astro'],
 };
 
 const PNPM_WITH_CMS = {
@@ -295,6 +303,23 @@ function failingBuild(routes: string[]) {
   return io;
 }
 
+/** Connects while the install leaves `writes` (null: deleted). It fails, or with `conflict` a config is saved meanwhile. */
+function connectWriting(dir: string, writes: Record<string, string | null>, conflict = false) {
+  return runConnect(dir, options(), {
+    ...fakeIo().io,
+    run: async (_cmd, cwd) => {
+      await writeFile(join(cwd, 'package.json'), '{}');
+      await Promise.all(
+        Object.entries(writes).map(([path, text]) =>
+          text === null ? rm(join(dir, path)) : writeFile(join(dir, path), text),
+        ),
+      );
+      if (conflict) await writeFile(join(cwd, 'astro.config.mjs'), withComment(STATIC_CONFIG));
+      return conflict;
+    },
+  });
+}
+
 /** A terminal that says yes to everything but the `site` question, which gets `answer`, and `Write these changes?`. */
 function siteIo(answer: boolean, write = true) {
   const fake = fakeIo(true, [], PREFIX_ROUTES);
@@ -378,6 +403,182 @@ describe('runConnect', () => {
     });
     expect(await readFile(join(dir, 'src/content.config.ts'), 'utf8')).toContain('conlocaPages()');
     expect(report.next.join('\n')).toContain('<slug>.conloca.com');
+  });
+
+  test('declares the starter imports on pnpm, which hides transitive packages from site files', async () => {
+    const dir = await makeRepo(FRESH_PNPM);
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(report.ok).toBe(true);
+    expect((await manifestOf(dir)).dependencies).toMatchObject({
+      react: expect.stringMatching(/^19\./),
+      'react-dom': expect.stringMatching(/^19\./),
+      '@puckeditor/core': expect.stringMatching(/0\.23\./),
+    });
+  });
+
+  test('keeps existing React ranges and adds only missing starter packages to the pnpm instructions', async () => {
+    const dir = await makeRepo({
+      ...FRESH_PNPM,
+      'package.json': JSON.stringify({
+        dependencies: { astro: '^7.3.1', react: '^19.0.0' },
+        devDependencies: { 'react-dom': '^19.0.0' },
+      }),
+    });
+    const report = await runConnect(dir, options({ install: false }), fakeIo().io);
+    const command = messageOf(report, 'packages');
+    expect(command).toContain('pnpm add');
+    expect(command).toContain("'@puckeditor/core@");
+    expect(command).not.toContain("'react@");
+    expect(command).not.toContain("'react-dom@");
+  });
+
+  test.each(['src', 'app'])(
+    'adds what the starter in %s imports on pnpm when an earlier run wrote it and its build failed',
+    async (folder) => {
+      const files = folder === 'src' ? FRESH_PNPM : { ...APP_SITE, 'pnpm-lock.yaml': FRESH_PNPM['pnpm-lock.yaml'] };
+      const dir = await makeRepo(files);
+      expect(stateOf(await runConnect(dir, options(), failingBuild([])), 'build')).toBe('failed');
+      // As an earlier release left the site: the starter is there, the packages it imports are not declared.
+      const { react: _, ...declared } = (await manifestOf(dir)).dependencies;
+      const { 'react-dom': __, '@puckeditor/core': ___, ...dependencies } = declared;
+      const devDependencies = { react: '^19.0.0' };
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies, devDependencies }));
+
+      const report = await runConnect(dir, options(), fakeIo().io);
+      expect(report.ok).toBe(true);
+      expect(await manifestOf(dir)).toEqual({ dependencies: declared, devDependencies });
+    },
+  );
+
+  test('adds no starter packages to a pnpm site with the CMS and its own components', async () => {
+    const dir = await makeRepo({ ...PNPM_WITH_CMS, 'src/components/puck/Heading.tsx': 'export const Heading = {};\n' });
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(report.packageManager).toBe('pnpm');
+    expect(stateOf(report, 'packages')).toBe('done');
+  });
+
+  test('adds no starter packages to an npm site with the starter', async () => {
+    const { 'pnpm-lock.yaml': _, ...site } = PNPM_WITH_CMS;
+    const dir = await makeRepo({ ...site, 'package-lock.json': '{}\n' });
+    await setup(dir, 'default', { dataSchemas: false });
+    const report = await runConnect(dir, options(), fakeIo().io);
+    expect(report.packageManager).toBe('npm');
+    expect(stateOf(report, 'packages')).toBe('done');
+  });
+
+  describe('undoes a pnpm add', () => {
+    const LOCKED = `${FRESH_PNPM['pnpm-lock.yaml']}
+packages:
+
+  '@conloca/astro-cms@${TO}':
+    resolution: {integrity: sha512-a}
+
+  react@19.3.0:
+    resolution: {integrity: sha512-b}
+`;
+    // pnpm's own additions: a build script nobody decided on, and the releases it let in below the minimum age.
+    const UNDECIDED = "allowBuilds:\n  '@parcel/watcher': set this to true or false\n";
+    const YOUNG = `minimumReleaseAgeExclude:\n  - '@conloca/astro-cms@${TO}'\n  - react@19.3.0\n`;
+    const ADDED = UNDECIDED + YOUNG;
+    const { 'pnpm-lock.yaml': LOCK, ...SITE } = FRESH_PNPM;
+    const inFolder = (folder: string) =>
+      Object.fromEntries(Object.entries(SITE).map(([path, text]) => [join(folder, path), text]));
+
+    // pnpm writes to the workspace the site belongs to, else to the site, wherever the lockfile above is.
+    test.each([
+      ['of a site on its own', '.', null, '.', ADDED],
+      [
+        'of a workspace member',
+        'site',
+        'packages: [site]\n\n\nallowBuilds:\n  esbuild: true\n',
+        '.',
+        `packages: [ site ]\n\nallowBuilds:\n  esbuild: true\n  '@parcel/watcher': set this to true or false\n\n${YOUNG}`,
+      ],
+      ['of a site below a lockfile without a workspace', 'site', null, 'site', ADDED],
+      ['of a site the workspace above does not list', 'site', 'packages:\n- docs\n', 'site', ADDED],
+    ])('%s, and explains how to skip the watcher build', async (_, site, workspace, writesTo, written) => {
+      const dir = await makeRepo(
+        {
+          ...inFolder(site),
+          // A lockfile the install does not use may hold the same releases.
+          'pnpm-lock.yaml': writesTo === '.' ? LOCK : LOCKED,
+          ...(workspace === null ? {} : { 'pnpm-workspace.yaml': workspace }),
+        },
+        [site],
+      );
+      const before = await treeHashes(dir);
+      const report = await connectWriting(dir, {
+        [join(writesTo, 'pnpm-workspace.yaml')]: written,
+        [join(writesTo, 'pnpm-lock.yaml')]: LOCKED,
+      });
+      expect(exitCodeOf(report)).toBe(1);
+      expect(messageOf(report, 'packages')).toContain('your files are as they were');
+      expect(messageOf(report, 'packages')).toContain("pnpm approve-builds '!@parcel/watcher'");
+      expect(await treeHashes(dir)).toEqual(before);
+    });
+
+    const OWN = 'packages:\n- .\n';
+    const SAVES: [string, string | null, string | null, string | null][] = [
+      [
+        'a setting saved before pnpm wrote',
+        OWN,
+        `packages:\n  - .\nnodeLinker: hoisted\n${ADDED}`,
+        'packages:\n  - .\nnodeLinker: hoisted\n',
+      ],
+      [
+        'a setting saved into the file pnpm created',
+        null,
+        `${ADDED}# mine\nnodeLinker: hoisted\n`,
+        '# mine\nnodeLinker: hoisted\n',
+      ],
+      ['a save over what pnpm wrote', OWN, 'packages:\n- .\n- docs\n', 'packages:\n- .\n- docs\n'],
+      ['a comment alone', OWN, `# mine\npackages:\n  - .\n${ADDED}`, '# mine\npackages:\n  - .\n'],
+      [
+        'the answer to what pnpm left open',
+        null,
+        "allowBuilds:\n  '@parcel/watcher': false\n",
+        "allowBuilds:\n  '@parcel/watcher': false\n",
+      ],
+      [
+        'a build script allowed beside the open one',
+        null,
+        `${UNDECIDED}\n  sharp: true\n${YOUNG}`,
+        'allowBuilds:\n\n  sharp: true\n',
+      ],
+      [
+        'releases excluded beside those pnpm let in',
+        null,
+        `${YOUNG}  - left-pad@1.3.0\n  - '@conloca/*'\n`,
+        "minimumReleaseAgeExclude:\n  - left-pad@1.3.0\n  - '@conloca/*'\n",
+      ],
+      [
+        'a build script left open before connect ran',
+        'allowBuilds:\n  sharp: set this to true or false\n',
+        `${UNDECIDED}  sharp: set this to true or false\nnodeLinker: hoisted\n`,
+        'allowBuilds:\n  sharp: set this to true or false\nnodeLinker: hoisted\n',
+      ],
+      ['the file deleted', OWN, null, null],
+    ];
+    for (const conflict of [false, true]) {
+      test.each(SAVES)(
+        `and keeps %s, after ${conflict ? 'a config changed too' : 'the add failed'}`,
+        async (_, workspace, saved, left) => {
+          const dir = await makeRepo({
+            ...FRESH_PNPM,
+            ...(workspace === null ? {} : { 'pnpm-workspace.yaml': workspace }),
+          });
+          const before = await filesUnder(dir);
+          const writes = { 'pnpm-workspace.yaml': saved, 'pnpm-lock.yaml': LOCKED };
+          const report = await connectWriting(dir, writes, conflict);
+          const after = await filesUnder(dir);
+          expect(after.get('pnpm-workspace.yaml') ?? null).toBe(left);
+          for (const path of ['package.json', 'pnpm-lock.yaml']) expect(after.get(path)).toBe(before.get(path));
+          expect(messageOf(report, conflict ? 'config' : 'packages')).toContain(
+            'kept the other changes in pnpm-workspace.yaml; your other files are as they were',
+          );
+        },
+      );
+    }
   });
 
   test('changes no byte on a second run', async () => {

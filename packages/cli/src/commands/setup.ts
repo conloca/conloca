@@ -768,6 +768,12 @@ export async function setup(
   }
 }
 
+/** Whether the site has the starter components `setup` writes: every one of them imports ComponentLayout.tsx. */
+export async function hasStarterComponents(projectDir: string, folder: string): Promise<boolean> {
+  const layout = await readFile(join(projectDir, folder, 'components', 'ComponentLayout.tsx'), 'utf8').catch(() => '');
+  return layout.includes('export function withLayout') && layout.includes('@puckeditor/core');
+}
+
 /** What a human still has to wire by hand after `astro setup`: the astro config, the content config, and the first edit. */
 export function printSetupNextSteps(folder: string): void {
   console.log('\nNext steps:');
