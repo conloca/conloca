@@ -33,9 +33,17 @@ for (const page of api.getSite('default')?.listPages('en') ?? []) {
 }
 ```
 
-Opening a content folder can change files in it: a content file that has an ID but no dates gets them written in. Commit
-your work before you run a new script. A file without an ID is left as it is: its ID comes from its path, and the first
-save writes that ID into the file.
+Opening a content folder can change files in it, so commit your work before you run a new script:
+
+- A content file that has an ID but no dates gets them written in.
+- A fragment without a language in its file name is renamed: `hero.mdx` becomes `hero.en.mdx` if `en` is the first of
+  the `globalLocales` in `sites.json`. A fragment directly in `fragments/` moves to `fragments/fragments/`. Neither
+  replaces an existing file.
+- A visual page or fragment (`.vxjson`) is rewritten in the standard form if it has an ID but no dates, or if `content`
+  is not its last field. Top-level fields that Conloca does not know are lost.
+
+Opening never writes an ID. Without one, a file gets its ID from its path, and the first save writes that ID into the
+file.
 
 Import from `@conloca/content-api/node` in Node.js. The main entry, `@conloca/content-api`, holds the types and the
 helpers that also work in a browser.

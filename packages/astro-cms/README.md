@@ -186,8 +186,8 @@ Lives at the root of `contentRoot` and declares the sites and their locales. A s
 }
 ```
 
-If the file is missing the CMS logs a warning and falls back to an empty site list, which means no page collections get
-created — the same symptom as a missing content config.
+If the file is missing, the CMS logs a warning and goes on with an empty site list: `astro build` finishes, but without
+any CMS page. A missing content config is different: it stops the build.
 
 #### 4. The layout named by `layout`
 
